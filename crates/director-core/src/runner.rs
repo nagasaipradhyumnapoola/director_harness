@@ -20,7 +20,7 @@ use crate::{
     kernel::{Kernel, KernelError},
     mask::{MaskPolicy, mask},
     prompt,
-    review::{self, ReviewMode, ReviewSettings},
+    review::{self, ReviewMode, ReviewSettings, Reviewer},
 };
 
 /// How much of Director's machinery a native run uses.
@@ -117,7 +117,7 @@ pub async fn run_task(
     kernel: &mut Kernel,
     toolbox: &Toolbox,
     backend: Backend<'_>,
-    reviewer: Option<&dyn ModelProvider>,
+    reviewer: Option<Reviewer<'_>>,
     cfg: &RunConfig,
     cancel: &CancellationToken,
 ) -> Result<RunResult, KernelError> {
@@ -229,7 +229,7 @@ pub async fn run_task(
         }
 
         // Checks pass (or there are none): review the change.
-        let Some((provider, base)) = &reviewer else {
+        let Some((who, base)) = &reviewer else {
             break FinishReason::ModelDone;
         };
         if !has_checks {
@@ -242,10 +242,23 @@ pub async fn run_task(
             pricing: cfg.pricing,
         };
         let report = match base {
-            Some(base) => review::review(kernel, toolbox, *provider, base, settings, cancel).await,
+            Some(base) => {
+                let outcome = review::review(kernel, toolbox, who, base, settings, cancel).await;
+                if outcome.workspace_changed {
+                    // The reviewer touched files: old evidence no longer
+                    // describes the workspace, so check again.
+                    kernel.workspace_changed().await?;
+                    if has_checks {
+                        kernel
+                            .verify(toolbox.workspace(), cfg.check_timeout)
+                            .await?;
+                    }
+                }
+                outcome.report
+            }
             None => review::not_run(
                 kernel,
-                provider.model_ref(),
+                &who.name(),
                 "not a git repository, so there is no diff to review",
             ),
         };

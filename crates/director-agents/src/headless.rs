@@ -6,7 +6,7 @@ use director_contracts::Usage;
 use serde::Serialize;
 use serde_json::Value;
 use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, BufReader},
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     sync::mpsc,
 };
 
@@ -24,6 +24,8 @@ pub enum AgentPermissions {
     Edits,
     /// Bypass the CLI's approval prompts entirely.
     Full,
+    /// Read and think only: used for code review.
+    ReadOnly,
 }
 
 #[derive(Debug, Clone)]
@@ -60,7 +62,13 @@ pub fn build_args(spec: &AgentSpec, inv: &AgentInvocation<'_>) -> Result<Vec<Str
         a.replace("{prompt}", inv.prompt)
             .replace("{model}", inv.model.unwrap_or_default())
     };
-    let mut args: Vec<String> = h.args.iter().map(fill).collect();
+    let mut args: Vec<String> = Vec::new();
+    for a in h.args {
+        match (*a, h.stdin_prompt) {
+            ("{prompt}", Some(instead)) => args.extend(instead.iter().map(|s| (*s).to_owned())),
+            _ => args.push(fill(a)),
+        }
+    }
     if inv.model.is_some() {
         if h.model_args.is_empty() {
             return Err(AgentError::NoModelFlag(spec.id));
@@ -70,6 +78,10 @@ pub fn build_args(spec: &AgentSpec, inv: &AgentInvocation<'_>) -> Result<Vec<Str
     let perm = match inv.permissions {
         AgentPermissions::Edits => h.edit_args,
         AgentPermissions::Full => h.full_args,
+        AgentPermissions::ReadOnly if h.review_args.is_empty() => {
+            return Err(AgentError::NoReadOnly(spec.id));
+        }
+        AgentPermissions::ReadOnly => h.review_args,
     };
     args.extend(perm.iter().map(|s| (*s).to_owned()));
     Ok(args)
@@ -86,11 +98,16 @@ pub async fn run(
 ) -> Result<AgentOutcome, AgentError> {
     let args = build_args(spec, inv)?;
     let output = spec.headless.map_or(OutputDialect::Text, |h| h.output);
+    let via_stdin = spec.headless.is_some_and(|h| h.stdin_prompt.is_some());
     // npm installs agents on Windows as .cmd wrappers; start what they wrap.
     let mut cmd = crate::shim::command(exe, &args);
     // Agents keep their own logins and API keys: env is passed through as-is.
     cmd.current_dir(cwd)
-        .stdin(Stdio::null())
+        .stdin(if via_stdin {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
@@ -102,6 +119,8 @@ pub async fn run(
     let pid = child.id();
     let stdout = child.stdout.take();
     let mut stderr = child.stderr.take();
+    let stdin = child.stdin.take();
+    let prompt = inv.prompt.as_bytes().to_vec();
 
     let mut acc = Accumulator::new(output);
     let work = async {
@@ -124,7 +143,15 @@ pub async fn run(
                 }
             }
         };
-        let (err, ()) = tokio::join!(read_err, read_out);
+        // Written alongside the reads, so a large prompt cannot deadlock
+        // against a full stdout pipe. Dropping stdin sends end-of-file.
+        let write_in = async move {
+            if let Some(mut w) = stdin {
+                let _ = w.write_all(&prompt).await;
+                let _ = w.shutdown().await;
+            }
+        };
+        let (err, (), ()) = tokio::join!(read_err, read_out, write_in);
         let status = child.wait().await;
         (status, err)
     };
@@ -169,7 +196,8 @@ impl Accumulator {
     }
 
     fn feed(&mut self, raw: &str, json: Option<&Value>) {
-        let Some(v) = json else {
+        // Plain-text agents may print a JSON line as their answer: keep it.
+        let Some(v) = json.filter(|_| self.dialect != OutputDialect::Text) else {
             self.plain.push_str(raw);
             self.plain.push('\n');
             return;
@@ -235,7 +263,9 @@ impl Accumulator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::registry::find;
+    use std::path::PathBuf;
+
+    use crate::registry::{Headless, find};
 
     #[test]
     fn builds_claude_args_with_model_and_edit_permissions() {
@@ -247,13 +277,94 @@ mod tests {
             timeout: Duration::from_secs(1),
         };
         let args = build_args(spec, &inv).expect("args");
-        assert_eq!(args[..2], ["-p".to_owned(), "fix the bug".to_owned()]);
+        // The prompt goes on stdin, not on the command line.
+        assert_eq!(args[..2], ["-p".to_owned(), "--output-format".to_owned()]);
+        assert!(!args.iter().any(|a| a.contains("fix the bug")));
         assert!(args.windows(2).any(|w| w == ["--model", "sonnet"]));
         assert!(
             args.windows(2)
                 .any(|w| w == ["--permission-mode", "acceptEdits"])
         );
         assert!(!args.iter().any(|a| a.contains("dangerously")));
+    }
+
+    #[test]
+    fn read_only_runs_use_the_review_flags() {
+        let inv = AgentInvocation {
+            prompt: "review this",
+            model: None,
+            permissions: AgentPermissions::ReadOnly,
+            timeout: Duration::from_secs(1),
+        };
+        let codex = build_args(find("codex").expect("codex"), &inv).expect("args");
+        assert_eq!(
+            codex,
+            [
+                "exec",
+                "--json",
+                "--skip-git-repo-check",
+                "-",
+                "--sandbox",
+                "read-only"
+            ]
+        );
+        let claude = build_args(find("claude").expect("claude"), &inv).expect("args");
+        assert!(claude.iter().any(|a| a.contains("Edit")));
+        assert!(!claude.iter().any(|a| a == "acceptEdits"));
+        // An agent with no read-only mode cannot review.
+        let gemini = build_args(find("gemini").expect("gemini"), &inv);
+        assert!(matches!(gemini, Err(AgentError::NoReadOnly("gemini"))));
+    }
+
+    /// The prompt reaches the agent on stdin, newlines and all.
+    #[tokio::test]
+    async fn prompts_go_through_stdin() {
+        let (exe, dialect_note) = if cfg!(windows) {
+            let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+            (PathBuf::from(root).join(r"System32\sort.exe"), "sort")
+        } else {
+            (PathBuf::from("/bin/cat"), "cat")
+        };
+        let spec: &'static AgentSpec = Box::leak(Box::new(AgentSpec {
+            id: "echo",
+            name: "stdin echo",
+            vendor: "test",
+            docs: "",
+            binaries: &[],
+            headless: Some(Headless {
+                args: &["{prompt}"],
+                model_args: &[],
+                edit_args: &[],
+                full_args: &[],
+                review_args: &[],
+                stdin_prompt: Some(&[]),
+                output: OutputDialect::Text,
+            }),
+            acp_args: None,
+            verified: true,
+        }));
+        let dir = tempfile::tempdir().expect("tmp");
+        // Sorted order and unsorted order are the same here, so `sort` echoes.
+        // Over 32 KiB in all (too long for a Windows command line), in short
+        // lines because `sort.exe` limits line length.
+        let long = format!("c {}\n", "x".repeat(40)).repeat(1000);
+        let prompt = format!("a line\nb \"quoted\" & %PATH%\n{long}");
+        let inv = AgentInvocation {
+            prompt: &prompt,
+            model: None,
+            permissions: AgentPermissions::Edits,
+            timeout: Duration::from_secs(30),
+        };
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let out = run(spec, &exe, dir.path(), &inv, tx)
+            .await
+            .expect(dialect_note);
+        assert_eq!(out.exit_code, Some(0), "{}", out.stderr_tail);
+        assert!(
+            out.final_text.contains("b \"quoted\" & %PATH%"),
+            "{}",
+            out.final_text
+        );
     }
 
     #[test]

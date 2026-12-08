@@ -16,5 +16,5 @@ pub use budget::{BudgetGovernor, Exhausted};
 pub use gate::{FinishReason, GateReport};
 pub use journal::{Journal, JournalError};
 pub use kernel::{Kernel, KernelError};
-pub use review::{ReviewMode, ReviewSettings};
+pub use review::{AgentReviewer, ReviewMode, ReviewSettings, Reviewer};
 pub use runner::{Backend, Profile, RunConfig, RunResult, run_task};

@@ -36,6 +36,8 @@ const STDERR_TAIL: usize = 4096;
 /// network access (`fetch`), mode switches (`switch_mode`, which could leave
 /// the agent's own safe mode) and anything unclassified (`other`) are refused.
 const EDIT_KINDS: &[&str] = &["read", "edit", "delete", "move", "search", "think"];
+/// What a read-only (review) session may do.
+const READ_KINDS: &[&str] = &["read", "search", "think"];
 
 /// The only kind that may come without locations. Every other kind touches
 /// files, so under `Edits` it must name its paths (all inside the workspace);
@@ -346,6 +348,9 @@ impl<'a> Driver<'a> {
                     .map_err(|e| bad(format!("{}: {e}", self.ws.display(&path))))?;
                 Ok(json!({"content": slice_lines(&text, p["line"].as_u64(), p["limit"].as_u64())}))
             }
+            "fs/write_text_file" if self.permissions == AgentPermissions::ReadOnly => {
+                Err(bad("read-only session: writes are refused".into()))
+            }
             "fs/write_text_file" => {
                 let path = self.ws.resolve(p["path"].as_str().unwrap_or_default());
                 let path = path.map_err(|e| bad(e.to_string()))?;
@@ -396,8 +401,13 @@ impl<'a> Driver<'a> {
         paths.extend(known.map(|(_, l)| l.clone()).unwrap_or_default());
         let allow = match self.permissions {
             AgentPermissions::Full => true,
-            AgentPermissions::Edits => {
-                EDIT_KINDS.contains(&kind)
+            AgentPermissions::Edits | AgentPermissions::ReadOnly => {
+                let kinds = if self.permissions == AgentPermissions::ReadOnly {
+                    READ_KINDS
+                } else {
+                    EDIT_KINDS
+                };
+                kinds.contains(&kind)
                     && (PATHLESS_KINDS.contains(&kind) || !paths.is_empty())
                     && paths.iter().all(|path| self.ws.resolve(path).is_ok())
             }
@@ -405,7 +415,7 @@ impl<'a> Driver<'a> {
         // `Edits` approves one call at a time, never "always".
         let wanted: &[&str] = match (allow, self.permissions) {
             (true, AgentPermissions::Full) => &["allow_once", "allow_always"],
-            (true, AgentPermissions::Edits) => &["allow_once"],
+            (true, AgentPermissions::Edits | AgentPermissions::ReadOnly) => &["allow_once"],
             (false, _) => &["reject_once", "reject_always"],
         };
         let options = p["options"]

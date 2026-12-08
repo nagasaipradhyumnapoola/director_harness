@@ -10,16 +10,18 @@
 //! checks. In `blocking` mode, unresolved blocking findings hold the run at
 //! `PARTIALLY_VERIFIED`.
 
-use std::fmt::Write as _;
+use std::{fmt::Write as _, path::PathBuf, time::Duration};
 
+use director_agents::{AgentInvocation, AgentPermissions, AgentSpec};
 use director_contracts::{
     CriterionStatus, InvocationId, Pricing, ReviewFinding, ReviewReport, Severity, ToolCall,
     ToolSpec, ToolStatus, Usage, WorkspaceVersion,
 };
 use director_providers::{Block, Message, ModelProvider, ModelRequest, Role};
-use director_tools::{Toolbox, workspace_diff};
+use director_tools::{Toolbox, WorkspaceDiff, workspace_diff};
 use serde::Serialize;
 use serde_json::{Value, json};
+use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::kernel::Kernel;
@@ -41,7 +43,9 @@ pub const MAX_DIFF_BYTES: usize = 80_000;
 const MAX_ROUNDS: usize = 10;
 const READ_ONLY_TOOLS: &[&str] = &["read_file", "list_dir", "search"];
 
-pub const REVIEW_SYSTEM_PROMPT: &str = "\
+macro_rules! review_rules {
+    () => {
+        "\
 You are Director's code reviewer. You review one change, made by a coding agent, the way a careful senior engineer reviews a pull request.
 
 Look for, in order of importance:
@@ -52,12 +56,63 @@ Look for, in order of importance:
 5. Tests: is new behaviour covered where the project has tests?
 
 Rules:
-- Read the diff first. Use read_file, list_dir and search to check context before claiming a bug. Do not guess.
+- Read the diff first. Open files and search the repository to check context before claiming a bug. Do not guess.
 - Report only real problems you can point to. No praise, no restating the diff.
 - Severity: critical = breaks the task, loses data or opens a security hole; major = a real bug or missed requirement; minor = worth fixing but not wrong; nit = style.
 - Do not flag style unless it hides a bug. Formatting is never major.
-- Give file and line (line numbers of the new file) when you can, and a concrete suggestion.
-- Finish by calling submit_review exactly once. An empty findings list is a valid review.";
+- Give file and line (line numbers of the new file) when you can, and a concrete suggestion."
+    };
+}
+
+pub const REVIEW_SYSTEM_PROMPT: &str = concat!(
+    review_rules!(),
+    "\n- Finish by calling submit_review exactly once. An empty findings list is a valid review."
+);
+
+/// For agent CLIs, which have their own tools and answer in text.
+const AGENT_REVIEW_PROMPT: &str = concat!(
+    review_rules!(),
+    "\n- You are in read-only mode. Do not change, create or delete any file.",
+    "\n- End your reply with one JSON object and nothing after it:",
+    "\n  {\"summary\": \"two or three sentences\", \"findings\": [{\"severity\": \"critical|major|minor|nit\", \
+     \"file\": \"path\", \"line\": 1, \"title\": \"...\", \"detail\": \"...\", \"suggestion\": \"...\"}]}",
+    "\n  An empty findings list is a valid review."
+);
+
+/// Who reviews: a model through Director's own loop, or an agent CLI the
+/// user already has (in its read-only mode).
+pub enum Reviewer<'a> {
+    Model(&'a dyn ModelProvider),
+    Agent(AgentReviewer),
+}
+
+pub struct AgentReviewer {
+    pub spec: &'static AgentSpec,
+    pub exe: PathBuf,
+    pub model: Option<String>,
+    /// Upper bound for one review; the run's wall-time budget can lower it.
+    pub timeout: Duration,
+}
+
+impl Reviewer<'_> {
+    pub fn name(&self) -> String {
+        match self {
+            Self::Model(p) => p.model_ref().to_owned(),
+            Self::Agent(a) => match &a.model {
+                Some(m) => format!("agent/{}/{m}", a.spec.id),
+                None => format!("agent/{}", a.spec.id),
+            },
+        }
+    }
+}
+
+/// A finished review. `workspace_changed` is set when an agent reviewer
+/// changed files despite its read-only mode; the run must then treat its
+/// evidence as stale.
+pub struct ReviewOutcome {
+    pub report: ReviewReport,
+    pub workspace_changed: bool,
+}
 
 /// A review that could not run, recorded so blocking mode can hold the run.
 pub fn not_run(kernel: &Kernel, reviewer: &str, why: &str) -> ReviewReport {
@@ -111,18 +166,22 @@ pub struct ReviewSettings {
 pub async fn review(
     kernel: &Kernel,
     toolbox: &Toolbox,
-    provider: &dyn ModelProvider,
+    reviewer: &Reviewer<'_>,
     base: &str,
     settings: ReviewSettings,
     cancel: &CancellationToken,
-) -> ReviewReport {
-    let mut report = not_run(kernel, provider.model_ref(), "");
+) -> ReviewOutcome {
+    let mut report = not_run(kernel, &reviewer.name(), "");
     report.error = None;
+    let unchanged = |report| ReviewOutcome {
+        report,
+        workspace_changed: false,
+    };
     let diff = match workspace_diff(toolbox.workspace().root(), base, MAX_DIFF_BYTES).await {
         Ok(d) => d,
         Err(e) => {
             report.error = Some(format!("could not diff the workspace: {e}"));
-            return report;
+            return unchanged(report);
         }
     };
     report.diff_bytes = diff.bytes;
@@ -139,9 +198,27 @@ pub async fn review(
                     .into(),
             );
         }
-        return report;
+        return unchanged(report);
     }
 
+    match reviewer {
+        Reviewer::Model(p) => {
+            unchanged(model_review(kernel, toolbox, *p, &diff, settings, cancel, report).await)
+        }
+        Reviewer::Agent(a) => agent_review(kernel, toolbox, a, base, &diff, cancel, report).await,
+    }
+}
+
+/// Director's own loop: read-only tools, then `submit_review`.
+async fn model_review(
+    kernel: &Kernel,
+    toolbox: &Toolbox,
+    provider: &dyn ModelProvider,
+    diff: &WorkspaceDiff,
+    settings: ReviewSettings,
+    cancel: &CancellationToken,
+    mut report: ReviewReport,
+) -> ReviewReport {
     // The reviewer reads through a toolbox that refuses secret-looking files.
     let reader = toolbox.hiding_secrets();
     let mut tools: Vec<ToolSpec> = Toolbox::specs()
@@ -149,7 +226,7 @@ pub async fn review(
         .filter(|t| READ_ONLY_TOOLS.contains(&t.name.as_str()))
         .collect();
     tools.push(submit_tool());
-    let mut conversation = vec![Message::user_text(review_prompt(kernel, &diff))];
+    let mut conversation = vec![Message::user_text(review_prompt(kernel, diff))];
 
     for round in 0..MAX_ROUNDS {
         if cancel.is_cancelled() {
@@ -245,6 +322,82 @@ pub async fn review(
     report
 }
 
+/// An agent CLI in its read-only mode reviews the same diff and answers with
+/// a JSON object. Its own "read-only" is not trusted: the workspace is
+/// diffed again afterwards.
+async fn agent_review(
+    kernel: &Kernel,
+    toolbox: &Toolbox,
+    a: &AgentReviewer,
+    base: &str,
+    diff: &WorkspaceDiff,
+    cancel: &CancellationToken,
+    mut report: ReviewReport,
+) -> ReviewOutcome {
+    let root = toolbox.workspace().root();
+    let prompt = format!("{AGENT_REVIEW_PROMPT}\n\n{}", review_prompt(kernel, diff));
+    let timeout = kernel
+        .budget()
+        .remaining()
+        .max_wall_ms
+        .map_or(a.timeout, |ms| a.timeout.min(Duration::from_millis(ms)));
+    let inv = AgentInvocation {
+        prompt: &prompt,
+        model: a.model.as_deref(),
+        permissions: AgentPermissions::ReadOnly,
+        timeout,
+    };
+    let (lines, _ignored) = mpsc::unbounded_channel();
+    let run = director_agents::run(a.spec, &a.exe, root, &inv, lines);
+    let outcome = tokio::select! {
+        r = run => r,
+        () = cancel.cancelled() => Err(director_agents::AgentError::Spawn(a.spec.id, "cancelled".into())),
+    };
+
+    let workspace_changed = match workspace_diff(root, base, MAX_DIFF_BYTES).await {
+        Ok(after) => after != *diff,
+        Err(_) => true, // cannot tell, so assume the worst
+    };
+    let fail = |mut report: ReviewReport, why: String| {
+        report.error = Some(why);
+        ReviewOutcome {
+            report,
+            workspace_changed,
+        }
+    };
+    let out = match outcome {
+        Ok(o) => o,
+        Err(e) => return fail(report, e.to_string()),
+    };
+    report.usage.add(&out.usage);
+    if workspace_changed {
+        return fail(
+            report,
+            "the reviewer changed the workspace in read-only mode; its review is not used".into(),
+        );
+    }
+    if out.timed_out {
+        return fail(report, "the reviewer timed out".into());
+    }
+    if out.exit_code != Some(0) {
+        let (tail, _) = director_tools::bound(out.stderr_tail.trim(), 300);
+        return fail(
+            report,
+            format!("the reviewer exited with {:?}: {tail}", out.exit_code),
+        );
+    }
+    let Some(v) = json_in_text(&out.final_text) else {
+        return fail(report, "the reviewer's answer had no JSON review".into());
+    };
+    let (summary, findings) = parse_submission(&v);
+    report.summary = summary;
+    report.findings = findings;
+    ReviewOutcome {
+        report,
+        workspace_changed: false,
+    }
+}
+
 /// The review is charged to the run only once it ends; until then its
 /// spending is counted here so it cannot run past the run's limits.
 fn out_of_budget(kernel: &Kernel, spent: &Usage) -> bool {
@@ -259,7 +412,7 @@ fn out_of_budget(kernel: &Kernel, spent: &Usage) -> bool {
             .is_some_and(|c| spent.cost_usd_estimate >= c)
 }
 
-fn review_prompt(kernel: &Kernel, diff: &director_tools::WorkspaceDiff) -> String {
+fn review_prompt(kernel: &Kernel, diff: &WorkspaceDiff) -> String {
     let goal = kernel.goal();
     let mut p = format!("Task given to the agent:\n{}\n", goal.user_objective.trim());
     let checks: Vec<_> = goal
@@ -338,12 +491,18 @@ fn parse_submission(v: &Value) -> (String, Vec<ReviewFinding>) {
     (summary, findings)
 }
 
+/// Finds the review object in a text answer: the first `{` from which the
+/// rest of the text, up to the last `}`, parses as an object with
+/// `findings`. Braces in prose or code before it are skipped.
 fn json_in_text(text: &str) -> Option<Value> {
-    let start = text.find('{')?;
     let end = text.rfind('}')?;
-    serde_json::from_str::<Value>(text.get(start..=end)?)
-        .ok()
-        .filter(|v| v.get("findings").is_some())
+    text.char_indices()
+        .filter(|&(i, c)| c == '{' && i < end)
+        .find_map(|(i, _)| {
+            serde_json::from_str::<Value>(&text[i..=end])
+                .ok()
+                .filter(|v| v.get("findings").is_some_and(Value::is_array))
+        })
 }
 
 /// The repair message for an agent after a review with blocking findings.
@@ -414,6 +573,12 @@ mod tests {
             json_in_text("Here you go: {\"summary\":\"s\",\"findings\":[]} thanks").expect("json");
         assert_eq!(v["summary"], "s");
         assert!(json_in_text("no json").is_none());
+        // Braces earlier in the answer, e.g. in a code snippet, are skipped.
+        let v = json_in_text(
+            "In `fn f() { x }` the bug is...\n```json\n{\"summary\":\"t\",\"findings\":[{\"severity\":\"major\",\"title\":\"x\"}]}\n```",
+        )
+        .expect("json");
+        assert_eq!(v["summary"], "t");
     }
 
     #[test]

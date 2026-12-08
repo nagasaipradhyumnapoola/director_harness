@@ -32,4 +32,6 @@ pub enum AgentError {
     NoAcp(&'static str),
     #[error("{0} over ACP: {1}")]
     Acp(&'static str, String),
+    #[error("{0} has no read-only mode in the registry, so it cannot review")]
+    NoReadOnly(&'static str),
 }

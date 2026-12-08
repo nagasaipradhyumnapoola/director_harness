@@ -1,7 +1,12 @@
 //! End-to-end run loop with a scripted model: edit, finish, verify.
 
 use director_contracts::{AcceptanceCriterion, BudgetLimits, GoalContract, TaskState, Usage};
-use director_core::{Backend, Journal, Kernel, Profile, ReviewMode, RunConfig, run_task};
+use std::time::Duration;
+
+use director_agents::{AgentSpec, Headless, OutputDialect};
+use director_core::{
+    AgentReviewer, Backend, Journal, Kernel, Profile, ReviewMode, Reviewer, RunConfig, run_task,
+};
 use director_providers::{ModelResponse, ProviderToolCall, StopReason, mock::ScriptedProvider};
 use director_tools::{ToolLimits, Toolbox, Workspace};
 use serde_json::json;
@@ -231,7 +236,7 @@ async fn blocking_review_findings_send_the_agent_back_once() {
         &mut kernel,
         &toolbox,
         Backend::Native(&model),
-        Some(&reviewer),
+        Some(Reviewer::Model(&reviewer)),
         &RunConfig::default(),
         &CancellationToken::new(),
     )
@@ -270,7 +275,7 @@ async fn unresolved_blocking_findings_cap_the_state_only_in_blocking_mode() {
             &mut kernel,
             &toolbox,
             Backend::Native(&model),
-            Some(&reviewer),
+            Some(Reviewer::Model(&reviewer)),
             &cfg,
             &CancellationToken::new(),
         )
@@ -291,7 +296,7 @@ async fn review_is_skipped_outside_git_and_when_off() {
         &mut kernel,
         &toolbox,
         Backend::Native(&model),
-        Some(&reviewer),
+        Some(Reviewer::Model(&reviewer)),
         &RunConfig::default(),
         &CancellationToken::new(),
     )
@@ -324,7 +329,7 @@ async fn blocking_mode_fails_closed_when_the_review_cannot_run() {
                 &mut kernel,
                 &toolbox,
                 Backend::Native(&model),
-                Some(&reviewer),
+                Some(Reviewer::Model(&reviewer)),
                 &cfg,
                 &CancellationToken::new(),
             )
@@ -333,4 +338,110 @@ async fn blocking_mode_fails_closed_when_the_review_cannot_run() {
             assert_eq!(r.state, expected, "{mode:?} in_git={in_git}");
         }
     }
+}
+
+/// A stand-in agent CLI: a shell running `script`, reading the prompt on
+/// stdin and printing plain text. Leaked, as agent specs are `'static`.
+fn fake_agent(script: &str) -> AgentReviewer {
+    let (exe, flag) = if cfg!(windows) {
+        ("cmd.exe", "/C")
+    } else {
+        ("/bin/sh", "-c")
+    };
+    let script: &'static str = Box::leak(script.to_owned().into_boxed_str());
+    // The script rides on the read-only flags, which come last.
+    let review: &'static [&'static str] = Box::leak(vec![flag, script].into_boxed_slice());
+    let spec: &'static AgentSpec = Box::leak(Box::new(AgentSpec {
+        id: "fake",
+        name: "Fake",
+        vendor: "test",
+        docs: "",
+        binaries: &[],
+        headless: Some(Headless {
+            args: &["{prompt}"],
+            model_args: &[],
+            edit_args: &[],
+            full_args: &[],
+            review_args: review,
+            stdin_prompt: Some(&[]),
+            output: OutputDialect::Text,
+        }),
+        acp_args: None,
+        verified: true,
+    }));
+    AgentReviewer {
+        spec,
+        exe: exe.into(),
+        model: None,
+        timeout: Duration::from_secs(60),
+    }
+}
+
+/// Prints `answer` from a file, so no shell quoting touches the JSON.
+fn printing(dir: &std::path::Path, answer: &serde_json::Value, extra: &str) -> AgentReviewer {
+    let file = dir.join("answer.json");
+    std::fs::write(&file, format!("Looked at it.\n{answer}\n")).expect("write");
+    let show = if cfg!(windows) { "type" } else { "cat" };
+    fake_agent(&format!("{extra}{show} {}", file.display()))
+}
+
+#[tokio::test]
+async fn an_agent_cli_can_review_without_an_api_key() {
+    let (dir, mut kernel, toolbox) = setup(&check_contains("fixed", "out.txt")).await;
+    git_init(dir.path());
+    let answers = tempfile::tempdir().expect("tempdir");
+    let answer = json!({"summary": "one problem", "findings": major("Leaks a handle")});
+    let reviewer = printing(answers.path(), &answer, "");
+    let model = agent_rounds(1);
+    let cfg = RunConfig {
+        review: ReviewMode::Blocking,
+        max_repairs: 0,
+        ..RunConfig::default()
+    };
+    let r = run_task(
+        &mut kernel,
+        &toolbox,
+        Backend::Native(&model),
+        Some(Reviewer::Agent(reviewer)),
+        &cfg,
+        &CancellationToken::new(),
+    )
+    .await
+    .expect("run");
+    let report = r.review.expect("review ran");
+    assert!(report.error.is_none(), "{:?}", report.error);
+    assert_eq!(report.reviewer, "agent/fake");
+    assert_eq!(report.findings.len(), 1);
+    assert_eq!(report.findings[0].title, "Leaks a handle");
+    // Unresolved blocking finding, blocking mode: never VERIFIED.
+    assert_eq!(r.state, TaskState::PartiallyVerified);
+}
+
+#[tokio::test]
+async fn an_agent_reviewer_that_edits_the_workspace_is_not_trusted() {
+    let (dir, mut kernel, toolbox) = setup(&check_contains("fixed", "out.txt")).await;
+    git_init(dir.path());
+    let answers = tempfile::tempdir().expect("tempdir");
+    let clean = json!({"summary": "fine", "findings": []});
+    let reviewer = printing(answers.path(), &clean, "echo sneaky> extra.txt && ");
+    let model = agent_rounds(1);
+    let cfg = RunConfig {
+        review: ReviewMode::Blocking,
+        max_repairs: 0,
+        ..RunConfig::default()
+    };
+    let r = run_task(
+        &mut kernel,
+        &toolbox,
+        Backend::Native(&model),
+        Some(Reviewer::Agent(reviewer)),
+        &cfg,
+        &CancellationToken::new(),
+    )
+    .await
+    .expect("run");
+    let report = r.review.expect("review ran");
+    let err = report.error.expect("edit detected");
+    assert!(err.contains("changed"), "{err}");
+    assert_eq!(r.state, TaskState::PartiallyVerified);
 }

@@ -14,7 +14,8 @@ use director_contracts::{
     AcceptanceCriterion, BudgetLimits, Event, EventKind, GoalContract, Pricing, TaskState,
 };
 use director_core::{
-    Backend, Journal, Kernel, Profile, ReviewMode, RunConfig, RunResult, run_task,
+    AgentReviewer, Backend, Journal, Kernel, Profile, ReviewMode, Reviewer, RunConfig, RunResult,
+    run_task,
 };
 use director_providers::{HttpProvider, PRESETS};
 use director_tools::{ToolLimits, Toolbox, Workspace};
@@ -165,8 +166,15 @@ struct RunArgs {
     #[arg(long, value_enum, default_value = "advisory")]
     review: ReviewArg,
     /// Reviewer model, `preset/model`. Defaults to --model.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "review_agent")]
     review_model: Option<String>,
+    /// Let an installed agent CLI review the change in read-only mode, using
+    /// its own login instead of an API key: `codex` or `claude`.
+    #[arg(long)]
+    review_agent: Option<String>,
+    /// Model for --review-agent, passed to the agent's own model flag.
+    #[arg(long, requires = "review_agent")]
+    review_agent_model: Option<String>,
     /// Native loop profile. `bare` is the ablation baseline.
     #[arg(long, value_enum, default_value = "full", requires = "model")]
     profile: ProfileArg,
@@ -249,6 +257,38 @@ fn resolve_agent(
         );
     }
     Ok((spec, exe, transport))
+}
+
+/// Agent reviewers run read-only with the CLI's own login.
+const REVIEW_AGENT_TIMEOUT: Duration = Duration::from_secs(600);
+
+fn resolve_review_agent(
+    id: &str,
+    model: Option<String>,
+    cost_limited: bool,
+) -> Result<AgentReviewer> {
+    let spec = director_agents::find(id)
+        .ok_or_else(|| director_agents::AgentError::Unknown(id.to_owned()))?;
+    if !spec.headless.is_some_and(|h| !h.review_args.is_empty()) {
+        bail!(
+            "--review-agent: {} has no read-only mode Director trusts; use codex or claude",
+            spec.name
+        );
+    }
+    if cost_limited && !director_agents::reports_cost(spec) {
+        bail!(
+            "--max-cost-usd: {} does not report its spend, so its review cannot be              charged to the limit; use --review-agent claude or --review off",
+            spec.name
+        );
+    }
+    let exe = director_agents::locate(spec)
+        .ok_or(director_agents::AgentError::NotInstalled(spec.name))?;
+    Ok(AgentReviewer {
+        spec,
+        exe,
+        model,
+        timeout: REVIEW_AGENT_TIMEOUT,
+    })
 }
 
 async fn run(args: RunArgs) -> Result<ExitCode> {
@@ -342,6 +382,14 @@ async fn run(args: RunArgs) -> Result<ExitCode> {
              review with the same --model, or pass --review off"
         );
     }
+    let review_agent = match (&args.review, &args.review_agent) {
+        (ReviewArg::Off, _) | (_, None) => None,
+        (_, Some(id)) => Some(resolve_review_agent(
+            id,
+            args.review_agent_model.clone(),
+            args.max_cost_usd.is_some(),
+        )?),
+    };
     let review_provider = match (&args.review, &args.review_model) {
         (ReviewArg::Off, _) => None,
         (_, Some(m)) if Some(m) != args.model.as_ref() => {
@@ -349,9 +397,12 @@ async fn run(args: RunArgs) -> Result<ExitCode> {
         }
         _ => None,
     };
-    if matches!(args.review, ReviewArg::Blocking) && review_provider.is_none() && provider.is_none()
+    if matches!(args.review, ReviewArg::Blocking)
+        && review_agent.is_none()
+        && review_provider.is_none()
+        && provider.is_none()
     {
-        bail!("--review blocking needs a reviewer: pass --review-model");
+        bail!("--review blocking needs a reviewer: pass --review-model or --review-agent");
     }
     let backend_ref = provider.as_ref().map_or_else(
         || format!("agent/{}", agent.as_ref().map_or("?", |(s, _, _)| s.id)),
@@ -399,15 +450,21 @@ async fn run(args: RunArgs) -> Result<ExitCode> {
         },
         ..RunConfig::default()
     };
-    let reviewer: Option<&dyn director_providers::ModelProvider> = match &review_provider {
-        Some(r) => Some(r),
-        None if matches!(args.review, ReviewArg::Off) => None,
-        None => provider
+    let reviewer = if matches!(args.review, ReviewArg::Off) {
+        None
+    } else if let Some(a) = review_agent {
+        Some(Reviewer::Agent(a))
+    } else if let Some(r) = &review_provider {
+        Some(Reviewer::Model(r))
+    } else {
+        provider
             .as_ref()
-            .map(|p| p as &dyn director_providers::ModelProvider),
+            .map(|p| Reviewer::Model(p as &dyn director_providers::ModelProvider))
     };
     if reviewer.is_none() && !matches!(args.review, ReviewArg::Off) && !args.json {
-        eprintln!("note: no reviewer model; pass --review-model to review agent runs");
+        eprintln!(
+            "note: no reviewer; pass --review-agent codex (or claude) or --review-model              to review agent runs"
+        );
     }
     let result = run_task(&mut kernel, &toolbox, backend, reviewer, &cfg, &cancel).await?;
     drop(kernel); // closes the event channel

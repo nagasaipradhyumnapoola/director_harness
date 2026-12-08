@@ -41,7 +41,8 @@ After the checks pass, a reviewer model reads the run's diff like a review bot o
 - `--review advisory` (default): findings trigger repairs but never change the final state.
 - `--review blocking`: an unresolved blocking finding, or a review that could not run, holds the run at PARTIALLY_VERIFIED.
 - `--review off`: no review.
-- `--review-model preset/model` picks the reviewer. Native runs default to `--model`; agent runs need it.
+- `--review-model preset/model` picks the reviewer. Native runs default to `--model`.
+- `--review-agent codex` (or `claude`) lets an installed agent CLI review in read-only mode with its own login, so no API key is needed. If it edits any file, its review is thrown away.
 - The reviewer never sees `.env`, key files or Director's own state.
 
 Other commands: `director agents`, `director providers`, `director status <task>`, `director doctor`. Add `--json` to `run` for machine-readable events and results. SWE-bench tooling lives in [benchmarks/](benchmarks/README.md).
