@@ -305,11 +305,20 @@ mod tests {
                 "--skip-git-repo-check",
                 "-",
                 "--sandbox",
-                "read-only"
+                "read-only",
+                "--ignore-rules"
             ]
         );
+        // Claude: an allowlist of read tools, and nothing from the repo's
+        // own settings or MCP config.
         let claude = build_args(find("claude").expect("claude"), &inv).expect("args");
-        assert!(claude.iter().any(|a| a.contains("Edit")));
+        let after = |flag: &str| {
+            let i = claude.iter().position(|a| a == flag).expect(flag);
+            claude[i + 1].clone()
+        };
+        assert_eq!(after("--tools"), "Read,Grep,Glob");
+        assert_eq!(after("--setting-sources"), "user");
+        assert!(claude.iter().any(|a| a == "--strict-mcp-config"));
         assert!(!claude.iter().any(|a| a == "acceptEdits"));
         // An agent with no read-only mode cannot review.
         let gemini = build_args(find("gemini").expect("gemini"), &inv);

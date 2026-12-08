@@ -65,7 +65,7 @@ Format: context → decision → consequences. Status `accepted` unless noted. D
   - The reviewer is an opinion, never evidence. It can only lower the state, never raise it; a run is VERIFIED only by deterministic checks, and the completion gate is unchanged.
   - A review that fails (model error, budget, no submission) is recorded with its error and changes nothing.
   - Review needs git and a reviewer. Native runs reuse `--model`; agent runs pass `--review-model` or `--review-agent`.
-  - **Agent reviewers.** `--review-agent codex|claude` runs the CLI headless in its read-only mode (`codex --sandbox read-only`, Claude Code with its edit and shell tools disallowed), with the prompt on stdin. The answer ends in a JSON object with `findings`. Director diffs the workspace again afterwards: any change voids the review, which is then an error, and blocking mode holds the run. Only CLIs that report their spend can review under `--max-cost-usd`.
+  - **Agent reviewers.** `--review-agent codex|claude` runs the CLI headless in its read-only mode (Codex: `--sandbox read-only --ignore-rules`. Claude Code: only `Read,Grep,Glob` via `--tools`, no MCP servers, and none of the repo's own `.claude/` settings or hooks, since the repo under review is untrusted), with the prompt on stdin. The answer ends in a JSON object with `findings`. Director diffs the workspace again afterwards: any change voids the review, which is then an error, and blocking mode holds the run. Only CLIs that report their spend can review under `--max-cost-usd`.
   - Under `--max-cost-usd`, the reviewer must be the priced model.
   - The bare profile never reviews, so the ablation baseline stays bare.
 

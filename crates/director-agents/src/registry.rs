@@ -133,13 +133,18 @@ pub const AGENTS: &[AgentSpec] = &[
             model_args: &["--model", "{model}"],
             edit_args: &["--permission-mode", "acceptEdits"],
             full_args: &["--dangerously-skip-permissions"],
-            // In print mode anything needing approval is refused; the
-            // list makes the refusal explicit for every writing tool.
+            // The repo under review is untrusted: only read tools exist, no
+            // MCP servers start, and the repo's own `.claude/` settings
+            // (hooks, permissions) are not loaded. The user's settings are.
             review_args: &[
                 "--permission-mode",
                 "default",
-                "--disallowedTools",
-                "Bash,Edit,MultiEdit,Write,NotebookEdit",
+                "--setting-sources",
+                "user",
+                "--strict-mcp-config",
+                "--disable-slash-commands",
+                "--tools",
+                "Read,Grep,Glob",
             ],
             stdin_prompt: Some(&[]),
             output: OutputDialect::ClaudeStreamJson,
@@ -158,7 +163,9 @@ pub const AGENTS: &[AgentSpec] = &[
             model_args: &["-m", "{model}"],
             edit_args: &["--sandbox", "workspace-write"],
             full_args: &["--dangerously-bypass-approvals-and-sandbox"],
-            review_args: &["--sandbox", "read-only"],
+            // OS-enforced read-only sandbox; the repo's execpolicy `.rules`
+            // files are ignored so they cannot pre-approve commands.
+            review_args: &["--sandbox", "read-only", "--ignore-rules"],
             stdin_prompt: Some(&["-"]),
             output: OutputDialect::CodexJsonl,
         }),
