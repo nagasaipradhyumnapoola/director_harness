@@ -483,6 +483,14 @@ pub fn find(id: &str) -> Option<&'static AgentSpec> {
     AGENTS.iter().find(|a| a.id.eq_ignore_ascii_case(id))
 }
 
+/// Whether the agent's headless output includes its own spend, which is what
+/// lets Director enforce a cost budget on it. Only Claude Code's final
+/// `result` event carries `total_cost_usd` today.
+pub fn reports_cost(spec: &AgentSpec) -> bool {
+    spec.headless
+        .is_some_and(|h| h.output == OutputDialect::ClaudeStreamJson)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

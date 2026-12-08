@@ -18,18 +18,37 @@ pub struct CommandOutput {
     pub output: String,
 }
 
-/// Env var names that look like credentials. Dropped even when an allowlisted
-/// prefix would otherwise let them through (e.g. `NPM_CONFIG_TOKEN`).
+/// Markers that make a variable name look like a credential. Matched anywhere
+/// in the name, so `NPM_CONFIG__AUTHTOKEN` and `PIP_KEYRING_PROVIDER` are both
+/// caught. Over-matching only withholds a harmless variable; under-matching
+/// leaks a secret, so the list errs wide.
+const SECRET_MARKERS: &[&str] = &[
+    "KEY",
+    "TOKEN",
+    "SECRET",
+    "PASS",
+    "PWD_",
+    "CREDENTIAL",
+    "AUTH",
+    "COOKIE",
+    "SESSION",
+    "PRIVATE",
+    "CERT",
+];
+
 fn is_secret_env(name: &str) -> bool {
     let n = name.to_ascii_uppercase();
-    n.ends_with("_API_KEY")
-        || n.ends_with("_KEY")
-        || n.ends_with("_TOKEN")
-        || n.ends_with("_SECRET")
-        || n.contains("SECRET")
-        || n.contains("PASSWORD")
-        || n.contains("CREDENTIAL")
-        || n == "DIRECTOR_API_TOKEN"
+    SECRET_MARKERS.iter().any(|m| n.contains(m))
+}
+
+/// True when a value embeds credentials in a URL, e.g.
+/// `https://user:pass@index.example/simple` in `PIP_INDEX_URL`.
+fn has_url_userinfo(value: &str) -> bool {
+    value.match_indices("://").any(|(i, _)| {
+        let rest = &value[i + 3..];
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+        authority.contains('@')
+    })
 }
 
 /// Exact names passed to model-run commands. Everything else is withheld, so
@@ -79,31 +98,45 @@ const ENV_ALLOW: &[&str] = &[
     "GOMODCACHE",
     "VIRTUAL_ENV",
     "PYTHONPATH",
+    "PYTHONHOME",
+    "PYTHONUNBUFFERED",
+    "PYTHONDONTWRITEBYTECODE",
+    "PYTHONIOENCODING",
+    "PYTHONUTF8",
+    "PIP_INDEX_URL",
+    "PIP_EXTRA_INDEX_URL",
+    "PIP_NO_CACHE_DIR",
+    "UV_CACHE_DIR",
+    "UV_INDEX_URL",
+    "UV_PYTHON",
+    "RUSTFLAGS",
+    "RUSTDOCFLAGS",
+    "RUST_BACKTRACE",
+    "RUST_LOG",
+    "RUST_MIN_STACK",
+    "NODE_OPTIONS",
+    "NODE_PATH",
+    "NODE_ENV",
+    "NPM_CONFIG_CACHE",
+    "NPM_CONFIG_PREFIX",
+    "NPM_CONFIG_REGISTRY",
     "NVM_DIR",
 ];
 
-/// Prefixes passed through (toolchain and locale settings), minus secrets.
-const ENV_ALLOW_PREFIX: &[&str] = &[
-    "LC_",
-    "XDG_",
-    "CARGO_",
-    "RUSTUP_",
-    "RUST",
-    "PYTHON",
-    "CONDA_",
-    "PIP_",
-    "UV_",
-    "NODE_",
-    "NPM_CONFIG_",
-    "PNPM_",
-    "GRADLE_",
-    "MAVEN_",
-];
+/// Prefixes passed through, minus secrets. Kept to namespaces that hold
+/// locale and toolchain paths; package-manager config namespaces (npm, pip,
+/// uv) are listed by exact name above because they also hold registry auth.
+const ENV_ALLOW_PREFIX: &[&str] = &["LC_", "XDG_", "CARGO_", "RUSTUP_", "CONDA_"];
 
 fn env_allowed(name: &str) -> bool {
     let n = name.to_ascii_uppercase();
     !is_secret_env(&n)
         && (ENV_ALLOW.contains(&n.as_str()) || ENV_ALLOW_PREFIX.iter().any(|p| n.starts_with(p)))
+}
+
+/// Whether a variable may reach a model-run command.
+fn env_passes(name: &str, value: &std::ffi::OsStr) -> bool {
+    env_allowed(name) && !has_url_userinfo(&value.to_string_lossy())
 }
 
 fn shell_command(command: &str) -> Command {
@@ -164,7 +197,7 @@ pub async fn run_shell(
     // Allowlist, not denylist: start empty and add back only what tools need.
     cmd.env_clear();
     for (name, value) in std::env::vars_os() {
-        if env_allowed(&name.to_string_lossy()) {
+        if env_passes(&name.to_string_lossy(), &value) {
             cmd.env(name, value);
         }
     }
@@ -315,6 +348,31 @@ mod tests {
         assert!(!env_allowed("CARGO_REGISTRY_TOKEN"));
         assert!(!env_allowed("AWS_SESSION_TOKEN"));
         assert!(!env_allowed("SOME_RANDOM_VAR"));
+        // Secret markers anywhere in the name, not just as a suffix.
+        assert!(!env_allowed("NPM_CONFIG__AUTHTOKEN"));
+        assert!(!env_allowed("CARGO_REGISTRIES_CORP_TOKEN_FILE"));
+        assert!(!env_allowed("PIP_KEYRING_PROVIDER"));
+        // Package-manager namespaces are no longer passed by prefix.
+        assert!(!env_allowed("NPM_CONFIG_USERCONFIG"));
+        assert!(env_allowed("NPM_CONFIG_REGISTRY"));
+        assert!(env_allowed("PWD"));
+    }
+
+    #[test]
+    fn values_with_url_credentials_are_withheld() {
+        use std::ffi::OsStr;
+        assert!(has_url_userinfo("https://user:pw@pypi.corp/simple"));
+        assert!(has_url_userinfo("x https://tok@host"));
+        assert!(!has_url_userinfo("https://pypi.org/simple?a=b@c"));
+        assert!(!has_url_userinfo("/usr/bin:/bin"));
+        assert!(!env_passes(
+            "PIP_INDEX_URL",
+            OsStr::new("https://u:p@pypi.corp/simple")
+        ));
+        assert!(env_passes(
+            "PIP_INDEX_URL",
+            OsStr::new("https://pypi.org/simple")
+        ));
     }
 
     #[test]
@@ -322,6 +380,7 @@ mod tests {
         assert!(is_secret_env("ANTHROPIC_API_KEY"));
         assert!(is_secret_env("github_token"));
         assert!(!is_secret_env("PATH"));
-        assert!(!is_secret_env("TOKENIZERS_PARALLELISM"));
+        // Deliberate over-match: withholding a harmless name is the safe error.
+        assert!(is_secret_env("TOKENIZERS_PARALLELISM"));
     }
 }

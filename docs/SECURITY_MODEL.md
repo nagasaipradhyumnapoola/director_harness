@@ -47,3 +47,8 @@ Still needed:
 - A command classifier with approval prompts for destructive operations (desktop, Phase 6).
 
 Until then, run untrusted repositories inside a container or VM. Benchmark runs already run in one per task.
+
+## Hardening from the Phase 1 commit review (2026-12-08)
+
+- **Environment filter.** Secret markers (`KEY`, `TOKEN`, `SECRET`, `PASS`, `AUTH`, `CREDENTIAL`, `COOKIE`, `SESSION`, `PRIVATE`, `CERT`) now match anywhere in a variable name, not only as a suffix. Package-manager namespaces (`NPM_CONFIG_`, `PIP_`, `UV_`, `PYTHON`, `RUST`) are no longer passed by prefix; only named settings are. Any passed value that embeds URL credentials (`scheme://user:pass@host`) is withheld.
+- **Cost budget fails closed.** Director has no built-in price table. `--max-cost-usd` on a native run needs `--price-in` and `--price-out`. On an external agent it needs an agent that reports its own spend (Claude Code today). Without either, Director refuses to start instead of silently ignoring the limit.

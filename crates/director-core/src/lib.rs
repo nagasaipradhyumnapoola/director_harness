@@ -15,4 +15,4 @@ pub use budget::{BudgetGovernor, Exhausted};
 pub use gate::{FinishReason, GateReport};
 pub use journal::{Journal, JournalError};
 pub use kernel::{Kernel, KernelError};
-pub use runner::{Backend, RunConfig, RunResult, run_task};
+pub use runner::{Backend, Profile, RunConfig, RunResult, run_task};

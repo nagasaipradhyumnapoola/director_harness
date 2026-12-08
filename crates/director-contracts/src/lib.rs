@@ -14,7 +14,7 @@ pub mod tool;
 /// Version of the persisted record shapes in this crate.
 pub const SCHEMA_VERSION: u32 = 1;
 
-pub use budget::{BudgetLimits, Usage};
+pub use budget::{BudgetLimits, Pricing, Usage};
 pub use event::{Event, EventKind};
 pub use goal::{
     AcceptanceCriterion, CriterionStatus, EvidenceRecord, GoalContract, VerificationMethod,

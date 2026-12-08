@@ -17,6 +17,9 @@ How to work:
 
 Director runs the acceptance checks itself after you finish. Your summary is not taken as proof, so do not claim checks passed unless you ran them.";
 
+/// Minimal prompt for the bare baseline profile (Config A).
+pub const BARE_SYSTEM_PROMPT: &str = "You are a coding agent working inside a software repository. Use the `run_command` tool to inspect and edit files and to run commands. When the task is complete, call `finish` with a short summary.";
+
 /// The first user message: objective plus how success will be judged.
 pub fn task_prompt(goal: &GoalContract) -> String {
     let mut p = format!("Task:\n{}\n", goal.user_objective.trim());

@@ -1,7 +1,7 @@
 //! End-to-end run loop with a scripted model: edit, finish, verify.
 
 use director_contracts::{AcceptanceCriterion, BudgetLimits, GoalContract, TaskState, Usage};
-use director_core::{Backend, Journal, Kernel, RunConfig, run_task};
+use director_core::{Backend, Journal, Kernel, Profile, RunConfig, run_task};
 use director_providers::{ModelResponse, ProviderToolCall, StopReason, mock::ScriptedProvider};
 use director_tools::{ToolLimits, Toolbox, Workspace};
 use serde_json::json;
@@ -112,4 +112,43 @@ async fn a_false_claim_of_done_is_never_verified() {
     let last = model.requests().pop().expect("requests");
     let text = serde_json::to_string(&last.messages).expect("json");
     assert!(text.contains("some failed"));
+}
+
+#[tokio::test]
+async fn bare_profile_offers_only_the_shell_and_never_repairs() {
+    let (dir, mut kernel, toolbox) = setup(&check_contains("fixed", "out.txt")).await;
+    // write_file is not offered in the bare profile, so it must not run.
+    let model = ScriptedProvider::new([
+        call(
+            "c1",
+            "write_file",
+            json!({"path": "out.txt", "content": "fixed\n"}),
+        ),
+        call("c2", "finish", json!({"summary": "done"})),
+        call("c3", "finish", json!({"summary": "done again"})),
+    ]);
+    let cfg = RunConfig {
+        profile: Profile::Bare,
+        max_repairs: 2,
+        ..RunConfig::default()
+    };
+    let r = run_task(
+        &mut kernel,
+        &toolbox,
+        Backend::Native(&model),
+        &cfg,
+        &CancellationToken::new(),
+    )
+    .await
+    .expect("run");
+    assert!(!dir.path().join("out.txt").exists());
+    assert_ne!(r.state, TaskState::Verified);
+    assert_eq!(r.attempts, 1, "bare profile has no repair rounds");
+
+    let reqs = model.requests();
+    assert_eq!(reqs.len(), 2);
+    let names: Vec<_> = reqs[0].tools.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(names, ["run_command", "finish"]);
+    let second = serde_json::to_string(&reqs[1].messages).expect("json");
+    assert!(second.contains("unknown tool `write_file`"));
 }

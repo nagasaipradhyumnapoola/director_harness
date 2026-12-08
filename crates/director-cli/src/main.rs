@@ -11,9 +11,9 @@ use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use director_agents::{AgentPermissions, AgentSpec};
 use director_contracts::{
-    AcceptanceCriterion, BudgetLimits, Event, EventKind, GoalContract, TaskState,
+    AcceptanceCriterion, BudgetLimits, Event, EventKind, GoalContract, Pricing, TaskState,
 };
-use director_core::{Backend, Journal, Kernel, RunConfig, RunResult, run_task};
+use director_core::{Backend, Journal, Kernel, Profile, RunConfig, RunResult, run_task};
 use director_providers::{HttpProvider, PRESETS};
 use director_tools::{ToolLimits, Toolbox, Workspace};
 use serde_json::json;
@@ -34,7 +34,7 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Run one task to a verified (or honestly unverified) end.
-    Run(RunArgs),
+    Run(Box<RunArgs>),
     /// List supported agent CLIs and which are installed.
     Agents {
         #[arg(long)]
@@ -66,6 +66,14 @@ enum Permissions {
     Edits,
     /// The agent may do anything without asking. Use in sandboxes only.
     Full,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum ProfileArg {
+    /// All of Director: full tool set, observation masking, verify and repair.
+    Full,
+    /// Benchmark baseline: shell tool only, no masking, no repair rounds.
+    Bare,
 }
 
 #[derive(Args)]
@@ -103,13 +111,28 @@ struct RunArgs {
     max_calls: u32,
     #[arg(long)]
     max_tokens: Option<u64>,
+    /// Stop when estimated spend reaches this. Native runs need --price-in and
+    /// --price-out; agents must report their own cost. Otherwise Director
+    /// refuses to start rather than ignore the limit.
     #[arg(long)]
     max_cost_usd: Option<f64>,
+    /// Input price, USD per million tokens (native loop).
+    #[arg(long, requires = "model", requires = "price_out")]
+    price_in: Option<f64>,
+    /// Output price, USD per million tokens (native loop).
+    #[arg(long, requires = "model", requires = "price_in")]
+    price_out: Option<f64>,
+    /// Cache-read input price, USD per million tokens. Defaults to --price-in.
+    #[arg(long, requires = "price_in")]
+    price_cached: Option<f64>,
     #[arg(long, default_value_t = 30)]
     max_minutes: u64,
     /// Execute-verify rounds after the first failed verification.
     #[arg(long, default_value_t = 2)]
     max_repairs: u32,
+    /// Native loop profile. `bare` is the ablation baseline.
+    #[arg(long, value_enum, default_value = "full", requires = "model")]
+    profile: ProfileArg,
     /// Where the journal lives. Defaults to `<repo>/.director`.
     #[arg(long)]
     state_dir: Option<PathBuf>,
@@ -122,7 +145,7 @@ struct RunArgs {
 async fn main() -> ExitCode {
     let cli = Cli::parse();
     let result = match cli.command {
-        Command::Run(args) => run(args).await,
+        Command::Run(args) => run(*args).await,
         Command::Agents { json } => agents(json).map(|()| ExitCode::SUCCESS),
         Command::Providers { json } => providers(json).map(|()| ExitCode::SUCCESS),
         Command::Status {
@@ -203,6 +226,34 @@ async fn run(args: RunArgs) -> Result<ExitCode> {
         max_wall_ms: Some(args.max_minutes.saturating_mul(60_000)),
     };
 
+    let pricing = args.price_in.zip(args.price_out).map(|(i, o)| Pricing {
+        input_per_mtok: i,
+        output_per_mtok: o,
+        cached_input_per_mtok: args.price_cached,
+    });
+    if let Some(p) = &pricing {
+        let prices = [
+            Some(p.input_per_mtok),
+            Some(p.output_per_mtok),
+            p.cached_input_per_mtok,
+        ];
+        if prices
+            .into_iter()
+            .flatten()
+            .any(|v| !v.is_finite() || v < 0.0)
+        {
+            bail!("prices must be finite and not negative");
+        }
+    }
+
+    // A cost limit Director cannot measure must not pass silently.
+    if args.max_cost_usd.is_some() && args.model.is_some() && pricing.is_none() {
+        bail!(
+            "--max-cost-usd needs --price-in and --price-out (USD per million tokens); \
+             Director has no built-in price table"
+        );
+    }
+
     // Resolve the backend before creating the task, so setup errors leave no half task.
     let provider = args
         .model
@@ -210,6 +261,15 @@ async fn run(args: RunArgs) -> Result<ExitCode> {
         .map(|m| HttpProvider::from_ref(m, args.base_url.as_deref()))
         .transpose()?;
     let agent = args.agent.as_deref().map(resolve_agent).transpose()?;
+    if let (Some(_), Some((spec, _))) = (args.max_cost_usd, &agent)
+        && !director_agents::reports_cost(spec)
+    {
+        bail!(
+            "--max-cost-usd: {} does not report its spend, so the limit cannot be \
+             enforced; use --max-tokens or --max-minutes instead",
+            spec.name
+        );
+    }
     let backend_ref = provider.as_ref().map_or_else(
         || format!("agent/{}", agent.as_ref().map_or("?", |(s, _)| s.id)),
         |p| director_providers::ModelProvider::model_ref(p).to_owned(),
@@ -242,6 +302,11 @@ async fn run(args: RunArgs) -> Result<ExitCode> {
         (None, None) => bail!("pass --model or --agent"),
     };
     let cfg = RunConfig {
+        pricing,
+        profile: match args.profile {
+            ProfileArg::Full => Profile::Full,
+            ProfileArg::Bare => Profile::Bare,
+        },
         max_repairs: args.max_repairs,
         ..RunConfig::default()
     };

@@ -5,7 +5,7 @@ use std::{path::PathBuf, time::Duration};
 
 use director_agents::{AgentInvocation, AgentPermissions, AgentSpec};
 use director_contracts::{
-    CriterionStatus, InvocationId, TaskState, ToolCall, ToolSpec, ToolStatus, Usage,
+    CriterionStatus, InvocationId, Pricing, TaskState, ToolCall, ToolSpec, ToolStatus, Usage,
 };
 use director_providers::{Block, Message, ModelProvider, ModelRequest, Role, StopReason};
 use director_tools::Toolbox;
@@ -21,8 +21,25 @@ use crate::{
     prompt,
 };
 
+/// How much of Director's machinery a native run uses.
+///
+/// `Bare` is the benchmark baseline (Config A): one shell tool, no masking,
+/// no repair rounds. Acceptance checks still run once at the end, but only to
+/// score the run; their output is never shown to the model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Profile {
+    #[default]
+    Full,
+    Bare,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct RunConfig {
+    pub profile: Profile,
+    /// Prices for the native model, so the cost budget can be enforced.
+    /// Without it native runs report a cost of 0.
+    pub pricing: Option<Pricing>,
     pub max_output_tokens: u32,
     /// Extra execute/verify rounds after the first failed verification.
     pub max_repairs: u32,
@@ -35,6 +52,8 @@ pub struct RunConfig {
 impl Default for RunConfig {
     fn default() -> Self {
         Self {
+            profile: Profile::Full,
+            pricing: None,
             max_output_tokens: 8192,
             max_repairs: 2,
             mask: MaskPolicy::default(),
@@ -103,6 +122,10 @@ pub async fn run_task(
     let mut repair: Option<String> = None;
     let mut attempts = 0u32;
     let mut summary = String::new();
+    let max_repairs = match cfg.profile {
+        Profile::Full => cfg.max_repairs,
+        Profile::Bare => 0,
+    };
 
     let reason = loop {
         attempts += 1;
@@ -156,7 +179,7 @@ pub async fn run_task(
         if gate.all_satisfied() {
             break FinishReason::ModelDone;
         }
-        if attempts > cfg.max_repairs || kernel.budget().exhausted().is_some() {
+        if attempts > max_repairs || kernel.budget().exhausted().is_some() {
             break FinishReason::BudgetExhausted;
         }
         let failures: Vec<(String, String)> = kernel
@@ -202,6 +225,13 @@ async fn native_attempt(
     cancel: &CancellationToken,
 ) -> Result<AttemptEnd, KernelError> {
     let mut tools = Toolbox::specs();
+    let system = match cfg.profile {
+        Profile::Full => prompt::SYSTEM_PROMPT,
+        Profile::Bare => {
+            tools.retain(|t| t.name == "run_command");
+            prompt::BARE_SYSTEM_PROMPT
+        }
+    };
     tools.push(finish_tool());
     loop {
         if cancel.is_cancelled() {
@@ -211,8 +241,11 @@ async fn native_attempt(
             return Ok(AttemptEnd::Budget);
         }
         let req = ModelRequest {
-            system: prompt::SYSTEM_PROMPT.to_owned(),
-            messages: mask(conversation, cfg.mask),
+            system: system.to_owned(),
+            messages: match cfg.profile {
+                Profile::Full => mask(conversation, cfg.mask),
+                Profile::Bare => conversation.clone(),
+            },
             tools: tools.clone(),
             max_output_tokens: cfg.max_output_tokens,
         };
@@ -224,8 +257,12 @@ async fn native_attempt(
             Ok(r) => r,
             Err(e) => return Ok(AttemptEnd::Error(format!("model call failed: {e}"))),
         };
+        let mut usage = resp.usage;
+        if let Some(p) = cfg.pricing {
+            usage.cost_usd_estimate = p.cost(&usage);
+        }
         kernel
-            .record_model(&resp.text, resp.tool_calls.len(), resp.usage)
+            .record_model(&resp.text, resp.tool_calls.len(), usage)
             .await?;
         conversation.push(resp.to_message());
 
@@ -250,6 +287,16 @@ async fn native_attempt(
                     is_error: false,
                 });
                 finished = Some(s);
+                continue;
+            }
+            if !tools.iter().any(|t| t.name == tc.name) {
+                // Only offered tools run; this keeps the bare profile honest.
+                results.push(Block::ToolResult {
+                    id: tc.id.clone(),
+                    name: tc.name.clone(),
+                    content: format!("unknown tool `{}`", tc.name),
+                    is_error: true,
+                });
                 continue;
             }
             let call = ToolCall {

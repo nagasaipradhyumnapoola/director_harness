@@ -9,7 +9,7 @@ pub mod registry;
 
 pub use detect::{Detected, detect_all, locate, which};
 pub use headless::{AgentInvocation, AgentLine, AgentOutcome, AgentPermissions, build_args, run};
-pub use registry::{AGENTS, AgentSpec, Headless, OutputDialect, find};
+pub use registry::{AGENTS, AgentSpec, Headless, OutputDialect, find, reports_cost};
 
 #[derive(Debug, thiserror::Error)]
 pub enum AgentError {
