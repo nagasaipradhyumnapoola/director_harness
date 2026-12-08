@@ -57,6 +57,9 @@ pub enum EventKind {
     /// Files changed outside Director's own tools (e.g. by an external agent).
     WorkspaceChanged {
         workspace_version: WorkspaceVersion,
+        /// Files whose contents changed, when Director measured it (bounded).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        paths: Vec<String>,
     },
     /// An automated code review of the run's changes (ADR-013).
     ReviewCompleted {

@@ -9,12 +9,12 @@ use director_contracts::{
     GoalContract, ReviewReport, RunId, TaskId, TaskState, ToolCall, ToolObservation, Usage,
     VerificationMethod, WorkspaceVersion,
 };
-use director_tools::{Workspace, bound, run_shell};
+use director_tools::{ContentDigest, Workspace, bound, digest_async, run_shell};
 use tokio::sync::mpsc;
 
 use crate::{
     budget::BudgetGovernor,
-    gate::{self, FinishReason, GateReport},
+    gate::{self, FinishReason, GateReport, Snapshot},
     journal::{Journal, JournalError},
     state_machine::{self, TransitionError},
 };
@@ -31,6 +31,8 @@ pub enum KernelError {
 
 const MAX_AGENT_LINE_BYTES: usize = 4096;
 const MAX_EVIDENCE_OUTPUT_BYTES: usize = 6000;
+/// Changed paths listed in one `WorkspaceChanged` event.
+const MAX_CHANGED_PATHS: usize = 50;
 
 pub struct Kernel {
     journal: Journal,
@@ -46,6 +48,11 @@ pub struct Kernel {
     last_review: Option<ReviewReport>,
     /// The latest review raised blocking findings and review is `blocking`.
     review_objection: bool,
+    /// The workspace whose contents evidence is bound to, once a run binds it.
+    workspace: Option<Workspace>,
+    /// Contents at the last measurement. The gate compares evidence with it.
+    digest: Option<ContentDigest>,
+    environment: String,
 }
 
 impl Kernel {
@@ -74,6 +81,9 @@ impl Kernel {
             sink,
             last_review: None,
             review_objection: false,
+            workspace: None,
+            digest: None,
+            environment: gate::environment(),
         };
         k.emit(EventKind::TaskCreated { goal }).await?;
         Ok(k)
@@ -213,15 +223,69 @@ impl Kernel {
 
     /// Files changed outside Director's tools (external agent).
     pub async fn workspace_changed(&mut self) -> Result<(), KernelError> {
+        self.bump(Vec::new()).await
+    }
+
+    async fn bump(&mut self, mut paths: Vec<String>) -> Result<(), KernelError> {
+        paths.truncate(MAX_CHANGED_PATHS);
         self.version = self.version.next();
         self.emit(EventKind::WorkspaceChanged {
             workspace_version: self.version,
+            paths,
         })
         .await
     }
 
+    /// Binds evidence to the contents of `ws` from now on, and measures them.
+    pub async fn bind_workspace(&mut self, ws: &Workspace) -> Result<(), KernelError> {
+        self.workspace = Some(ws.clone());
+        self.measure().await.map(|_| ())
+    }
+
+    /// Hashes the bound workspace. If the contents differ from the last
+    /// measurement (whoever changed them), the version moves on, so every
+    /// earlier piece of evidence is stale. Returns the paths that changed.
+    pub async fn measure(&mut self) -> Result<Vec<String>, KernelError> {
+        let Some(ws) = &self.workspace else {
+            return Ok(Vec::new());
+        };
+        let now = digest_async(ws).await;
+        let changed = match &self.digest {
+            Some(old) if old.root != now.root => {
+                let paths = old.changed_paths(&now);
+                Some(if paths.is_empty() {
+                    vec!["(unreadable or unhashable contents)".to_owned()]
+                } else {
+                    paths
+                })
+            }
+            _ => None,
+        };
+        self.digest = Some(now);
+        match changed {
+            Some(paths) => {
+                self.bump(paths.clone()).await?;
+                Ok(paths)
+            }
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// The state evidence must match to count right now.
+    pub fn snapshot(&self) -> Snapshot<'_> {
+        Snapshot {
+            version: self.version,
+            digest: self.digest.as_ref().map(|d| d.root.as_str()),
+            environment: &self.environment,
+        }
+    }
+
     pub fn gate(&self) -> GateReport {
-        gate::evaluate(&self.goal.acceptance_criteria, &self.evidence, self.version)
+        gate::evaluate(
+            &self.goal.acceptance_criteria,
+            &self.evidence,
+            &self.snapshot(),
+        )
     }
 
     /// Runs every deterministic check against the current workspace version
@@ -232,6 +296,14 @@ impl Kernel {
         ws: &Workspace,
         timeout: Duration,
     ) -> Result<GateReport, KernelError> {
+        if self.workspace.is_none() {
+            self.workspace = Some(ws.clone());
+        }
+        // Whatever happened since the last measurement, the checks below
+        // describe the contents as they are now.
+        self.measure().await?;
+        let digest = self.digest.as_ref().map(|d| d.root.clone());
+        let version = self.version;
         let checks: Vec<_> = self
             .goal
             .acceptance_criteria
@@ -242,6 +314,7 @@ impl Kernel {
             })
             .filter_map(|c| c.check_command.clone().map(|cmd| (c.id, cmd)))
             .collect();
+        let mut results = Vec::with_capacity(checks.len());
         for (criterion_id, command) in checks {
             let (status, observed, limitations) =
                 match run_shell(&command, ws.root(), timeout).await {
@@ -274,18 +347,41 @@ impl Kernel {
                         vec!["check did not run".to_owned()],
                     ),
                 };
+            results.push((criterion_id, command, status, observed, limitations));
+        }
+
+        // A check that rewrites project files leaves the workspace in a state
+        // nobody evaluated: its results describe the contents before it ran.
+        let touched = self.measure().await?;
+        for (criterion_id, command, status, observed, mut limitations) in results {
+            if !touched.is_empty() {
+                limitations.push(format!(
+                    "the checks changed project files ({}), so this result describes \
+                     the contents before they ran",
+                    touched.join(", ")
+                ));
+            }
+            let evaluator_digest = self
+                .goal
+                .acceptance_criteria
+                .iter()
+                .find(|c| c.id == criterion_id)
+                .map(gate::evaluator_digest);
             let evidence = EvidenceRecord {
                 schema_version: director_contracts::SCHEMA_VERSION,
                 id: EvidenceId::new(),
                 task_id: self.task_id,
                 criterion_id,
-                evaluated_version: self.version,
+                evaluated_version: version,
                 method: VerificationMethod::Deterministic,
                 executed_at: Utc::now(),
                 procedure: command,
                 observed_result: observed,
                 status,
                 limitations,
+                content_digest: digest.clone(),
+                evaluator_digest,
+                environment: Some(self.environment.clone()),
             };
             if let Some(c) = self
                 .goal
@@ -311,6 +407,8 @@ impl Kernel {
         reason: FinishReason,
         summary: &str,
     ) -> Result<TaskState, KernelError> {
+        // Judge the files as they are at the end, not as last measured.
+        self.measure().await?;
         let mut target = gate::decide_terminal_state(&self.gate(), reason);
         if target == TaskState::Verified && self.review_objection {
             // Checks pass, but the reviewer's blocking findings stand.

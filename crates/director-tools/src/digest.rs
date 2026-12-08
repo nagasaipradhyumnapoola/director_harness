@@ -1,0 +1,188 @@
+//! Content digest of the workspace (spec §22, evidence freshness).
+//!
+//! Evidence is bound to *what the files contain*, not to a counter of edits
+//! Director saw: a dependency bumped by hand, or a file written by a process
+//! Director did not start, changes the digest and so makes old evidence stale.
+//!
+//! Scope: every file the ignore rules keep (`.gitignore`, `.ignore`, applied
+//! with or without git), except `.git/`, Director's own `.director/` and pure
+//! interpreter caches (`__pycache__`, `.pytest_cache`, ...). Ignored build
+//! output does not count; that is a stated limitation of the evidence, not a
+//! silent gap.
+
+use std::{
+    collections::BTreeMap,
+    fmt::Write as _,
+    io::{self, Read},
+    path::Path,
+};
+
+use sha2::{Digest as _, Sha256};
+
+use crate::Workspace;
+
+/// SHA-256 of each file, and one root hash over all of them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContentDigest {
+    /// Hex SHA-256 over the sorted `(path, file hash)` list.
+    pub root: String,
+    /// Path (relative, `/` separators) to hex SHA-256 of its bytes.
+    /// Symlinks hash their target path; unreadable files hash an error marker,
+    /// so they still count as present.
+    pub files: BTreeMap<String, String>,
+}
+
+impl ContentDigest {
+    /// Paths added, removed or modified between `self` and `newer`, sorted.
+    pub fn changed_paths(&self, newer: &Self) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .files
+            .iter()
+            .filter(|(p, h)| newer.files.get(*p) != Some(h))
+            .map(|(p, _)| p.clone())
+            .collect();
+        out.extend(
+            newer
+                .files
+                .keys()
+                .filter(|p| !self.files.contains_key(*p))
+                .cloned(),
+        );
+        out.sort_unstable();
+        out
+    }
+}
+
+/// Never part of the project's contents: VCS data, Director's state, and
+/// caches that interpreters and test runners write as a side effect.
+const SKIPPED: [&str; 6] = [
+    ".git",
+    ".director",
+    "__pycache__",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+];
+
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    let mut s = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        let _ = write!(s, "{b:02x}");
+    }
+    s
+}
+
+/// Hex SHA-256 of a string, for small identities (evaluators, environments).
+pub fn sha256_hex(text: &str) -> String {
+    hex(&Sha256::digest(text.as_bytes()))
+}
+
+fn hash_file(path: &Path, is_symlink: bool) -> String {
+    let result = if is_symlink {
+        std::fs::read_link(path).map(|t| {
+            let mut h = Sha256::new();
+            h.update(b"symlink\0");
+            h.update(t.to_string_lossy().as_bytes());
+            h.finalize()
+        })
+    } else {
+        (|| -> io::Result<_> {
+            let mut f = std::fs::File::open(path)?;
+            let mut h = Sha256::new();
+            let mut buf = vec![0u8; 64 * 1024];
+            loop {
+                let n = f.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                h.update(&buf[..n]);
+            }
+            Ok(h.finalize())
+        })()
+    };
+    match result {
+        Ok(d) => hex(&d),
+        Err(e) => format!("unreadable:{:?}", e.kind()),
+    }
+}
+
+/// Hashes the workspace. Blocking file IO: call from `spawn_blocking` in
+/// async code (see [`digest_async`]).
+pub fn digest(ws: &Workspace) -> ContentDigest {
+    let mut files = BTreeMap::new();
+    for entry in ignore::WalkBuilder::new(ws.root())
+        .hidden(false)
+        .follow_links(false)
+        .require_git(false)
+        .filter_entry(|e| !SKIPPED.iter().any(|s| e.file_name() == *s))
+        .build()
+        .filter_map(Result::ok)
+    {
+        let Some(t) = entry.file_type() else { continue };
+        if t.is_dir() {
+            continue;
+        }
+        let path = entry.path();
+        files.insert(ws.display(path), hash_file(path, t.is_symlink()));
+    }
+    let mut root = Sha256::new();
+    for (p, h) in &files {
+        root.update(p.as_bytes());
+        root.update(b"\0");
+        root.update(h.as_bytes());
+        root.update(b"\n");
+    }
+    ContentDigest {
+        root: hex(&root.finalize()),
+        files,
+    }
+}
+
+/// [`digest`] on a blocking thread.
+pub async fn digest_async(ws: &Workspace) -> ContentDigest {
+    let ws = ws.clone();
+    tokio::task::spawn_blocking(move || digest(&ws))
+        .await
+        .unwrap_or_else(|e| ContentDigest {
+            // A panicked hasher must not look like "unchanged".
+            root: format!("digest-failed:{e}"),
+            files: BTreeMap::new(),
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn content_not_metadata_decides() {
+        let dir = tempfile::tempdir().expect("tmp");
+        std::fs::write(dir.path().join("a.txt"), "one").expect("write");
+        let ws = Workspace::new(dir.path()).expect("ws");
+        let first = digest(&ws);
+
+        // Rewriting the same bytes leaves the digest alone.
+        std::fs::write(dir.path().join("a.txt"), "one").expect("write");
+        assert_eq!(digest(&ws), first);
+
+        // Same size, different bytes: a change.
+        std::fs::write(dir.path().join("a.txt"), "two").expect("write");
+        let second = digest(&ws);
+        assert_ne!(second.root, first.root);
+        assert_eq!(first.changed_paths(&second), ["a.txt"]);
+
+        std::fs::write(dir.path().join("b.txt"), "new").expect("write");
+        std::fs::remove_file(dir.path().join("a.txt")).expect("rm");
+        assert_eq!(second.changed_paths(&digest(&ws)), ["a.txt", "b.txt"]);
+    }
+
+    #[test]
+    fn director_state_is_not_part_of_the_project() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let ws = Workspace::new(dir.path()).expect("ws");
+        let before = digest(&ws);
+        std::fs::create_dir(dir.path().join(".director")).expect("mkdir");
+        std::fs::write(dir.path().join(".director/director.db"), "x").expect("write");
+        assert_eq!(digest(&ws), before);
+    }
+}

@@ -121,6 +121,7 @@ pub async fn run_task(
     cfg: &RunConfig,
     cancel: &CancellationToken,
 ) -> Result<RunResult, KernelError> {
+    kernel.bind_workspace(toolbox.workspace()).await?;
     kernel
         .transition(TaskState::Ready, "goal contract recorded")
         .await?;

@@ -119,4 +119,16 @@ pub struct EvidenceRecord {
     pub observed_result: String,
     pub status: CriterionStatus,
     pub limitations: Vec<String>,
+    /// SHA-256 of the workspace contents the evaluator saw (spec §22). The
+    /// gate counts the evidence only while the workspace still has this
+    /// digest. Older records without one are never fresh.
+    #[serde(default)]
+    pub content_digest: Option<String>,
+    /// Identity of the evaluator: the criterion, its method and its command.
+    /// Changing what is checked invalidates the evidence.
+    #[serde(default)]
+    pub evaluator_digest: Option<String>,
+    /// Where it ran, e.g. `windows-x86_64`.
+    #[serde(default)]
+    pub environment: Option<String>,
 }

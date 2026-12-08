@@ -13,7 +13,7 @@ pub mod runner;
 pub mod state_machine;
 
 pub use budget::{BudgetGovernor, Exhausted};
-pub use gate::{FinishReason, GateReport};
+pub use gate::{FinishReason, GateReport, Snapshot};
 pub use journal::{Journal, JournalError};
 pub use kernel::{Kernel, KernelError};
 pub use review::{AgentReviewer, ReviewMode, ReviewSettings, Reviewer};

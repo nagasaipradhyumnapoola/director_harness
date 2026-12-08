@@ -1,13 +1,69 @@
 //! Completion Gate (spec §20, contract rules 2 and 3).
 //!
 //! The gate reads criteria and evidence and reports what is proven *for the
-//! current workspace version*. Evidence produced before the last edit is stale
-//! and counts for nothing.
+//! current state of the workspace*. Evidence is fresh only when it was taken
+//! on the same edit version, the same file contents, the same environment and
+//! with the same evaluator (spec §22). Anything else is stale and counts for
+//! nothing.
 
 use director_contracts::{
     AcceptanceCriterion, CriterionStatus, EvidenceRecord, TaskState, WorkspaceVersion,
 };
 use serde::Serialize;
+
+/// The state evidence must match to count.
+#[derive(Debug, Clone, Copy)]
+pub struct Snapshot<'a> {
+    /// Edits made through Director's tools (also covers ignored files).
+    pub version: WorkspaceVersion,
+    /// SHA-256 of the workspace contents, when known.
+    pub digest: Option<&'a str>,
+    pub environment: &'a str,
+}
+
+impl Snapshot<'_> {
+    /// Version-only snapshot, for code that has no digest (tests, old journals).
+    pub const fn version_only(version: WorkspaceVersion) -> Snapshot<'static> {
+        Snapshot {
+            version,
+            digest: None,
+            environment: "",
+        }
+    }
+}
+
+/// `os-arch` of this process, e.g. `windows-x86_64`.
+pub fn environment() -> String {
+    format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
+}
+
+/// Identity of what a criterion checks and how. Changing the command or the
+/// expected behaviour changes it.
+pub fn evaluator_digest(c: &AcceptanceCriterion) -> String {
+    director_tools::sha256_hex(&format!(
+        "{:?}\0{}\0{}",
+        c.verification_method,
+        c.expected_behavior,
+        c.check_command.as_deref().unwrap_or_default()
+    ))
+}
+
+/// Whether `e` still describes the workspace in `now`.
+pub fn is_fresh(e: &EvidenceRecord, c: &AcceptanceCriterion, now: &Snapshot<'_>) -> bool {
+    let same = |have: Option<&str>, want: Option<&str>| match want {
+        None => true,
+        Some(w) => have == Some(w),
+    };
+    e.evaluated_version == now.version
+        && same(e.content_digest.as_deref(), now.digest)
+        && same(
+            e.environment.as_deref(),
+            Some(now.environment).filter(|s| !s.is_empty()),
+        )
+        && e.evaluator_digest
+            .as_deref()
+            .is_none_or(|d| d == evaluator_digest(c))
+}
 
 /// Why the run loop stopped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -51,7 +107,7 @@ impl GateReport {
 pub fn evaluate(
     criteria: &[AcceptanceCriterion],
     evidence: &[EvidenceRecord],
-    current: WorkspaceVersion,
+    now: &Snapshot<'_>,
 ) -> GateReport {
     let mut r = GateReport::default();
     for c in criteria.iter().filter(|c| c.mandatory) {
@@ -66,7 +122,7 @@ pub fn evaluate(
             .max_by_key(|e| (e.evaluated_version, e.executed_at));
         match latest {
             None => r.unproven += 1,
-            Some(e) if e.evaluated_version != current => r.stale += 1,
+            Some(e) if !is_fresh(e, c, now) => r.stale += 1,
             Some(e) => match e.status {
                 CriterionStatus::Passed => r.passed += 1,
                 CriterionStatus::Failed => r.failed += 1,
@@ -127,19 +183,31 @@ mod tests {
             observed_result: String::new(),
             status,
             limitations: vec![],
+            content_digest: Some(format!("digest-{v}")),
+            evaluator_digest: Some(evaluator_digest(c)),
+            environment: Some("test-env".into()),
+        }
+    }
+
+    fn at(v: u64) -> Snapshot<'static> {
+        let digest: &'static str = Box::leak(format!("digest-{v}").into_boxed_str());
+        Snapshot {
+            version: WorkspaceVersion(v),
+            digest: Some(digest),
+            environment: "test-env",
         }
     }
 
     #[test]
     fn empty_contract_is_not_satisfied() {
-        assert!(!evaluate(&[], &[], WorkspaceVersion(0)).all_satisfied());
+        assert!(!evaluate(&[], &[], &at(0)).all_satisfied());
     }
 
     #[test]
     fn stale_evidence_does_not_count() {
         let c = AcceptanceCriterion::deterministic("tests pass", "true");
         let ev = [evidence(&c, 1, CriterionStatus::Passed)];
-        let r = evaluate(std::slice::from_ref(&c), &ev, WorkspaceVersion(2));
+        let r = evaluate(std::slice::from_ref(&c), &ev, &at(2));
         assert_eq!(r.stale, 1);
         assert!(!r.all_satisfied());
     }
@@ -151,15 +219,53 @@ mod tests {
             evidence(&c, 1, CriterionStatus::Failed),
             evidence(&c, 2, CriterionStatus::Passed),
         ];
-        let r = evaluate(std::slice::from_ref(&c), &ev, WorkspaceVersion(2));
+        let r = evaluate(std::slice::from_ref(&c), &ev, &at(2));
         assert!(r.all_satisfied());
+    }
+
+    #[test]
+    fn evidence_is_stale_when_contents_environment_or_evaluator_change() {
+        let c = AcceptanceCriterion::deterministic("tests pass", "true");
+        let ev = [evidence(&c, 3, CriterionStatus::Passed)];
+        let check = |now: &Snapshot<'_>, crit: &AcceptanceCriterion| {
+            evaluate(std::slice::from_ref(crit), &ev, now).all_satisfied()
+        };
+        assert!(check(&at(3), &c));
+
+        // Same edit count, different bytes on disk (an out-of-band edit).
+        let other = Snapshot {
+            digest: Some("digest-changed"),
+            ..at(3)
+        };
+        assert!(!check(&other, &c));
+
+        let elsewhere = Snapshot {
+            environment: "other-os",
+            ..at(3)
+        };
+        assert!(!check(&elsewhere, &c));
+
+        // The criterion now runs a different command: old evidence says
+        // nothing about it.
+        let mut changed = c.clone();
+        changed.check_command = Some("false".into());
+        assert!(!check(&at(3), &changed));
+    }
+
+    #[test]
+    fn evidence_without_a_digest_is_never_fresh_when_one_is_known() {
+        let c = AcceptanceCriterion::deterministic("tests pass", "true");
+        let mut e = evidence(&c, 1, CriterionStatus::Passed);
+        e.content_digest = None;
+        let r = evaluate(std::slice::from_ref(&c), &[e], &at(1));
+        assert_eq!(r.stale, 1);
     }
 
     #[test]
     fn waived_counts_but_is_reported_separately() {
         let mut c = AcceptanceCriterion::deterministic("docs updated", "true");
         c.status = CriterionStatus::Waived;
-        let r = evaluate(std::slice::from_ref(&c), &[], WorkspaceVersion(0));
+        let r = evaluate(std::slice::from_ref(&c), &[], &at(0));
         assert_eq!((r.waived, r.passed), (1, 0));
         assert!(r.all_satisfied());
     }
