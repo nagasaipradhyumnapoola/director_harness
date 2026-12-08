@@ -100,12 +100,13 @@ def test_exclude_patterns_are_anchored_and_escaped() -> None:
     assert ri.exclude_patterns([]) == ""
 
 
-def test_env_names_pass_only_names(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_env_names_forward_only_the_backend_key(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-should-not-appear")
-    monkeypatch.setenv("DIRECTOR_OPENAI_BASE_URL", "http://x")
-    names = ri.env_names(["EXTRA"])
-    assert {"ANTHROPIC_API_KEY", "DIRECTOR_OPENAI_BASE_URL", "EXTRA"} <= set(names)
-    assert all("sk-" not in n for n in names)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-other")
+    monkeypatch.setenv("DIRECTOR_ANTHROPIC_BASE_URL", "http://x")
+    names = ri.env_names(["EXTRA"], "anthropic/claude-sonnet-4-5")
+    assert names == ["ANTHROPIC_API_KEY", "DIRECTOR_ANTHROPIC_BASE_URL", "EXTRA"]
+    assert ri.env_names([], None) == []
 
 
 def test_model_name_is_file_safe() -> None:

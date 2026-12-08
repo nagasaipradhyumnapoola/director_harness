@@ -254,14 +254,31 @@ def run_cmd(cmd: list[str], timeout: float | None = None, input_text: str | None
     )
 
 
-def env_names(explicit: list[str]) -> list[str]:
-    """Names of host variables passed into containers. Only names go on the
-    command line (`docker run -e NAME`); Docker reads values from the
-    environment, so keys never appear in argv or logs."""
+# Key variables per provider preset (mirrors director-providers presets.rs).
+PRESET_KEYS = {
+    "anthropic": ["ANTHROPIC_API_KEY"], "openai": ["OPENAI_API_KEY"],
+    "gemini": ["GEMINI_API_KEY", "GOOGLE_API_KEY"], "openrouter": ["OPENROUTER_API_KEY"],
+    "groq": ["GROQ_API_KEY"], "deepseek": ["DEEPSEEK_API_KEY"], "xai": ["XAI_API_KEY"],
+    "mistral": ["MISTRAL_API_KEY"], "together": ["TOGETHER_API_KEY"],
+    "fireworks": ["FIREWORKS_API_KEY"], "cerebras": ["CEREBRAS_API_KEY"],
+    "moonshot": ["MOONSHOT_API_KEY"], "dashscope": ["DASHSCOPE_API_KEY"], "zai": ["ZAI_API_KEY"],
+    "minimax": ["MINIMAX_API_KEY"], "vllm": ["VLLM_API_KEY"],
+    "openai-compatible": ["OPENAI_COMPATIBLE_API_KEY"],
+}
+
+
+def env_names(explicit: list[str], model: str | None) -> list[str]:
+    """Names of host variables passed into containers: only what the chosen
+    model preset needs, plus names listed with --pass-env. Nothing is picked
+    up by scanning the environment. Only names go on the command line
+    (`docker run -e NAME`); Docker reads values from the environment."""
     names = set(explicit)
-    for k in os.environ:
-        if k.endswith("_API_KEY") or k.startswith("DIRECTOR_"):
-            names.add(k)
+    if model and "/" in model:
+        preset = model.split("/", 1)[0].lower()
+        names.update(k for k in PRESET_KEYS.get(preset, []) if k in os.environ)
+        base = f"DIRECTOR_{preset.upper().replace('-', '_')}_BASE_URL"
+        if base in os.environ:
+            names.add(base)
     return sorted(names)
 
 
@@ -453,7 +470,7 @@ def main(argv: list[str] | None = None) -> int:
         max_cost_usd=a.max_cost_usd, price_in=a.price_in, price_out=a.price_out, price_cached=a.price_cached,
         with_hints=a.with_hints, director_bin=a.director_bin or default_bin,
         image_namespace=a.image_namespace,
-        pass_env=env_names(a.pass_env) if a.runtime == "docker" else [],
+        pass_env=env_names(a.pass_env, a.model) if a.runtime == "docker" else [],
     )
     instances = select(load_instances(a.dataset, a.split, a.instances_file), a.instance_ids, a.shard, a.limit)
     run_id = a.run_id or f"{cfg.model_name}-{time.strftime('%Y%m%d-%H%M%S')}"
