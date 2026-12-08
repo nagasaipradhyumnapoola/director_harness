@@ -59,6 +59,20 @@ Rules:
 - Give file and line (line numbers of the new file) when you can, and a concrete suggestion.
 - Finish by calling submit_review exactly once. An empty findings list is a valid review.";
 
+/// A review that could not run, recorded so blocking mode can hold the run.
+pub fn not_run(kernel: &Kernel, reviewer: &str, why: &str) -> ReviewReport {
+    ReviewReport {
+        reviewer: reviewer.to_owned(),
+        workspace_version: kernel.workspace_version(),
+        summary: String::new(),
+        findings: Vec::new(),
+        diff_bytes: 0,
+        truncated: false,
+        usage: Usage::default(),
+        error: Some(why.to_owned()),
+    }
+}
+
 fn submit_tool() -> ToolSpec {
     ToolSpec {
         name: "submit_review".into(),
@@ -102,16 +116,8 @@ pub async fn review(
     settings: ReviewSettings,
     cancel: &CancellationToken,
 ) -> ReviewReport {
-    let mut report = ReviewReport {
-        reviewer: provider.model_ref().to_owned(),
-        workspace_version: kernel.workspace_version(),
-        summary: String::new(),
-        findings: Vec::new(),
-        diff_bytes: 0,
-        truncated: false,
-        usage: Usage::default(),
-        error: None,
-    };
+    let mut report = not_run(kernel, provider.model_ref(), "");
+    report.error = None;
     let diff = match workspace_diff(toolbox.workspace().root(), base, MAX_DIFF_BYTES).await {
         Ok(d) => d,
         Err(e) => {

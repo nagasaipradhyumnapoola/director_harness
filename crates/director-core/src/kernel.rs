@@ -147,17 +147,21 @@ impl Kernel {
         self.last_review.as_ref()
     }
 
-    /// Journals a review. With `blocking`, unresolved critical or major
-    /// findings keep the run below VERIFIED until a later review is clean.
+    /// Journals a review. With `blocking`, the run stays below VERIFIED until
+    /// a review finishes with no critical or major findings: a review that
+    /// could not finish counts as an objection.
     pub async fn record_review(
         &mut self,
         report: ReviewReport,
         blocking: bool,
     ) -> Result<(), KernelError> {
         self.budget.record(&report.usage);
-        // A review that failed to run neither raises nor clears an objection.
-        if report.error.is_none() {
-            self.review_objection = blocking && report.blocking_count() > 0;
+        // An empty diff shows nothing, so it cannot clear an earlier objection
+        // (the change may have been hidden from it, e.g. by ignore rules).
+        let saw_nothing = report.error.is_none() && report.diff_bytes == 0;
+        if !saw_nothing {
+            self.review_objection =
+                blocking && (report.error.is_some() || report.blocking_count() > 0);
         }
         self.last_review = Some(report.clone());
         self.emit(EventKind::ReviewCompleted { report }).await

@@ -301,3 +301,36 @@ async fn review_is_skipped_outside_git_and_when_off() {
     assert!(r.review.is_none());
     assert!(reviewer.requests().is_empty());
 }
+
+#[tokio::test]
+async fn blocking_mode_fails_closed_when_the_review_cannot_run() {
+    // Reviewer errors (no scripted answers), and a run outside git.
+    for in_git in [true, false] {
+        for (mode, expected) in [
+            (ReviewMode::Blocking, TaskState::PartiallyVerified),
+            (ReviewMode::Advisory, TaskState::Verified),
+        ] {
+            let (dir, mut kernel, toolbox) = setup(&check_contains("fixed", "out.txt")).await;
+            if in_git {
+                git_init(dir.path());
+            }
+            let model = agent_rounds(1);
+            let reviewer = ScriptedProvider::new([]);
+            let cfg = RunConfig {
+                review: mode,
+                ..RunConfig::default()
+            };
+            let r = run_task(
+                &mut kernel,
+                &toolbox,
+                Backend::Native(&model),
+                Some(&reviewer),
+                &cfg,
+                &CancellationToken::new(),
+            )
+            .await
+            .expect("run");
+            assert_eq!(r.state, expected, "{mode:?} in_git={in_git}");
+        }
+    }
+}

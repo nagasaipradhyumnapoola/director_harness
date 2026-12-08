@@ -349,6 +349,10 @@ async fn run(args: RunArgs) -> Result<ExitCode> {
         }
         _ => None,
     };
+    if matches!(args.review, ReviewArg::Blocking) && review_provider.is_none() && provider.is_none()
+    {
+        bail!("--review blocking needs a reviewer: pass --review-model");
+    }
     let backend_ref = provider.as_ref().map_or_else(
         || format!("agent/{}", agent.as_ref().map_or("?", |(s, _, _)| s.id)),
         |p| director_providers::ModelProvider::model_ref(p).to_owned(),

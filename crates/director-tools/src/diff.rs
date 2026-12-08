@@ -2,11 +2,37 @@
 //!
 //! Uses a throwaway git index so new files are included without touching the
 //! user's real index or working tree. Respects `.gitignore` and
-//! `.git/info/exclude` (where Director lists `.director/`).
+//! `.git/info/exclude`.
+//!
+//! The agent controls the working tree, `.git/config` included, and git can
+//! run commands named there (fsmonitor, clean filters). So git runs here with
+//! the same scrubbed environment as the agent's own shell, fsmonitor and
+//! textconv off, and a time limit: nothing the agent could not already run.
+//! The diff leaves out Director's state and common secret files, because it
+//! is sent to a model.
 
-use std::path::Path;
+use std::{path::Path, process::Stdio, time::Duration};
 
 use tokio::process::Command;
+
+use crate::shell::env_passes;
+
+const GIT_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Paths never sent to the reviewer.
+const EXCLUDE: &[&str] = &[
+    ".",
+    ":(exclude).director",
+    ":(exclude,glob)**/.env",
+    ":(exclude,glob)**/.env.*",
+    ":(exclude,glob)**/*.pem",
+    ":(exclude,glob)**/*.key",
+    ":(exclude,glob)**/id_rsa*",
+    ":(exclude,glob)**/id_ed25519*",
+    ":(exclude,glob)**/.npmrc",
+    ":(exclude,glob)**/.pypirc",
+    ":(exclude,glob)**/.netrc",
+];
 
 /// Git's well-known empty tree, the base for a repository with no commits.
 pub const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
@@ -24,13 +50,32 @@ pub struct WorkspaceDiff {
 
 async fn git(root: &Path, index: Option<&Path>, args: &[&str]) -> Result<String, String> {
     let mut cmd = Command::new("git");
-    cmd.arg("-C").arg(root).args(args);
+    cmd.arg("-C")
+        .arg(root)
+        .args([
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.untrackedCache=false",
+        ])
+        .args(args)
+        .stdin(Stdio::null())
+        .kill_on_drop(true);
+    cmd.env_clear();
+    for (name, value) in std::env::vars_os() {
+        if env_passes(&name.to_string_lossy(), &value) {
+            cmd.env(name, value);
+        }
+    }
+    cmd.env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_OPTIONAL_LOCKS", "0");
     if let Some(i) = index {
         cmd.env("GIT_INDEX_FILE", i);
     }
-    let out = cmd
-        .output()
+    let out = tokio::time::timeout(GIT_TIMEOUT, cmd.output())
         .await
+        .map_err(|_| format!("git {} timed out", args.first().unwrap_or(&"")))?
         .map_err(|e| format!("git not available: {e}"))?;
     if !out.status.success() {
         return Err(format!(
@@ -70,17 +115,34 @@ pub async fn workspace_diff(
     drop(tmp);
     let result = async {
         git(root, Some(&index), &["read-tree", base]).await?;
-        git(root, Some(&index), &["add", "-A"]).await?;
+        git(
+            root,
+            Some(&index),
+            &[&["add", "-A", "--"], EXCLUDE].concat(),
+        )
+        .await?;
         let names = git(
             root,
             Some(&index),
-            &["diff", "--cached", "--name-only", base],
+            &[&["diff", "--cached", "--name-only", base, "--"], EXCLUDE].concat(),
         )
         .await?;
         let text = git(
             root,
             Some(&index),
-            &["diff", "--cached", "--no-color", "--no-ext-diff", base],
+            &[
+                &[
+                    "diff",
+                    "--cached",
+                    "--no-color",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    base,
+                    "--",
+                ],
+                EXCLUDE,
+            ]
+            .concat(),
         )
         .await?;
         Ok::<_, String>((names, text))
@@ -125,6 +187,47 @@ mod tests {
             .status
             .success();
         assert!(ok, "git {args:?}");
+    }
+
+    #[tokio::test]
+    async fn secrets_and_director_state_never_reach_the_reviewer() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let d = dir.path();
+        sh(d, &["init", "-q"]);
+        std::fs::create_dir_all(d.join(".director")).expect("mkdir");
+        std::fs::create_dir_all(d.join("conf")).expect("mkdir");
+        for (f, body) in [
+            (
+                ".env",
+                "API_KEY=sk-live
+",
+            ),
+            (
+                "conf/.env.local",
+                "TOKEN=t
+",
+            ),
+            (
+                "server.pem",
+                "-----BEGIN-----
+",
+            ),
+            (
+                ".director/director.db",
+                "state
+",
+            ),
+            (
+                "main.py",
+                "print(1)
+",
+            ),
+        ] {
+            std::fs::write(d.join(f), body).expect("write");
+        }
+        let diff = workspace_diff(d, EMPTY_TREE, 10_000).await.expect("diff");
+        assert_eq!(diff.files, ["main.py"]);
+        assert!(!diff.text.contains("sk-live") && !diff.text.contains("TOKEN"));
     }
 
     #[tokio::test]

@@ -139,13 +139,16 @@ pub async fn run_task(
         Profile::Full => cfg.max_repairs,
         Profile::Bare => 0,
     };
-    // The review compares against where the run started. Without git (or
-    // without a reviewer) there is nothing to review against.
+    // The review compares against where the run started. Outside git there
+    // is nothing to compare: advisory mode skips the review, blocking mode
+    // records that it could not run.
     let reviewer = match (cfg.profile, cfg.review, reviewer) {
         (Profile::Full, ReviewMode::Advisory | ReviewMode::Blocking, Some(r)) => {
-            base_commit(toolbox.workspace().root())
-                .await
-                .map(|base| (r, base))
+            match base_commit(toolbox.workspace().root()).await {
+                Some(base) => Some((r, Some(base))),
+                None if cfg.review == ReviewMode::Blocking => Some((r, None)),
+                None => None,
+            }
         }
         _ => None,
     };
@@ -238,7 +241,14 @@ pub async fn run_task(
             max_output_tokens: cfg.max_output_tokens,
             pricing: cfg.pricing,
         };
-        let report = review::review(kernel, toolbox, *provider, base, settings, cancel).await;
+        let report = match base {
+            Some(base) => review::review(kernel, toolbox, *provider, base, settings, cancel).await,
+            None => review::not_run(
+                kernel,
+                provider.model_ref(),
+                "not a git repository, so there is no diff to review",
+            ),
+        };
         let wants_repair = report.error.is_none() && report.blocking_count() > 0;
         let text = review::repair_prompt(&report);
         kernel

@@ -135,7 +135,7 @@ fn env_allowed(name: &str) -> bool {
 }
 
 /// Whether a variable may reach a model-run command.
-fn env_passes(name: &str, value: &std::ffi::OsStr) -> bool {
+pub(crate) fn env_passes(name: &str, value: &std::ffi::OsStr) -> bool {
     env_allowed(name) && !has_url_userinfo(&value.to_string_lossy())
 }
 
