@@ -4,7 +4,47 @@ A Rust-first AI coding-agent harness for people who build by describing what the
 
 Director runs a deterministic kernel around the model. The model proposes; the kernel decides. Work is only marked done when a Completion Gate has evidence, tied to the exact version it checked, that every acceptance criterion passes.
 
-**Status: Phase 0 (research and design). No application code yet.**
+**Status: Phase 1 (minimal runtime) in progress.** The headless CLI runs tasks end to end with a native model loop or an external agent CLI, verifies them with deterministic checks, and reviews the change. The desktop app does not exist yet.
+
+## Quickstart
+
+Build from source (Rust stable):
+
+```sh
+cargo build --release
+```
+
+Run a task with a model, verified by a check command. The provider key comes from the environment, e.g. `ANTHROPIC_API_KEY`:
+
+```sh
+director run --repo . --model anthropic/claude-sonnet-4-5 \
+  --task "Fix the off-by-one in pagination" --check "pytest -q"
+```
+
+Or drive an agent CLI you already have logged in (Claude Code, Codex, Gemini, OpenCode and many more; see `director agents`):
+
+```sh
+director run --repo . --agent claude --task "..." --check "npm test"
+```
+
+How a run ends:
+
+- **VERIFIED** only when every `--check` exits 0 on the final workspace. The agent's own "done" is never trusted.
+- Failed checks go back to the agent for repair rounds (`--max-repairs`).
+- Budgets: `--max-calls`, `--max-tokens`, `--max-minutes`, `--max-cost-usd` (fails closed when spend cannot be measured).
+
+### Built-in code review
+
+After the checks pass, a reviewer model reads the run's diff like a review bot on a pull request and returns severity-tagged findings (ADR-013).
+
+- Critical and major findings go back to the agent for a repair round.
+- `--review advisory` (default): findings trigger repairs but never change the final state.
+- `--review blocking`: an unresolved blocking finding, or a review that could not run, holds the run at PARTIALLY_VERIFIED.
+- `--review off`: no review.
+- `--review-model preset/model` picks the reviewer. Native runs default to `--model`; agent runs need it.
+- The reviewer never sees `.env`, key files or Director's own state.
+
+Other commands: `director agents`, `director providers`, `director status <task>`, `director doctor`. Add `--json` to `run` for machine-readable events and results. SWE-bench tooling lives in [benchmarks/](benchmarks/README.md).
 
 ## Goals
 
@@ -23,7 +63,7 @@ Rust + Tokio, SQLite (SQLx, FTS5), Axum local API, Tauri 2 + React + TypeScript 
 |---|---|
 | [MASTER_REQUIREMENTS](docs/MASTER_REQUIREMENTS.md) | Requirements R-001…R-096 with phase and acceptance test |
 | [ARCHITECTURE](docs/ARCHITECTURE.md) | Process model, layers, storage |
-| [ARCHITECTURE_DECISIONS](docs/ARCHITECTURE_DECISIONS.md) | ADR-001…ADR-011 |
+| [ARCHITECTURE_DECISIONS](docs/ARCHITECTURE_DECISIONS.md) | ADR-001…ADR-013 |
 | [RUNTIME_CONTRACTS](docs/RUNTIME_CONTRACTS.md) | Records, state machine, local API draft |
 | [SECURITY_MODEL](docs/SECURITY_MODEL.md) | Trust boundaries, threats, defaults |
 | [HARNESS_RESEARCH](docs/HARNESS_RESEARCH.md) | Benchmarks and harness research with sources |

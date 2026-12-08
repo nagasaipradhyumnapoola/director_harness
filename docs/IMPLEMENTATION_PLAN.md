@@ -20,13 +20,16 @@ Each phase ships a working increment and is pushed to GitHub when its exit evide
 
 ## Phase 1 breakdown
 
+Status as of 2026-12-08: steps 1 to 8 are built, tested and pushed. The exit evidence (config A vs C on a 25-task sample) is still missing, because it needs Docker and API keys (see "Blocked on user").
+
 1. Cargo workspace (5 crates, ADR-004), `rust-toolchain.toml`, fmt/clippy/test CI on Windows + Linux.
 2. `director-contracts`: Project, Session, Task, GoalContract, AcceptanceCriterion, ExecutionRun, ToolInvocation/Observation, Event, Budget.
 3. `director-core`: SQLite journal (SQLx, WAL), state machine with property tests, budget governor with parent carve-out, permission checks, cancellation token tree.
 4. `director-providers`: provider trait (tool calls, usage); adapters per protocol family (Anthropic, OpenAI-compatible, Gemini) with vendor presets (ADR-008); keys from env.
 4b. `director-agents`: registry of external agent CLIs (everything Orca lists), detection, ACP client, native headless JSON and plain adapters; the gate verifies their output (ADR-012).
 5. `director-tools`: read range, search (ripgrep-style), apply edit (validated patch), run command (timeout, output cap + log handle), run tests; environment bootstrap snapshot (Meta-Harness finding).
-6. Model loop: Direct profile, observation masking, Goal Contract from objective.
+6. Model loop: Direct profile, observation masking, Goal Contract from objective. Bare profile (config A) for ablations.
+6b. Built-in code review stage after the checks pass, with repair rounds on blocking findings (ADR-013).
 7. `director-cli`: `run --task --repo (--model preset/model | --agent <cli>) --check <cmd> --budget --json`, `agents`, `status`, `doctor`.
 8. `benchmarks/`: SWE-bench adapter (instance → container → `director run` → patch out), config A baseline loop, results table.
 
