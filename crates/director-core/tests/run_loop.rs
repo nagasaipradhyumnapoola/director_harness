@@ -152,3 +152,28 @@ async fn bare_profile_offers_only_the_shell_and_never_repairs() {
     let second = serde_json::to_string(&reqs[1].messages).expect("json");
     assert!(second.contains("unknown tool `write_file`"));
 }
+
+#[tokio::test]
+async fn work_done_before_the_budget_runs_out_is_still_verified() {
+    let (_dir, mut kernel, toolbox) = setup(&check_contains("fixed", "out.txt")).await;
+    // Writes the file, then keeps reading until the 10-call budget is spent,
+    // never calling `finish`.
+    let mut script = vec![call(
+        "w",
+        "write_file",
+        json!({"path": "out.txt", "content": "fixed\n"}),
+    )];
+    script.extend((0..9).map(|i| call(&format!("r{i}"), "read_file", json!({"path": "out.txt"}))));
+    let model = ScriptedProvider::new(script);
+    let r = run_task(
+        &mut kernel,
+        &toolbox,
+        Backend::Native(&model),
+        &RunConfig::default(),
+        &CancellationToken::new(),
+    )
+    .await
+    .expect("run");
+    assert_eq!(r.state, TaskState::Verified);
+    assert_eq!(r.gate.passed, 1);
+}

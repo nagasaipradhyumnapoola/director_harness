@@ -49,7 +49,35 @@ pub struct AgentSpec {
     pub verified: bool,
 }
 
+/// How Director talks to an agent CLI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentTransport {
+    /// One non-interactive run; output read from stdout.
+    Headless,
+    /// Agent Client Protocol session over stdio.
+    Acp,
+}
+
 impl AgentSpec {
+    /// Headless when the registry has it (more agents verified), else ACP.
+    pub const fn default_transport(&self) -> Option<AgentTransport> {
+        if self.headless.is_some() {
+            Some(AgentTransport::Headless)
+        } else if self.acp_args.is_some() {
+            Some(AgentTransport::Acp)
+        } else {
+            None
+        }
+    }
+
+    pub const fn supports(&self, t: AgentTransport) -> bool {
+        match t {
+            AgentTransport::Headless => self.headless.is_some(),
+            AgentTransport::Acp => self.acp_args.is_some(),
+        }
+    }
+
     pub const fn tier(&self) -> &'static str {
         match (self.headless.is_some(), self.acp_args.is_some()) {
             (true, true) => "headless+acp",

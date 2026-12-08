@@ -3,13 +3,17 @@
 //! Director drives the agent, then verifies the result with its own
 //! Completion Gate. The agent's own "done" is never trusted.
 
+pub mod acp;
 pub mod detect;
 pub mod headless;
 pub mod registry;
 
+pub use acp::run_acp;
 pub use detect::{Detected, detect_all, locate, which};
 pub use headless::{AgentInvocation, AgentLine, AgentOutcome, AgentPermissions, build_args, run};
-pub use registry::{AGENTS, AgentSpec, Headless, OutputDialect, find, reports_cost};
+pub use registry::{
+    AGENTS, AgentSpec, AgentTransport, Headless, OutputDialect, find, reports_cost,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum AgentError {
@@ -23,4 +27,8 @@ pub enum AgentError {
     NoModelFlag(&'static str),
     #[error("could not run {0}: {1}")]
     Spawn(&'static str, String),
+    #[error("{0} has no ACP mode in the registry")]
+    NoAcp(&'static str),
+    #[error("{0} over ACP: {1}")]
+    Acp(&'static str, String),
 }

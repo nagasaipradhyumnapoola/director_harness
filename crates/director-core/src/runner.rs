@@ -3,7 +3,7 @@
 
 use std::{path::PathBuf, time::Duration};
 
-use director_agents::{AgentInvocation, AgentPermissions, AgentSpec};
+use director_agents::{AgentInvocation, AgentPermissions, AgentSpec, AgentTransport};
 use director_contracts::{
     CriterionStatus, InvocationId, Pricing, TaskState, ToolCall, ToolSpec, ToolStatus, Usage,
 };
@@ -70,6 +70,7 @@ pub enum Backend<'a> {
         exe: PathBuf,
         model: Option<String>,
         permissions: AgentPermissions,
+        transport: AgentTransport,
     },
 }
 
@@ -138,6 +139,7 @@ pub async fn run_task(
                 exe,
                 model,
                 permissions,
+                transport,
             } => {
                 let inv_prompt = prompt::external_prompt(kernel.goal(), repair.as_deref());
                 let timeout = kernel
@@ -151,12 +153,24 @@ pub async fn run_task(
                     permissions: *permissions,
                     timeout,
                 };
-                external_attempt(kernel, toolbox, spec, exe, &inv, cancel).await?
+                external_attempt(kernel, toolbox, spec, exe, *transport, &inv, cancel).await?
             }
         };
         match end {
             AttemptEnd::Done(s) => summary = s,
-            AttemptEnd::Budget => break FinishReason::BudgetExhausted,
+            AttemptEnd::Budget => {
+                // The work may be done even if the agent never said so:
+                // the gate judges the workspace, not the agent's ending.
+                if has_checks {
+                    kernel
+                        .transition(TaskState::Verifying, "budget spent; checking the work")
+                        .await?;
+                    kernel
+                        .verify(toolbox.workspace(), cfg.check_timeout)
+                        .await?;
+                }
+                break FinishReason::BudgetExhausted;
+            }
             AttemptEnd::Cancelled => break FinishReason::Cancelled,
             AttemptEnd::Error(e) => {
                 summary = e;
@@ -333,13 +347,19 @@ async fn external_attempt(
     toolbox: &Toolbox,
     spec: &'static AgentSpec,
     exe: &std::path::Path,
+    transport: AgentTransport,
     inv: &AgentInvocation<'_>,
     cancel: &CancellationToken,
 ) -> Result<AttemptEnd, KernelError> {
     let ws = toolbox.workspace();
     let before = ws.fingerprint();
     let (tx, mut rx) = mpsc::unbounded_channel();
-    let run = director_agents::run(spec, exe, ws.root(), inv, tx);
+    let run = async {
+        match transport {
+            AgentTransport::Headless => director_agents::run(spec, exe, ws.root(), inv, tx).await,
+            AgentTransport::Acp => director_agents::run_acp(spec, exe, ws, inv, tx).await,
+        }
+    };
     tokio::pin!(run);
 
     let outcome = loop {

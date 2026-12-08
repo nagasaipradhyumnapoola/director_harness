@@ -9,7 +9,7 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use director_agents::{AgentPermissions, AgentSpec};
+use director_agents::{AgentPermissions, AgentSpec, AgentTransport};
 use director_contracts::{
     AcceptanceCriterion, BudgetLimits, Event, EventKind, GoalContract, Pricing, TaskState,
 };
@@ -69,6 +69,15 @@ enum Permissions {
 }
 
 #[derive(Clone, Copy, ValueEnum)]
+enum TransportArg {
+    /// Headless when the registry has it, otherwise ACP.
+    Auto,
+    Headless,
+    /// Agent Client Protocol over stdio.
+    Acp,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
 enum ProfileArg {
     /// All of Director: full tool set, observation masking, verify and repair.
     Full,
@@ -100,6 +109,9 @@ struct RunArgs {
     agent_model: Option<String>,
     #[arg(long, value_enum, default_value = "edits", requires = "agent")]
     agent_permissions: Permissions,
+    /// How to talk to the agent CLI.
+    #[arg(long, value_enum, default_value = "auto", requires = "agent")]
+    agent_transport: TransportArg,
     /// Override the provider's base URL (OpenAI-compatible servers, proxies).
     #[arg(long, requires = "model")]
     base_url: Option<String>,
@@ -187,12 +199,22 @@ fn state_dir(repo: &Path, explicit: Option<PathBuf>) -> Result<PathBuf> {
     Ok(dir)
 }
 
-fn resolve_agent(id: &str) -> Result<(&'static AgentSpec, PathBuf)> {
+fn resolve_agent(
+    id: &str,
+    want: TransportArg,
+) -> Result<(&'static AgentSpec, PathBuf, AgentTransport)> {
     let spec = director_agents::find(id)
         .ok_or_else(|| director_agents::AgentError::Unknown(id.to_owned()))?;
-    if spec.headless.is_none() {
-        bail!(director_agents::AgentError::NoHeadless(spec.id));
-    }
+    let transport = match want {
+        TransportArg::Auto => spec.default_transport(),
+        TransportArg::Headless => Some(AgentTransport::Headless),
+        TransportArg::Acp => Some(AgentTransport::Acp),
+    };
+    let transport = match transport {
+        Some(t) if spec.supports(t) => t,
+        Some(AgentTransport::Acp) => bail!(director_agents::AgentError::NoAcp(spec.id)),
+        _ => bail!(director_agents::AgentError::NoHeadless(spec.id)),
+    };
     let exe = director_agents::locate(spec)
         .ok_or(director_agents::AgentError::NotInstalled(spec.name))?;
     if !spec.verified {
@@ -201,7 +223,7 @@ fn resolve_agent(id: &str) -> Result<(&'static AgentSpec, PathBuf)> {
             spec.name
         );
     }
-    Ok((spec, exe))
+    Ok((spec, exe, transport))
 }
 
 async fn run(args: RunArgs) -> Result<ExitCode> {
@@ -260,9 +282,13 @@ async fn run(args: RunArgs) -> Result<ExitCode> {
         .as_deref()
         .map(|m| HttpProvider::from_ref(m, args.base_url.as_deref()))
         .transpose()?;
-    let agent = args.agent.as_deref().map(resolve_agent).transpose()?;
-    if let (Some(_), Some((spec, _))) = (args.max_cost_usd, &agent)
-        && !director_agents::reports_cost(spec)
+    let agent = args
+        .agent
+        .as_deref()
+        .map(|a| resolve_agent(a, args.agent_transport))
+        .transpose()?;
+    if let (Some(_), Some((spec, _, transport))) = (args.max_cost_usd, &agent)
+        && !(director_agents::reports_cost(spec) && *transport == AgentTransport::Headless)
     {
         bail!(
             "--max-cost-usd: {} does not report its spend, so the limit cannot be \
@@ -271,7 +297,7 @@ async fn run(args: RunArgs) -> Result<ExitCode> {
         );
     }
     let backend_ref = provider.as_ref().map_or_else(
-        || format!("agent/{}", agent.as_ref().map_or("?", |(s, _)| s.id)),
+        || format!("agent/{}", agent.as_ref().map_or("?", |(s, _, _)| s.id)),
         |p| director_providers::ModelProvider::model_ref(p).to_owned(),
     );
 
@@ -290,9 +316,10 @@ async fn run(args: RunArgs) -> Result<ExitCode> {
 
     let backend = match (&provider, agent) {
         (Some(p), _) => Backend::Native(p),
-        (None, Some((spec, exe))) => Backend::External {
+        (None, Some((spec, exe, transport))) => Backend::External {
             spec,
             exe,
+            transport,
             model: args.agent_model.clone(),
             permissions: match args.agent_permissions {
                 Permissions::Edits => AgentPermissions::Edits,
