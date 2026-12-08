@@ -38,9 +38,10 @@ const STDERR_TAIL: usize = 4096;
 /// the agent's own safe mode) and anything unclassified (`other`) are refused.
 const EDIT_KINDS: &[&str] = &["read", "edit", "delete", "move", "search", "think"];
 
-/// Kinds that change files. Under `Edits` they must name every path they
-/// touch; a request with no locations is refused rather than waved through.
-const MUTATING_KINDS: &[&str] = &["edit", "delete", "move"];
+/// The only kind that may come without locations. Every other kind touches
+/// files, so under `Edits` it must name its paths (all inside the workspace);
+/// a read or search with no locations could reach anywhere and is refused.
+const PATHLESS_KINDS: &[&str] = &["think"];
 
 #[derive(Debug, thiserror::Error)]
 enum AcpError {
@@ -398,7 +399,7 @@ impl<'a> Driver<'a> {
             AgentPermissions::Full => true,
             AgentPermissions::Edits => {
                 EDIT_KINDS.contains(&kind)
-                    && !(MUTATING_KINDS.contains(&kind) && paths.is_empty())
+                    && (PATHLESS_KINDS.contains(&kind) || !paths.is_empty())
                     && paths.iter().all(|path| self.ws.resolve(path).is_ok())
             }
         };
@@ -651,6 +652,16 @@ mod tests {
                         107,
                         "session/request_permission",
                         json!({"sessionId":"s1","toolCall":{"toolCallId":"t4","kind":"switch_mode"},
+                        "options":options()}),
+                    )
+                    .await;
+                assert_eq!(r["result"]["outcome"]["optionId"], "no");
+                // So is a read that names no paths: it could read anywhere.
+                let r = agent
+                    .ask(
+                        110,
+                        "session/request_permission",
+                        json!({"sessionId":"s1","toolCall":{"toolCallId":"t5","kind":"read"},
                         "options":options()}),
                     )
                     .await;
