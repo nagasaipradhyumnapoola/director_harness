@@ -34,16 +34,13 @@ const STDERR_TAIL: usize = 4096;
 
 /// Tool kinds an agent may run without asking when permissions are `Edits`:
 /// reading and changing files inside the workspace. Commands (`execute`),
-/// network access (`fetch`) and anything unclassified (`other`) are refused.
-const EDIT_KINDS: &[&str] = &[
-    "read",
-    "edit",
-    "delete",
-    "move",
-    "search",
-    "think",
-    "switch_mode",
-];
+/// network access (`fetch`), mode switches (`switch_mode`, which could leave
+/// the agent's own safe mode) and anything unclassified (`other`) are refused.
+const EDIT_KINDS: &[&str] = &["read", "edit", "delete", "move", "search", "think"];
+
+/// Kinds that change files. Under `Edits` they must name every path they
+/// touch; a request with no locations is refused rather than waved through.
+const MUTATING_KINDS: &[&str] = &["edit", "delete", "move"];
 
 #[derive(Debug, thiserror::Error)]
 enum AcpError {
@@ -360,6 +357,16 @@ impl<'a> Driver<'a> {
                         .await
                         .map_err(|e| bad(e.to_string()))?;
                 }
+                // Re-check after creating directories, and never write
+                // through a link: its target could change between checks.
+                let raw = path.to_string_lossy().into_owned();
+                let path = self.ws.resolve(&raw).map_err(|e| bad(e.to_string()))?;
+                if tokio::fs::symlink_metadata(&path)
+                    .await
+                    .is_ok_and(|m| m.file_type().is_symlink())
+                {
+                    return Err(bad(format!("{} is a symlink", self.ws.display(&path))));
+                }
                 tokio::fs::write(&path, content)
                     .await
                     .map_err(|e| bad(format!("{}: {e}", self.ws.display(&path))))?;
@@ -377,24 +384,29 @@ impl<'a> Driver<'a> {
         let tc = &p["toolCall"];
         let id = tc["toolCallId"].as_str().unwrap_or_default();
         let known = self.calls.get(id);
-        let kind = tc["kind"]
-            .as_str()
-            .or_else(|| known.map(|(k, _)| k.as_str()))
-            .unwrap_or("other");
+        // The recorded `tool_call` and the request may both name a kind; if
+        // they disagree, trust neither.
+        let kind = match (known.map(|(k, _)| k.as_str()), tc["kind"].as_str()) {
+            (Some(a), Some(b)) if a != b => "other",
+            (Some(k), _) | (None, Some(k)) => k,
+            (None, None) => "other",
+        };
+        // Check every path either source mentions.
         let mut paths = location_paths(tc);
-        if paths.is_empty() {
-            paths = known.map(|(_, l)| l.clone()).unwrap_or_default();
-        }
+        paths.extend(known.map(|(_, l)| l.clone()).unwrap_or_default());
         let allow = match self.permissions {
             AgentPermissions::Full => true,
             AgentPermissions::Edits => {
-                EDIT_KINDS.contains(&kind) && paths.iter().all(|path| self.ws.resolve(path).is_ok())
+                EDIT_KINDS.contains(&kind)
+                    && !(MUTATING_KINDS.contains(&kind) && paths.is_empty())
+                    && paths.iter().all(|path| self.ws.resolve(path).is_ok())
             }
         };
-        let wanted: &[&str] = if allow {
-            &["allow_once", "allow_always"]
-        } else {
-            &["reject_once", "reject_always"]
+        // `Edits` approves one call at a time, never "always".
+        let wanted: &[&str] = match (allow, self.permissions) {
+            (true, AgentPermissions::Full) => &["allow_once", "allow_always"],
+            (true, AgentPermissions::Edits) => &["allow_once"],
+            (false, _) => &["reject_once", "reject_always"],
         };
         let options = p["options"]
             .as_array()
@@ -625,6 +637,44 @@ mod tests {
                     .ask(105, "terminal/create", json!({"command":"ls"}))
                     .await;
                 assert_eq!(r["error"]["code"], METHOD_NOT_FOUND);
+
+                // An edit that names no paths is refused, as is a mode switch.
+                agent
+                    .notify(json!({"sessionUpdate":"tool_call","toolCallId":"t3",
+                    "title":"Edit something","kind":"edit"}))
+                    .await;
+                let r = agent.ask(106, "session/request_permission",
+                    json!({"sessionId":"s1","toolCall":{"toolCallId":"t3"},"options":options()})).await;
+                assert_eq!(r["result"]["outcome"]["optionId"], "no");
+                let r = agent
+                    .ask(
+                        107,
+                        "session/request_permission",
+                        json!({"sessionId":"s1","toolCall":{"toolCallId":"t4","kind":"switch_mode"},
+                        "options":options()}),
+                    )
+                    .await;
+                assert_eq!(r["result"]["outcome"]["optionId"], "no");
+                // A kind that contradicts the recorded tool call is refused.
+                let r = agent
+                    .ask(
+                        108,
+                        "session/request_permission",
+                        json!({"sessionId":"s1","toolCall":{"toolCallId":"t2","kind":"read"},
+                        "options":options()}),
+                    )
+                    .await;
+                assert_eq!(r["result"]["outcome"]["optionId"], "no");
+                // `Edits` never picks "always": with only that on offer, cancel.
+                let r = agent
+                    .ask(
+                        109,
+                        "session/request_permission",
+                        json!({"sessionId":"s1","toolCall":{"toolCallId":"t1"},
+                        "options":[{"optionId":"always","name":"Always","kind":"allow_always"}]}),
+                    )
+                    .await;
+                assert_eq!(r["result"]["outcome"]["outcome"], "cancelled");
 
                 agent
                     .notify(json!({"sessionUpdate":"agent_message_chunk",

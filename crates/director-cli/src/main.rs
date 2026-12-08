@@ -88,8 +88,11 @@ enum ProfileArg {
 #[derive(Args)]
 struct RunArgs {
     /// What to do, in plain words.
-    #[arg(long, short)]
-    task: String,
+    #[arg(long, short, required_unless_present = "task_file")]
+    task: Option<String>,
+    /// Read the task from a file instead (long issue texts, benchmarks).
+    #[arg(long, conflicts_with = "task")]
+    task_file: Option<PathBuf>,
     /// Repository to work in.
     #[arg(long, default_value = ".")]
     repo: PathBuf,
@@ -240,7 +243,17 @@ async fn run(args: RunArgs) -> Result<ExitCode> {
         .iter()
         .map(|c| AcceptanceCriterion::deterministic(format!("`{c}` exits 0"), c.clone()))
         .collect();
-    let goal = GoalContract::from_objective(args.task.clone(), criteria);
+    let objective = match (&args.task, &args.task_file) {
+        (Some(t), _) => t.clone(),
+        (None, Some(f)) => {
+            std::fs::read_to_string(f).with_context(|| format!("task file {}", f.display()))?
+        }
+        (None, None) => bail!("pass --task or --task-file"),
+    };
+    if objective.trim().is_empty() {
+        bail!("the task is empty");
+    }
+    let goal = GoalContract::from_objective(objective, criteria);
     let limits = BudgetLimits {
         max_model_calls: Some(args.max_calls),
         max_tokens: args.max_tokens,

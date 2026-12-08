@@ -46,7 +46,7 @@ Still needed:
 - An OS sandbox: bubblewrap or Landlock on Linux, sandbox-exec on macOS, an AppContainer or job object on Windows, or a container. Writes limited to the workspace and network off by default.
 - A command classifier with approval prompts for destructive operations (desktop, Phase 6).
 
-Until then, run untrusted repositories inside a container or VM. Benchmark runs already run in one per task.
+Until then, run untrusted repositories inside a container or VM. The SWE-bench adapter (`benchmarks/swebench`) runs each task in its own SWE-bench instance container by default and refuses to run on the host without `--allow-host`.
 
 ## Hardening from the Phase 1 commit review (2026-12-08)
 

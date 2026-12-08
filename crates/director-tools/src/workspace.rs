@@ -58,15 +58,24 @@ impl Workspace {
         }
 
         // Then check the deepest existing ancestor for symlink escapes.
+        // `symlink_metadata` sees a dangling link (where `exists()` is false),
+        // and canonicalising a dangling link fails, so such paths are refused
+        // instead of letting a later write follow the link outside the root.
+        let present = |p: &Path| std::fs::symlink_metadata(p).is_ok();
         let mut probe = normal.as_path();
-        while !probe.exists() {
+        while !present(probe) {
             match probe.parent() {
                 Some(p) => probe = p,
                 None => break,
             }
         }
-        if probe.exists() && !strip_verbatim(probe.canonicalize()?).starts_with(&self.root) {
-            return Err(WorkspaceError::Escapes(raw.to_owned()));
+        if present(probe) {
+            let real = probe
+                .canonicalize()
+                .map_err(|_| WorkspaceError::Escapes(raw.to_owned()))?;
+            if !strip_verbatim(real).starts_with(&self.root) {
+                return Err(WorkspaceError::Escapes(raw.to_owned()));
+            }
         }
         Ok(normal)
     }
@@ -126,6 +135,20 @@ fn strip_verbatim(p: PathBuf) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn dangling_symlinks_are_refused() {
+        let outer = tempfile::tempdir().expect("tmp");
+        let root = outer.path().join("ws");
+        std::fs::create_dir(&root).expect("mkdir");
+        let ws = Workspace::new(&root).expect("ws");
+        // Points outside the root at a file that does not exist yet.
+        std::os::unix::fs::symlink(outer.path().join("escaped.txt"), root.join("link"))
+            .expect("symlink");
+        assert!(ws.resolve("link").is_err());
+        assert!(ws.resolve("ok.txt").is_ok());
+    }
 
     #[test]
     fn rejects_escapes_and_allows_new_files() {
