@@ -15,7 +15,7 @@ use director_contracts::{ToolCall, ToolObservation, ToolSpec, ToolStatus};
 use serde_json::{Value, json};
 
 pub use bound::bound;
-pub use diff::{WorkspaceDiff, base_commit, workspace_diff};
+pub use diff::{WorkspaceDiff, base_commit, is_secret_path, workspace_diff};
 pub use shell::{CommandOutput, kill_tree, run_shell};
 pub use workspace::{Workspace, WorkspaceError};
 

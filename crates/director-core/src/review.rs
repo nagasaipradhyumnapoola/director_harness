@@ -17,7 +17,7 @@ use director_contracts::{
     ToolSpec, ToolStatus, Usage, WorkspaceVersion,
 };
 use director_providers::{Block, Message, ModelProvider, ModelRequest, Role};
-use director_tools::{Toolbox, workspace_diff};
+use director_tools::{Toolbox, is_secret_path, workspace_diff};
 use serde::Serialize;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
@@ -212,7 +212,7 @@ pub async fn review(
 
         let mut results = Vec::with_capacity(resp.tool_calls.len());
         for tc in &resp.tool_calls {
-            let content = if tc.name == "read_file" && looks_secret(&tc.args) {
+            let content = if tc.name != "list_dir" && looks_secret(&tc.args) {
                 (
                     "That file looks like it holds secrets; the reviewer does not read it."
                         .to_owned(),
@@ -226,7 +226,12 @@ pub async fn review(
                     args: tc.args.clone(),
                 };
                 let obs = toolbox.execute(&call).await;
-                (obs.summary, obs.status != ToolStatus::Ok)
+                let text = if tc.name == "search" {
+                    without_secret_hits(&obs.summary)
+                } else {
+                    obs.summary
+                };
+                (text, obs.status != ToolStatus::Ok)
             } else {
                 (
                     format!("`{}` is not available to the reviewer", tc.name),
@@ -306,24 +311,21 @@ fn review_prompt(kernel: &Kernel, diff: &director_tools::WorkspaceDiff) -> Strin
     p
 }
 
-/// Whether a `read_file` call targets a secret-looking file, by the same
-/// patterns the diff leaves out.
+/// Whether a reviewer tool call points at a secret-looking file, by the same
+/// rules the diff uses.
 fn looks_secret(args: &Value) -> bool {
-    let Some(path) = args["path"].as_str() else {
-        return false;
-    };
-    let name = path
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or(path)
-        .to_ascii_lowercase();
-    name == ".env"
-        || name.starts_with(".env.")
-        || name.ends_with(".pem")
-        || name.ends_with(".key")
-        || name.starts_with("id_rsa")
-        || name.starts_with("id_ed25519")
-        || matches!(name.as_str(), ".npmrc" | ".pypirc" | ".netrc")
+    args["path"].as_str().is_some_and(is_secret_path)
+}
+
+/// Drops `search` hits (`path:line: text`) that come from secret-looking files.
+fn without_secret_hits(out: &str) -> String {
+    out.lines()
+        .filter(|l| {
+            !l.split_once(':')
+                .is_some_and(|(path, _)| is_secret_path(path))
+        })
+        .map(|l| format!("{l}\n"))
+        .collect()
 }
 
 /// Reads a `submit_review` payload leniently: unknown severities count as
@@ -446,6 +448,8 @@ mod tests {
         for p in ["src/env.rs", "README.md", "keys.py", ".envrc"] {
             assert!(!looks_secret(&json!({"path": p})), "{p}");
         }
+        let hits = "src/a.py:3: KEY = os.environ\n.env:1: KEY=sk-live\nC.PEM:2: x\n";
+        assert_eq!(without_secret_hits(hits), "src/a.py:3: KEY = os.environ\n");
     }
 
     #[test]

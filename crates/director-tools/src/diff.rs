@@ -22,29 +22,66 @@ use crate::shell::env_passes;
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// Files whose content is never sent to the reviewer.
-pub const SECRET_GLOBS: &[&str] = &[
-    "**/.env",
-    "**/.env.*",
-    "**/*.pem",
-    "**/*.key",
-    "**/id_rsa*",
-    "**/id_ed25519*",
-    "**/.npmrc",
-    "**/.pypirc",
-    "**/.netrc",
+/// A file-name rule for secret-looking files, matched case-insensitively.
+#[derive(Clone, Copy)]
+enum Name {
+    Is(&'static str),
+    StartsWith(&'static str),
+    EndsWith(&'static str),
+}
+
+/// Files whose content is never sent to the reviewer. One list feeds both
+/// the git pathspecs and [`is_secret_path`], so the two cannot drift apart.
+const SECRET_NAMES: &[Name] = &[
+    Name::Is(".env"),
+    Name::StartsWith(".env."),
+    Name::EndsWith(".pem"),
+    Name::EndsWith(".key"),
+    Name::StartsWith("id_rsa"),
+    Name::StartsWith("id_ed25519"),
+    Name::Is(".npmrc"),
+    Name::Is(".pypirc"),
+    Name::Is(".netrc"),
 ];
+
+fn glob(n: Name) -> String {
+    match n {
+        Name::Is(s) => format!("**/{s}"),
+        Name::StartsWith(s) => format!("**/{s}*"),
+        Name::EndsWith(s) => format!("**/*{s}"),
+    }
+}
+
+/// Whether a path names a secret-looking file. Windows aliases are folded
+/// first: case, trailing dots and spaces, and `:stream` suffixes.
+pub fn is_secret_path(path: &str) -> bool {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    let name = name.split(':').next().unwrap_or(name);
+    let name = name.trim_end_matches(['.', ' ']).to_ascii_lowercase();
+    SECRET_NAMES.iter().any(|n| match *n {
+        Name::Is(s) => name == s,
+        Name::StartsWith(s) => name.starts_with(s),
+        Name::EndsWith(s) => name.ends_with(s),
+    })
+}
 
 /// Everything except Director's state and secret-looking files.
 fn shown_paths() -> Vec<String> {
     [".".to_owned(), ":(exclude).director".to_owned()]
         .into_iter()
-        .chain(SECRET_GLOBS.iter().map(|g| format!(":(exclude,glob){g}")))
+        .chain(
+            SECRET_NAMES
+                .iter()
+                .map(|n| format!(":(exclude,glob,icase){}", glob(*n))),
+        )
         .collect()
 }
 
 fn secret_paths() -> Vec<String> {
-    SECRET_GLOBS.iter().map(|g| format!(":(glob){g}")).collect()
+    SECRET_NAMES
+        .iter()
+        .map(|n| format!(":(glob,icase){}", glob(*n)))
+        .collect()
 }
 
 fn with<'a>(args: &[&'a str], paths: &'a [String]) -> Vec<&'a str> {
@@ -72,6 +109,22 @@ pub struct WorkspaceDiff {
 }
 
 async fn git(root: &Path, index: Option<&Path>, args: &[&str]) -> Result<String, String> {
+    let out = git_output(root, index, args).await?;
+    if !out.status.success() {
+        return Err(format!(
+            "git {}: {}",
+            args.first().unwrap_or(&""),
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+async fn git_output(
+    root: &Path,
+    index: Option<&Path>,
+    args: &[&str],
+) -> Result<std::process::Output, String> {
     let mut cmd = Command::new("git");
     cmd.arg("-C")
         .arg(root)
@@ -96,18 +149,10 @@ async fn git(root: &Path, index: Option<&Path>, args: &[&str]) -> Result<String,
     if let Some(i) = index {
         cmd.env("GIT_INDEX_FILE", i);
     }
-    let out = tokio::time::timeout(GIT_TIMEOUT, cmd.output())
+    tokio::time::timeout(GIT_TIMEOUT, cmd.output())
         .await
         .map_err(|_| format!("git {} timed out", args.first().unwrap_or(&"")))?
-        .map_err(|e| format!("git not available: {e}"))?;
-    if !out.status.success() {
-        return Err(format!(
-            "git {}: {}",
-            args.first().unwrap_or(&""),
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        .map_err(|e| format!("git not available: {e}"))
 }
 
 /// The commit to diff against: `HEAD`, the empty tree for a fresh repository,
@@ -125,8 +170,8 @@ pub async fn base_commit(root: &Path) -> Option<String> {
 
 /// Filter drivers defined by the repository itself (not the user's global
 /// config). Their commands would run on `git add`.
-async fn repo_filter_drivers(root: &Path) -> Vec<String> {
-    let out = git(
+async fn repo_filter_drivers(root: &Path) -> Result<Vec<String>, String> {
+    let out = git_output(
         root,
         None,
         &[
@@ -137,14 +182,25 @@ async fn repo_filter_drivers(root: &Path) -> Vec<String> {
             r"^filter\.",
         ],
     )
-    .await
-    .unwrap_or_default(); // exit 1: no filters
-    out.lines()
+    .await?;
+    // Fail closed: only "exit 1, nothing printed" means no filters.
+    match out.status.code() {
+        Some(0) => {}
+        Some(1) if out.stdout.is_empty() => return Ok(Vec::new()),
+        _ => {
+            return Err(format!(
+                "could not read the repository's git config: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+    }
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .lines()
         .filter_map(|l| {
             let (scope, name) = l.split_once('\t')?;
             matches!(scope, "local" | "worktree").then(|| name.to_owned())
         })
-        .collect()
+        .collect())
 }
 
 /// Everything that differs from `base`, new files included.
@@ -153,7 +209,7 @@ pub async fn workspace_diff(
     base: &str,
     max_bytes: usize,
 ) -> Result<WorkspaceDiff, String> {
-    let filters = repo_filter_drivers(root).await;
+    let filters = repo_filter_drivers(root).await?;
     if !filters.is_empty() {
         return Err(format!(
             "the repository's own git config defines filter drivers ({}); \
@@ -286,6 +342,11 @@ mod tests {
 ",
             ),
             (
+                "CERT.PEM",
+                "-----BEGIN-----
+",
+            ),
+            (
                 ".director/director.db",
                 "state
 ",
@@ -301,7 +362,27 @@ mod tests {
         let diff = workspace_diff(d, EMPTY_TREE, 10_000).await.expect("diff");
         assert_eq!(diff.files, ["main.py"]);
         assert!(!diff.text.contains("sk-live") && !diff.text.contains("TOKEN"));
-        assert_eq!(diff.hidden, [".env", "conf/.env.local", "server.pem"]);
+        assert_eq!(
+            diff.hidden,
+            [".env", "CERT.PEM", "conf/.env.local", "server.pem"]
+        );
+    }
+
+    #[test]
+    fn secret_names_fold_case_and_windows_aliases() {
+        for p in [
+            ".ENV",
+            "a/.env.local",
+            "certs\\Server.PEM",
+            "id_rsa.pub",
+            ".env. ",
+            ".env::$DATA",
+        ] {
+            assert!(is_secret_path(p), "{p}");
+        }
+        for p in ["src/env.rs", "README.md", "keys.py", ".envrc"] {
+            assert!(!is_secret_path(p), "{p}");
+        }
     }
 
     #[tokio::test]
