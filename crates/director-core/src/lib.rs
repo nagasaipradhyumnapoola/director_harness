@@ -1,0 +1,18 @@
+//! Director's deterministic kernel: state machine, completion gate, budget
+//! governor, event journal and the run loop. The model proposes; this crate
+//! decides.
+
+pub mod budget;
+pub mod gate;
+pub mod journal;
+pub mod kernel;
+pub mod mask;
+pub mod prompt;
+pub mod runner;
+pub mod state_machine;
+
+pub use budget::{BudgetGovernor, Exhausted};
+pub use gate::{FinishReason, GateReport};
+pub use journal::{Journal, JournalError};
+pub use kernel::{Kernel, KernelError};
+pub use runner::{Backend, RunConfig, RunResult, run_task};

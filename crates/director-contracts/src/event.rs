@@ -1,0 +1,66 @@
+//! Journal events. The journal is append-only; state is derived from it.
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    budget::Usage,
+    goal::{EvidenceRecord, GoalContract, WorkspaceVersion},
+    ids::{EventId, RunId, TaskId},
+    state::TaskState,
+    tool::{ToolCall, ToolObservation},
+};
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Event {
+    pub id: EventId,
+    pub task_id: TaskId,
+    pub run_id: RunId,
+    /// Monotonic per run, starting at 1.
+    pub seq: u64,
+    pub at: DateTime<Utc>,
+    #[serde(flatten)]
+    pub kind: EventKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "data", rename_all = "snake_case")]
+pub enum EventKind {
+    TaskCreated {
+        goal: GoalContract,
+    },
+    StateChanged {
+        from: TaskState,
+        to: TaskState,
+        reason: String,
+    },
+    ModelResponse {
+        text: String,
+        tool_calls: usize,
+        usage: Usage,
+    },
+    ToolRequested {
+        call: ToolCall,
+    },
+    ToolCompleted {
+        observation: ToolObservation,
+        workspace_version: WorkspaceVersion,
+    },
+    EvidenceRecorded {
+        evidence: EvidenceRecord,
+    },
+    /// One output line from an external agent CLI (bounded).
+    AgentOutput {
+        agent: String,
+        line: String,
+    },
+    /// Files changed outside Director's own tools (e.g. by an external agent).
+    WorkspaceChanged {
+        workspace_version: WorkspaceVersion,
+    },
+    RunFinished {
+        state: TaskState,
+        summary: String,
+        usage: Usage,
+    },
+}

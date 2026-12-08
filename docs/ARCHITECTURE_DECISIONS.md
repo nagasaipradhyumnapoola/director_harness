@@ -19,6 +19,7 @@ Format: context → decision → consequences. Status `accepted` unless noted. D
 
 ## ADR-004 Modular monolith, five crates to start
 - **Decision:** `director-contracts`, `director-core`, `director-providers`, `director-tools`, `director-cli`. Split further only when a boundary has code.
+- **Update 2026-12-08:** `director-agents` added in Phase 1 for external agent CLIs (ADR-012); it has code from day one.
 - **Consequences:** fewer compile units early; clear contract crate shared by all clients.
 
 ## ADR-005 SQLite event journal as source of truth
@@ -33,9 +34,24 @@ Format: context → decision → consequences. Status `accepted` unless noted. D
 - **Decision:** in benchmark mode the gate uses only repository tests, agent-written reproductions and deterministic checks available to a real developer.
 - **Consequences:** results stay valid for leaderboard submission.
 
-## ADR-008 Phase 1 providers
-- **Decision:** Anthropic Messages API and OpenAI-compatible Chat/Responses API via BYOK. Subscriptions and external CLIs come in Phase 6.
-- **Consequences:** needs user API keys for real runs; keys stored in OS keychain or env vars, never in project files.
+## ADR-008 Phase 1 model providers: protocol families, not vendors (revised 2026-12-08)
+- **Context:** the user wants every provider and agent CLI that Orca supports, not only OpenAI and Claude.
+- **Decision:** adapters are written per wire protocol, and vendors are presets on top:
+  - Anthropic Messages.
+  - OpenAI-compatible Chat Completions. One adapter covers OpenAI, Azure OpenAI, OpenRouter, Groq, DeepSeek, xAI, Mistral, Together, Fireworks, Moonshot/Kimi, Qwen/DashScope, Z.ai/GLM, MiniMax, Cerebras, plus local Ollama, LM Studio, vLLM and llama.cpp.
+  - Google Gemini.
+  - Bedrock and Vertex come later.
+  A model is addressed as `preset/model` (e.g. `openrouter/qwen/qwen3-coder`); a custom base URL works for anything OpenAI-compatible.
+- **Consequences:** API keys come from env vars (keychain in Phase 6), never project files. A new vendor is usually one preset row, not new code.
+
+## ADR-012 Universal agents: drive external agent CLIs, verify with Director's gate
+- **Context:** spec §53–55 (external harness adapters); the user requires the agent CLIs Orca supports (Claude Code, Codex, Gemini, OpenCode, Cursor, Copilot, Grok, Qwen, Kimi, Goose, Aider, Amp, Droid, Kiro, Cline, Crush and others). Moved from Phase 6 to Phase 1.
+- **Decision:** a data-driven agent registry (`director-agents`). Each entry declares how to detect the CLI and which integration tier it supports:
+  1. **ACP** (Agent Client Protocol, JSON-RPC over stdio): one client covers every agent that speaks it.
+  2. **Native headless JSON** (e.g. `claude -p --output-format stream-json`, `codex exec --json`): structured events.
+  3. **Plain headless**: prompt in, text out.
+  Director does not trust the external agent's "done". It snapshots the workspace before and after, bumps the workspace version when contents changed, and runs the same Completion Gate on the result.
+- **Consequences:** the gate and journal work the same for native and external agents, which also gives evaluation Config B (same model inside its own harness, verified by Director). CLI flags drift between releases, so registry entries carry a `verified` flag and `director doctor` probes `--help` before use. Logins and subscriptions stay with each CLI; Director never reads their tokens (R-051).
 
 ## ADR-009 Status island is a separate always-on-top Tauri window
 - **Decision:** frameless, transparent, non-focusable, click-through when collapsed, docked to top-centre; driven by runtime events.

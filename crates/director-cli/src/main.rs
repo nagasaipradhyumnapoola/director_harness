@@ -1,0 +1,506 @@
+//! `director` command-line client.
+
+use std::{
+    io::Write as _,
+    path::{Path, PathBuf},
+    process::ExitCode,
+    time::Duration,
+};
+
+use anyhow::{Context, Result, bail};
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use director_agents::{AgentPermissions, AgentSpec};
+use director_contracts::{
+    AcceptanceCriterion, BudgetLimits, Event, EventKind, GoalContract, TaskState,
+};
+use director_core::{Backend, Journal, Kernel, RunConfig, RunResult, run_task};
+use director_providers::{HttpProvider, PRESETS};
+use director_tools::{ToolLimits, Toolbox, Workspace};
+use serde_json::json;
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+
+#[derive(Parser)]
+#[command(
+    name = "director",
+    version,
+    about = "Director: verified AI coding runs"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Run one task to a verified (or honestly unverified) end.
+    Run(RunArgs),
+    /// List supported agent CLIs and which are installed.
+    Agents {
+        #[arg(long)]
+        json: bool,
+    },
+    /// List model provider presets and whether a key is configured.
+    Providers {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show the state of a task.
+    Status {
+        task_id: String,
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+    },
+    /// Check the environment: tools, keys, agents.
+    Doctor {
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Permissions {
+    /// The agent may edit workspace files without asking.
+    Edits,
+    /// The agent may do anything without asking. Use in sandboxes only.
+    Full,
+}
+
+#[derive(Args)]
+struct RunArgs {
+    /// What to do, in plain words.
+    #[arg(long, short)]
+    task: String,
+    /// Repository to work in.
+    #[arg(long, default_value = ".")]
+    repo: PathBuf,
+    /// Native loop with a model: `preset/model`, e.g. `anthropic/claude-sonnet-4-5`.
+    #[arg(
+        long,
+        short,
+        conflicts_with = "agent",
+        required_unless_present = "agent"
+    )]
+    model: Option<String>,
+    /// Drive an external agent CLI instead, e.g. `claude`, `codex`, `gemini`.
+    #[arg(long, short)]
+    agent: Option<String>,
+    /// Model passed to the external agent's own --model flag.
+    #[arg(long, requires = "agent")]
+    agent_model: Option<String>,
+    #[arg(long, value_enum, default_value = "edits", requires = "agent")]
+    agent_permissions: Permissions,
+    /// Override the provider's base URL (OpenAI-compatible servers, proxies).
+    #[arg(long, requires = "model")]
+    base_url: Option<String>,
+    /// Acceptance command; exit 0 = pass. Repeatable. Without one the run can
+    /// never be VERIFIED.
+    #[arg(long = "check")]
+    checks: Vec<String>,
+    #[arg(long, default_value_t = 100)]
+    max_calls: u32,
+    #[arg(long)]
+    max_tokens: Option<u64>,
+    #[arg(long)]
+    max_cost_usd: Option<f64>,
+    #[arg(long, default_value_t = 30)]
+    max_minutes: u64,
+    /// Execute-verify rounds after the first failed verification.
+    #[arg(long, default_value_t = 2)]
+    max_repairs: u32,
+    /// Where the journal lives. Defaults to `<repo>/.director`.
+    #[arg(long)]
+    state_dir: Option<PathBuf>,
+    /// Print events as JSON lines and a final result object on stdout.
+    #[arg(long)]
+    json: bool,
+}
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    let cli = Cli::parse();
+    let result = match cli.command {
+        Command::Run(args) => run(args).await,
+        Command::Agents { json } => agents(json).map(|()| ExitCode::SUCCESS),
+        Command::Providers { json } => providers(json).map(|()| ExitCode::SUCCESS),
+        Command::Status {
+            task_id,
+            repo,
+            state_dir,
+        } => status(&task_id, &repo, state_dir).await,
+        Command::Doctor { json } => doctor(json).await.map(|()| ExitCode::SUCCESS),
+    };
+    result.unwrap_or_else(|e| {
+        eprintln!("error: {e:#}");
+        ExitCode::from(2)
+    })
+}
+
+fn state_dir(repo: &Path, explicit: Option<PathBuf>) -> Result<PathBuf> {
+    let dir = explicit.unwrap_or_else(|| repo.join(".director"));
+    std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    // Keep Director's private state out of the user's diffs.
+    let git_exclude = repo.join(".git").join("info").join("exclude");
+    if dir.starts_with(repo) && git_exclude.parent().is_some_and(Path::is_dir) {
+        let current = std::fs::read_to_string(&git_exclude).unwrap_or_default();
+        if !current.lines().any(|l| l.trim() == ".director/") {
+            let mut f = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&git_exclude)?;
+            writeln!(
+                f,
+                "{}.director/",
+                if current.is_empty() || current.ends_with('\n') {
+                    ""
+                } else {
+                    "\n"
+                }
+            )?;
+        }
+    }
+    Ok(dir)
+}
+
+fn resolve_agent(id: &str) -> Result<(&'static AgentSpec, PathBuf)> {
+    let spec = director_agents::find(id)
+        .ok_or_else(|| director_agents::AgentError::Unknown(id.to_owned()))?;
+    if spec.headless.is_none() {
+        bail!(director_agents::AgentError::NoHeadless(spec.id));
+    }
+    let exe = director_agents::locate(spec)
+        .ok_or(director_agents::AgentError::NotInstalled(spec.name))?;
+    if !spec.verified {
+        eprintln!(
+            "note: {}'s headless flags are not verified yet; run `director doctor` if it fails",
+            spec.name
+        );
+    }
+    Ok((spec, exe))
+}
+
+async fn run(args: RunArgs) -> Result<ExitCode> {
+    let repo = args
+        .repo
+        .canonicalize()
+        .with_context(|| format!("repo {}", args.repo.display()))?;
+    let toolbox = Toolbox::new(Workspace::new(&repo)?, ToolLimits::default());
+    let journal =
+        Journal::open(&state_dir(&repo, args.state_dir.clone())?.join("director.db")).await?;
+
+    let criteria = args
+        .checks
+        .iter()
+        .map(|c| AcceptanceCriterion::deterministic(format!("`{c}` exits 0"), c.clone()))
+        .collect();
+    let goal = GoalContract::from_objective(args.task.clone(), criteria);
+    let limits = BudgetLimits {
+        max_model_calls: Some(args.max_calls),
+        max_tokens: args.max_tokens,
+        max_cost_usd: args.max_cost_usd,
+        max_wall_ms: Some(args.max_minutes.saturating_mul(60_000)),
+    };
+
+    // Resolve the backend before creating the task, so setup errors leave no half task.
+    let provider = args
+        .model
+        .as_deref()
+        .map(|m| HttpProvider::from_ref(m, args.base_url.as_deref()))
+        .transpose()?;
+    let agent = args.agent.as_deref().map(resolve_agent).transpose()?;
+    let backend_ref = provider.as_ref().map_or_else(
+        || format!("agent/{}", agent.as_ref().map_or("?", |(s, _)| s.id)),
+        |p| director_providers::ModelProvider::model_ref(p).to_owned(),
+    );
+
+    let (tx, rx) = mpsc::unbounded_channel();
+    let printer = tokio::spawn(print_events(rx, args.json));
+    let mut kernel = Kernel::start(journal, goal, &backend_ref, limits, Some(tx)).await?;
+
+    let cancel = CancellationToken::new();
+    let on_signal = cancel.clone();
+    tokio::spawn(async move {
+        if tokio::signal::ctrl_c().await.is_ok() {
+            eprintln!("\ncancelling...");
+            on_signal.cancel();
+        }
+    });
+
+    let backend = match (&provider, agent) {
+        (Some(p), _) => Backend::Native(p),
+        (None, Some((spec, exe))) => Backend::External {
+            spec,
+            exe,
+            model: args.agent_model.clone(),
+            permissions: match args.agent_permissions {
+                Permissions::Edits => AgentPermissions::Edits,
+                Permissions::Full => AgentPermissions::Full,
+            },
+        },
+        (None, None) => bail!("pass --model or --agent"),
+    };
+    let cfg = RunConfig {
+        max_repairs: args.max_repairs,
+        ..RunConfig::default()
+    };
+    let result = run_task(&mut kernel, &toolbox, backend, &cfg, &cancel).await?;
+    drop(kernel); // closes the event channel
+    let _ = printer.await;
+    print_result(&result, args.json)?;
+
+    Ok(match result.state {
+        TaskState::Verified => ExitCode::SUCCESS,
+        TaskState::Cancelled => ExitCode::from(130),
+        _ => ExitCode::from(1),
+    })
+}
+
+async fn print_events(mut rx: mpsc::UnboundedReceiver<Event>, json: bool) {
+    while let Some(e) = rx.recv().await {
+        if json {
+            if let Ok(line) = serde_json::to_string(&json!({"type": "event", "event": e})) {
+                println!("{line}");
+            }
+            continue;
+        }
+        match &e.kind {
+            EventKind::StateChanged { to, reason, .. } => eprintln!("[{to}] {reason}"),
+            EventKind::ToolRequested { call } => {
+                eprintln!("  > {} {}", call.name, short(&call.args.to_string(), 120))
+            }
+            EventKind::ToolCompleted { observation, .. } => {
+                eprintln!(
+                    "    {:?} ({} bytes{})",
+                    observation.status,
+                    observation.bytes_total,
+                    if observation.truncated {
+                        ", truncated"
+                    } else {
+                        ""
+                    }
+                );
+            }
+            EventKind::ModelResponse { text, .. } if !text.trim().is_empty() => {
+                eprintln!("  model: {}", short(text.trim(), 200))
+            }
+            EventKind::AgentOutput { agent, line } => eprintln!("  {agent}: {}", short(line, 160)),
+            EventKind::EvidenceRecorded { evidence } => {
+                eprintln!("  check `{}`: {:?}", evidence.procedure, evidence.status);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn short(s: &str, max: usize) -> String {
+    let one_line = s.replace(['\n', '\r'], " ");
+    if one_line.chars().count() <= max {
+        one_line
+    } else {
+        format!("{}...", one_line.chars().take(max).collect::<String>())
+    }
+}
+
+fn print_result(r: &RunResult, json: bool) -> Result<()> {
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string(&json!({"type": "result", "result": r}))?
+        );
+        return Ok(());
+    }
+    eprintln!();
+    eprintln!("state:    {}", r.state);
+    eprintln!(
+        "checks:   {} of {} mandatory passed ({} stale, {} failed, {} unproven)",
+        r.gate.passed, r.gate.mandatory, r.gate.stale, r.gate.failed, r.gate.unproven
+    );
+    eprintln!("attempts: {}", r.attempts);
+    eprintln!(
+        "usage:    {} calls, {} in / {} out tokens ({} cached), {:.1}s",
+        r.usage.model_calls,
+        r.usage.tokens_in,
+        r.usage.tokens_out,
+        r.usage.tokens_cached,
+        r.usage.wall_ms as f64 / 1000.0
+    );
+    eprintln!("task:     {}", r.task_id);
+    if !r.summary.is_empty() {
+        eprintln!("summary:  {}", r.summary.trim());
+    }
+    if r.gate.mandatory == 0 {
+        eprintln!("note:     no --check was given, so nothing was verified");
+    }
+    Ok(())
+}
+
+fn agents(json: bool) -> Result<()> {
+    let found = director_agents::detect_all();
+    if json {
+        println!("{}", serde_json::to_string_pretty(&found)?);
+        return Ok(());
+    }
+    println!(
+        "{:<18} {:<22} {:<14} {:<9} INSTALLED",
+        "ID", "NAME", "MODE", "FLAGS"
+    );
+    for d in &found {
+        let path = d
+            .path
+            .as_ref()
+            .map_or_else(|| "-".to_owned(), |p| p.display().to_string());
+        println!(
+            "{:<18} {:<22} {:<14} {:<9} {path}",
+            d.id,
+            d.name,
+            d.tier,
+            if d.verified { "verified" } else { "unchecked" }
+        );
+    }
+    let installed = found.iter().filter(|d| d.path.is_some()).count();
+    println!(
+        "\n{installed} of {} installed. Run one with: director run --agent <id> --task \"...\" --check \"<test command>\"",
+        found.len()
+    );
+    Ok(())
+}
+
+fn providers(json: bool) -> Result<()> {
+    let rows: Vec<_> = PRESETS
+        .iter()
+        .map(|p| {
+            // Report where a key comes from, never the key itself.
+            let key = match (p.api_key(), p.key_required) {
+                (Some((_, var)), _) => format!("set ({var})"),
+                (None, true) => format!("missing ({})", p.key_env.join(" or ")),
+                (None, false) => "not needed".to_owned(),
+            };
+            (p, key)
+        })
+        .collect();
+    if json {
+        let v: Vec<_> = rows.iter().map(|(p, key)| json!({"id": p.id, "label": p.label, "protocol": p.protocol, "base_url": p.effective_base_url(), "key": key})).collect();
+        println!("{}", serde_json::to_string_pretty(&v)?);
+        return Ok(());
+    }
+    println!("{:<18} {:<30} {:<12} KEY", "PRESET", "LABEL", "PROTOCOL");
+    for (p, key) in rows {
+        println!(
+            "{:<18} {:<30} {:<12} {key}",
+            p.id,
+            p.label,
+            format!("{:?}", p.protocol)
+        );
+    }
+    println!("\nUse as --model <preset>/<model>, e.g. --model openrouter/qwen/qwen3-coder");
+    Ok(())
+}
+
+async fn status(task_id: &str, repo: &Path, state: Option<PathBuf>) -> Result<ExitCode> {
+    let dir = state.unwrap_or_else(|| repo.join(".director"));
+    let journal = Journal::open(&dir.join("director.db")).await?;
+    let id = task_id.parse().context("task id")?;
+    match journal.task_state(id).await? {
+        Some(s) => {
+            println!("{task_id}: {s}");
+            Ok(ExitCode::SUCCESS)
+        }
+        None => bail!("no task {task_id} in {}", dir.display()),
+    }
+}
+
+async fn doctor(json: bool) -> Result<()> {
+    let mut checks = Vec::new();
+    let git = director_agents::which("git");
+    checks.push(json!({"check": "git on PATH", "ok": git.is_some(), "detail": git.map(|p| p.display().to_string())}));
+    let shell = if cfg!(windows) { "cmd" } else { "bash" };
+    let sh = director_agents::which(shell);
+    checks.push(json!({"check": format!("{shell} on PATH"), "ok": sh.is_some(), "detail": sh.map(|p| p.display().to_string())}));
+
+    let keys: Vec<_> = PRESETS
+        .iter()
+        .filter(|p| p.key_required && p.api_key().is_some())
+        .map(|p| p.id)
+        .collect();
+    checks.push(json!({"check": "provider keys", "ok": !keys.is_empty(), "detail": if keys.is_empty() { "none set; run `director providers`".to_owned() } else { keys.join(", ") }}));
+
+    // For installed agents with unverified flags, see whether `--help` mentions them.
+    for d in director_agents::detect_all()
+        .into_iter()
+        .filter(|d| d.path.is_some())
+    {
+        let Some(spec) = director_agents::find(d.id) else {
+            continue;
+        };
+        let Some(h) = spec.headless else {
+            checks.push(json!({"check": format!("agent {}", d.id), "ok": true, "detail": format!("installed; {}", spec.tier())}));
+            continue;
+        };
+        let exe = d.path.clone().unwrap_or_default();
+        // Flags of `codex exec ...` live in `codex exec --help`.
+        let mut help_args: Vec<&str> = h
+            .args
+            .iter()
+            .copied()
+            .take_while(|a| !a.starts_with('-') && *a != "{prompt}")
+            .collect();
+        help_args.push("--help");
+        let help = tokio::time::timeout(
+            Duration::from_secs(15),
+            tokio::process::Command::new(&exe).args(&help_args).output(),
+        )
+        .await;
+        let text = match help {
+            Ok(Ok(o)) => format!(
+                "{}{}",
+                String::from_utf8_lossy(&o.stdout),
+                String::from_utf8_lossy(&o.stderr)
+            ),
+            _ => String::new(),
+        };
+        let flags: Vec<&str> = h
+            .args
+            .iter()
+            .chain(h.edit_args)
+            .copied()
+            .filter(|a| a.starts_with('-'))
+            .collect();
+        let missing: Vec<&str> = flags
+            .iter()
+            .copied()
+            .filter(|f| !text.contains(f))
+            .collect();
+        let detail = if text.is_empty() {
+            "installed; `--help` gave no output".to_owned()
+        } else if missing.is_empty() {
+            "headless flags found in --help".to_owned()
+        } else {
+            format!(
+                "`{}` does not mention: {}",
+                help_args.join(" "),
+                missing.join(" ")
+            )
+        };
+        checks.push(json!({"check": format!("agent {}", d.id), "ok": missing.is_empty() && !text.is_empty(), "detail": detail}));
+    }
+
+    if json {
+        println!("{}", serde_json::to_string_pretty(&checks)?);
+    } else {
+        for c in &checks {
+            let ok = if c["ok"].as_bool() == Some(true) {
+                "ok  "
+            } else {
+                "warn"
+            };
+            println!(
+                "[{ok}] {}: {}",
+                c["check"].as_str().unwrap_or_default(),
+                c["detail"].as_str().unwrap_or("-")
+            );
+        }
+    }
+    Ok(())
+}

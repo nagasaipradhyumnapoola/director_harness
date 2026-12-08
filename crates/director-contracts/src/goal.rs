@@ -1,0 +1,122 @@
+//! Goal Contract, acceptance criteria and evidence (spec §14, §20).
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+
+use crate::ids::{CriterionId, EvidenceId, GoalId, TaskId};
+
+/// Monotonic version of the workspace contents as seen by the kernel.
+///
+/// Every mutating tool call bumps it. Evidence records the version it checked;
+/// evidence from an older version is stale and cannot satisfy the gate.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
+)]
+pub struct WorkspaceVersion(pub u64);
+
+impl WorkspaceVersion {
+    #[must_use]
+    pub const fn next(self) -> Self {
+        Self(self.0 + 1)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VerificationMethod {
+    /// A command whose exit status decides the result.
+    Deterministic,
+    /// A model judgement (never sufficient alone for mandatory criteria; Phase 2+).
+    Model,
+    /// A person decides.
+    Human,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CriterionStatus {
+    #[default]
+    NotEvaluated,
+    Passed,
+    Failed,
+    Inconclusive,
+    Blocked,
+    NeedsHuman,
+    /// Explicitly waived by the user. Not the same as passed.
+    Waived,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AcceptanceCriterion {
+    pub id: CriterionId,
+    pub expected_behavior: String,
+    pub verification_method: VerificationMethod,
+    /// Command run for deterministic criteria (exit status 0 = pass).
+    pub check_command: Option<String>,
+    pub mandatory: bool,
+    pub status: CriterionStatus,
+    pub evidence_ids: Vec<EvidenceId>,
+}
+
+impl AcceptanceCriterion {
+    pub fn deterministic(expected_behavior: impl Into<String>, command: impl Into<String>) -> Self {
+        Self {
+            id: CriterionId::new(),
+            expected_behavior: expected_behavior.into(),
+            verification_method: VerificationMethod::Deterministic,
+            check_command: Some(command.into()),
+            mandatory: true,
+            status: CriterionStatus::NotEvaluated,
+            evidence_ids: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GoalContract {
+    pub schema_version: u32,
+    pub id: GoalId,
+    pub version: u32,
+    pub user_objective: String,
+    pub required_outcomes: Vec<String>,
+    pub prohibited_changes: Vec<String>,
+    pub acceptance_criteria: Vec<AcceptanceCriterion>,
+    pub approved_assumptions: Vec<String>,
+    pub unresolved_uncertainties: Vec<String>,
+}
+
+impl GoalContract {
+    pub fn from_objective(
+        objective: impl Into<String>,
+        criteria: Vec<AcceptanceCriterion>,
+    ) -> Self {
+        Self {
+            schema_version: crate::SCHEMA_VERSION,
+            id: GoalId::new(),
+            version: 1,
+            user_objective: objective.into(),
+            required_outcomes: Vec::new(),
+            prohibited_changes: Vec::new(),
+            acceptance_criteria: criteria,
+            approved_assumptions: Vec::new(),
+            unresolved_uncertainties: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EvidenceRecord {
+    pub schema_version: u32,
+    pub id: EvidenceId,
+    pub task_id: TaskId,
+    pub criterion_id: CriterionId,
+    pub evaluated_version: WorkspaceVersion,
+    pub method: VerificationMethod,
+    pub executed_at: DateTime<Utc>,
+    /// What was run, e.g. the check command.
+    pub procedure: String,
+    /// Bounded excerpt of what was observed (exit code, output tail).
+    pub observed_result: String,
+    pub status: CriterionStatus,
+    pub limitations: Vec<String>,
+}

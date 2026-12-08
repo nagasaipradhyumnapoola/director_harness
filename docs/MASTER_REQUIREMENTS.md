@@ -72,8 +72,8 @@ North-star goal (user): Director should top SWE-agent benchmarks (SWE-bench fami
 
 | ID | Requirement | Spec | Phase | Acceptance test | Status |
 |---|---|---|---|---|---|
-| R-050 | External harness adapters with declared capability contracts | §53–55 | 6 | §141 | planned |
-| R-051 | Subscriptions, BYOK and local inference; no token extraction or restriction bypass | §56–57 | 1 (BYOK) / 6 | provider tests | planned |
+| R-050 | External harness adapters with declared capability contracts: every agent CLI Orca supports, via ACP / native headless JSON / plain headless (ADR-012) | §53–55 | 1 (registry, headless) / 6 (UI, resume) | §141 | in progress |
+| R-051 | Subscriptions, BYOK and local inference across providers (Anthropic, OpenAI-compatible presets, Gemini, local); no token extraction or restriction bypass (ADR-008) | §56–57 | 1 (BYOK, local) / 6 | provider tests | in progress |
 | R-052 | Universal session import and same-model resume; reconstructed continuation labelled | §58 | 6 | §142 | planned |
 
 ## Version control, cloud, devices

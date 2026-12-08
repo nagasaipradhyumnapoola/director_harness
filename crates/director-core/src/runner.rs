@@ -1,0 +1,330 @@
+//! The run loop: execute, verify, repair, finish. Works the same for the
+//! native model loop and for external agent CLIs.
+
+use std::{path::PathBuf, time::Duration};
+
+use director_agents::{AgentInvocation, AgentPermissions, AgentSpec};
+use director_contracts::{
+    CriterionStatus, InvocationId, TaskState, ToolCall, ToolSpec, ToolStatus, Usage,
+};
+use director_providers::{Block, Message, ModelProvider, ModelRequest, Role, StopReason};
+use director_tools::Toolbox;
+use serde::Serialize;
+use serde_json::json;
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+
+use crate::{
+    gate::{FinishReason, GateReport},
+    kernel::{Kernel, KernelError},
+    mask::{MaskPolicy, mask},
+    prompt,
+};
+
+#[derive(Debug, Clone, Copy)]
+pub struct RunConfig {
+    pub max_output_tokens: u32,
+    /// Extra execute/verify rounds after the first failed verification.
+    pub max_repairs: u32,
+    pub mask: MaskPolicy,
+    pub check_timeout: Duration,
+    /// Used for external agents when no wall-time budget is set.
+    pub default_agent_timeout: Duration,
+}
+
+impl Default for RunConfig {
+    fn default() -> Self {
+        Self {
+            max_output_tokens: 8192,
+            max_repairs: 2,
+            mask: MaskPolicy::default(),
+            check_timeout: Duration::from_secs(900),
+            default_agent_timeout: Duration::from_secs(1800),
+        }
+    }
+}
+
+pub enum Backend<'a> {
+    Native(&'a dyn ModelProvider),
+    External {
+        spec: &'static AgentSpec,
+        exe: PathBuf,
+        model: Option<String>,
+        permissions: AgentPermissions,
+    },
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RunResult {
+    pub task_id: String,
+    pub run_id: String,
+    pub state: TaskState,
+    pub gate: GateReport,
+    pub usage: Usage,
+    pub attempts: u32,
+    pub summary: String,
+}
+
+enum AttemptEnd {
+    Done(String),
+    Budget,
+    Cancelled,
+    Error(String),
+}
+
+fn finish_tool() -> ToolSpec {
+    ToolSpec {
+        name: "finish".into(),
+        description: "Call when the task is complete. Director then runs the acceptance checks."
+            .into(),
+        input_schema: json!({"type":"object","properties":{"summary":{"type":"string"}},"required":["summary"]}),
+    }
+}
+
+/// Runs a task to a terminal state.
+pub async fn run_task(
+    kernel: &mut Kernel,
+    toolbox: &Toolbox,
+    backend: Backend<'_>,
+    cfg: &RunConfig,
+    cancel: &CancellationToken,
+) -> Result<RunResult, KernelError> {
+    kernel
+        .transition(TaskState::Ready, "goal contract recorded")
+        .await?;
+    kernel.transition(TaskState::Executing, "starting").await?;
+
+    let has_checks = kernel
+        .goal()
+        .acceptance_criteria
+        .iter()
+        .any(|c| c.check_command.is_some());
+    let mut conversation = vec![Message::user_text(prompt::task_prompt(kernel.goal()))];
+    let mut repair: Option<String> = None;
+    let mut attempts = 0u32;
+    let mut summary = String::new();
+
+    let reason = loop {
+        attempts += 1;
+        let end = match &backend {
+            Backend::Native(p) => {
+                native_attempt(kernel, toolbox, *p, &mut conversation, cfg, cancel).await?
+            }
+            Backend::External {
+                spec,
+                exe,
+                model,
+                permissions,
+            } => {
+                let inv_prompt = prompt::external_prompt(kernel.goal(), repair.as_deref());
+                let timeout = kernel
+                    .budget()
+                    .remaining()
+                    .max_wall_ms
+                    .map_or(cfg.default_agent_timeout, Duration::from_millis);
+                let inv = AgentInvocation {
+                    prompt: &inv_prompt,
+                    model: model.as_deref(),
+                    permissions: *permissions,
+                    timeout,
+                };
+                external_attempt(kernel, toolbox, spec, exe, &inv, cancel).await?
+            }
+        };
+        match end {
+            AttemptEnd::Done(s) => summary = s,
+            AttemptEnd::Budget => break FinishReason::BudgetExhausted,
+            AttemptEnd::Cancelled => break FinishReason::Cancelled,
+            AttemptEnd::Error(e) => {
+                summary = e;
+                break FinishReason::Error;
+            }
+        }
+        if !has_checks {
+            break FinishReason::ModelDone;
+        }
+
+        kernel
+            .transition(
+                TaskState::Verifying,
+                "agent finished; running acceptance checks",
+            )
+            .await?;
+        let gate = kernel
+            .verify(toolbox.workspace(), cfg.check_timeout)
+            .await?;
+        if gate.all_satisfied() {
+            break FinishReason::ModelDone;
+        }
+        if attempts > cfg.max_repairs || kernel.budget().exhausted().is_some() {
+            break FinishReason::BudgetExhausted;
+        }
+        let failures: Vec<(String, String)> = kernel
+            .goal()
+            .acceptance_criteria
+            .iter()
+            .filter(|c| c.status != CriterionStatus::Passed && c.status != CriterionStatus::Waived)
+            .filter_map(|c| {
+                let ev = kernel
+                    .evidence()
+                    .iter()
+                    .rev()
+                    .find(|e| e.criterion_id == c.id)?;
+                Some((ev.procedure.clone(), ev.observed_result.clone()))
+            })
+            .collect();
+        let text = prompt::repair_prompt(&failures);
+        conversation.push(Message::user_text(text.clone()));
+        repair = Some(text);
+        kernel
+            .transition(TaskState::Executing, "checks failed; repairing")
+            .await?;
+    };
+
+    let state = kernel.finish(reason, &summary).await?;
+    Ok(RunResult {
+        task_id: kernel.task_id().to_string(),
+        run_id: kernel.run_id().to_string(),
+        state,
+        gate: kernel.gate(),
+        usage: kernel.budget().used(),
+        attempts,
+        summary,
+    })
+}
+
+async fn native_attempt(
+    kernel: &mut Kernel,
+    toolbox: &Toolbox,
+    provider: &dyn ModelProvider,
+    conversation: &mut Vec<Message>,
+    cfg: &RunConfig,
+    cancel: &CancellationToken,
+) -> Result<AttemptEnd, KernelError> {
+    let mut tools = Toolbox::specs();
+    tools.push(finish_tool());
+    loop {
+        if cancel.is_cancelled() {
+            return Ok(AttemptEnd::Cancelled);
+        }
+        if kernel.budget().exhausted().is_some() {
+            return Ok(AttemptEnd::Budget);
+        }
+        let req = ModelRequest {
+            system: prompt::SYSTEM_PROMPT.to_owned(),
+            messages: mask(conversation, cfg.mask),
+            tools: tools.clone(),
+            max_output_tokens: cfg.max_output_tokens,
+        };
+        let resp = tokio::select! {
+            r = provider.complete(&req) => r,
+            () = cancel.cancelled() => return Ok(AttemptEnd::Cancelled),
+        };
+        let resp = match resp {
+            Ok(r) => r,
+            Err(e) => return Ok(AttemptEnd::Error(format!("model call failed: {e}"))),
+        };
+        kernel
+            .record_model(&resp.text, resp.tool_calls.len(), resp.usage)
+            .await?;
+        conversation.push(resp.to_message());
+
+        if resp.tool_calls.is_empty() {
+            if resp.stop == StopReason::MaxTokens {
+                conversation.push(Message::user_text("Your reply was cut off. Continue."));
+                continue;
+            }
+            // Ending a turn without tools means the agent considers itself done.
+            return Ok(AttemptEnd::Done(resp.text));
+        }
+
+        let mut results = Vec::with_capacity(resp.tool_calls.len());
+        let mut finished = None;
+        for tc in &resp.tool_calls {
+            if tc.name == "finish" {
+                let s = tc.args["summary"].as_str().unwrap_or_default().to_owned();
+                results.push(Block::ToolResult {
+                    id: tc.id.clone(),
+                    name: tc.name.clone(),
+                    content: "Recorded. Director will now verify.".into(),
+                    is_error: false,
+                });
+                finished = Some(s);
+                continue;
+            }
+            let call = ToolCall {
+                id: InvocationId::new(),
+                provider_call_id: tc.id.clone(),
+                name: tc.name.clone(),
+                args: tc.args.clone(),
+            };
+            kernel.record_tool_requested(&call).await?;
+            let obs = tokio::select! {
+                o = toolbox.execute(&call) => o,
+                () = cancel.cancelled() => return Ok(AttemptEnd::Cancelled),
+            };
+            kernel.record_tool_completed(&obs).await?;
+            results.push(Block::ToolResult {
+                id: tc.id.clone(),
+                name: tc.name.clone(),
+                content: obs.summary,
+                is_error: obs.status != ToolStatus::Ok,
+            });
+        }
+        conversation.push(Message {
+            role: Role::User,
+            content: results,
+        });
+        if let Some(s) = finished {
+            return Ok(AttemptEnd::Done(s));
+        }
+    }
+}
+
+async fn external_attempt(
+    kernel: &mut Kernel,
+    toolbox: &Toolbox,
+    spec: &'static AgentSpec,
+    exe: &std::path::Path,
+    inv: &AgentInvocation<'_>,
+    cancel: &CancellationToken,
+) -> Result<AttemptEnd, KernelError> {
+    let ws = toolbox.workspace();
+    let before = ws.fingerprint();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let run = director_agents::run(spec, exe, ws.root(), inv, tx);
+    tokio::pin!(run);
+
+    let outcome = loop {
+        tokio::select! {
+            Some(line) = rx.recv() => kernel.record_agent_line(spec.id, &line.raw).await?,
+            r = &mut run => break r,
+            () = cancel.cancelled() => return Ok(AttemptEnd::Cancelled),
+        }
+    };
+    while let Ok(line) = rx.try_recv() {
+        kernel.record_agent_line(spec.id, &line.raw).await?;
+    }
+    let outcome = match outcome {
+        Ok(o) => o,
+        Err(e) => return Ok(AttemptEnd::Error(e.to_string())),
+    };
+    kernel
+        .record_model(&outcome.final_text, 0, outcome.usage)
+        .await?;
+    if ws.fingerprint() != before {
+        kernel.workspace_changed().await?;
+    }
+    if outcome.timed_out {
+        return Ok(AttemptEnd::Budget);
+    }
+    match outcome.exit_code {
+        Some(0) => Ok(AttemptEnd::Done(outcome.final_text)),
+        code => Ok(AttemptEnd::Error(format!(
+            "{} exited with {}: {}",
+            spec.name,
+            code.map_or_else(|| "a signal".to_owned(), |c| c.to_string()),
+            outcome.stderr_tail.trim()
+        ))),
+    }
+}

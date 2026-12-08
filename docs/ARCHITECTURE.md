@@ -48,7 +48,8 @@ Phase 1 creates only what has code:
 crates/
   director-contracts/   # serde types for §14 contracts, versioned
   director-core/        # kernel: state machine, journal, budgets, permissions, gate
-  director-providers/   # model provider trait + adapters
+  director-providers/   # model provider trait + adapters per protocol family (ADR-008)
+  director-agents/      # external agent CLI registry + ACP/headless adapters (ADR-012)
   director-tools/       # tool gateway + built-in tools, PTY later
   director-cli/         # `director` binary: run, status, doctor, serve (later)
 benchmarks/             # SWE-bench / Terminal-Bench adapters + ablation configs

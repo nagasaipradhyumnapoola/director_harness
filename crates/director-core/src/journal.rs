@@ -1,0 +1,305 @@
+//! SQLite event journal (ADR-005): append-only events, derived state updated
+//! in the same transaction, WAL mode, idempotent appends.
+
+use std::{path::Path, str::FromStr};
+
+use chrono::{DateTime, Utc};
+use director_contracts::{Event, EventKind, RunId, TaskId, TaskState};
+use sqlx::{
+    Row, SqlitePool,
+    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous},
+};
+
+const SCHEMA: &str = include_str!("schema.sql");
+const DB_SCHEMA_VERSION: i64 = 1;
+
+#[derive(Debug, thiserror::Error)]
+pub enum JournalError {
+    #[error(transparent)]
+    Sql(#[from] sqlx::Error),
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
+    #[error("bad timestamp in journal: {0}")]
+    Time(#[from] chrono::ParseError),
+    #[error("bad id in journal: {0}")]
+    Id(#[from] director_contracts::ids::IdError),
+    #[error("journal schema {found} is newer than this build supports ({supported})")]
+    SchemaTooNew { found: i64, supported: i64 },
+}
+
+#[derive(Debug, Clone)]
+pub struct Journal {
+    pool: SqlitePool,
+}
+
+impl Journal {
+    /// Opens (creating if needed) the journal at `path`.
+    pub async fn open(path: &Path) -> Result<Self, JournalError> {
+        let opts = SqliteConnectOptions::new()
+            .filename(path)
+            .create_if_missing(true)
+            .journal_mode(SqliteJournalMode::Wal)
+            .synchronous(SqliteSynchronous::Normal);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(4)
+            .connect_with(opts)
+            .await?;
+        Self::migrate(&pool).await?;
+        Ok(Self { pool })
+    }
+
+    /// In-memory journal for tests.
+    pub async fn in_memory() -> Result<Self, JournalError> {
+        let opts = SqliteConnectOptions::from_str("sqlite::memory:")?;
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(opts)
+            .await?;
+        Self::migrate(&pool).await?;
+        Ok(Self { pool })
+    }
+
+    async fn migrate(pool: &SqlitePool) -> Result<(), JournalError> {
+        let found: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(pool)
+            .await?;
+        if found > DB_SCHEMA_VERSION {
+            return Err(JournalError::SchemaTooNew {
+                found,
+                supported: DB_SCHEMA_VERSION,
+            });
+        }
+        if found < DB_SCHEMA_VERSION {
+            sqlx::raw_sql(SCHEMA).execute(pool).await?;
+            sqlx::raw_sql(&format!("PRAGMA user_version = {DB_SCHEMA_VERSION}"))
+                .execute(pool)
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Registers a run. Must be called before the run's first event.
+    pub async fn begin_run(
+        &self,
+        run: RunId,
+        task: TaskId,
+        model: &str,
+        at: DateTime<Utc>,
+    ) -> Result<(), JournalError> {
+        sqlx::query("INSERT INTO runs (id, task_id, model, started_at) VALUES (?, ?, ?, ?)")
+            .bind(run.to_string())
+            .bind(task.to_string())
+            .bind(model)
+            .bind(at.to_rfc3339())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Appends one event and updates derived rows atomically.
+    /// Returns `false` if an event with the same idempotency key already exists.
+    pub async fn append(&self, e: &Event) -> Result<bool, JournalError> {
+        let mut tx = self.pool.begin().await?;
+        let at = e.at.to_rfc3339();
+        let inserted = sqlx::query(
+            "INSERT OR IGNORE INTO events (id, task_id, run_id, seq, kind, payload, at, idempotency_key)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(e.id.to_string())
+        .bind(e.task_id.to_string())
+        .bind(e.run_id.to_string())
+        .bind(i64::try_from(e.seq).unwrap_or(i64::MAX))
+        .bind(kind_name(&e.kind))
+        .bind(serde_json::to_string(&e.kind)?)
+        .bind(&at)
+        .bind(format!("{}:{}", e.run_id, e.seq))
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        if inserted == 0 {
+            tx.rollback().await?;
+            return Ok(false);
+        }
+
+        match &e.kind {
+            EventKind::TaskCreated { goal } => {
+                sqlx::query(
+                    "INSERT INTO tasks (id, objective, goal_json, state, created_at, updated_at)
+                     VALUES (?, ?, ?, ?, ?, ?)",
+                )
+                .bind(e.task_id.to_string())
+                .bind(&goal.user_objective)
+                .bind(serde_json::to_string(goal)?)
+                .bind(TaskState::Created.as_str())
+                .bind(&at)
+                .bind(&at)
+                .execute(&mut *tx)
+                .await?;
+            }
+            EventKind::StateChanged { to, .. } => {
+                sqlx::query("UPDATE tasks SET state = ?, updated_at = ? WHERE id = ?")
+                    .bind(to.as_str())
+                    .bind(&at)
+                    .bind(e.task_id.to_string())
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            EventKind::RunFinished { state, usage, .. } => {
+                sqlx::query("UPDATE runs SET ended_at = ?, state = ?, usage_json = ? WHERE id = ?")
+                    .bind(&at)
+                    .bind(state.as_str())
+                    .bind(serde_json::to_string(usage)?)
+                    .bind(e.run_id.to_string())
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            _ => {}
+        }
+        tx.commit().await?;
+        Ok(true)
+    }
+
+    /// Events of a run after `after_seq`, in order. Used for replay and reconnects.
+    pub async fn events_after(
+        &self,
+        run: RunId,
+        after_seq: u64,
+    ) -> Result<Vec<Event>, JournalError> {
+        let rows = sqlx::query(
+            "SELECT id, task_id, run_id, seq, payload, at FROM events WHERE run_id = ? AND seq > ? ORDER BY seq",
+        )
+        .bind(run.to_string())
+        .bind(i64::try_from(after_seq).unwrap_or(i64::MAX))
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter()
+            .map(|r| {
+                Ok(Event {
+                    id: r.get::<String, _>("id").parse()?,
+                    task_id: r.get::<String, _>("task_id").parse()?,
+                    run_id: r.get::<String, _>("run_id").parse()?,
+                    seq: u64::try_from(r.get::<i64, _>("seq")).unwrap_or(0),
+                    at: DateTime::parse_from_rfc3339(&r.get::<String, _>("at"))?
+                        .with_timezone(&Utc),
+                    kind: serde_json::from_str(&r.get::<String, _>("payload"))?,
+                })
+            })
+            .collect()
+    }
+
+    /// Current derived state of a task.
+    pub async fn task_state(&self, task: TaskId) -> Result<Option<String>, JournalError> {
+        Ok(sqlx::query_scalar("SELECT state FROM tasks WHERE id = ?")
+            .bind(task.to_string())
+            .fetch_optional(&self.pool)
+            .await?)
+    }
+}
+
+const fn kind_name(k: &EventKind) -> &'static str {
+    match k {
+        EventKind::TaskCreated { .. } => "task_created",
+        EventKind::StateChanged { .. } => "state_changed",
+        EventKind::ModelResponse { .. } => "model_response",
+        EventKind::ToolRequested { .. } => "tool_requested",
+        EventKind::ToolCompleted { .. } => "tool_completed",
+        EventKind::EvidenceRecorded { .. } => "evidence_recorded",
+        EventKind::AgentOutput { .. } => "agent_output",
+        EventKind::WorkspaceChanged { .. } => "workspace_changed",
+        EventKind::RunFinished { .. } => "run_finished",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use director_contracts::{EventId, GoalContract};
+
+    fn event(task: TaskId, run: RunId, seq: u64, kind: EventKind) -> Event {
+        Event {
+            id: EventId::new(),
+            task_id: task,
+            run_id: run,
+            seq,
+            at: Utc::now(),
+            kind,
+        }
+    }
+
+    #[tokio::test]
+    async fn append_updates_derived_state_and_replays() {
+        let j = Journal::in_memory().await.expect("open");
+        let (task, run) = (TaskId::new(), RunId::new());
+        j.begin_run(run, task, "test-model", Utc::now())
+            .await
+            .expect("run");
+        let goal = GoalContract::from_objective("fix bug", vec![]);
+        assert!(
+            j.append(&event(task, run, 1, EventKind::TaskCreated { goal }))
+                .await
+                .expect("append")
+        );
+        let change = EventKind::StateChanged {
+            from: TaskState::Created,
+            to: TaskState::Ready,
+            reason: "ok".into(),
+        };
+        assert!(
+            j.append(&event(task, run, 2, change))
+                .await
+                .expect("append")
+        );
+
+        assert_eq!(
+            j.task_state(task).await.expect("state").as_deref(),
+            Some("READY")
+        );
+        let replay = j.events_after(run, 1).await.expect("replay");
+        assert_eq!(replay.len(), 1);
+        assert_eq!(replay[0].seq, 2);
+    }
+
+    #[tokio::test]
+    async fn duplicate_seq_is_ignored() {
+        let j = Journal::in_memory().await.expect("open");
+        let (task, run) = (TaskId::new(), RunId::new());
+        let goal = GoalContract::from_objective("x", vec![]);
+        assert!(
+            j.append(&event(
+                task,
+                run,
+                1,
+                EventKind::TaskCreated { goal: goal.clone() }
+            ))
+            .await
+            .expect("first")
+        );
+        assert!(
+            !j.append(&event(task, run, 1, EventKind::TaskCreated { goal }))
+                .await
+                .expect("second")
+        );
+    }
+
+    #[tokio::test]
+    async fn events_cannot_be_rewritten() {
+        let j = Journal::in_memory().await.expect("open");
+        let (task, run) = (TaskId::new(), RunId::new());
+        let goal = GoalContract::from_objective("x", vec![]);
+        j.append(&event(task, run, 1, EventKind::TaskCreated { goal }))
+            .await
+            .expect("append");
+        assert!(
+            sqlx::query("DELETE FROM events")
+                .execute(&j.pool)
+                .await
+                .is_err()
+        );
+        assert!(
+            sqlx::query("UPDATE events SET kind = 'x'")
+                .execute(&j.pool)
+                .await
+                .is_err()
+        );
+    }
+}

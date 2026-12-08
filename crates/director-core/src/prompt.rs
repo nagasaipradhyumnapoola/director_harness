@@ -1,0 +1,59 @@
+//! Prompts for the native agent and for external agent CLIs.
+
+use std::fmt::Write as _;
+
+use director_contracts::GoalContract;
+
+pub const SYSTEM_PROMPT: &str = "\
+You are Director's coding agent, working inside a software repository.
+
+How to work:
+- Explore before editing: list directories, search, read the relevant code.
+- Reproduce the problem when you can (run the code or a test) before changing it.
+- Make the smallest change that fully solves the task. Keep the existing style.
+- After editing, run the relevant tests or commands to check your work.
+- Paths are relative to the repository root.
+- When the work is complete, call the `finish` tool with a short summary of what you changed and how you checked it.
+
+Director runs the acceptance checks itself after you finish. Your summary is not taken as proof, so do not claim checks passed unless you ran them.";
+
+/// The first user message: objective plus how success will be judged.
+pub fn task_prompt(goal: &GoalContract) -> String {
+    let mut p = format!("Task:\n{}\n", goal.user_objective.trim());
+    let checks: Vec<_> = goal
+        .acceptance_criteria
+        .iter()
+        .filter_map(|c| c.check_command.as_deref())
+        .collect();
+    if checks.is_empty() {
+        p.push_str("\nNo acceptance command was given. Check your work with the project's own tests where they exist.\n");
+    } else {
+        p.push_str("\nThe task is accepted only when these commands exit with status 0 (Director runs them after you finish):\n");
+        for c in checks {
+            let _ = writeln!(p, "- `{c}`");
+        }
+    }
+    p
+}
+
+/// Message sent after a failed verification, so the agent can repair.
+pub fn repair_prompt(failures: &[(String, String)]) -> String {
+    let mut p = String::from(
+        "Director ran the acceptance checks and some failed. Fix the cause, then finish again.\n",
+    );
+    for (cmd, observed) in failures {
+        let _ = write!(p, "\n`{cmd}`:\n{observed}\n");
+    }
+    p
+}
+
+/// Full prompt for an external agent CLI, which runs its own loop.
+pub fn external_prompt(goal: &GoalContract, repair: Option<&str>) -> String {
+    let mut p = task_prompt(goal);
+    p.push_str("\nWork in the current directory. Make the changes directly in the files; do not just describe them.\n");
+    if let Some(r) = repair {
+        p.push('\n');
+        p.push_str(r);
+    }
+    p
+}

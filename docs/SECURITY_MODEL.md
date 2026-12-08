@@ -34,3 +34,16 @@ User source code · API keys and OAuth sessions · cloud credentials · project 
 - Network off for tools by default in benchmark mode except the model provider.
 - Telemetry off by default.
 - Audit log of every permission decision, append-only.
+
+## Open item: model-run commands are not OS-sandboxed yet (raised 2026-12-08)
+
+`run_command` and external agents run with the user's own OS permissions, limited only to the workspace as their working directory. In place now:
+- An environment allowlist: secrets never reach model-run commands.
+- Timeouts that kill the whole process tree.
+- External agents default to their own edit-only or sandboxed mode (`--agent-permissions edits`).
+
+Still needed:
+- An OS sandbox: bubblewrap or Landlock on Linux, sandbox-exec on macOS, an AppContainer or job object on Windows, or a container. Writes limited to the workspace and network off by default.
+- A command classifier with approval prompts for destructive operations (desktop, Phase 6).
+
+Until then, run untrusted repositories inside a container or VM. Benchmark runs already run in one per task.

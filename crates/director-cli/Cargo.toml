@@ -1,0 +1,28 @@
+[package]
+name = "director-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "director"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive", "env"] }
+director-agents = { version = "0.1.0", path = "../director-agents" }
+director-contracts = { version = "0.1.0", path = "../director-contracts" }
+director-core = { version = "0.1.0", path = "../director-core" }
+director-providers = { version = "0.1.0", path = "../director-providers" }
+director-tools = { version = "0.1.0", path = "../director-tools" }
+serde_json = "1.0.157"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "signal", "process", "time"] }
+tokio-util = "0.7.20"
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+
+[lints]
+workspace = true
