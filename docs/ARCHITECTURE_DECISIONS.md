@@ -53,6 +53,21 @@ Format: context → decision → consequences. Status `accepted` unless noted. D
   Director does not trust the external agent's "done". It snapshots the workspace before and after, bumps the workspace version when contents changed, and runs the same Completion Gate on the result.
 - **Consequences:** the gate and journal work the same for native and external agents, which also gives evaluation Config B (same model inside its own harness, verified by Director). CLI flags drift between releases, so registry entries carry a `verified` flag and `director doctor` probes `--help` before use. Logins and subscriptions stay with each CLI; Director never reads their tokens (R-051).
 
+## ADR-013 Built-in code review stage
+- **Context:** checks prove what they test and nothing more. A change can pass every check and still be wrong in ways a reviewer would catch: missed edge cases, half of the task left undone, a security hole, broken callers. Vibe coders often have no one to review their diffs. The user asked for review in the style of CodeRabbit to be part of the orchestration loop.
+- **Decision:** once the acceptance checks pass (or when there are none), a reviewer model reviews the run's diff, the way a review bot reviews a pull request.
+  - **Diff.** Taken against the commit the run started from. New files are included. The diff goes through a temporary git index, so the user's staging area is never touched.
+  - **Tools.** The reviewer has read-only tools (`read_file`, `list_dir`, `search`) and ends by calling `submit_review` with severity-tagged findings: critical, major, minor or nit.
+  - **Repair.** Critical and major findings are blocking. They go back to the agent as a repair round, exactly like failed checks. The agent fixes them or explains in its summary why a finding is wrong. Then the checks and the review run again.
+  - **Modes.** `--review off|advisory|blocking`. The default is advisory: findings trigger repairs, but the final state still comes from the checks alone. In blocking mode, an unresolved blocking finding holds the run at PARTIALLY_VERIFIED.
+  - **Recording.** Every review is journaled as `review_completed` and charged to the run's budget.
+- **Consequences:**
+  - The reviewer is an opinion, never evidence. It can only lower the state, never raise it; a run is VERIFIED only by deterministic checks, and the completion gate is unchanged.
+  - A review that fails (model error, budget, no submission) is recorded with its error and changes nothing.
+  - Review needs git and a reviewer model. Native runs reuse `--model`; agent runs need `--review-model`.
+  - Under `--max-cost-usd`, the reviewer must be the priced model.
+  - The bare profile never reviews, so the ablation baseline stays bare.
+
 ## ADR-009 Status island is a separate always-on-top Tauri window
 - **Decision:** frameless, transparent, non-focusable, click-through when collapsed, docked to top-centre; driven by runtime events.
 - **Consequences:** must be tested on Windows, macOS, Linux (X11/Wayland behaviour differs).

@@ -58,6 +58,10 @@ pub enum EventKind {
     WorkspaceChanged {
         workspace_version: WorkspaceVersion,
     },
+    /// An automated code review of the run's changes (ADR-013).
+    ReviewCompleted {
+        report: crate::ReviewReport,
+    },
     RunFinished {
         state: TaskState,
         summary: String,

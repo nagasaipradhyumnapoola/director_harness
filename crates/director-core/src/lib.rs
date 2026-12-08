@@ -8,6 +8,7 @@ pub mod journal;
 pub mod kernel;
 pub mod mask;
 pub mod prompt;
+pub mod review;
 pub mod runner;
 pub mod state_machine;
 
@@ -15,4 +16,5 @@ pub use budget::{BudgetGovernor, Exhausted};
 pub use gate::{FinishReason, GateReport};
 pub use journal::{Journal, JournalError};
 pub use kernel::{Kernel, KernelError};
+pub use review::{ReviewMode, ReviewSettings};
 pub use runner::{Backend, Profile, RunConfig, RunResult, run_task};

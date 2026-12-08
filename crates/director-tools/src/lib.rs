@@ -5,6 +5,7 @@
 //! original size reported so the model knows output was cut.
 
 mod bound;
+pub mod diff;
 mod fs;
 mod search;
 mod shell;
@@ -14,6 +15,7 @@ use director_contracts::{ToolCall, ToolObservation, ToolSpec, ToolStatus};
 use serde_json::{Value, json};
 
 pub use bound::bound;
+pub use diff::{WorkspaceDiff, base_commit, workspace_diff};
 pub use shell::{CommandOutput, kill_tree, run_shell};
 pub use workspace::{Workspace, WorkspaceError};
 

@@ -5,10 +5,11 @@ use std::{path::PathBuf, time::Duration};
 
 use director_agents::{AgentInvocation, AgentPermissions, AgentSpec, AgentTransport};
 use director_contracts::{
-    CriterionStatus, InvocationId, Pricing, TaskState, ToolCall, ToolSpec, ToolStatus, Usage,
+    CriterionStatus, InvocationId, Pricing, ReviewReport, TaskState, ToolCall, ToolSpec,
+    ToolStatus, Usage,
 };
 use director_providers::{Block, Message, ModelProvider, ModelRequest, Role, StopReason};
-use director_tools::Toolbox;
+use director_tools::{Toolbox, base_commit};
 use serde::Serialize;
 use serde_json::json;
 use tokio::sync::mpsc;
@@ -19,6 +20,7 @@ use crate::{
     kernel::{Kernel, KernelError},
     mask::{MaskPolicy, mask},
     prompt,
+    review::{self, ReviewMode, ReviewSettings},
 };
 
 /// How much of Director's machinery a native run uses.
@@ -47,6 +49,9 @@ pub struct RunConfig {
     pub check_timeout: Duration,
     /// Used for external agents when no wall-time budget is set.
     pub default_agent_timeout: Duration,
+    /// Code review after the checks pass. Needs a reviewer model; never runs
+    /// in the bare profile.
+    pub review: ReviewMode,
 }
 
 impl Default for RunConfig {
@@ -59,6 +64,7 @@ impl Default for RunConfig {
             mask: MaskPolicy::default(),
             check_timeout: Duration::from_secs(900),
             default_agent_timeout: Duration::from_secs(1800),
+            review: ReviewMode::Advisory,
         }
     }
 }
@@ -83,6 +89,8 @@ pub struct RunResult {
     pub usage: Usage,
     pub attempts: u32,
     pub summary: String,
+    /// The last code review, if one ran.
+    pub review: Option<ReviewReport>,
 }
 
 enum AttemptEnd {
@@ -102,10 +110,14 @@ fn finish_tool() -> ToolSpec {
 }
 
 /// Runs a task to a terminal state.
+///
+/// `reviewer`, when given, reviews the change once the checks pass (see
+/// [`ReviewMode`]); blocking findings send the agent back for a repair round.
 pub async fn run_task(
     kernel: &mut Kernel,
     toolbox: &Toolbox,
     backend: Backend<'_>,
+    reviewer: Option<&dyn ModelProvider>,
     cfg: &RunConfig,
     cancel: &CancellationToken,
 ) -> Result<RunResult, KernelError> {
@@ -126,6 +138,16 @@ pub async fn run_task(
     let max_repairs = match cfg.profile {
         Profile::Full => cfg.max_repairs,
         Profile::Bare => 0,
+    };
+    // The review compares against where the run started. Without git (or
+    // without a reviewer) there is nothing to review against.
+    let reviewer = match (cfg.profile, cfg.review, reviewer) {
+        (Profile::Full, ReviewMode::Advisory | ReviewMode::Blocking, Some(r)) => {
+            base_commit(toolbox.workspace().root())
+                .await
+                .map(|base| (r, base))
+        }
+        _ => None,
     };
 
     let reason = loop {
@@ -177,44 +199,61 @@ pub async fn run_task(
                 break FinishReason::Error;
             }
         }
-        if !has_checks {
-            break FinishReason::ModelDone;
+        let out_of_rounds = attempts > max_repairs || kernel.budget().exhausted().is_some();
+
+        if has_checks {
+            kernel
+                .transition(
+                    TaskState::Verifying,
+                    "agent finished; running acceptance checks",
+                )
+                .await?;
+            let gate = kernel
+                .verify(toolbox.workspace(), cfg.check_timeout)
+                .await?;
+            if !gate.all_satisfied() {
+                if out_of_rounds {
+                    break FinishReason::BudgetExhausted;
+                }
+                let text = check_repair_prompt(kernel);
+                conversation.push(Message::user_text(text.clone()));
+                repair = Some(text);
+                kernel
+                    .transition(TaskState::Executing, "checks failed; repairing")
+                    .await?;
+                continue;
+            }
         }
 
+        // Checks pass (or there are none): review the change.
+        let Some((provider, base)) = &reviewer else {
+            break FinishReason::ModelDone;
+        };
+        if !has_checks {
+            kernel
+                .transition(TaskState::Verifying, "agent finished; reviewing the change")
+                .await?;
+        }
+        let settings = ReviewSettings {
+            max_output_tokens: cfg.max_output_tokens,
+            pricing: cfg.pricing,
+        };
+        let report = review::review(kernel, toolbox, *provider, base, settings, cancel).await;
+        let wants_repair = report.error.is_none() && report.blocking_count() > 0;
+        let text = review::repair_prompt(&report);
         kernel
-            .transition(
-                TaskState::Verifying,
-                "agent finished; running acceptance checks",
-            )
+            .record_review(report, cfg.review == ReviewMode::Blocking)
             .await?;
-        let gate = kernel
-            .verify(toolbox.workspace(), cfg.check_timeout)
-            .await?;
-        if gate.all_satisfied() {
+        if !wants_repair || out_of_rounds || cancel.is_cancelled() {
             break FinishReason::ModelDone;
         }
-        if attempts > max_repairs || kernel.budget().exhausted().is_some() {
-            break FinishReason::BudgetExhausted;
-        }
-        let failures: Vec<(String, String)> = kernel
-            .goal()
-            .acceptance_criteria
-            .iter()
-            .filter(|c| c.status != CriterionStatus::Passed && c.status != CriterionStatus::Waived)
-            .filter_map(|c| {
-                let ev = kernel
-                    .evidence()
-                    .iter()
-                    .rev()
-                    .find(|e| e.criterion_id == c.id)?;
-                Some((ev.procedure.clone(), ev.observed_result.clone()))
-            })
-            .collect();
-        let text = prompt::repair_prompt(&failures);
         conversation.push(Message::user_text(text.clone()));
         repair = Some(text);
         kernel
-            .transition(TaskState::Executing, "checks failed; repairing")
+            .transition(
+                TaskState::Executing,
+                "review found blocking issues; repairing",
+            )
             .await?;
     };
 
@@ -227,7 +266,27 @@ pub async fn run_task(
         usage: kernel.budget().used(),
         attempts,
         summary,
+        review: kernel.last_review().cloned(),
     })
+}
+
+/// The repair message after failed acceptance checks.
+fn check_repair_prompt(kernel: &Kernel) -> String {
+    let failures: Vec<(String, String)> = kernel
+        .goal()
+        .acceptance_criteria
+        .iter()
+        .filter(|c| c.status != CriterionStatus::Passed && c.status != CriterionStatus::Waived)
+        .filter_map(|c| {
+            let ev = kernel
+                .evidence()
+                .iter()
+                .rev()
+                .find(|e| e.criterion_id == c.id)?;
+            Some((ev.procedure.clone(), ev.observed_result.clone()))
+        })
+        .collect();
+    prompt::repair_prompt(&failures)
 }
 
 async fn native_attempt(

@@ -6,8 +6,8 @@ use std::time::Duration;
 use chrono::Utc;
 use director_contracts::{
     BudgetLimits, CriterionStatus, Event, EventId, EventKind, EvidenceId, EvidenceRecord,
-    GoalContract, RunId, TaskId, TaskState, ToolCall, ToolObservation, Usage, VerificationMethod,
-    WorkspaceVersion,
+    GoalContract, ReviewReport, RunId, TaskId, TaskState, ToolCall, ToolObservation, Usage,
+    VerificationMethod, WorkspaceVersion,
 };
 use director_tools::{Workspace, bound, run_shell};
 use tokio::sync::mpsc;
@@ -43,6 +43,9 @@ pub struct Kernel {
     version: WorkspaceVersion,
     budget: BudgetGovernor,
     sink: Option<mpsc::UnboundedSender<Event>>,
+    last_review: Option<ReviewReport>,
+    /// The latest review raised blocking findings and review is `blocking`.
+    review_objection: bool,
 }
 
 impl Kernel {
@@ -69,6 +72,8 @@ impl Kernel {
             version: WorkspaceVersion::default(),
             budget: BudgetGovernor::new(limits),
             sink,
+            last_review: None,
+            review_objection: false,
         };
         k.emit(EventKind::TaskCreated { goal }).await?;
         Ok(k)
@@ -132,6 +137,30 @@ impl Kernel {
         .await?;
         self.state = to;
         Ok(())
+    }
+
+    pub const fn workspace_version(&self) -> WorkspaceVersion {
+        self.version
+    }
+
+    pub const fn last_review(&self) -> Option<&ReviewReport> {
+        self.last_review.as_ref()
+    }
+
+    /// Journals a review. With `blocking`, unresolved critical or major
+    /// findings keep the run below VERIFIED until a later review is clean.
+    pub async fn record_review(
+        &mut self,
+        report: ReviewReport,
+        blocking: bool,
+    ) -> Result<(), KernelError> {
+        self.budget.record(&report.usage);
+        // A review that failed to run neither raises nor clears an objection.
+        if report.error.is_none() {
+            self.review_objection = blocking && report.blocking_count() > 0;
+        }
+        self.last_review = Some(report.clone());
+        self.emit(EventKind::ReviewCompleted { report }).await
     }
 
     pub async fn record_model(
@@ -278,7 +307,11 @@ impl Kernel {
         reason: FinishReason,
         summary: &str,
     ) -> Result<TaskState, KernelError> {
-        let target = gate::decide_terminal_state(&self.gate(), reason);
+        let mut target = gate::decide_terminal_state(&self.gate(), reason);
+        if target == TaskState::Verified && self.review_objection {
+            // Checks pass, but the reviewer's blocking findings stand.
+            target = TaskState::PartiallyVerified;
+        }
         if state_machine::check(self.state, target).is_err() && self.state != TaskState::Verifying {
             // e.g. EXECUTING -> VERIFIED must pass through VERIFYING.
             self.transition(TaskState::Verifying, "closing the run")

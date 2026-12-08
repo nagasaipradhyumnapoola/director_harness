@@ -7,6 +7,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+tempfile = "3.27.0"
 director-contracts = { version = "0.1.0", path = "../director-contracts" }
 ignore = "0.4.30"
 regex = "1.13.2"

@@ -206,6 +206,7 @@ const fn kind_name(k: &EventKind) -> &'static str {
         EventKind::EvidenceRecorded { .. } => "evidence_recorded",
         EventKind::AgentOutput { .. } => "agent_output",
         EventKind::WorkspaceChanged { .. } => "workspace_changed",
+        EventKind::ReviewCompleted { .. } => "review_completed",
         EventKind::RunFinished { .. } => "run_finished",
     }
 }

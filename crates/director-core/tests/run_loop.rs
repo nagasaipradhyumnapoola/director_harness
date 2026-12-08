@@ -1,7 +1,7 @@
 //! End-to-end run loop with a scripted model: edit, finish, verify.
 
 use director_contracts::{AcceptanceCriterion, BudgetLimits, GoalContract, TaskState, Usage};
-use director_core::{Backend, Journal, Kernel, Profile, RunConfig, run_task};
+use director_core::{Backend, Journal, Kernel, Profile, ReviewMode, RunConfig, run_task};
 use director_providers::{ModelResponse, ProviderToolCall, StopReason, mock::ScriptedProvider};
 use director_tools::{ToolLimits, Toolbox, Workspace};
 use serde_json::json;
@@ -73,6 +73,7 @@ async fn edit_then_finish_is_verified_by_the_gate() {
         &mut kernel,
         &toolbox,
         Backend::Native(&model),
+        None,
         &RunConfig::default(),
         &CancellationToken::new(),
     )
@@ -101,6 +102,7 @@ async fn a_false_claim_of_done_is_never_verified() {
         &mut kernel,
         &toolbox,
         Backend::Native(&model),
+        None,
         &cfg,
         &CancellationToken::new(),
     )
@@ -136,6 +138,7 @@ async fn bare_profile_offers_only_the_shell_and_never_repairs() {
         &mut kernel,
         &toolbox,
         Backend::Native(&model),
+        None,
         &cfg,
         &CancellationToken::new(),
     )
@@ -169,6 +172,7 @@ async fn work_done_before_the_budget_runs_out_is_still_verified() {
         &mut kernel,
         &toolbox,
         Backend::Native(&model),
+        None,
         &RunConfig::default(),
         &CancellationToken::new(),
     )
@@ -176,4 +180,124 @@ async fn work_done_before_the_budget_runs_out_is_still_verified() {
     .expect("run");
     assert_eq!(r.state, TaskState::Verified);
     assert_eq!(r.gate.passed, 1);
+}
+
+// ---- Code review stage ----
+
+fn git_init(dir: &std::path::Path) {
+    let ok = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(dir)
+        .status()
+        .expect("git")
+        .success();
+    assert!(ok, "git init failed");
+}
+
+fn review(findings: serde_json::Value) -> ModelResponse {
+    call(
+        "rv",
+        "submit_review",
+        json!({"summary": "reviewed", "findings": findings}),
+    )
+}
+
+fn major(title: &str) -> serde_json::Value {
+    json!([{"severity": "major", "file": "out.txt", "line": 1, "title": title,
+            "detail": "d", "suggestion": "s"}])
+}
+
+fn agent_rounds(n: usize) -> ScriptedProvider {
+    ScriptedProvider::new((0..n).flat_map(|i| {
+        [
+            call(
+                &format!("w{i}"),
+                "write_file",
+                json!({"path": "out.txt", "content": "fixed\n"}),
+            ),
+            call(&format!("f{i}"), "finish", json!({"summary": "done"})),
+        ]
+    }))
+}
+
+#[tokio::test]
+async fn blocking_review_findings_send_the_agent_back_once() {
+    let (dir, mut kernel, toolbox) = setup(&check_contains("fixed", "out.txt")).await;
+    git_init(dir.path());
+    let model = agent_rounds(2);
+    let reviewer =
+        ScriptedProvider::new([review(major("Off by one in parser")), review(json!([]))]);
+    let r = run_task(
+        &mut kernel,
+        &toolbox,
+        Backend::Native(&model),
+        Some(&reviewer),
+        &RunConfig::default(),
+        &CancellationToken::new(),
+    )
+    .await
+    .expect("run");
+    assert_eq!(r.state, TaskState::Verified);
+    assert_eq!(r.attempts, 2);
+    let report = r.review.expect("review ran");
+    assert!(report.findings.is_empty() && report.error.is_none());
+
+    // The reviewer saw the diff; the agent saw the finding.
+    let first_review = serde_json::to_string(&reviewer.requests()[0].messages).expect("json");
+    assert!(first_review.contains("+fixed"), "diff sent to reviewer");
+    let agent =
+        serde_json::to_string(&model.requests().last().expect("req").messages).expect("json");
+    assert!(agent.contains("Off by one in parser"));
+}
+
+#[tokio::test]
+async fn unresolved_blocking_findings_cap_the_state_only_in_blocking_mode() {
+    for (mode, expected) in [
+        (ReviewMode::Blocking, TaskState::PartiallyVerified),
+        (ReviewMode::Advisory, TaskState::Verified),
+    ] {
+        let (dir, mut kernel, toolbox) = setup(&check_contains("fixed", "out.txt")).await;
+        git_init(dir.path());
+        let model = agent_rounds(2);
+        let reviewer =
+            ScriptedProvider::new([review(major("Data loss")), review(major("Data loss"))]);
+        let cfg = RunConfig {
+            max_repairs: 1,
+            review: mode,
+            ..RunConfig::default()
+        };
+        let r = run_task(
+            &mut kernel,
+            &toolbox,
+            Backend::Native(&model),
+            Some(&reviewer),
+            &cfg,
+            &CancellationToken::new(),
+        )
+        .await
+        .expect("run");
+        assert_eq!(r.state, expected, "{mode:?}");
+        assert_eq!(r.attempts, 2, "{mode:?}");
+        assert_eq!(r.review.expect("review").blocking_count(), 1);
+    }
+}
+
+#[tokio::test]
+async fn review_is_skipped_outside_git_and_when_off() {
+    let (_dir, mut kernel, toolbox) = setup(&check_contains("fixed", "out.txt")).await;
+    let model = agent_rounds(1);
+    let reviewer = ScriptedProvider::new([review(major("never asked"))]);
+    let r = run_task(
+        &mut kernel,
+        &toolbox,
+        Backend::Native(&model),
+        Some(&reviewer),
+        &RunConfig::default(),
+        &CancellationToken::new(),
+    )
+    .await
+    .expect("run");
+    assert_eq!(r.state, TaskState::Verified);
+    assert!(r.review.is_none());
+    assert!(reviewer.requests().is_empty());
 }

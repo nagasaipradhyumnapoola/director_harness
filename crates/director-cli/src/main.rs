@@ -13,7 +13,9 @@ use director_agents::{AgentPermissions, AgentSpec, AgentTransport};
 use director_contracts::{
     AcceptanceCriterion, BudgetLimits, Event, EventKind, GoalContract, Pricing, TaskState,
 };
-use director_core::{Backend, Journal, Kernel, Profile, RunConfig, RunResult, run_task};
+use director_core::{
+    Backend, Journal, Kernel, Profile, ReviewMode, RunConfig, RunResult, run_task,
+};
 use director_providers::{HttpProvider, PRESETS};
 use director_tools::{ToolLimits, Toolbox, Workspace};
 use serde_json::json;
@@ -85,6 +87,18 @@ enum ProfileArg {
     Bare,
 }
 
+#[derive(Clone, Copy, ValueEnum)]
+enum ReviewArg {
+    /// No code review.
+    Off,
+    /// Review the change; blocking findings get one repair round each, but
+    /// never change the final state.
+    Advisory,
+    /// As advisory, and unresolved critical or major findings hold the run
+    /// at PARTIALLY_VERIFIED.
+    Blocking,
+}
+
 #[derive(Args)]
 struct RunArgs {
     /// What to do, in plain words.
@@ -145,6 +159,14 @@ struct RunArgs {
     /// Execute-verify rounds after the first failed verification.
     #[arg(long, default_value_t = 2)]
     max_repairs: u32,
+    /// Code review of the change after the checks pass, like a review bot on
+    /// a pull request. Needs a reviewer model: --review-model, or the --model
+    /// of a native run. Off in the bare profile.
+    #[arg(long, value_enum, default_value = "advisory")]
+    review: ReviewArg,
+    /// Reviewer model, `preset/model`. Defaults to --model.
+    #[arg(long)]
+    review_model: Option<String>,
     /// Native loop profile. `bare` is the ablation baseline.
     #[arg(long, value_enum, default_value = "full", requires = "model")]
     profile: ProfileArg,
@@ -309,6 +331,24 @@ async fn run(args: RunArgs) -> Result<ExitCode> {
             spec.name
         );
     }
+    // A second model would be billed at prices Director does not know.
+    if args.max_cost_usd.is_some()
+        && args.review_model.is_some()
+        && args.review_model != args.model
+        && !matches!(args.review, ReviewArg::Off)
+    {
+        bail!(
+            "--max-cost-usd: the review model's spend cannot be priced; \
+             review with the same --model, or pass --review off"
+        );
+    }
+    let review_provider = match (&args.review, &args.review_model) {
+        (ReviewArg::Off, _) => None,
+        (_, Some(m)) if Some(m) != args.model.as_ref() => {
+            Some(HttpProvider::from_ref(m, None).context("--review-model")?)
+        }
+        _ => None,
+    };
     let backend_ref = provider.as_ref().map_or_else(
         || format!("agent/{}", agent.as_ref().map_or("?", |(s, _, _)| s.id)),
         |p| director_providers::ModelProvider::model_ref(p).to_owned(),
@@ -348,9 +388,24 @@ async fn run(args: RunArgs) -> Result<ExitCode> {
             ProfileArg::Bare => Profile::Bare,
         },
         max_repairs: args.max_repairs,
+        review: match args.review {
+            ReviewArg::Off => ReviewMode::Off,
+            ReviewArg::Advisory => ReviewMode::Advisory,
+            ReviewArg::Blocking => ReviewMode::Blocking,
+        },
         ..RunConfig::default()
     };
-    let result = run_task(&mut kernel, &toolbox, backend, &cfg, &cancel).await?;
+    let reviewer: Option<&dyn director_providers::ModelProvider> = match &review_provider {
+        Some(r) => Some(r),
+        None if matches!(args.review, ReviewArg::Off) => None,
+        None => provider
+            .as_ref()
+            .map(|p| p as &dyn director_providers::ModelProvider),
+    };
+    if reviewer.is_none() && !matches!(args.review, ReviewArg::Off) && !args.json {
+        eprintln!("note: no reviewer model; pass --review-model to review agent runs");
+    }
+    let result = run_task(&mut kernel, &toolbox, backend, reviewer, &cfg, &cancel).await?;
     drop(kernel); // closes the event channel
     let _ = printer.await;
     print_result(&result, args.json)?;
@@ -394,6 +449,15 @@ async fn print_events(mut rx: mpsc::UnboundedReceiver<Event>, json: bool) {
             EventKind::EvidenceRecorded { evidence } => {
                 eprintln!("  check `{}`: {:?}", evidence.procedure, evidence.status);
             }
+            EventKind::ReviewCompleted { report } => match &report.error {
+                Some(err) => eprintln!("  review ({}): could not finish: {err}", report.reviewer),
+                None => eprintln!(
+                    "  review ({}): {} finding(s), {} blocking",
+                    report.reviewer,
+                    report.findings.len(),
+                    report.blocking_count()
+                ),
+            },
             _ => {}
         }
     }
@@ -437,6 +501,9 @@ fn print_result(r: &RunResult, json: bool) -> Result<()> {
     }
     if r.gate.mandatory == 0 {
         eprintln!("note:     no --check was given, so nothing was verified");
+    }
+    if let Some(review) = &r.review {
+        print_review(review);
     }
     Ok(())
 }
@@ -608,4 +675,28 @@ async fn doctor(json: bool) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn print_review(review: &director_contracts::ReviewReport) {
+    if let Some(err) = &review.error {
+        eprintln!("review:   did not finish ({err})");
+        return;
+    }
+    eprintln!(
+        "review:   {} finding(s), {} blocking, by {}",
+        review.findings.len(),
+        review.blocking_count(),
+        review.reviewer
+    );
+    if !review.summary.is_empty() {
+        eprintln!("          {}", short(review.summary.trim(), 300));
+    }
+    for f in &review.findings {
+        let place = match (&f.file, f.line) {
+            (Some(file), Some(line)) => format!("{file}:{line} "),
+            (Some(file), None) => format!("{file} "),
+            _ => String::new(),
+        };
+        eprintln!("  - [{:?}] {place}{}", f.severity, f.title);
+    }
 }
