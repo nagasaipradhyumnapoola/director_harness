@@ -15,7 +15,6 @@ use director_tools::Workspace;
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, Lines},
-    process::Command,
     sync::mpsc,
 };
 
@@ -90,10 +89,10 @@ pub async fn run_acp(
         args.extend(flag.iter().map(|a| a.replace("{model}", model)));
     }
 
-    let mut cmd = Command::new(exe);
+    // npm installs agents on Windows as .cmd wrappers; start what they wrap.
+    let mut cmd = crate::shim::command(exe, &args);
     // Agents keep their own logins and API keys: env is passed through as-is.
-    cmd.args(&args)
-        .current_dir(ws.root())
+    cmd.current_dir(ws.root())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

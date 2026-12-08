@@ -14,7 +14,7 @@ use std::fmt::Write as _;
 
 use director_contracts::{
     CriterionStatus, InvocationId, Pricing, ReviewFinding, ReviewReport, Severity, ToolCall,
-    ToolSpec, ToolStatus, Usage,
+    ToolSpec, ToolStatus, Usage, WorkspaceVersion,
 };
 use director_providers::{Block, Message, ModelProvider, ModelRequest, Role};
 use director_tools::{Toolbox, workspace_diff};
@@ -127,8 +127,18 @@ pub async fn review(
     };
     report.diff_bytes = diff.bytes;
     report.truncated = diff.truncated;
-    if diff.files.is_empty() {
-        "No changes to review.".clone_into(&mut report.summary);
+    if diff.files.is_empty() && diff.hidden.is_empty() {
+        if kernel.workspace_version() == WorkspaceVersion::default() {
+            "No changes to review.".clone_into(&mut report.summary);
+        } else {
+            // Files changed during the run, yet git shows nothing: the change
+            // may be hidden by ignore rules, or be ignored build output only.
+            report.error = Some(
+                "the workspace changed but git shows no change to review \
+                 (ignored files only?)"
+                    .into(),
+            );
+        }
         return report;
     }
 
@@ -202,7 +212,13 @@ pub async fn review(
 
         let mut results = Vec::with_capacity(resp.tool_calls.len());
         for tc in &resp.tool_calls {
-            let content = if READ_ONLY_TOOLS.contains(&tc.name.as_str()) {
+            let content = if tc.name == "read_file" && looks_secret(&tc.args) {
+                (
+                    "That file looks like it holds secrets; the reviewer does not read it."
+                        .to_owned(),
+                    true,
+                )
+            } else if READ_ONLY_TOOLS.contains(&tc.name.as_str()) {
                 let call = ToolCall {
                     id: InvocationId::new(),
                     provider_call_id: tc.id.clone(),
@@ -279,7 +295,35 @@ fn review_prompt(kernel: &Kernel, diff: &director_tools::WorkspaceDiff) -> Strin
     if diff.truncated {
         p.push_str("\nThe diff was cut to fit. Read the remaining files before judging them.\n");
     }
+    if !diff.hidden.is_empty() {
+        let _ = write!(
+            p,
+            "\nAlso changed, not shown because they look like secret files: {}.\n\
+             If the task did not call for changing them, report it.\n",
+            diff.hidden.join(", ")
+        );
+    }
     p
+}
+
+/// Whether a `read_file` call targets a secret-looking file, by the same
+/// patterns the diff leaves out.
+fn looks_secret(args: &Value) -> bool {
+    let Some(path) = args["path"].as_str() else {
+        return false;
+    };
+    let name = path
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(path)
+        .to_ascii_lowercase();
+    name == ".env"
+        || name.starts_with(".env.")
+        || name.ends_with(".pem")
+        || name.ends_with(".key")
+        || name.starts_with("id_rsa")
+        || name.starts_with("id_ed25519")
+        || matches!(name.as_str(), ".npmrc" | ".pypirc" | ".netrc")
 }
 
 /// Reads a `submit_review` payload leniently: unknown severities count as
@@ -386,6 +430,22 @@ mod tests {
             (f[0].severity, f[0].line, f[1].severity),
             (Severity::Major, Some(3), Severity::Minor)
         );
+    }
+
+    #[test]
+    fn secret_files_are_not_read() {
+        for p in [
+            ".env",
+            "a/.env.local",
+            "certs\\server.PEM",
+            "id_rsa.pub",
+            ".npmrc",
+        ] {
+            assert!(looks_secret(&json!({"path": p})), "{p}");
+        }
+        for p in ["src/env.rs", "README.md", "keys.py", ".envrc"] {
+            assert!(!looks_secret(&json!({"path": p})), "{p}");
+        }
     }
 
     #[test]

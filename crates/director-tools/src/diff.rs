@@ -5,11 +5,14 @@
 //! `.git/info/exclude`.
 //!
 //! The agent controls the working tree, `.git/config` included, and git can
-//! run commands named there (fsmonitor, clean filters). So git runs here with
-//! the same scrubbed environment as the agent's own shell, fsmonitor and
-//! textconv off, and a time limit: nothing the agent could not already run.
-//! The diff leaves out Director's state and common secret files, because it
-//! is sent to a model.
+//! run commands named there. So git runs here with the same scrubbed
+//! environment as the agent's own shell, a time limit, fsmonitor and textconv
+//! off, and Director refuses to diff a repository whose own config defines
+//! filter drivers (a sandboxed agent could otherwise get a command run
+//! outside its sandbox).
+//!
+//! The diff leaves out Director's state and secret-looking files, because it
+//! is sent to a model; their names are reported in `hidden`.
 
 use std::{path::Path, process::Stdio, time::Duration};
 
@@ -19,20 +22,38 @@ use crate::shell::env_passes;
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// Paths never sent to the reviewer.
-const EXCLUDE: &[&str] = &[
-    ".",
-    ":(exclude).director",
-    ":(exclude,glob)**/.env",
-    ":(exclude,glob)**/.env.*",
-    ":(exclude,glob)**/*.pem",
-    ":(exclude,glob)**/*.key",
-    ":(exclude,glob)**/id_rsa*",
-    ":(exclude,glob)**/id_ed25519*",
-    ":(exclude,glob)**/.npmrc",
-    ":(exclude,glob)**/.pypirc",
-    ":(exclude,glob)**/.netrc",
+/// Files whose content is never sent to the reviewer.
+pub const SECRET_GLOBS: &[&str] = &[
+    "**/.env",
+    "**/.env.*",
+    "**/*.pem",
+    "**/*.key",
+    "**/id_rsa*",
+    "**/id_ed25519*",
+    "**/.npmrc",
+    "**/.pypirc",
+    "**/.netrc",
 ];
+
+/// Everything except Director's state and secret-looking files.
+fn shown_paths() -> Vec<String> {
+    [".".to_owned(), ":(exclude).director".to_owned()]
+        .into_iter()
+        .chain(SECRET_GLOBS.iter().map(|g| format!(":(exclude,glob){g}")))
+        .collect()
+}
+
+fn secret_paths() -> Vec<String> {
+    SECRET_GLOBS.iter().map(|g| format!(":(glob){g}")).collect()
+}
+
+fn with<'a>(args: &[&'a str], paths: &'a [String]) -> Vec<&'a str> {
+    args.iter()
+        .copied()
+        .chain(std::iter::once("--"))
+        .chain(paths.iter().map(String::as_str))
+        .collect()
+}
 
 /// Git's well-known empty tree, the base for a repository with no commits.
 pub const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
@@ -46,6 +67,8 @@ pub struct WorkspaceDiff {
     /// Size of the full diff before cutting.
     pub bytes: usize,
     pub truncated: bool,
+    /// Changed secret-looking files, named but not shown.
+    pub hidden: Vec<String>,
 }
 
 async fn git(root: &Path, index: Option<&Path>, args: &[&str]) -> Result<String, String> {
@@ -100,12 +123,46 @@ pub async fn base_commit(root: &Path) -> Option<String> {
     )
 }
 
+/// Filter drivers defined by the repository itself (not the user's global
+/// config). Their commands would run on `git add`.
+async fn repo_filter_drivers(root: &Path) -> Vec<String> {
+    let out = git(
+        root,
+        None,
+        &[
+            "config",
+            "--show-scope",
+            "--name-only",
+            "--get-regexp",
+            r"^filter\.",
+        ],
+    )
+    .await
+    .unwrap_or_default(); // exit 1: no filters
+    out.lines()
+        .filter_map(|l| {
+            let (scope, name) = l.split_once('\t')?;
+            matches!(scope, "local" | "worktree").then(|| name.to_owned())
+        })
+        .collect()
+}
+
 /// Everything that differs from `base`, new files included.
 pub async fn workspace_diff(
     root: &Path,
     base: &str,
     max_bytes: usize,
 ) -> Result<WorkspaceDiff, String> {
+    let filters = repo_filter_drivers(root).await;
+    if !filters.is_empty() {
+        return Err(format!(
+            "the repository's own git config defines filter drivers ({}); \
+             Director does not run them",
+            filters.join(", ")
+        ));
+    }
+    let shown = shown_paths();
+    let secret = secret_paths();
     let tmp = tempfile::Builder::new()
         .prefix("director-review-index-")
         .tempfile()
@@ -115,22 +172,17 @@ pub async fn workspace_diff(
     drop(tmp);
     let result = async {
         git(root, Some(&index), &["read-tree", base]).await?;
-        git(
-            root,
-            Some(&index),
-            &[&["add", "-A", "--"], EXCLUDE].concat(),
-        )
-        .await?;
+        git(root, Some(&index), &with(&["add", "-A"], &shown)).await?;
         let names = git(
             root,
             Some(&index),
-            &[&["diff", "--cached", "--name-only", base, "--"], EXCLUDE].concat(),
+            &with(&["diff", "--cached", "--name-only", base], &shown),
         )
         .await?;
         let text = git(
             root,
             Some(&index),
-            &[
+            &with(
                 &[
                     "diff",
                     "--cached",
@@ -138,11 +190,9 @@ pub async fn workspace_diff(
                     "--no-ext-diff",
                     "--no-textconv",
                     base,
-                    "--",
                 ],
-                EXCLUDE,
-            ]
-            .concat(),
+                &shown,
+            ),
         )
         .await?;
         Ok::<_, String>((names, text))
@@ -150,6 +200,28 @@ pub async fn workspace_diff(
     .await;
     let _ = std::fs::remove_file(&index);
     let (names, text) = result?;
+
+    // Names only, from the real index (read, never written): changed tracked
+    // files, then new untracked ones.
+    let changed = git(
+        root,
+        None,
+        &with(&["diff", "--name-only", "--no-ext-diff", base], &secret),
+    )
+    .await?;
+    let added = git(
+        root,
+        None,
+        &with(&["ls-files", "--others", "--exclude-standard"], &secret),
+    )
+    .await?;
+    let mut hidden: Vec<String> = changed
+        .lines()
+        .chain(added.lines())
+        .map(str::to_owned)
+        .collect();
+    hidden.sort();
+    hidden.dedup();
 
     let bytes = text.len();
     let truncated = bytes > max_bytes;
@@ -170,6 +242,7 @@ pub async fn workspace_diff(
         files: names.lines().map(str::to_owned).collect(),
         bytes,
         truncated,
+        hidden,
     })
 }
 
@@ -228,6 +301,22 @@ mod tests {
         let diff = workspace_diff(d, EMPTY_TREE, 10_000).await.expect("diff");
         assert_eq!(diff.files, ["main.py"]);
         assert!(!diff.text.contains("sk-live") && !diff.text.contains("TOKEN"));
+        assert_eq!(diff.hidden, [".env", "conf/.env.local", "server.pem"]);
+    }
+
+    #[tokio::test]
+    async fn repository_filter_drivers_are_refused() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let d = dir.path();
+        sh(d, &["init", "-q"]);
+        sh(d, &["config", "filter.evil.clean", "touch pwned"]);
+        std::fs::write(d.join(".gitattributes"), "* filter=evil\n").expect("write");
+        std::fs::write(d.join("a.txt"), "x\n").expect("write");
+        let err = workspace_diff(d, EMPTY_TREE, 10_000)
+            .await
+            .expect_err("refused");
+        assert!(err.contains("filter.evil.clean"), "{err}");
+        assert!(!d.join("pwned").exists());
     }
 
     #[tokio::test]

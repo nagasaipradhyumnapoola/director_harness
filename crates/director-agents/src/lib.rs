@@ -7,6 +7,7 @@ pub mod acp;
 pub mod detect;
 pub mod headless;
 pub mod registry;
+pub mod shim;
 
 pub use acp::run_acp;
 pub use detect::{Detected, detect_all, locate, which};

@@ -7,7 +7,6 @@ use serde::Serialize;
 use serde_json::Value;
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, BufReader},
-    process::Command,
     sync::mpsc,
 };
 
@@ -87,10 +86,10 @@ pub async fn run(
 ) -> Result<AgentOutcome, AgentError> {
     let args = build_args(spec, inv)?;
     let output = spec.headless.map_or(OutputDialect::Text, |h| h.output);
-    let mut cmd = Command::new(exe);
+    // npm installs agents on Windows as .cmd wrappers; start what they wrap.
+    let mut cmd = crate::shim::command(exe, &args);
     // Agents keep their own logins and API keys: env is passed through as-is.
-    cmd.args(&args)
-        .current_dir(cwd)
+    cmd.current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
