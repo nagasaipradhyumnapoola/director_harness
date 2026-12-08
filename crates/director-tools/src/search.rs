@@ -10,7 +10,11 @@ const MAX_MATCHES: usize = 200;
 const MAX_LINE_CHARS: usize = 300;
 const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
 
-pub(crate) async fn search(ws: &Workspace, args: &Value) -> Result<Output, ToolError> {
+pub(crate) async fn search(
+    ws: &Workspace,
+    args: &Value,
+    hide_secrets: bool,
+) -> Result<Output, ToolError> {
     let pattern = arg_str(args, "pattern")?.to_owned();
     let root = ws.resolve(args.get("path").and_then(Value::as_str).unwrap_or("."))?;
     let re = regex::RegexBuilder::new(&pattern)
@@ -31,6 +35,9 @@ pub(crate) async fn search(ws: &Workspace, args: &Value) -> Result<Output, ToolE
                 continue;
             }
             if entry.metadata().is_ok_and(|m| m.len() > MAX_FILE_BYTES) {
+                continue;
+            }
+            if hide_secrets && crate::names_secret(entry.path()) {
                 continue;
             }
             let Ok(text) = std::fs::read_to_string(entry.path()) else {
@@ -78,7 +85,7 @@ mod tests {
         std::fs::create_dir(dir.path().join(".git")).expect("git");
 
         let ws = Workspace::new(dir.path()).expect("ws");
-        let out = search(&ws, &json!({"pattern":"fn main"}))
+        let out = search(&ws, &json!({"pattern":"fn main"}), false)
             .await
             .expect("search");
         assert_eq!(out.text.trim(), "a.rs:1: fn main() {}");

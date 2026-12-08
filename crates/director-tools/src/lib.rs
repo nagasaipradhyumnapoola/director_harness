@@ -81,11 +81,28 @@ impl Default for ToolLimits {
 pub struct Toolbox {
     ws: Workspace,
     limits: ToolLimits,
+    hide_secrets: bool,
 }
 
 impl Toolbox {
     pub const fn new(ws: Workspace, limits: ToolLimits) -> Self {
-        Self { ws, limits }
+        Self {
+            ws,
+            limits,
+            hide_secrets: false,
+        }
+    }
+
+    /// The same toolbox, with `read_file` and `search` refusing
+    /// secret-looking files (see [`is_secret_path`]). Checked on the resolved
+    /// and canonical path, so `..`, symlinks and Windows short names do not
+    /// get around it. Used for the code reviewer.
+    #[must_use]
+    pub fn hiding_secrets(&self) -> Self {
+        Self {
+            hide_secrets: true,
+            ..self.clone()
+        }
     }
 
     pub const fn workspace(&self) -> &Workspace {
@@ -158,9 +175,11 @@ impl Toolbox {
     /// Runs one tool call. Never panics on bad input; errors become observations.
     pub async fn execute(&self, call: &ToolCall) -> ToolObservation {
         let result = match call.name.as_str() {
+            "read_file" if self.hide_secrets => secret_guard(&self.ws, &call.args)
+                .and_then(|()| fs::read_file(&self.ws, &call.args)),
             "read_file" => fs::read_file(&self.ws, &call.args),
             "list_dir" => fs::list_dir(&self.ws, &call.args),
-            "search" => search::search(&self.ws, &call.args).await,
+            "search" => search::search(&self.ws, &call.args, self.hide_secrets).await,
             "edit_file" => fs::edit_file(&self.ws, &call.args),
             "write_file" => fs::write_file(&self.ws, &call.args),
             "run_command" => shell::run_command(&self.ws, &call.args, &self.limits).await,
@@ -200,4 +219,79 @@ pub(crate) fn arg_opt_u64(args: &Value, key: &str) -> Option<u64> {
 
 pub(crate) fn arg_bool(args: &Value, key: &str) -> bool {
     args.get(key).and_then(Value::as_bool).unwrap_or(false)
+}
+
+/// A resolved path, or what it really points at, names a secret-looking file.
+pub(crate) fn names_secret(path: &std::path::Path) -> bool {
+    let real = std::fs::canonicalize(path).ok();
+    std::iter::once(path)
+        .chain(real.as_deref())
+        .any(|p| is_secret_path(&p.to_string_lossy()))
+}
+
+fn secret_guard(ws: &Workspace, args: &serde_json::Value) -> Result<(), ToolError> {
+    let path = ws.resolve(arg_str(args, "path")?)?;
+    if names_secret(&path) {
+        return Err(ToolError::Failed(
+            "that file looks like it holds secrets; not shown".into(),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod secret_view_tests {
+    use super::*;
+    use director_contracts::InvocationId;
+    use serde_json::json;
+
+    async fn run(tb: &Toolbox, name: &str, args: serde_json::Value) -> ToolObservation {
+        tb.execute(&ToolCall {
+            id: InvocationId::new(),
+            provider_call_id: "t".into(),
+            name: name.into(),
+            args,
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn reviewer_view_refuses_secret_files_however_named() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let d = dir.path();
+        std::fs::create_dir_all(d.join("src")).expect("mkdir");
+        std::fs::write(d.join(".env"), "KEY=sk-live\n").expect("write");
+        std::fs::write(d.join("src/app.py"), "KEY = env('KEY')\n").expect("write");
+        let tb = Toolbox::new(Workspace::new(d).expect("ws"), ToolLimits::default());
+        let reader = tb.hiding_secrets();
+
+        for path in [".env", "src/../.env", ".ENV", "./.env"] {
+            let obs = run(&reader, "read_file", json!({"path": path})).await;
+            assert_ne!(obs.status, ToolStatus::Ok, "{path}");
+            assert!(!obs.summary.contains("sk-live"), "{path}");
+        }
+        let hits = run(&reader, "search", json!({"pattern": "KEY"})).await;
+        assert!(hits.summary.contains("app.py") && !hits.summary.contains("sk-live"));
+
+        // The agent's own toolbox is unchanged.
+        let obs = run(&tb, "read_file", json!({"path": ".env"})).await;
+        assert!(obs.summary.contains("sk-live"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_symlink_to_a_secret_is_refused() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let d = dir.path();
+        std::fs::write(d.join(".env"), "KEY=sk-live\n").expect("write");
+        std::os::unix::fs::symlink(d.join(".env"), d.join("notes.txt")).expect("link");
+        let tb = Toolbox::new(Workspace::new(d).expect("ws"), ToolLimits::default());
+        let obs = run(
+            &tb.hiding_secrets(),
+            "read_file",
+            json!({"path": "notes.txt"}),
+        )
+        .await;
+        assert!(!obs.summary.contains("sk-live"));
+    }
 }

@@ -17,7 +17,7 @@ use director_contracts::{
     ToolSpec, ToolStatus, Usage, WorkspaceVersion,
 };
 use director_providers::{Block, Message, ModelProvider, ModelRequest, Role};
-use director_tools::{Toolbox, is_secret_path, workspace_diff};
+use director_tools::{Toolbox, workspace_diff};
 use serde::Serialize;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
@@ -142,6 +142,8 @@ pub async fn review(
         return report;
     }
 
+    // The reviewer reads through a toolbox that refuses secret-looking files.
+    let reader = toolbox.hiding_secrets();
     let mut tools: Vec<ToolSpec> = Toolbox::specs()
         .into_iter()
         .filter(|t| READ_ONLY_TOOLS.contains(&t.name.as_str()))
@@ -212,26 +214,15 @@ pub async fn review(
 
         let mut results = Vec::with_capacity(resp.tool_calls.len());
         for tc in &resp.tool_calls {
-            let content = if tc.name != "list_dir" && looks_secret(&tc.args) {
-                (
-                    "That file looks like it holds secrets; the reviewer does not read it."
-                        .to_owned(),
-                    true,
-                )
-            } else if READ_ONLY_TOOLS.contains(&tc.name.as_str()) {
+            let content = if READ_ONLY_TOOLS.contains(&tc.name.as_str()) {
                 let call = ToolCall {
                     id: InvocationId::new(),
                     provider_call_id: tc.id.clone(),
                     name: tc.name.clone(),
                     args: tc.args.clone(),
                 };
-                let obs = toolbox.execute(&call).await;
-                let text = if tc.name == "search" {
-                    without_secret_hits(&obs.summary)
-                } else {
-                    obs.summary
-                };
-                (text, obs.status != ToolStatus::Ok)
+                let obs = reader.execute(&call).await;
+                (obs.summary, obs.status != ToolStatus::Ok)
             } else {
                 (
                     format!("`{}` is not available to the reviewer", tc.name),
@@ -309,23 +300,6 @@ fn review_prompt(kernel: &Kernel, diff: &director_tools::WorkspaceDiff) -> Strin
         );
     }
     p
-}
-
-/// Whether a reviewer tool call points at a secret-looking file, by the same
-/// rules the diff uses.
-fn looks_secret(args: &Value) -> bool {
-    args["path"].as_str().is_some_and(is_secret_path)
-}
-
-/// Drops `search` hits (`path:line: text`) that come from secret-looking files.
-fn without_secret_hits(out: &str) -> String {
-    out.lines()
-        .filter(|l| {
-            !l.split_once(':')
-                .is_some_and(|(path, _)| is_secret_path(path))
-        })
-        .map(|l| format!("{l}\n"))
-        .collect()
 }
 
 /// Reads a `submit_review` payload leniently: unknown severities count as
@@ -432,24 +406,6 @@ mod tests {
             (f[0].severity, f[0].line, f[1].severity),
             (Severity::Major, Some(3), Severity::Minor)
         );
-    }
-
-    #[test]
-    fn secret_files_are_not_read() {
-        for p in [
-            ".env",
-            "a/.env.local",
-            "certs\\server.PEM",
-            "id_rsa.pub",
-            ".npmrc",
-        ] {
-            assert!(looks_secret(&json!({"path": p})), "{p}");
-        }
-        for p in ["src/env.rs", "README.md", "keys.py", ".envrc"] {
-            assert!(!looks_secret(&json!({"path": p})), "{p}");
-        }
-        let hits = "src/a.py:3: KEY = os.environ\n.env:1: KEY=sk-live\nC.PEM:2: x\n";
-        assert_eq!(without_secret_hits(hits), "src/a.py:3: KEY = os.environ\n");
     }
 
     #[test]
