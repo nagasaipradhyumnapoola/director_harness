@@ -274,10 +274,6 @@ const SHELLS: &[&str] = &[
     "pwsh",
 ];
 
-/// Inline-code flag letters for shells: `-c`, `-s` (stdin), PowerShell's
-/// `-Command`, `-EncodedCommand` and `-ExecutionPolicy` (fail closed).
-const SHELL_CODE_LETTERS: &[char] = &['c', 's', 'e'];
-
 /// Interpreters. Allowed only when they run a file or module they are given
 /// (`python -m pytest`, `node build.js`), never with inline code (`python
 /// -c`, `node -e`, `perl -pe`) or code from stdin.
@@ -297,10 +293,6 @@ const INTERPRETERS: &[&str] = &[
     "tclsh",
     "osascript",
 ];
-
-/// Inline-code flag letters for interpreters: `-c`, `-e`, `-p`, `-r`
-/// (preloads), in any cluster (`-pe`, `-ce`).
-const INTERPRETER_CODE_LETTERS: &[char] = &['c', 'e', 'p', 'r'];
 
 /// Always refused while commands are restricted: they run text or another
 /// command whose words the matcher may not see.
@@ -349,7 +341,8 @@ fn simple_commands(s: &str) -> Vec<Vec<Word>> {
     s.to_lowercase()
         .split(['\n', ';', '|', '&', '(', ')', '`', '{', '}'])
         .map(|cmd| {
-            cmd.split(|c: char| c.is_whitespace() || matches!(c, '<' | '>'))
+            cmd.replace('<', " < ")
+                .split(|c: char| c.is_whitespace() || c == '>')
                 .map(|w| w.replace(['"', '\'', '^'], ""))
                 .filter(|w| !w.is_empty())
                 .map(|w| Word {
@@ -398,69 +391,104 @@ fn is_one_of(w: &Word, names: &[&str]) -> bool {
     })
 }
 
-/// Whether a shell or interpreter at `cmd[i]` runs something the matcher
-/// cannot read. Fail closed: it must name a file or module to run, and no
-/// flag may carry inline code; a bare `--version` or `--help` is fine.
-fn runs_hidden_code(cmd: &[Word], i: usize, code_letters: &[char]) -> bool {
+/// Paths that name stdin or an already open file rather than a script.
+fn is_stream(path: &str) -> bool {
+    path == "-"
+        || path.starts_with("/dev/")
+        || path.starts_with("/proc/")
+        || matches!(path, "con" | "con:" | "conin$")
+}
+
+/// Options an interpreter may get before its file or module: none carries
+/// code or takes a value (`-m` is handled on its own). Words are lowercase.
+const SAFE_INTERPRETER_OPTIONS: &[&str] =
+    &["-u", "-b", "-o", "-oo", "-i", "-q", "-w", "-s", "--test"];
+
+/// Options PowerShell may get before `-File`.
+const SAFE_POWERSHELL_OPTIONS: &[&str] = &["-noprofile", "-nop", "-noninteractive", "-nologo"];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Runner {
+    Shell,
+    PowerShell,
+    Interpreter,
+}
+
+/// Whether the shell or interpreter at `cmd[i]` runs something the matcher
+/// cannot read. Fail closed: it must be given a script file (or, for an
+/// interpreter, `-m module`) with nothing before it but options known to
+/// take no value and carry no code; `--version` and `--help` alone are fine.
+/// Anything else (an inline-code flag, an option whose value could be taken
+/// for the script, stdin, a redirect) is refused.
+fn runs_hidden_code(cmd: &[Word], i: usize, runner: Runner) -> bool {
     let args = &cmd[i + 1..];
-    let only_info = !args.is_empty()
+    if args.iter().any(|a| a.unescaped.starts_with('<')) {
+        return true; // input redirected into it: code from a file or here-string
+    }
+    if !args.is_empty()
         && args.iter().all(|a| {
             matches!(
                 a.unescaped.as_str(),
-                "--version" | "-v" | "-V" | "--help" | "-h" | "/?"
+                "--version" | "-v" | "--help" | "-h" | "/?"
             )
-        });
-    if only_info {
+        })
+    {
         return false;
     }
-    let mut names_a_file = false;
-    for a in args {
-        let a = a.unescaped.as_str();
-        if a == "-" || a == "--" {
-            return true; // stdin, or "the rest is code"
-        }
-        if let Some(long) = a.strip_prefix("--") {
-            if ["eval", "print", "command", "exec", "stdin", "input-type"]
-                .iter()
-                .any(|f| long.starts_with(f))
-            {
-                return true;
+    let mut rest = args.iter().map(|a| a.unescaped.as_str());
+    match runner {
+        Runner::Shell => !rest.next().is_some_and(|first| {
+            !first.starts_with('-') && !first.starts_with('+') && !is_stream(first)
+        }),
+        Runner::PowerShell => {
+            let mut next = rest.next();
+            while next.is_some_and(|a| SAFE_POWERSHELL_OPTIONS.contains(&a)) {
+                next = rest.next();
             }
-            continue;
+            let script = match next {
+                Some("-file" | "-f") => rest.next(),
+                _ => None,
+            };
+            !script.is_some_and(|p| p.ends_with(".ps1") && !is_stream(p))
         }
-        if let Some(cluster) = a.strip_prefix('-').or_else(|| a.strip_prefix('/')) {
-            if cluster.chars().any(|c| code_letters.contains(&c)) || cluster == "k" {
-                return true;
+        Runner::Interpreter => {
+            for a in rest.by_ref() {
+                if a == "-m" {
+                    return false; // the next word is a module name
+                }
+                if SAFE_INTERPRETER_OPTIONS.contains(&a) {
+                    continue;
+                }
+                return a.starts_with('-') || a.starts_with('/') && a.len() <= 3 || is_stream(a);
             }
-            continue;
+            true // nothing to run but stdin
         }
-        names_a_file = true;
-        break;
     }
-    !names_a_file
 }
 
-/// Whether a simple command hides what it runs: an evaluator, `env -S`, or a
-/// shell or interpreter not given a file to run.
+/// Whether a simple command hides what it runs: an evaluator, `env` with an
+/// option (`-S` splits a string into a command), an awk, `cmd`, or a shell or
+/// interpreter not given a file to run.
 fn hides_command(cmd: &[Word]) -> bool {
     cmd.iter().enumerate().any(|(i, w)| {
-        if is_one_of(w, EVALUATORS) {
+        if is_one_of(w, EVALUATORS) || w.program.ends_with("awk") {
             return true;
         }
-        if w.is("env")
-            && cmd[i + 1..].iter().any(|a| {
-                a.unescaped.starts_with("-s")
-                    || a.unescaped.starts_with("--split-string")
-                    || a.unescaped.starts_with("-i") && a.unescaped.contains('s')
-            })
-        {
+        if w.is("env") && cmd[i + 1..].iter().any(|a| a.unescaped.starts_with('-')) {
             return true;
+        }
+        if w.is("cmd") {
+            // cmd.exe runs only commands given as text (/c, /k).
+            return !cmd[i + 1..].iter().all(|a| a.unescaped == "/?");
+        }
+        if is_one_of(w, &["powershell", "pwsh"]) {
+            return runs_hidden_code(cmd, i, Runner::PowerShell);
         }
         if is_one_of(w, SHELLS) {
-            return runs_hidden_code(cmd, i, SHELL_CODE_LETTERS);
+            return runs_hidden_code(cmd, i, Runner::Shell);
         }
         if is_one_of(w, INTERPRETERS) {
-            return runs_hidden_code(cmd, i, INTERPRETER_CODE_LETTERS);
+            return runs_hidden_code(cmd, i, Runner::Interpreter);
         }
         false
     })
@@ -600,6 +628,29 @@ mod tests {
         assert_eq!(denied_by("python3.12 -m pytest -q", &deny), None);
         assert_eq!(denied_by("python -V", &deny), None);
         assert_eq!(denied_by("sh ./configure", &deny), None);
+        // An option's value is never taken for the script.
+        assert!(opaque("echo x | bash -o posix"));
+        assert!(opaque("bash --rcfile evil.sh"));
+        assert!(opaque("python -X importtime"));
+        // Stdin in disguise, and redirects into a shell.
+        assert!(opaque("bash /dev/stdin"));
+        assert!(opaque("python /proc/self/fd/0"));
+        assert!(opaque("bash < cmds.txt"));
+        assert!(opaque("bash <<< x"));
+        // env with any option; PowerShell only with -File script.ps1.
+        assert!(opaque("env -vS x"));
+        assert!(opaque("env --split-str=x"));
+        assert!(opaque("powershell \"x\""));
+        assert!(opaque("pwsh -NoProfile x"));
+        assert_eq!(
+            denied_by("pwsh -NoProfile -File scripts/check.ps1", &deny),
+            None
+        );
+        // cmd always; every awk.
+        assert!(opaque("cmd script.bat"));
+        assert!(opaque("mawk x"));
+        assert!(opaque("nawk x"));
+        assert_eq!(denied_by("python -u -m pytest", &deny), None);
         assert_eq!(denied_by("git pushx", &deny), None);
         assert_eq!(denied_by("git status && cargo test", &deny), None);
         // Nothing is restricted without a pattern.
