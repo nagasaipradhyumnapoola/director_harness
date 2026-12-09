@@ -17,6 +17,7 @@ pub mod prompt;
 pub mod requirements;
 pub mod review;
 pub mod runner;
+pub mod skills;
 pub mod state_machine;
 pub mod trace;
 pub mod twin;

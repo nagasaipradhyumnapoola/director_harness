@@ -46,6 +46,8 @@ pub struct SelectedSkill {
     pub instructions: String,
     /// Other files in the package, readable on demand (stage 3).
     pub files: Vec<String>,
+    /// The package folder, for `read_skill_file`.
+    pub dir: std::path::PathBuf,
 }
 
 /// Where the compiler draws from. Everything is optional: with nothing, the

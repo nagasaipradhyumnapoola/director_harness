@@ -19,7 +19,7 @@ pub use bound::bound;
 pub use diff::{WorkspaceDiff, base_commit, is_secret_path, workspace_diff};
 pub use digest::{
     ContentDigest, DIGEST_SCOPE, canonical_protected, digest, digest_async, is_protected,
-    normalize_protected, protected_digest, protected_digest_async, sha256_hex,
+    normalize_protected, protected_digest, protected_digest_async, sha256_bytes, sha256_hex,
 };
 pub use shell::{CommandOutput, denied_by, kill_tree, run_shell};
 pub use workspace::{Workspace, WorkspaceError};

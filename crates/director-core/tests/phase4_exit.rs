@@ -362,3 +362,115 @@ async fn a_lesson_from_one_run_reaches_the_next() {
         recalled.lock().expect("lock")
     );
 }
+
+/// The router picks the library skill the task needs, and only that one;
+/// its instructions reach the agent below the task, and its other files are
+/// read on demand.
+#[tokio::test]
+async fn the_right_skill_is_routed_and_its_files_read_on_demand() {
+    let Some(py) = python() else {
+        eprintln!("skipped: no Python interpreter");
+        return;
+    };
+    let dir = tempfile::tempdir().expect("tmp");
+    let root = dir.path().join("repo");
+    let home = dir.path().join("home");
+    let lib_root = director_core::skills::global_root(&home);
+    write(
+        &lib_root,
+        "csv-export/SKILL.md",
+        "---\nname: csv-export\ndescription: Write CSV exports with a header row and stable column order.\nkeywords: [csv, export]\n---\nAlways write the header first. Column order: see references/columns.md.\n",
+    );
+    write(
+        &lib_root,
+        "csv-export/references/columns.md",
+        "id,name,total\n",
+    );
+    write(
+        &lib_root,
+        "k8s-deploy/SKILL.md",
+        "---\nname: k8s-deploy\ndescription: Deploy services to Kubernetes with Helm.\n---\nUse helm upgrade --install.\n",
+    );
+    write(
+        &lib_root,
+        "rust-errors/SKILL.md",
+        "---\nname: rust-errors\ndescription: Export error types in Rust crates.\nlanguages: rust\n---\nUse thiserror.\n",
+    );
+    write(&root, "app.py", "print('x')\n");
+    let ws = Workspace::new(&root).expect("ws");
+    let toolbox = Toolbox::new(ws.clone(), ToolLimits::default());
+    let twin = director_core::twin::refresh(&ws, &root.join(".director"), None)
+        .await
+        .expect("twin");
+    let objective = "Write the orders CSV export to out.csv";
+    let library = director_core::skills::Library::load(Some(&home), &root, None, &[]);
+    let routed = library.route(objective, Some(&twin), &[], 3);
+    let names: Vec<&str> = routed.selected.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["csv-export"], "{:?}", routed.selected);
+
+    let goal = GoalContract::from_objective(
+        objective,
+        vec![AcceptanceCriterion::deterministic(
+            "csv",
+            format!("{py} -c \"assert open('out.csv').read().splitlines()[0] == 'id,name,total'\""),
+        )],
+    );
+    let ctx = director_core::context::TaskContext {
+        twin: Some(twin),
+        skills: routed.selected,
+        ..Default::default()
+    };
+    let step = AtomicUsize::new(0);
+    let first_message = Mutex::new(String::new());
+    let columns = Mutex::new(String::new());
+    let provider =
+        FnProvider::new(
+            |req: &ModelRequest| match step.fetch_add(1, Ordering::SeqCst) {
+                0 => {
+                    *first_message.lock().expect("lock") = first_text(req);
+                    call(
+                        "r",
+                        "read_skill_file",
+                        json!({"skill": "csv-export", "path": "references/columns.md"}),
+                    )
+                }
+                1 => {
+                    let cols = shown(req).last().cloned().unwrap_or_default();
+                    *columns.lock().expect("lock") = cols.clone();
+                    call(
+                        "w",
+                        "write_file",
+                        json!({"path": "out.csv", "content": format!("{}1,a,2\n", cols)}),
+                    )
+                }
+                _ => finish(),
+            },
+        );
+    let mut k = kernel(&root, goal, 10).await;
+    let cfg = RunConfig {
+        max_repairs: 0,
+        review: ReviewMode::Off,
+        check_timeout: Duration::from_secs(60),
+        ..RunConfig::default()
+    };
+    let result = director_core::run_task_with(
+        &mut k,
+        &toolbox,
+        Backend::Native(&provider),
+        None,
+        &cfg,
+        &CancellationToken::new(),
+        &ctx,
+    )
+    .await
+    .expect("run");
+    assert_eq!(result.state, TaskState::Verified, "{result:?}");
+    let text = first_message.lock().expect("lock").clone();
+    let task_at = text.find("Write the orders CSV export").expect("task");
+    let skill_at = text.find("## Skill: csv-export").expect("skill");
+    assert!(task_at < skill_at, "skills come below the task");
+    assert!(text.contains("Always write the header first."));
+    assert!(text.contains("references/columns.md"));
+    assert!(!text.contains("helm"), "unselected skills stay out");
+    assert_eq!(columns.lock().expect("lock").trim(), "id,name,total");
+}

@@ -645,6 +645,9 @@ async fn native_attempt(
     if ctx.memory.is_some() {
         tools.push(context::recall_tool());
     }
+    if !ctx.skills.is_empty() {
+        tools.push(crate::skills::read_skill_file_tool());
+    }
     let system = match cfg.profile {
         Profile::Full => prompt::SYSTEM_PROMPT,
         Profile::Bare => {
@@ -714,6 +717,16 @@ async fn native_attempt(
             }
             if let (Some(store), "recall") = (&ctx.memory, tc.name.as_str()) {
                 let (content, is_error) = context::recall(store, &tc.args).await;
+                results.push(Block::ToolResult {
+                    id: tc.id.clone(),
+                    name: tc.name.clone(),
+                    content,
+                    is_error,
+                });
+                continue;
+            }
+            if tc.name == "read_skill_file" && !ctx.skills.is_empty() {
+                let (content, is_error) = crate::skills::read_skill_file(&ctx.skills, &tc.args);
                 results.push(Block::ToolResult {
                     id: tc.id.clone(),
                     name: tc.name.clone(),

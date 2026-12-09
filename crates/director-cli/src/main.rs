@@ -1,6 +1,7 @@
 //! `director` command-line client.
 
 mod memory_cmd;
+mod skills_cmd;
 
 use std::{
     path::{Path, PathBuf},
@@ -72,6 +73,8 @@ enum Command {
     },
     /// Inspect and correct project memory.
     Memory(memory_cmd::MemoryArgs),
+    /// The skill library: list, import, pin, exclude, trust, route.
+    Skills(skills_cmd::SkillsArgs),
     /// Describe the project: languages, packages and dependencies, entry
     /// points, test commands, known failures (the digital twin).
     Twin {
@@ -195,6 +198,10 @@ struct RunArgs {
     /// or skills (for comparing what the context is worth).
     #[arg(long)]
     no_context: bool,
+    /// A skill for this task: a package folder (or a folder of them), or
+    /// the name of one in the library to activate by hand. Repeatable.
+    #[arg(long = "skill")]
+    skills: Vec<String>,
     #[arg(long, default_value_t = 100)]
     max_calls: u32,
     #[arg(long)]
@@ -266,6 +273,7 @@ async fn main() -> ExitCode {
             json,
         } => failures(task_id.as_deref(), &repo, state_dir, limit, json).await,
         Command::Memory(args) => memory_cmd::run(args).await,
+        Command::Skills(args) => skills_cmd::run(args).map(|()| ExitCode::SUCCESS),
         Command::Twin {
             repo,
             state_dir,
@@ -697,9 +705,34 @@ async fn run(args: RunArgs) -> Result<ExitCode> {
                     None
                 }
             };
+        // Skills (spec §39): folders given are task scope, names are
+        // activated by hand, the rest is up to the router.
+        let (paths, names): (Vec<String>, Vec<String>) = args
+            .skills
+            .iter()
+            .cloned()
+            .partition(|s| Path::new(s).is_dir());
+        let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
+        let library = director_core::skills::Library::load(
+            director_core::home::director_home().as_deref(),
+            &repo,
+            args.agent.as_deref(),
+            &paths,
+        );
+        for p in &library.problems {
+            eprintln!("warning: skill not loaded: {p}");
+        }
+        let routed = library.route(&kernel.goal().user_objective, twin.as_ref(), &names, 3);
+        for k in &routed.selected {
+            println!("skill: {} ({})", k.name, k.reason);
+        }
+        for n in &routed.notes {
+            println!("note: {n}");
+        }
         TaskContext {
             memory: Some(memory.clone()),
             twin,
+            skills: routed.selected,
             ..TaskContext::default()
         }
     };

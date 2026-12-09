@@ -82,7 +82,12 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
 
 /// Hex SHA-256 of a string, for small identities (evaluators, environments).
 pub fn sha256_hex(text: &str) -> String {
-    hex(&Sha256::digest(text.as_bytes()))
+    sha256_bytes(text.as_bytes())
+}
+
+/// Hex SHA-256 of bytes.
+pub fn sha256_bytes(bytes: &[u8]) -> String {
+    hex(&Sha256::digest(bytes))
 }
 
 fn hash_file(path: &Path, is_symlink: bool) -> String {

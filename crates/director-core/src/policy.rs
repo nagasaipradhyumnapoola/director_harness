@@ -124,23 +124,16 @@ impl Policies {
     /// Whether the user has confirmed these exact policy files (see
     /// [`Self::trust`]).
     pub fn is_trusted(&self, home: Option<&Path>) -> bool {
-        let Some(home) = home else { return false };
-        std::fs::read_to_string(home.join(TRUST_FILE))
-            .is_ok_and(|t| t.lines().any(|l| l.trim_end() == self.trust_line()))
+        crate::home::is_trusted(home, TRUST_FILE, &self.trust_line())
     }
 
     /// Records that the user confirmed these exact policy files. Any later
     /// change to them needs confirming again.
     pub fn trust(&self, home: &Path) -> std::io::Result<()> {
-        if self.is_empty() || self.is_trusted(Some(home)) {
+        if self.is_empty() {
             return Ok(());
         }
-        std::fs::create_dir_all(home)?;
-        let mut f = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(home.join(TRUST_FILE))?;
-        std::io::Write::write_all(&mut f, format!("{}\n", self.trust_line()).as_bytes())
+        crate::home::add_trusted(home, TRUST_FILE, &self.trust_line())
     }
 
     fn trust_line(&self) -> String {
