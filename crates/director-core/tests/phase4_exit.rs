@@ -164,7 +164,10 @@ async fn policies_are_enforced_not_just_described() {
             format!("{py} -c \"open('out.txt')\""),
         )],
     );
-    assert!(policies.apply(&mut goal, &ws).is_empty());
+    let home = tempfile::tempdir().expect("home");
+    policies.trust(home.path()).expect("trust");
+    let trusted = policies.is_trusted(Some(home.path()));
+    assert!(policies.apply(&mut goal, &ws, trusted).is_empty());
     assert_eq!(
         goal.acceptance_criteria.len(),
         2,

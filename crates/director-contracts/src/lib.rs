@@ -13,6 +13,7 @@ pub mod memory;
 pub mod review;
 pub mod state;
 pub mod tool;
+pub mod twin;
 
 /// Version of the persisted record shapes in this crate.
 pub const SCHEMA_VERSION: u32 = 1;
@@ -32,3 +33,4 @@ pub use memory::{MemoryCategory, MemoryKind, MemoryRecord};
 pub use review::{ReviewFinding, ReviewReport, Severity};
 pub use state::TaskState;
 pub use tool::{ToolCall, ToolObservation, ToolSpec, ToolStatus};
+pub use twin::{Component, Manifest, ProjectTwin, TaskSummary};

@@ -256,27 +256,75 @@ fn join_output(out: &[u8], err: &[u8]) -> String {
     s
 }
 
-/// The first policy pattern `command` matches, if any (a project policy's
-/// `deny_commands`). Both are compared as words: lowercased, quotes dropped,
-/// split on whitespace and shell separators, so `git  "push"` matches
-/// `git push` and `git pushx` does not. A guardrail against the agent's
-/// usual commands, not a sandbox: a script file can still do anything.
-pub fn denied_by<'a>(command: &str, patterns: &'a [String]) -> Option<&'a str> {
-    fn words(s: &str) -> Vec<String> {
-        s.to_lowercase()
-            .replace(['"', '\'', '`'], "")
-            .split(|c: char| {
-                c.is_whitespace() || matches!(c, ';' | '|' | '&' | '(' | ')' | '<' | '>')
-            })
-            .filter(|w| !w.is_empty())
-            .map(str::to_owned)
-            .collect()
+/// Shells that run a command given as text (`sh -c "..."`), which the word
+/// matcher cannot see into.
+const NESTED_SHELLS: &[&str] = &[
+    "sh",
+    "bash",
+    "zsh",
+    "dash",
+    "ksh",
+    "fish",
+    "cmd",
+    "cmd.exe",
+    "powershell",
+    "powershell.exe",
+    "pwsh",
+    "pwsh.exe",
+    "eval",
+    "exec",
+    "xargs",
+    "env",
+];
+
+fn command_words(s: &str) -> Vec<String> {
+    // Quotes and escape characters (`\` in sh, `^` in cmd) do not change
+    // which program runs: `g\it pu"sh"` is `git push`.
+    s.to_lowercase()
+        .replace(['"', '\'', '\\', '^'], "")
+        .split(|c: char| {
+            c.is_whitespace() || matches!(c, ';' | '|' | '&' | '(' | ')' | '<' | '>' | '`')
+        })
+        .filter(|w| !w.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Why a project policy's `deny_commands` refuses `command`, if it does.
+///
+/// Commands are compared as words: lowercased, quotes and escape
+/// characters dropped, split on whitespace and shell separators, so
+/// `GIT "push"` and `g\it push` match `git push` and `git pushx` does not.
+/// While any pattern is set, commands the matcher cannot read are refused
+/// too: command substitution, variable expansion and a nested shell or
+/// `eval`. A guardrail against the agent's ordinary commands, not a sandbox:
+/// a script file the agent writes can still run anything.
+pub fn denied_by(command: &str, patterns: &[String]) -> Option<String> {
+    let patterns: Vec<Vec<String>> = patterns
+        .iter()
+        .map(|p| command_words(p))
+        .filter(|p| !p.is_empty())
+        .collect();
+    if patterns.is_empty() {
+        return None;
     }
-    let cmd = words(command);
-    patterns.iter().map(String::as_str).find(|p| {
-        let pat = words(p);
-        !pat.is_empty() && cmd.windows(pat.len()).any(|w| w == pat.as_slice())
-    })
+    let cmd = command_words(command);
+    if let Some(p) = patterns
+        .iter()
+        .find(|p| cmd.windows(p.len()).any(|w| w == p.as_slice()))
+    {
+        return Some(format!("`{}` is not allowed in this project", p.join(" ")));
+    }
+    let opaque = command.contains('$') || command.contains('`') || command.contains('%');
+    if opaque || cmd.iter().any(|w| NESTED_SHELLS.contains(&w.as_str())) {
+        return Some(
+            "commands are restricted in this project, so commands Director cannot read \
+             (variables, `$(...)`, backticks, `%VAR%`, a nested shell, `eval`) are refused; \
+             write the command out in full"
+                .into(),
+        );
+    }
+    None
 }
 
 pub(crate) async fn run_command(
@@ -320,15 +368,25 @@ mod tests {
     #[test]
     fn denied_commands_match_as_words() {
         let deny = vec!["git push".to_owned(), "rm -rf".to_owned()];
-        assert_eq!(denied_by("git push origin main", &deny), Some("git push"));
-        assert_eq!(
-            denied_by("cd x && GIT  \"push\" -f", &deny),
-            Some("git push")
-        );
-        assert_eq!(denied_by("ls;rm -rf build", &deny), Some("rm -rf"));
+        let hit = |c: &str| denied_by(c, &deny).is_some_and(|w| w.contains("not allowed"));
+        let opaque = |c: &str| denied_by(c, &deny).is_some_and(|w| w.contains("cannot read"));
+        assert!(hit("git push origin main"));
+        assert!(hit("cd x && GIT  \"push\" -f"));
+        assert!(hit("ls;rm -rf build"));
+        assert!(hit("g\\it pu\"sh\""), "sh escapes");
+        assert!(hit("gi^t push"), "cmd escapes");
+        assert!(hit("echo `git push`"));
+        assert!(denied_by("$(echo git) push", &deny).is_some());
+        assert!(opaque("$(echo gi)t push"));
+        assert!(opaque("G=git; $G push"));
+        assert!(hit("bash -c 'git pu''sh'"));
+        assert!(opaque("bash -c 'ls'"));
+        assert!(opaque("cmd /c %X%"));
+        assert!(opaque("eval something"));
         assert_eq!(denied_by("git pushx", &deny), None);
-        assert_eq!(denied_by("git status", &deny), None);
-        assert_eq!(denied_by("anything", &[String::new()]), None);
+        assert_eq!(denied_by("git status && cargo test", &deny), None);
+        // Nothing is restricted without a pattern.
+        assert_eq!(denied_by("bash -c '$(anything)'", &[String::new()]), None);
     }
 
     #[tokio::test]

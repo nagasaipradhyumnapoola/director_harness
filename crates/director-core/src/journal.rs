@@ -256,6 +256,19 @@ impl Journal {
             .fetch_optional(&self.pool)
             .await?)
     }
+
+    /// The latest tasks, newest first: (id, objective, state, updated at).
+    pub async fn recent_tasks(
+        &self,
+        limit: u32,
+    ) -> Result<Vec<(String, String, String, String)>, JournalError> {
+        Ok(sqlx::query_as(
+            "SELECT id, objective, state, updated_at FROM tasks ORDER BY updated_at DESC LIMIT ?",
+        )
+        .bind(i64::from(limit))
+        .fetch_all(&self.pool)
+        .await?)
+    }
 }
 
 const fn kind_name(k: &EventKind) -> &'static str {

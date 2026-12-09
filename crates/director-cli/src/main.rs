@@ -72,11 +72,25 @@ enum Command {
     },
     /// Inspect and correct project memory.
     Memory(memory_cmd::MemoryArgs),
+    /// Describe the project: languages, packages and dependencies, entry
+    /// points, test commands, known failures (the digital twin).
+    Twin {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Show the project's policies (.director/policies/*.toml) and check
     /// that they parse.
     Policies {
         #[arg(long, default_value = ".")]
         repo: PathBuf,
+        /// Confirm these exact policy files, so their rules and required
+        /// checks apply. Any later change needs confirming again.
+        #[arg(long)]
+        trust: bool,
         #[arg(long)]
         json: bool,
     },
@@ -248,7 +262,16 @@ async fn main() -> ExitCode {
             json,
         } => failures(task_id.as_deref(), &repo, state_dir, limit, json).await,
         Command::Memory(args) => memory_cmd::run(args).await,
-        Command::Policies { repo, json } => show_policies(&repo, json).map(|()| ExitCode::SUCCESS),
+        Command::Twin {
+            repo,
+            state_dir,
+            json,
+        } => twin(&repo, state_dir, json)
+            .await
+            .map(|()| ExitCode::SUCCESS),
+        Command::Policies { repo, trust, json } => {
+            show_policies(&repo, trust, json).map(|()| ExitCode::SUCCESS)
+        }
         Command::Doctor { json } => doctor(json).await.map(|()| ExitCode::SUCCESS),
     };
     result.unwrap_or_else(|e| {
@@ -274,13 +297,42 @@ fn state_dir(repo: &Path, explicit: Option<PathBuf>) -> Result<PathBuf> {
     Ok(dir)
 }
 
-fn show_policies(repo: &Path, json: bool) -> Result<()> {
+async fn twin(repo: &Path, state: Option<PathBuf>, json: bool) -> Result<()> {
+    let repo = repo
+        .canonicalize()
+        .with_context(|| format!("repo {}", repo.display()))?;
+    let dir = state_dir(&repo, state)?;
+    let journal = Journal::open(&dir.join("director.db")).await?;
+    let t = director_core::twin::refresh(&Workspace::new(&repo)?, &dir, Some(&journal)).await?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&t)?);
+    } else {
+        print!("{}", director_core::twin::summary(&t, 8000));
+        for task in &t.recent_tasks {
+            println!("Task {} [{}]: {}", task.task_id, task.state, task.objective);
+        }
+    }
+    Ok(())
+}
+
+fn show_policies(repo: &Path, trust: bool, json: bool) -> Result<()> {
     let p = Policies::load(repo)?;
+    let home = director_core::home::director_home();
+    if trust && !p.is_empty() {
+        let h = home
+            .as_deref()
+            .context("no home directory to keep trusted policies in; set DIRECTOR_HOME")?;
+        p.trust(h)
+            .with_context(|| format!("recording trust in {}", h.display()))?;
+    }
+    let trusted = p.is_trusted(home.as_deref());
     if json {
         println!(
             "{}",
             serde_json::to_string_pretty(&json!({
                 "files": p.files,
+                "trusted": trusted,
+                "fingerprint": p.fingerprint,
                 "constraints": p.constraints,
                 "protect": p.protect,
                 "deny_commands": p.deny_commands,
@@ -297,6 +349,14 @@ fn show_policies(repo: &Path, json: bool) -> Result<()> {
         return Ok(());
     }
     println!("from: {}", p.files.join(", "));
+    println!(
+        "{}",
+        if trusted {
+            "trusted: its rules and required checks apply to every run"
+        } else {
+            "NOT TRUSTED: only its restrictions apply. Review it, then run `director policies --trust`"
+        }
+    );
     let sections = [
         ("rules pinned into every task", &p.constraints),
         ("protected paths", &p.protect),
@@ -449,8 +509,15 @@ async fn run(args: RunArgs) -> Result<ExitCode> {
     if !policies.is_empty() {
         eprintln!("policies: {}", policies.files.join(", "));
     }
-    for w in policies.apply(&mut goal, toolbox.workspace()) {
+    let home = director_core::home::director_home();
+    let trusted = policies.is_trusted(home.as_deref());
+    for w in policies.apply(&mut goal, toolbox.workspace(), trusted) {
         eprintln!("warning: {w}");
+    }
+    if !policies.deny_commands.is_empty() && args.agent.is_some() {
+        eprintln!(
+            "warning: deny_commands is enforced only for Director's own tools; an external agent runs commands itself, so configure the same rule in that agent's permissions"
+        );
     }
     // A judge is needed for the review or for --require.
     let judging = !matches!(args.review, ReviewArg::Off) || !args.requirements.is_empty();
@@ -611,8 +678,15 @@ async fn run(args: RunArgs) -> Result<ExitCode> {
         );
     }
     let result = run_task(&mut kernel, &toolbox, backend, reviewer, &cfg, &cancel).await?;
-    // Verified outcomes become project experience (spec §34).
+    // Verified outcomes become project experience (spec §34), and the twin
+    // follows the project (spec §35: updated from actual events).
     let memory = memory_cmd::open(&repo, args.state_dir.clone()).await?;
+    let state = state_dir(&repo, args.state_dir.clone())?;
+    if let Err(e) =
+        director_core::twin::refresh(toolbox.workspace(), &state, Some(kernel.journal())).await
+    {
+        eprintln!("warning: could not update the project description: {e}");
+    }
     let version = kernel.snapshot().digest.map(str::to_owned);
     memory
         .learn_from_run(kernel.failures(), kernel.resolutions(), version)

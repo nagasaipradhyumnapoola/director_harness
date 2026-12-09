@@ -5,6 +5,7 @@
 pub mod budget;
 pub mod diagnose;
 pub mod gate;
+pub mod home;
 pub mod journal;
 pub mod judge;
 pub mod kernel;
@@ -17,6 +18,7 @@ pub mod review;
 pub mod runner;
 pub mod state_machine;
 pub mod trace;
+pub mod twin;
 
 pub use budget::{BudgetGovernor, Exhausted};
 pub use gate::{FinishReason, GateReport, Snapshot};

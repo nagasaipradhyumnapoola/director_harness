@@ -225,8 +225,8 @@ impl Toolbox {
                 .as_str()
                 .and_then(|c| denied_by(c, &self.denied))
             {
-                Some(rule) => Err(ToolError::Args(format!(
-                    "refused by project policy (`{rule}` is not allowed in this project). Do the task another way, or say in your summary why it needs this"
+                Some(why) => Err(ToolError::Args(format!(
+                    "refused by project policy ({why}). Do the task another way, or say in your summary why it needs this"
                 ))),
                 None => shell::run_command(&self.ws, &call.args, &self.limits).await,
             },

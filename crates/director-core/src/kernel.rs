@@ -204,6 +204,9 @@ impl Kernel {
     pub const fn state(&self) -> TaskState {
         self.state
     }
+    pub const fn journal(&self) -> &Journal {
+        &self.journal
+    }
     pub const fn goal(&self) -> &GoalContract {
         &self.goal
     }
