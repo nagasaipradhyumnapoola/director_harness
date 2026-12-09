@@ -256,39 +256,67 @@ fn join_output(out: &[u8], err: &[u8]) -> String {
     s
 }
 
-/// Shells: refused when given a command as text (`sh -c`, `cmd /c`,
-/// `powershell -Command`), which the matcher cannot see into.
+/// Shells. While commands are restricted, one may only run a script file it
+/// is given (`bash scripts/check.sh`): a command as text (`sh -c`, `cmd /c`,
+/// `powershell -Command`) or commands from stdin (`... | sh`) are refused.
 const SHELLS: &[&str] = &[
     "sh",
     "bash",
     "zsh",
     "dash",
     "ksh",
+    "mksh",
     "fish",
+    "csh",
+    "tcsh",
     "cmd",
     "powershell",
     "pwsh",
-    "wsl",
-    "busybox",
 ];
 
-/// Interpreters: refused when given code inline (`python -c`, `node -e`).
+/// Inline-code flag letters for shells: `-c`, `-s` (stdin), PowerShell's
+/// `-Command`, `-EncodedCommand` and `-ExecutionPolicy` (fail closed).
+const SHELL_CODE_LETTERS: &[char] = &['c', 's', 'e'];
+
+/// Interpreters. Allowed only when they run a file or module they are given
+/// (`python -m pytest`, `node build.js`), never with inline code (`python
+/// -c`, `node -e`, `perl -pe`) or code from stdin.
 const INTERPRETERS: &[&str] = &[
     "python",
-    "python3",
     "py",
+    "pypy",
     "node",
+    "nodejs",
     "deno",
     "bun",
     "perl",
     "ruby",
     "php",
     "lua",
+    "luajit",
+    "tclsh",
     "osascript",
 ];
 
-/// Always refused while commands are restricted: they run text as a command.
-const EVALUATORS: &[&str] = &["eval", "xargs", "parallel", "invoke-expression", "iex"];
+/// Inline-code flag letters for interpreters: `-c`, `-e`, `-p`, `-r`
+/// (preloads), in any cluster (`-pe`, `-ce`).
+const INTERPRETER_CODE_LETTERS: &[char] = &['c', 'e', 'p', 'r'];
+
+/// Always refused while commands are restricted: they run text or another
+/// command whose words the matcher may not see.
+const EVALUATORS: &[&str] = &[
+    "eval",
+    "xargs",
+    "parallel",
+    "invoke-expression",
+    "iex",
+    "wsl",
+    "source",
+    "start-process",
+    "awk",
+    "gawk",
+    "busybox",
+];
 
 /// One word of a command, in the two forms it may take: with quotes and
 /// escape characters dropped (`g\it` is `git` in sh), and as the file name
@@ -359,36 +387,82 @@ fn runs(cmd: &[Word], pattern: &[String]) -> bool {
     })
 }
 
-/// Whether a simple command hides what it runs: an evaluator, a shell given
-/// a command as text, or an interpreter given code inline.
+/// Whether `w` is one of `names`, allowing a version suffix
+/// (`python3.12`, `bash5`).
+fn is_one_of(w: &Word, names: &[&str]) -> bool {
+    [&w.unescaped, &w.program].iter().any(|form| {
+        names.iter().any(|n| {
+            form.strip_prefix(n)
+                .is_some_and(|rest| rest.chars().all(|c| c.is_ascii_digit() || c == '.'))
+        })
+    })
+}
+
+/// Whether a shell or interpreter at `cmd[i]` runs something the matcher
+/// cannot read. Fail closed: it must name a file or module to run, and no
+/// flag may carry inline code; a bare `--version` or `--help` is fine.
+fn runs_hidden_code(cmd: &[Word], i: usize, code_letters: &[char]) -> bool {
+    let args = &cmd[i + 1..];
+    let only_info = !args.is_empty()
+        && args.iter().all(|a| {
+            matches!(
+                a.unescaped.as_str(),
+                "--version" | "-v" | "-V" | "--help" | "-h" | "/?"
+            )
+        });
+    if only_info {
+        return false;
+    }
+    let mut names_a_file = false;
+    for a in args {
+        let a = a.unescaped.as_str();
+        if a == "-" || a == "--" {
+            return true; // stdin, or "the rest is code"
+        }
+        if let Some(long) = a.strip_prefix("--") {
+            if ["eval", "print", "command", "exec", "stdin", "input-type"]
+                .iter()
+                .any(|f| long.starts_with(f))
+            {
+                return true;
+            }
+            continue;
+        }
+        if let Some(cluster) = a.strip_prefix('-').or_else(|| a.strip_prefix('/')) {
+            if cluster.chars().any(|c| code_letters.contains(&c)) || cluster == "k" {
+                return true;
+            }
+            continue;
+        }
+        names_a_file = true;
+        break;
+    }
+    !names_a_file
+}
+
+/// Whether a simple command hides what it runs: an evaluator, `env -S`, or a
+/// shell or interpreter not given a file to run.
 fn hides_command(cmd: &[Word]) -> bool {
     cmd.iter().enumerate().any(|(i, w)| {
-        if EVALUATORS.iter().any(|e| w.is(e)) {
+        if is_one_of(w, EVALUATORS) {
             return true;
         }
-        let shell = SHELLS.iter().any(|s| w.is(s));
-        let interpreter = INTERPRETERS.iter().any(|s| w.is(s));
-        if !shell && !interpreter {
-            return false;
+        if w.is("env")
+            && cmd[i + 1..].iter().any(|a| {
+                a.unescaped.starts_with("-s")
+                    || a.unescaped.starts_with("--split-string")
+                    || a.unescaped.starts_with("-i") && a.unescaped.contains('s')
+            })
+        {
+            return true;
         }
-        cmd[i + 1..].iter().any(|a| {
-            let a = a.unescaped.as_str();
-            let flag = a.starts_with('-') || a.starts_with('/');
-            if !flag {
-                return false;
-            }
-            let name = a.trim_start_matches(['-', '/']);
-            if shell {
-                // sh -c, bash -lc, cmd /c and /k, powershell -Command,
-                // -EncodedCommand and their abbreviations (-c, -e, -enc).
-                (!a.starts_with("--") && name.contains('c'))
-                    || name == "k"
-                    || (!name.is_empty()
-                        && ("encodedcommand".starts_with(name) || "command".starts_with(name)))
-            } else {
-                matches!(name, "c" | "e" | "r" | "p" | "eval" | "print" | "e:")
-            }
-        })
+        if is_one_of(w, SHELLS) {
+            return runs_hidden_code(cmd, i, SHELL_CODE_LETTERS);
+        }
+        if is_one_of(w, INTERPRETERS) {
+            return runs_hidden_code(cmd, i, INTERPRETER_CODE_LETTERS);
+        }
+        false
     })
 }
 
@@ -511,6 +585,21 @@ mod tests {
         assert_eq!(denied_by("bash scripts/check.sh", &deny), None);
         assert_eq!(denied_by("node --version", &deny), None);
         assert_eq!(denied_by("git log --oneline", &deny), None);
+        // Fail closed: a shell or interpreter must be given a file to run.
+        assert!(opaque("echo Z2l0IHB1c2g= | base64 -d | sh"));
+        assert!(opaque("bash"));
+        assert!(opaque("bash -s < cmds.txt"));
+        assert!(opaque("bash - "));
+        assert!(opaque("perl -pe 1 f"));
+        assert!(opaque("python3.12 -ce 'x'"));
+        assert!(opaque("node --eval=1"));
+        assert!(opaque("env -S\"gi t\""));
+        assert!(opaque("busybox sh"));
+        assert!(opaque("awk 'BEGIN{x}'"));
+        assert!(opaque("powershell -ExecutionPolicy Bypass -Command x"));
+        assert_eq!(denied_by("python3.12 -m pytest -q", &deny), None);
+        assert_eq!(denied_by("python -V", &deny), None);
+        assert_eq!(denied_by("sh ./configure", &deny), None);
         assert_eq!(denied_by("git pushx", &deny), None);
         assert_eq!(denied_by("git status && cargo test", &deny), None);
         // Nothing is restricted without a pattern.
