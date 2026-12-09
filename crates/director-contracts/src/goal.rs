@@ -107,6 +107,11 @@ pub struct GoalContract {
     pub acceptance_criteria: Vec<AcceptanceCriterion>,
     pub approved_assumptions: Vec<String>,
     pub unresolved_uncertainties: Vec<String>,
+    /// Files or directories that define how the work is checked (tests,
+    /// fixtures, check scripts). The implementer may not change them; if it
+    /// does, the run cannot be verified (spec §20).
+    #[serde(default)]
+    pub protected_paths: Vec<String>,
 }
 
 impl GoalContract {
@@ -124,6 +129,7 @@ impl GoalContract {
             acceptance_criteria: criteria,
             approved_assumptions: Vec::new(),
             unresolved_uncertainties: Vec::new(),
+            protected_paths: Vec::new(),
         }
     }
 }

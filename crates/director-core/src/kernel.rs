@@ -9,7 +9,11 @@ use director_contracts::{
     GoalContract, ReviewReport, RunId, TaskId, TaskState, ToolCall, ToolObservation, Usage,
     VerificationMethod, WorkspaceVersion,
 };
-use director_tools::{ContentDigest, Workspace, bound, digest_async, run_shell};
+use std::collections::BTreeMap;
+
+use director_tools::{
+    ContentDigest, Workspace, bound, digest_async, protected_digest_async, run_shell,
+};
 use tokio::sync::mpsc;
 
 use crate::{
@@ -54,6 +58,10 @@ pub struct Kernel {
     digest: Option<ContentDigest>,
     environment: String,
     last_check_time: Duration,
+    /// Protected files as the run found them, once bound.
+    protected_start: Option<BTreeMap<String, String>>,
+    /// Protected files that currently differ from the start.
+    tampered: Vec<String>,
 }
 
 impl Kernel {
@@ -86,6 +94,8 @@ impl Kernel {
             digest: None,
             environment: gate::environment(),
             last_check_time: Duration::ZERO,
+            protected_start: None,
+            tampered: Vec::new(),
         };
         k.emit(EventKind::TaskCreated { goal }).await?;
         Ok(k)
@@ -251,6 +261,29 @@ impl Kernel {
         let Some(ws) = &self.workspace else {
             return Ok(Vec::new());
         };
+        if !self.goal.protected_paths.is_empty() {
+            let now = protected_digest_async(ws, self.goal.protected_paths.clone()).await;
+            match &self.protected_start {
+                None => self.protected_start = Some(now),
+                Some(start) => {
+                    let mut tampered: Vec<String> = start
+                        .iter()
+                        .filter(|(p, h)| now.get(*p) != Some(h))
+                        .map(|(p, _)| p.clone())
+                        .chain(now.keys().filter(|p| !start.contains_key(*p)).cloned())
+                        .collect();
+                    tampered.sort_unstable();
+                    if tampered != self.tampered {
+                        self.tampered.clone_from(&tampered);
+                        self.emit(EventKind::ProtectedChanged { paths: tampered })
+                            .await?;
+                    }
+                }
+            }
+        }
+        let Some(ws) = &self.workspace else {
+            return Ok(Vec::new());
+        };
         let now = digest_async(ws).await;
         let changed = match &self.digest {
             Some(old) if old.root != now.root => {
@@ -283,11 +316,18 @@ impl Kernel {
     }
 
     pub fn gate(&self) -> GateReport {
-        gate::evaluate(
+        let mut r = gate::evaluate(
             &self.goal.acceptance_criteria,
             &self.evidence,
             &self.snapshot(),
-        )
+        );
+        r.tampered = self.tampered.len();
+        r
+    }
+
+    /// Protected files that differ from how the run found them.
+    pub fn tampered(&self) -> &[String] {
+        &self.tampered
     }
 
     /// Runs every deterministic check against the current workspace version
@@ -385,6 +425,13 @@ impl Kernel {
                 limitations.push("baseline: taken before any work".to_owned());
             }
             limitations.push(director_tools::DIGEST_SCOPE.to_owned());
+            if !self.tampered.is_empty() {
+                limitations.push(format!(
+                    "protected files were changed ({}), so this check may no longer test \
+                     what it was meant to",
+                    self.tampered.join(", ")
+                ));
+            }
             if !touched.is_empty() {
                 limitations.push(format!(
                     "the checks changed project files ({}), so this result describes \

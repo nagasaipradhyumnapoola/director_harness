@@ -126,6 +126,9 @@ pub async fn run_task(
     cfg: &RunConfig,
     cancel: &CancellationToken,
 ) -> Result<RunResult, KernelError> {
+    // Protected files are refused by the edit tools and watched by the kernel.
+    let protected_toolbox = toolbox.clone().protecting(&kernel.goal().protected_paths);
+    let toolbox = &protected_toolbox;
     kernel.bind_workspace(toolbox.workspace()).await?;
     kernel
         .transition(TaskState::Ready, "goal contract recorded")
@@ -228,7 +231,7 @@ pub async fn run_task(
             // Only failures the agent can act on are worth a repair round.
             // When every check passes but none proves the change, the
             // contract is too weak, and no edit can fix that.
-            let fixable = gate.failed + gate.stale + gate.unproven > 0;
+            let fixable = gate.failed + gate.stale + gate.unproven + gate.tampered > 0;
             if !gate.all_satisfied() && fixable {
                 if out_of_rounds {
                     break FinishReason::BudgetExhausted;
@@ -328,7 +331,11 @@ fn check_repair_prompt(kernel: &Kernel) -> String {
             })
         })
         .collect();
-    prompt::repair_prompt(&failures)
+    let mut text = prompt::repair_prompt(&failures);
+    if !kernel.tampered().is_empty() {
+        text.push_str(&prompt::protected_prompt(kernel.tampered()));
+    }
+    text
 }
 
 async fn native_attempt(

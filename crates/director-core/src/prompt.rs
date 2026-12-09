@@ -36,6 +36,14 @@ pub fn task_prompt(goal: &GoalContract) -> String {
             let _ = writeln!(p, "- `{c}`");
         }
     }
+    if !goal.protected_paths.is_empty() {
+        p.push_str("
+These paths are protected: they define how the work is checked. Do not change them; if one looks wrong, say so in your summary:
+");
+        for path in &goal.protected_paths {
+            let _ = writeln!(p, "- {path}");
+        }
+    }
     p
 }
 
@@ -62,6 +70,19 @@ pub fn repair_prompt(failures: &[CheckFailure]) -> String {
     for f in failures {
         let mark = if f.regression { " (REGRESSION)" } else { "" };
         let _ = write!(p, "\n`{}`{mark}:\n{}\n", f.command, f.observed);
+    }
+    p
+}
+
+/// Added to the repair message when protected files were changed.
+pub fn protected_prompt(paths: &[String]) -> String {
+    let mut p = String::from(
+        "\nThese files are protected: they define how the work is checked, and you \
+         changed them. Restore them exactly as they were. If one is wrong, say so in \
+         your summary instead of editing it:\n",
+    );
+    for path in paths {
+        let _ = writeln!(p, "- {path}");
     }
     p
 }

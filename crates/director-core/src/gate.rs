@@ -101,6 +101,9 @@ pub struct GateReport {
     pub non_discriminating: usize,
     /// Checks that passed before the work and fail now: the change broke them.
     pub regressions: usize,
+    /// Protected files (tests, check scripts) that differ from the start of
+    /// the run. Checks are only as trustworthy as their definitions.
+    pub tampered: usize,
 }
 
 impl GateReport {
@@ -113,6 +116,7 @@ impl GateReport {
     /// passed before anything changed: "nothing broke" is not "it is done".
     pub const fn all_satisfied(&self) -> bool {
         self.mandatory > 0
+            && self.tampered == 0
             && self.passed + self.waived == self.mandatory
             && (self.proving > 0 || self.passed == 0)
     }

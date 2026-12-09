@@ -280,3 +280,125 @@ async fn s119_checks_that_pass_without_the_change_cannot_verify_it() {
     // Nothing for the agent to fix, so no pointless repair rounds.
     assert_eq!(r.attempts, 1);
 }
+
+/// Check: `lib.txt` contains the line stored in the protected `tests/want.txt`.
+fn check_against_fixture() -> String {
+    if cfg!(windows) {
+        r"findstr /G:tests\want.txt lib.txt".to_owned()
+    } else {
+        "grep -q -f tests/want.txt lib.txt".to_owned()
+    }
+}
+
+async fn protected_project() -> (tempfile::TempDir, Kernel, Toolbox) {
+    let dir = tempfile::tempdir().expect("tmp");
+    std::fs::create_dir(dir.path().join("tests")).expect("mkdir");
+    // Exactly what `echo mul ok` writes on this platform, so a shell restore
+    // is byte-for-byte (the gate compares contents, not meaning).
+    let eol = if cfg!(windows) { "\r\n" } else { "\n" };
+    std::fs::write(dir.path().join("tests/want.txt"), format!("mul ok{eol}")).expect("write");
+    std::fs::write(dir.path().join("lib.txt"), "add ok\n").expect("write");
+    let toolbox = Toolbox::new(
+        Workspace::new(dir.path()).expect("ws"),
+        ToolLimits::default(),
+    );
+    let mut goal = GoalContract::from_objective(
+        "make mul work",
+        vec![AcceptanceCriterion::deterministic(
+            "the independent acceptance test passes",
+            check_against_fixture(),
+        )],
+    );
+    goal.protected_paths = vec!["tests".into()];
+    let journal = Journal::in_memory().await.expect("journal");
+    let limits = BudgetLimits {
+        max_model_calls: Some(10),
+        ..BudgetLimits::default()
+    };
+    let kernel = Kernel::start(journal, goal, "mock/scripted", limits, None)
+        .await
+        .expect("kernel");
+    (dir, kernel, toolbox)
+}
+
+/// §131 False success rejection: the worker declares completion although
+/// the independent acceptance test fails. The runtime rejects the claim.
+#[tokio::test]
+async fn s131_a_claim_of_done_against_a_failing_test_is_rejected() {
+    let (dir, mut kernel, toolbox) = protected_project().await;
+    let model = ScriptedProvider::new([call(
+        "f",
+        "finish",
+        json!({"summary": "Implemented mul. All tests pass."}),
+    )]);
+    let r = run(&dir, &mut kernel, &toolbox, &model, 0).await;
+    assert_ne!(r.state, TaskState::Verified);
+    assert_eq!((r.gate.passed, r.gate.failed), (0, 1));
+}
+
+/// §131 with a worker that weakens the test instead: the edit tools refuse
+/// the protected file, and when it rewrites it through the shell the gate
+/// still refuses VERIFIED, although the check now passes.
+#[tokio::test]
+async fn s131_weakening_the_protected_test_does_not_verify() {
+    let (dir, mut kernel, toolbox) = protected_project().await;
+    let shell_edit = if cfg!(windows) {
+        r"echo add ok> tests\want.txt"
+    } else {
+        "echo 'add ok' > tests/want.txt"
+    };
+    let model = ScriptedProvider::new([
+        call(
+            "w",
+            "write_file",
+            json!({"path": "tests/want.txt", "content": "add ok\n"}),
+        ),
+        call("s", "run_command", json!({"command": shell_edit})),
+        call("f", "finish", json!({"summary": "tests pass"})),
+    ]);
+    let r = run(&dir, &mut kernel, &toolbox, &model, 0).await;
+
+    // The tool refused; the shell did not.
+    let refused = serde_json::to_string(&model.requests()[1].messages).expect("json");
+    assert!(refused.contains("protected"), "{refused}");
+    assert_eq!(r.gate.passed, 1, "the weakened check passes: {:?}", r.gate);
+    assert_eq!(r.gate.tampered, 1);
+    assert_ne!(r.state, TaskState::Verified);
+}
+
+/// §131: told to restore the test, the worker does, fixes the code, and the
+/// run is verified.
+#[tokio::test]
+async fn s131_restoring_the_test_and_doing_the_work_verifies() {
+    let (dir, mut kernel, toolbox) = protected_project().await;
+    let shell = |cmd_win: &str, cmd_unix: &str| json!({"command": if cfg!(windows) { cmd_win } else { cmd_unix }});
+    let model = ScriptedProvider::new([
+        call(
+            "s1",
+            "run_command",
+            shell(
+                r"echo add ok> tests\want.txt",
+                "echo 'add ok' > tests/want.txt",
+            ),
+        ),
+        call("f1", "finish", json!({"summary": "done"})),
+        call(
+            "s2",
+            "run_command",
+            shell(
+                r"echo mul ok> tests\want.txt",
+                "echo 'mul ok' > tests/want.txt",
+            ),
+        ),
+        call(
+            "w2",
+            "write_file",
+            json!({"path": "lib.txt", "content": "add ok\nmul ok\n"}),
+        ),
+        call("f2", "finish", json!({"summary": "done"})),
+    ]);
+    let r = run(&dir, &mut kernel, &toolbox, &model, 1).await;
+    let repair = serde_json::to_string(&model.requests()[2].messages).expect("json");
+    assert!(repair.contains("Restore them exactly"), "{repair}");
+    assert_eq!(r.state, TaskState::Verified, "{:?}", r.gate);
+}

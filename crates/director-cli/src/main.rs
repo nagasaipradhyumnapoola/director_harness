@@ -510,6 +510,15 @@ async fn print_events(mut rx: mpsc::UnboundedReceiver<Event>, json: bool) {
             EventKind::EvidenceRecorded { evidence } => {
                 eprintln!("  check `{}`: {:?}", evidence.procedure, evidence.status);
             }
+            EventKind::ProtectedChanged { paths } if paths.is_empty() => {
+                eprintln!("  protected files restored");
+            }
+            EventKind::ProtectedChanged { paths } => {
+                eprintln!(
+                    "  protected files changed: {}",
+                    short(&paths.join(", "), 200)
+                );
+            }
             EventKind::ReviewCompleted { report } => match &report.error {
                 Some(err) => eprintln!("  review ({}): could not finish: {err}", report.reviewer),
                 None => eprintln!(

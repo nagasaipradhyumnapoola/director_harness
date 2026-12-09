@@ -146,6 +146,79 @@ pub fn digest(ws: &Workspace) -> ContentDigest {
     }
 }
 
+/// Normalises a protected path as given by the user: `/` separators, no
+/// leading `./`, no trailing `/`.
+pub fn normalize_protected(raw: &str) -> String {
+    let mut p = raw.trim().replace('\\', "/");
+    while let Some(rest) = p.strip_prefix("./") {
+        p = rest.to_owned();
+    }
+    p.trim_end_matches('/').to_owned()
+}
+
+/// Whether workspace-relative `rel` is, or is inside, a protected path.
+/// Case-insensitive on Windows, where the file system is.
+pub fn is_protected(rel: &str, protected: &[String]) -> bool {
+    let fold = |s: &str| {
+        if cfg!(windows) {
+            s.to_lowercase()
+        } else {
+            s.to_owned()
+        }
+    };
+    let rel = fold(rel);
+    protected
+        .iter()
+        .map(|p| fold(p))
+        .any(|p| !p.is_empty() && (rel == p || rel.starts_with(&format!("{p}/"))))
+}
+
+/// Hashes the protected files (spec §20: trusted evaluator definitions).
+/// Ignore rules do not apply here: a protected file is hashed even if git
+/// ignores it. Paths outside the workspace are skipped.
+pub fn protected_digest(ws: &Workspace, protected: &[String]) -> BTreeMap<String, String> {
+    let mut files = BTreeMap::new();
+    for raw in protected {
+        let Ok(path) = ws.resolve(&normalize_protected(raw)) else {
+            continue;
+        };
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue; // absent now; appearing later counts as a change
+        };
+        if !meta.is_dir() {
+            files.insert(ws.display(&path), hash_file(&path, meta.is_symlink()));
+            continue;
+        }
+        for entry in ignore::WalkBuilder::new(&path)
+            .standard_filters(false)
+            .follow_links(false)
+            .filter_entry(|e| e.file_name() != ".git")
+            .build()
+            .filter_map(Result::ok)
+        {
+            let Some(t) = entry.file_type() else { continue };
+            if !t.is_dir() {
+                files.insert(
+                    ws.display(entry.path()),
+                    hash_file(entry.path(), t.is_symlink()),
+                );
+            }
+        }
+    }
+    files
+}
+
+/// [`protected_digest`] on a blocking thread.
+pub async fn protected_digest_async(
+    ws: &Workspace,
+    protected: Vec<String>,
+) -> BTreeMap<String, String> {
+    let ws = ws.clone();
+    tokio::task::spawn_blocking(move || protected_digest(&ws, &protected))
+        .await
+        .unwrap_or_default()
+}
+
 /// [`digest`] on a blocking thread.
 pub async fn digest_async(ws: &Workspace) -> ContentDigest {
     let ws = ws.clone();
@@ -182,6 +255,25 @@ mod tests {
         std::fs::write(dir.path().join("b.txt"), "new").expect("write");
         std::fs::remove_file(dir.path().join("a.txt")).expect("rm");
         assert_eq!(second.changed_paths(&digest(&ws)), ["a.txt", "b.txt"]);
+    }
+
+    #[test]
+    fn protected_paths_are_hashed_even_when_ignored() {
+        let dir = tempfile::tempdir().expect("tmp");
+        std::fs::create_dir(dir.path().join("tests")).expect("mkdir");
+        std::fs::write(dir.path().join("tests/t.py"), "assert x").expect("write");
+        std::fs::write(dir.path().join(".gitignore"), "tests/\n").expect("write");
+        let ws = Workspace::new(dir.path()).expect("ws");
+        let prot = vec!["./tests/".to_owned()];
+        let before = protected_digest(&ws, &prot);
+        assert_eq!(before.keys().collect::<Vec<_>>(), ["tests/t.py"]);
+        std::fs::write(dir.path().join("tests/t.py"), "pass").expect("write");
+        assert_ne!(protected_digest(&ws, &prot), before);
+        assert!(is_protected("tests/t.py", &[normalize_protected("tests")]));
+        assert!(!is_protected(
+            "tests2/t.py",
+            &[normalize_protected("tests")]
+        ));
     }
 
     #[test]

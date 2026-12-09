@@ -61,6 +61,11 @@ pub enum EventKind {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         paths: Vec<String>,
     },
+    /// Protected files (tests, check scripts) differ from how the run found
+    /// them. Until they are restored the run cannot be verified.
+    ProtectedChanged {
+        paths: Vec<String>,
+    },
     /// An automated code review of the run's changes (ADR-013).
     ReviewCompleted {
         report: crate::ReviewReport,

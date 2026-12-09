@@ -17,7 +17,10 @@ use serde_json::{Value, json};
 
 pub use bound::bound;
 pub use diff::{WorkspaceDiff, base_commit, is_secret_path, workspace_diff};
-pub use digest::{ContentDigest, DIGEST_SCOPE, digest, digest_async, sha256_hex};
+pub use digest::{
+    ContentDigest, DIGEST_SCOPE, digest, digest_async, is_protected, normalize_protected,
+    protected_digest, protected_digest_async, sha256_hex,
+};
 pub use shell::{CommandOutput, kill_tree, run_shell};
 pub use workspace::{Workspace, WorkspaceError};
 
@@ -84,6 +87,9 @@ pub struct Toolbox {
     ws: Workspace,
     limits: ToolLimits,
     hide_secrets: bool,
+    /// Paths `edit_file` and `write_file` refuse (spec §20). Commands can
+    /// still change them; the kernel detects that.
+    protected: Vec<String>,
 }
 
 impl Toolbox {
@@ -92,7 +98,16 @@ impl Toolbox {
             ws,
             limits,
             hide_secrets: false,
+            protected: Vec::new(),
         }
+    }
+
+    /// The same toolbox, refusing edits to `paths` (files or directories,
+    /// relative to the workspace).
+    #[must_use]
+    pub fn protecting(mut self, paths: &[String]) -> Self {
+        self.protected = paths.iter().map(|p| normalize_protected(p)).collect();
+        self
     }
 
     /// The same toolbox, with `read_file` and `search` refusing
@@ -182,6 +197,14 @@ impl Toolbox {
             "read_file" => fs::read_file(&self.ws, &call.args),
             "list_dir" => fs::list_dir(&self.ws, &call.args),
             "search" => search::search(&self.ws, &call.args, self.hide_secrets).await,
+            "edit_file" | "write_file" if self.touches_protected(&call.args) => {
+                Err(ToolError::Args(
+                    "this file is protected: it defines how the work is checked, so it \
+                     cannot be changed during the run. If it is wrong, say so in your \
+                     summary instead"
+                        .into(),
+                ))
+            }
             "edit_file" => fs::edit_file(&self.ws, &call.args),
             "write_file" => fs::write_file(&self.ws, &call.args),
             "run_command" => shell::run_command(&self.ws, &call.args, &self.limits).await,
@@ -206,6 +229,22 @@ impl Toolbox {
             bytes_total,
             mutated,
         }
+    }
+}
+
+impl Toolbox {
+    fn touches_protected(&self, args: &Value) -> bool {
+        if self.protected.is_empty() {
+            return false;
+        }
+        let Ok(raw) = arg_str(args, "path") else {
+            return false;
+        };
+        self.ws.resolve(raw).is_ok_and(|p| {
+            is_protected(&self.ws.display(&p), &self.protected)
+                || p.canonicalize()
+                    .is_ok_and(|c| is_protected(&self.ws.display(&c), &self.protected))
+        })
     }
 }
 
