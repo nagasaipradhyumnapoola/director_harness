@@ -530,11 +530,16 @@ async fn s130_an_omitted_requirement_is_detected() {
 }
 
 /// §130: told which requirement is missing, the agent adds it and the run
-/// is verified on the evaluator's fresh verdicts.
+/// is verified: a check proves the change, the evaluator's fresh verdicts
+/// confirm the rest.
 #[tokio::test]
 async fn s130_the_agent_is_told_what_is_missing_and_can_add_it() {
-    let (dir, mut kernel, toolbox) =
-        kernel_with("add arithmetic to lib.txt", three_requirements()).await;
+    let mut criteria = three_requirements();
+    criteria.push(AcceptanceCriterion::deterministic(
+        "lib.txt exists and has add",
+        check_contains("add", "lib.txt"),
+    ));
+    let (dir, mut kernel, toolbox) = kernel_with("add arithmetic to lib.txt", criteria).await;
     let model = implementer(&["add\nmul\n", "add\nmul\ndiv\n"]);
     let evaluator = honest_evaluator(dir.path().to_owned());
     let r = run_judged(&mut kernel, &toolbox, &model, Some(&evaluator), 1).await;
@@ -543,7 +548,56 @@ async fn s130_the_agent_is_told_what_is_missing_and_can_add_it() {
     assert!(repair.contains("lib.txt defines div"), "{repair}");
     assert!(repair.contains("Evaluator:"), "{repair}");
     assert_eq!(r.state, TaskState::Verified, "{:?}", r.gate);
-    assert_eq!(r.gate.proving, 3);
+    assert_eq!((r.gate.passed, r.gate.proving), (4, 1));
+}
+
+/// Model verdicts can hold a run back but never carry it: an evaluator that
+/// reads agent-written text can be talked round, so with nothing executed
+/// to prove the change the run stops short of VERIFIED.
+#[tokio::test]
+async fn s20_model_verdicts_alone_never_verify() {
+    let (dir, mut kernel, toolbox) =
+        kernel_with("add arithmetic to lib.txt", three_requirements()).await;
+    let model = implementer(&["add
+mul
+div
+"]);
+    let evaluator = honest_evaluator(dir.path().to_owned());
+    let r = run_judged(&mut kernel, &toolbox, &model, Some(&evaluator), 1).await;
+    assert_eq!(r.state, TaskState::PartiallyVerified, "{:?}", r.gate);
+    assert_eq!((r.gate.passed, r.gate.proving), (3, 0));
+    assert_eq!(r.attempts, 1, "nothing the agent could fix");
+}
+
+/// §18: budget is kept back for verification. An agent that never stops
+/// runs out first, and the checks and the evaluator still run.
+#[tokio::test]
+async fn s18_budget_is_kept_for_verification() {
+    let mut criteria = three_requirements();
+    criteria.push(AcceptanceCriterion::deterministic(
+        "lib.txt exists and has add",
+        check_contains("add", "lib.txt"),
+    ));
+    let (dir, mut kernel, toolbox) = kernel_with("add arithmetic to lib.txt", criteria).await;
+    // Writes the work, then keeps reading instead of finishing.
+    let model = ScriptedProvider::new(
+        std::iter::once(call(
+            "w",
+            "write_file",
+            json!({"path": "lib.txt", "content": "add
+mul
+div
+"}),
+        ))
+        .chain((0..20).map(|i| call(&format!("r{i}"), "read_file", json!({"path": "lib.txt"})))),
+    );
+    let evaluator = honest_evaluator(dir.path().to_owned());
+    let r = run_judged(&mut kernel, &toolbox, &model, Some(&evaluator), 1).await;
+
+    // 10 calls in all: a quarter (2) held back, 8 for the agent.
+    assert_eq!(model.requests().len(), 8);
+    assert_eq!(evaluator.requests().len(), 1);
+    assert_eq!(r.state, TaskState::Verified, "{:?}", r.gate);
 }
 
 /// §20 negative control: an evaluator that accepts everything accepts the

@@ -204,6 +204,16 @@ impl Kernel {
         self.emit(EventKind::ReviewCompleted { report }).await
     }
 
+    /// Keeps budget back for verification while the agent works.
+    pub fn hold_for_verification(&mut self, hold: BudgetLimits) {
+        self.budget.hold_for_verification(hold);
+    }
+
+    /// Hands the held budget to verification.
+    pub fn release_verification_hold(&mut self) {
+        self.budget.release_hold();
+    }
+
     /// Adds spending that is not a turn of the agent (e.g. an evaluator).
     pub fn charge(&mut self, usage: &Usage) {
         self.budget.record(usage);

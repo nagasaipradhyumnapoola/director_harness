@@ -25,6 +25,9 @@ pub struct BudgetGovernor {
     used: Usage,
     /// Amounts already handed to child budgets.
     reserved: BudgetLimits,
+    /// Kept back for verification while the agent works (spec §18): the
+    /// agent runs out first, and the checks and evaluator still have room.
+    hold: BudgetLimits,
     started: Instant,
 }
 
@@ -34,6 +37,7 @@ impl BudgetGovernor {
             limits,
             used: Usage::default(),
             reserved: BudgetLimits::default(),
+            hold: BudgetLimits::default(),
             started: Instant::now(),
         }
     }
@@ -54,7 +58,6 @@ impl BudgetGovernor {
     }
 
     pub fn exhausted(&self) -> Option<Exhausted> {
-        let u = self.used();
         let r = self.remaining();
         if r.max_model_calls == Some(0) {
             return Some(Exhausted::ModelCalls);
@@ -65,33 +68,71 @@ impl BudgetGovernor {
         if matches!(r.max_cost_usd, Some(c) if c <= 0.0) {
             return Some(Exhausted::Cost);
         }
-        if matches!(self.limits.max_wall_ms, Some(w) if u.wall_ms >= w) {
+        if r.max_wall_ms == Some(0) {
             return Some(Exhausted::WallTime);
         }
         None
     }
 
-    /// What is left after usage and child reservations.
+    /// Keeps `hold` back from [`Self::remaining`] until released. Each limit
+    /// is capped at a quarter of the run's limit, so the hold can shorten
+    /// the work but never starve it.
+    pub fn hold_for_verification(&mut self, hold: BudgetLimits) {
+        let quarter = |l: Option<u64>, h: Option<u64>| match (l, h) {
+            (Some(l), Some(h)) => Some(h.min(l / 4)),
+            _ => None,
+        };
+        self.hold = BudgetLimits {
+            max_model_calls: quarter(
+                self.limits.max_model_calls.map(u64::from),
+                hold.max_model_calls.map(u64::from),
+            )
+            .map(|v| u32::try_from(v).unwrap_or(u32::MAX)),
+            max_tokens: quarter(self.limits.max_tokens, hold.max_tokens),
+            max_cost_usd: match (self.limits.max_cost_usd, hold.max_cost_usd) {
+                (Some(l), Some(h)) => Some(h.min(l / 4.0)),
+                _ => None,
+            },
+            max_wall_ms: quarter(self.limits.max_wall_ms, hold.max_wall_ms),
+        };
+    }
+
+    /// Makes the held budget available, e.g. to the checks.
+    pub fn release_hold(&mut self) {
+        self.hold = BudgetLimits::default();
+    }
+
+    /// What is held back for verification right now.
+    pub const fn hold(&self) -> BudgetLimits {
+        self.hold
+    }
+
+    /// What is left after usage, child reservations and the verification hold.
     pub fn remaining(&self) -> BudgetLimits {
         let u = &self.used;
         let res = &self.reserved;
+        let hold = &self.hold;
         BudgetLimits {
             max_model_calls: self.limits.max_model_calls.map(|l| {
                 l.saturating_sub(u.model_calls)
                     .saturating_sub(res.max_model_calls.unwrap_or(0))
+                    .saturating_sub(hold.max_model_calls.unwrap_or(0))
             }),
             max_tokens: self.limits.max_tokens.map(|l| {
                 l.saturating_sub(u.total_tokens())
                     .saturating_sub(res.max_tokens.unwrap_or(0))
+                    .saturating_sub(hold.max_tokens.unwrap_or(0))
             }),
-            max_cost_usd: self
-                .limits
-                .max_cost_usd
-                .map(|l| (l - u.cost_usd_estimate - res.max_cost_usd.unwrap_or(0.0)).max(0.0)),
-            max_wall_ms: self
-                .limits
-                .max_wall_ms
-                .map(|l| l.saturating_sub(self.used().wall_ms)),
+            max_cost_usd: self.limits.max_cost_usd.map(|l| {
+                (l - u.cost_usd_estimate
+                    - res.max_cost_usd.unwrap_or(0.0)
+                    - hold.max_cost_usd.unwrap_or(0.0))
+                .max(0.0)
+            }),
+            max_wall_ms: self.limits.max_wall_ms.map(|l| {
+                l.saturating_sub(self.used().wall_ms)
+                    .saturating_sub(hold.max_wall_ms.unwrap_or(0))
+            }),
         }
     }
 
@@ -162,6 +203,26 @@ mod tests {
             ..Usage::default()
         });
         assert_eq!(g.exhausted(), Some(Exhausted::ModelCalls));
+    }
+
+    #[test]
+    fn the_verification_hold_runs_the_work_out_first() {
+        let mut g = BudgetGovernor::new(limits(12));
+        // Asking for more than a quarter gets a quarter.
+        g.hold_for_verification(limits(5));
+        assert_eq!(g.hold().max_model_calls, Some(3));
+        g.record(&Usage {
+            model_calls: 9,
+            ..Usage::default()
+        });
+        assert_eq!(g.exhausted(), Some(Exhausted::ModelCalls));
+        g.release_hold();
+        assert_eq!(g.exhausted(), None);
+        assert_eq!(g.remaining().max_model_calls, Some(3));
+        // No limit, nothing to hold.
+        let mut free = BudgetGovernor::new(BudgetLimits::default());
+        free.hold_for_verification(limits(5));
+        assert_eq!(free.hold(), BudgetLimits::default());
     }
 
     #[test]

@@ -5,8 +5,8 @@ use std::{path::PathBuf, time::Duration};
 
 use director_agents::{AgentInvocation, AgentPermissions, AgentSpec, AgentTransport};
 use director_contracts::{
-    CriterionStatus, InvocationId, Pricing, ReviewReport, TaskState, ToolCall, ToolSpec,
-    ToolStatus, Usage,
+    BudgetLimits, CriterionStatus, InvocationId, Pricing, ReviewReport, TaskState, ToolCall,
+    ToolSpec, ToolStatus, Usage,
 };
 use director_providers::{Block, Message, ModelProvider, ModelRequest, Role, StopReason};
 use director_tools::{Toolbox, base_commit};
@@ -155,6 +155,8 @@ pub async fn run_task(
             .baseline(toolbox.workspace(), cfg.check_timeout)
             .await?;
     }
+    // Measured after the baseline, which timed the checks.
+    let reserve = verification_reserve(kernel, has_commands, has_requirements, reviewer.as_ref());
     let mut conversation = vec![Message::user_text(prompt::task_prompt(kernel.goal()))];
     let mut repair: Option<String> = None;
     let mut attempts = 0u32;
@@ -183,6 +185,7 @@ pub async fn run_task(
 
     let reason = loop {
         attempts += 1;
+        kernel.hold_for_verification(reserve);
         let end = match &backend {
             Backend::Native(p) => {
                 native_attempt(kernel, toolbox, *p, &mut conversation, cfg, cancel).await?
@@ -209,18 +212,35 @@ pub async fn run_task(
                 external_attempt(kernel, toolbox, spec, exe, *transport, &inv, cancel).await?
             }
         };
+        // The work is over for this round: what was held is for checking it.
+        let work_spent = kernel.budget().exhausted().is_some();
+        kernel.release_verification_hold();
         match end {
             AttemptEnd::Done(s) => summary = s,
             AttemptEnd::Budget => {
                 // The work may be done even if the agent never said so:
                 // the gate judges the workspace, not the agent's ending.
-                if has_commands {
+                if has_checks {
                     kernel
                         .transition(TaskState::Verifying, "budget spent; checking the work")
                         .await?;
-                    kernel
-                        .verify(toolbox.workspace(), cfg.check_timeout)
+                    if has_commands {
+                        kernel
+                            .verify(toolbox.workspace(), cfg.check_timeout)
+                            .await?;
+                    }
+                    if has_requirements && commands_hold(kernel) {
+                        judge_requirements(
+                            kernel,
+                            toolbox,
+                            reviewer.as_ref(),
+                            base.as_deref(),
+                            settings,
+                            cfg,
+                            cancel,
+                        )
                         .await?;
+                    }
                 }
                 break FinishReason::BudgetExhausted;
             }
@@ -230,7 +250,7 @@ pub async fn run_task(
                 break FinishReason::Error;
             }
         }
-        let out_of_rounds = attempts > max_repairs || kernel.budget().exhausted().is_some();
+        let out_of_rounds = attempts > max_repairs || work_spent;
 
         if has_checks {
             kernel
@@ -246,24 +266,16 @@ pub async fn run_task(
             // evaluator's time is wasted on a change that is still broken.
             let mut unjudgeable = 0;
             if has_requirements && commands_hold(kernel) {
-                let outcome = requirements::evaluate(
+                unjudgeable = judge_requirements(
                     kernel,
                     toolbox,
                     reviewer.as_ref(),
                     base.as_deref(),
                     settings,
+                    cfg,
                     cancel,
                 )
                 .await?;
-                if outcome == Outcome::WorkspaceChanged && has_commands {
-                    kernel
-                        .verify(toolbox.workspace(), cfg.check_timeout)
-                        .await?;
-                }
-                if matches!(outcome, Outcome::Unusable | Outcome::WorkspaceChanged) {
-                    // No edit by the agent can make a broken evaluator work.
-                    unjudgeable = requirement_count(kernel);
-                }
                 gate = kernel.gate();
             }
             // Only failures the agent can act on are worth a repair round.
@@ -398,6 +410,78 @@ fn commands_hold(kernel: &Kernel) -> bool {
             .iter()
             .filter(|c| c.mandatory && c.check_command.is_some())
             .all(|c| matches!(c.status, CriterionStatus::Passed | CriterionStatus::Waived))
+}
+
+/// Judges the requirements; returns how many cannot be judged by any edit
+/// of the agent (the evaluator failed, or was caught by the control).
+async fn judge_requirements(
+    kernel: &mut Kernel,
+    toolbox: &Toolbox,
+    evaluator: Option<&Reviewer<'_>>,
+    base: Option<&str>,
+    settings: ReviewSettings,
+    cfg: &RunConfig,
+    cancel: &CancellationToken,
+) -> Result<usize, KernelError> {
+    let outcome =
+        requirements::evaluate(kernel, toolbox, evaluator, base, settings, cancel).await?;
+    if outcome == Outcome::WorkspaceChanged
+        && kernel
+            .goal()
+            .acceptance_criteria
+            .iter()
+            .any(|c| c.check_command.is_some())
+    {
+        kernel
+            .verify(toolbox.workspace(), cfg.check_timeout)
+            .await?;
+    }
+    Ok(match outcome {
+        Outcome::Unusable | Outcome::WorkspaceChanged => requirement_count(kernel),
+        Outcome::Nothing | Outcome::Judged => 0,
+    })
+}
+
+/// Model calls one requirement evaluation is expected to need.
+const JUDGE_CALLS: u32 = 4;
+const JUDGE_TOKENS: u64 = 60_000;
+/// Time an agent CLI evaluator is expected to need.
+const AGENT_JUDGE_MS: u64 = 120_000;
+
+/// What to keep back while the agent works, so that the checks and the
+/// evaluator can still run when it is done (spec §18). The budget governor
+/// caps each part at a quarter of the run's limit.
+fn verification_reserve(
+    kernel: &Kernel,
+    has_commands: bool,
+    has_requirements: bool,
+    evaluator: Option<&Reviewer<'_>>,
+) -> BudgetLimits {
+    let mut wall = 0u64;
+    if has_commands {
+        // The baseline timed the checks; allow twice that, and a floor for
+        // runs without a baseline.
+        let measured = u64::try_from(kernel.last_check_time().as_millis()).unwrap_or(u64::MAX);
+        wall = measured.saturating_mul(2).max(2_000);
+    }
+    let mut hold = BudgetLimits::default();
+    if has_requirements {
+        let tenth_of_cost = kernel.budget().limits().max_cost_usd.map(|c| c / 10.0);
+        match evaluator {
+            Some(Reviewer::Model(_)) => {
+                hold.max_model_calls = Some(JUDGE_CALLS);
+                hold.max_tokens = Some(JUDGE_TOKENS);
+                hold.max_cost_usd = tenth_of_cost;
+            }
+            Some(Reviewer::Agent(_)) => {
+                wall = wall.saturating_add(AGENT_JUDGE_MS);
+                hold.max_cost_usd = tenth_of_cost;
+            }
+            None => {}
+        }
+    }
+    hold.max_wall_ms = (wall > 0).then_some(wall);
+    hold
 }
 
 fn requirement_count(kernel: &Kernel) -> usize {

@@ -8,7 +8,7 @@
 
 use director_contracts::{
     AcceptanceCriterion, CriterionKind, CriterionStatus, EvidenceRecord, TaskState,
-    WorkspaceVersion,
+    VerificationMethod, WorkspaceVersion,
 };
 use serde::Serialize;
 
@@ -91,8 +91,9 @@ pub struct GateReport {
     pub stale: usize,
     /// No usable evidence (never run, inconclusive, blocked, needs human).
     pub unproven: usize,
-    /// Passed criteria that prove the change: acceptance criteria that did
-    /// not already pass before any work was done.
+    /// Passed criteria that prove the change: command-checked acceptance
+    /// criteria that did not already pass before any work was done. Model
+    /// verdicts never prove (they can only block).
     pub proving: usize,
     /// Acceptance checks that already passed on the untouched workspace.
     /// They still have to pass, but cannot prove the task (negative control,
@@ -172,7 +173,10 @@ pub fn evaluate(
             Some(e) => match e.status {
                 CriterionStatus::Passed => {
                     r.passed += 1;
-                    if !guard {
+                    // A model's verdict can hold a run back, never carry it:
+                    // an evaluator reading agent-written text can be talked
+                    // round, so only an executed check proves the change.
+                    if !guard && c.verification_method != VerificationMethod::Model {
                         r.proving += 1;
                     }
                 }
@@ -224,7 +228,7 @@ pub fn decide_terminal_state(gate: &GateReport, finish: FinishReason) -> TaskSta
 mod tests {
     use super::*;
     use chrono::Utc;
-    use director_contracts::{EvidenceId, TaskId, VerificationMethod};
+    use director_contracts::{EvidenceId, TaskId};
 
     fn evidence(c: &AcceptanceCriterion, v: u64, status: CriterionStatus) -> EvidenceRecord {
         EvidenceRecord {
