@@ -679,7 +679,10 @@ impl Library {
             }
         }
         scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.name.cmp(&b.1.name)));
-        for (_, s, why) in scored.into_iter().take(max) {
+        // Beside a strong match, a skill scoring under half of it is a
+        // stray word ("api" in a deploy task), not a second need.
+        let top = scored.first().map_or(0, |x| x.0);
+        for (_, s, why) in scored.into_iter().filter(|x| x.0 * 2 >= top).take(max) {
             picked.push((s, why));
         }
         for (i, (a, _)) in picked.iter().enumerate() {
