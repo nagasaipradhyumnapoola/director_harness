@@ -454,6 +454,8 @@ dependencies = [
  "director-contracts",
  "director-providers",
  "director-tools",
+ "ignore",
+ "regex",
  "serde",
  "serde_json",
  "sqlx",

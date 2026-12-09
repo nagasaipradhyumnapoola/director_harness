@@ -48,6 +48,27 @@ Already in place from Phase 1: the Completion Gate (VERIFIED only with fresh evi
 5. **Verification budget reserve (§18).** Part of the wall-time and model-call budget is held back for checks and evaluation, so the implementation cannot spend everything and leave the work unverified.
 6. **Exit tests and CLI.** The four exit tests, CLI flags, `status` output with evidence and limitations, docs.
 
+## Phase 3 breakdown
+
+Goal (§120): distinguish symptoms from underlying causes, and repair the cause. Exit test §132 (a bug in a shared component) runs in CI as `crates/director-core/tests/phase3_exit.rs`.
+
+Everything below is built from observable execution events: check output, evidence, diffs and tool calls. Nothing claims access to a model's hidden reasoning (§25).
+
+1. **Trace analysis (§24).** Parse failing check output into structured failures: the error line (symptom), the error type, and the stack frames that point into the workspace. The parser handles Python tracebacks, pytest, Rust panics, Node/JS stacks, Java/Go frames, and generic `path:line`. Frames in dependencies (`site-packages`, `node_modules`, the standard library) are kept apart from project frames.
+2. **Fault localization and hypotheses (§23–25).**
+   - Rank project locations by how many failing checks pass through them. The deepest frame shared by every failure is the suspected origin. Files changed since the run started weigh more when a check regressed (comparison with the last verified state).
+   - **Reproduce.** Each failing check runs again. A failure that does not repeat is flaky, so it points at verification or environment, not the code.
+   - **Attribution** to observable categories: implementation defect, dependency failure, environment failure, verification failure, missing requirement.
+   - **Confidence** follows the spec scale: confirmed, strongly supported, probable, unresolved. A model never upgrades it; only evidence does.
+   - Every diagnosis is journaled as a Failure Record.
+3. **Targeted repair and retry escalation (§26).** The repair message names the likely origin, separates symptom from cause, and asks for the smallest fix at the origin.
+   - **Detect stalls:** the same failure signature after a repair, the same tool call repeated without a new result, or no progress across rounds.
+   - **Escalate:** first a targeted repair, then a diagnostic round (reproduce, inspect, question assumptions), then stop and disclose the blocker. No indefinite retry.
+4. **Experience preservation (§25).** When a later round fixes the failure, the record is closed with the correction: the files changed, whether they include the suspected origin, and the verification result. A hypothesis becomes confirmed only when the fix at the suspected origin made the failing checks pass. `director failures` lists the records; Phase 4 memory will read them.
+5. **Exit test §132, CLI and docs.** A Python fixture with a bug in a shared helper that several callers' tests hit. The test checks that the system reproduces the failure, names the helper (not the callers) as the origin, and verifies a targeted repair.
+
+The DistDebug subset needs the benchmark containers (blocked like Phase 1's evidence).
+
 ## Blocked on user
 
 - Licence choice (ADR-011).

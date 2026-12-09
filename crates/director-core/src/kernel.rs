@@ -413,6 +413,7 @@ impl Kernel {
             .collect();
         let mut results = Vec::with_capacity(checks.len());
         for (criterion_id, command) in checks {
+            let mut traces = Vec::new();
             let (status, observed, limitations) =
                 match run_shell(&command, ws.root(), timeout).await {
                     Ok(r) if r.timed_out => (
@@ -429,6 +430,11 @@ impl Kernel {
                         } else {
                             CriterionStatus::Failed
                         };
+                        // Parsed from the full output: the stored excerpt
+                        // may cut the middle of a long traceback.
+                        if status == CriterionStatus::Failed {
+                            traces = crate::trace::parse(&r.output, ws.root());
+                        }
                         (
                             status,
                             format!(
@@ -444,13 +450,13 @@ impl Kernel {
                         vec!["check did not run".to_owned()],
                     ),
                 };
-            results.push((criterion_id, command, status, observed, limitations));
+            results.push((criterion_id, command, status, observed, limitations, traces));
         }
 
         // A check that rewrites project files leaves the workspace in a state
         // nobody evaluated: its results describe the contents before it ran.
         let touched = self.measure().await?;
-        for (criterion_id, command, status, observed, mut limitations) in results {
+        for (criterion_id, command, status, observed, mut limitations, traces) in results {
             if baseline {
                 limitations.push("baseline: taken before any work".to_owned());
             }
@@ -491,6 +497,7 @@ impl Kernel {
                 evaluator_digest,
                 environment: Some(self.environment.clone()),
                 baseline,
+                traces,
             };
             self.push_evidence(evidence).await?;
         }
@@ -570,6 +577,7 @@ impl Kernel {
                 evaluator_digest: Some(gate::evaluator_digest(c)),
                 environment: Some(self.environment.clone()),
                 baseline: false,
+                traces: Vec::new(),
             };
             self.push_evidence(evidence).await?;
         }

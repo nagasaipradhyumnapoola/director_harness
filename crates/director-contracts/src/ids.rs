@@ -90,6 +90,8 @@ define_id!(/// A journal event.
     EventId, "evt");
 define_id!(/// One tool invocation requested by the model.
     InvocationId, "inv");
+define_id!(/// A Failure Record: one diagnosed failure (spec §25).
+    FailureId, "flr");
 
 #[cfg(test)]
 mod tests {

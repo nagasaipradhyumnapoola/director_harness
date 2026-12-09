@@ -247,6 +247,7 @@ mod tests {
             evaluator_digest: Some(evaluator_digest(c)),
             environment: Some("test-env".into()),
             baseline: false,
+            traces: Vec::new(),
         }
     }
 

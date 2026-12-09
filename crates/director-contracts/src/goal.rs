@@ -175,4 +175,8 @@ pub struct EvidenceRecord {
     /// held, never proves the change.
     #[serde(default)]
     pub baseline: bool,
+    /// Failures parsed from the full output (before it was cut to fit
+    /// `observed_result`): tracebacks, panics, failed tests.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub traces: Vec<crate::TraceFailure>,
 }

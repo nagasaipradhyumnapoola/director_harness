@@ -13,6 +13,7 @@ pub mod requirements;
 pub mod review;
 pub mod runner;
 pub mod state_machine;
+pub mod trace;
 
 pub use budget::{BudgetGovernor, Exhausted};
 pub use gate::{FinishReason, GateReport, Snapshot};
