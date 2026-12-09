@@ -122,6 +122,10 @@ pub struct GoalContract {
     /// does, the run cannot be verified (spec §20).
     #[serde(default)]
     pub protected_paths: Vec<String>,
+    /// Trusted project rules (from `.director/policies`): pinned into every
+    /// context and never trimmed (spec §29, §33).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub constraints: Vec<String>,
 }
 
 impl GoalContract {
@@ -140,6 +144,7 @@ impl GoalContract {
             approved_assumptions: Vec::new(),
             unresolved_uncertainties: Vec::new(),
             protected_paths: Vec::new(),
+            constraints: Vec::new(),
         }
     }
 }

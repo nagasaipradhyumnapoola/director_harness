@@ -256,6 +256,29 @@ fn join_output(out: &[u8], err: &[u8]) -> String {
     s
 }
 
+/// The first policy pattern `command` matches, if any (a project policy's
+/// `deny_commands`). Both are compared as words: lowercased, quotes dropped,
+/// split on whitespace and shell separators, so `git  "push"` matches
+/// `git push` and `git pushx` does not. A guardrail against the agent's
+/// usual commands, not a sandbox: a script file can still do anything.
+pub fn denied_by<'a>(command: &str, patterns: &'a [String]) -> Option<&'a str> {
+    fn words(s: &str) -> Vec<String> {
+        s.to_lowercase()
+            .replace(['"', '\'', '`'], "")
+            .split(|c: char| {
+                c.is_whitespace() || matches!(c, ';' | '|' | '&' | '(' | ')' | '<' | '>')
+            })
+            .filter(|w| !w.is_empty())
+            .map(str::to_owned)
+            .collect()
+    }
+    let cmd = words(command);
+    patterns.iter().map(String::as_str).find(|p| {
+        let pat = words(p);
+        !pat.is_empty() && cmd.windows(pat.len()).any(|w| w == pat.as_slice())
+    })
+}
+
 pub(crate) async fn run_command(
     ws: &Workspace,
     args: &Value,
@@ -293,6 +316,20 @@ pub(crate) async fn run_command(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn denied_commands_match_as_words() {
+        let deny = vec!["git push".to_owned(), "rm -rf".to_owned()];
+        assert_eq!(denied_by("git push origin main", &deny), Some("git push"));
+        assert_eq!(
+            denied_by("cd x && GIT  \"push\" -f", &deny),
+            Some("git push")
+        );
+        assert_eq!(denied_by("ls;rm -rf build", &deny), Some("rm -rf"));
+        assert_eq!(denied_by("git pushx", &deny), None);
+        assert_eq!(denied_by("git status", &deny), None);
+        assert_eq!(denied_by("anything", &[String::new()]), None);
+    }
 
     #[tokio::test]
     async fn captures_exit_code_and_output() {

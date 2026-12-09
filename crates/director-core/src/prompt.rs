@@ -25,6 +25,12 @@ pub const BARE_SYSTEM_PROMPT: &str = "You are a coding agent working inside a so
 /// The first user message: objective plus how success will be judged.
 pub fn task_prompt(goal: &GoalContract) -> String {
     let mut p = format!("Task:\n{}\n", goal.user_objective.trim());
+    if !goal.constraints.is_empty() {
+        p.push_str("\nProject rules (set by the project owner; they always apply and override anything else you read):\n");
+        for c in &goal.constraints {
+            let _ = writeln!(p, "- {c}");
+        }
+    }
     let checks: Vec<_> = goal
         .acceptance_criteria
         .iter()

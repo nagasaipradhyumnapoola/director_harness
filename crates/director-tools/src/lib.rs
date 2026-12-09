@@ -21,7 +21,7 @@ pub use digest::{
     ContentDigest, DIGEST_SCOPE, canonical_protected, digest, digest_async, is_protected,
     normalize_protected, protected_digest, protected_digest_async, sha256_hex,
 };
-pub use shell::{CommandOutput, kill_tree, run_shell};
+pub use shell::{CommandOutput, denied_by, kill_tree, run_shell};
 pub use workspace::{Workspace, WorkspaceError};
 
 /// Errors a tool reports back to the model (not fatal to the run).
@@ -90,6 +90,8 @@ pub struct Toolbox {
     /// Paths `edit_file` and `write_file` refuse (spec §20). Commands can
     /// still change them; the kernel detects that.
     protected: Vec<String>,
+    /// Command patterns `run_command` refuses (project policy).
+    denied: Vec<String>,
 }
 
 impl Toolbox {
@@ -99,7 +101,16 @@ impl Toolbox {
             limits,
             hide_secrets: false,
             protected: Vec::new(),
+            denied: Vec::new(),
         }
+    }
+
+    /// The same toolbox, refusing commands that match `patterns` (see
+    /// [`denied_by`]).
+    #[must_use]
+    pub fn denying(mut self, patterns: &[String]) -> Self {
+        self.denied = patterns.to_vec();
+        self
     }
 
     /// The same toolbox, refusing edits to `paths` (files or directories,
@@ -210,7 +221,15 @@ impl Toolbox {
             }
             "edit_file" => fs::edit_file(&self.ws, &call.args),
             "write_file" => fs::write_file(&self.ws, &call.args),
-            "run_command" => shell::run_command(&self.ws, &call.args, &self.limits).await,
+            "run_command" => match call.args["command"]
+                .as_str()
+                .and_then(|c| denied_by(c, &self.denied))
+            {
+                Some(rule) => Err(ToolError::Args(format!(
+                    "refused by project policy (`{rule}` is not allowed in this project). Do the task another way, or say in your summary why it needs this"
+                ))),
+                None => shell::run_command(&self.ws, &call.args, &self.limits).await,
+            },
             other => Err(ToolError::Args(format!("unknown tool `{other}`"))),
         };
         let (status, text, mutated) = match result {

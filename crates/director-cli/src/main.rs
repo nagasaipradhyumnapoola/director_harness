@@ -3,7 +3,6 @@
 mod memory_cmd;
 
 use std::{
-    io::Write as _,
     path::{Path, PathBuf},
     process::ExitCode,
     time::Duration,
@@ -17,7 +16,7 @@ use director_contracts::{
 };
 use director_core::{
     AgentReviewer, Backend, Journal, Kernel, Profile, ReviewMode, Reviewer, RunConfig, RunResult,
-    run_task,
+    policy::Policies, run_task,
 };
 use director_providers::{HttpProvider, PRESETS};
 use director_tools::{ToolLimits, Toolbox, Workspace};
@@ -73,6 +72,14 @@ enum Command {
     },
     /// Inspect and correct project memory.
     Memory(memory_cmd::MemoryArgs),
+    /// Show the project's policies (.director/policies/*.toml) and check
+    /// that they parse.
+    Policies {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
     /// Check the environment: tools, keys, agents.
     Doctor {
         #[arg(long)]
@@ -241,6 +248,7 @@ async fn main() -> ExitCode {
             json,
         } => failures(task_id.as_deref(), &repo, state_dir, limit, json).await,
         Command::Memory(args) => memory_cmd::run(args).await,
+        Command::Policies { repo, json } => show_policies(&repo, json).map(|()| ExitCode::SUCCESS),
         Command::Doctor { json } => doctor(json).await.map(|()| ExitCode::SUCCESS),
     };
     result.unwrap_or_else(|e| {
@@ -252,27 +260,77 @@ async fn main() -> ExitCode {
 fn state_dir(repo: &Path, explicit: Option<PathBuf>) -> Result<PathBuf> {
     let dir = explicit.unwrap_or_else(|| repo.join(".director"));
     std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
-    // Keep Director's private state out of the user's diffs.
+    // Keep Director's private state out of the user's diffs, but not the
+    // project's own policies and skills, which belong in version control.
     let git_exclude = repo.join(".git").join("info").join("exclude");
     if dir.starts_with(repo) && git_exclude.parent().is_some_and(Path::is_dir) {
         let current = std::fs::read_to_string(&git_exclude).unwrap_or_default();
-        if !current.lines().any(|l| l.trim() == ".director/") {
-            let mut f = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&git_exclude)?;
-            writeln!(
-                f,
-                "{}.director/",
-                if current.is_empty() || current.ends_with('\n') {
-                    ""
-                } else {
-                    "\n"
-                }
-            )?;
+        let updated = exclude_state(&current);
+        if updated != current {
+            std::fs::write(&git_exclude, updated)
+                .with_context(|| format!("updating {}", git_exclude.display()))?;
         }
     }
     Ok(dir)
+}
+
+fn show_policies(repo: &Path, json: bool) -> Result<()> {
+    let p = Policies::load(repo)?;
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&json!({
+                "files": p.files,
+                "constraints": p.constraints,
+                "protect": p.protect,
+                "deny_commands": p.deny_commands,
+                "required_checks": p.required_checks,
+            }))?
+        );
+        return Ok(());
+    }
+    if p.is_empty() {
+        println!(
+            "no policies; add TOML files to {} (constraints, protect, deny_commands, required_checks)",
+            director_core::policy::POLICY_DIR
+        );
+        return Ok(());
+    }
+    println!("from: {}", p.files.join(", "));
+    let sections = [
+        ("rules pinned into every task", &p.constraints),
+        ("protected paths", &p.protect),
+        ("commands refused", &p.deny_commands),
+        ("checks every task must keep passing", &p.required_checks),
+    ];
+    for (title, items) in sections {
+        if !items.is_empty() {
+            println!("{title}:");
+            for i in items {
+                println!("  - {i}");
+            }
+        }
+    }
+    Ok(())
+}
+
+const EXCLUDE: [&str; 3] = [".director/*", "!.director/policies/", "!.director/skills/"];
+
+/// `.git/info/exclude` with Director's lines. An older blanket `.director/`
+/// line is replaced: git cannot re-include files under an excluded folder.
+fn exclude_state(current: &str) -> String {
+    let mut lines: Vec<&str> = current
+        .lines()
+        .filter(|l| l.trim() != ".director/")
+        .collect();
+    for e in EXCLUDE {
+        if !lines.iter().any(|l| l.trim() == e) {
+            lines.push(e);
+        }
+    }
+    let mut out = lines.join("\n");
+    out.push('\n');
+    out
 }
 
 fn resolve_agent(
@@ -339,7 +397,10 @@ async fn run(args: RunArgs) -> Result<ExitCode> {
         .repo
         .canonicalize()
         .with_context(|| format!("repo {}", args.repo.display()))?;
-    let toolbox = Toolbox::new(Workspace::new(&repo)?, ToolLimits::default());
+    // Project policies hold for every task (spec §29, §33).
+    let policies = Policies::load(&repo)?;
+    let toolbox = Toolbox::new(Workspace::new(&repo)?, ToolLimits::default())
+        .denying(&policies.deny_commands);
     let journal =
         Journal::open(&state_dir(&repo, args.state_dir.clone())?.join("director.db")).await?;
 
@@ -384,6 +445,12 @@ async fn run(args: RunArgs) -> Result<ExitCode> {
         if !goal.protected_paths.contains(&rel) {
             goal.protected_paths.push(rel);
         }
+    }
+    if !policies.is_empty() {
+        eprintln!("policies: {}", policies.files.join(", "));
+    }
+    for w in policies.apply(&mut goal, toolbox.workspace()) {
+        eprintln!("warning: {w}");
     }
     // A judge is needed for the review or for --require.
     let judging = !matches!(args.review, ReviewArg::Off) || !args.requirements.is_empty();
@@ -773,6 +840,9 @@ async fn status(task_id: &str, repo: &Path, state: Option<PathBuf>) -> Result<Ex
     if !goal.protected_paths.is_empty() {
         println!("protected: {}", goal.protected_paths.join(", "));
     }
+    for c in &goal.constraints {
+        println!("rule: {c}");
+    }
     for c in &goal.acceptance_criteria {
         let latest = evidence
             .iter()
@@ -1003,4 +1073,24 @@ async fn failures(
         println!();
     }
     Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::exclude_state;
+
+    #[test]
+    fn the_old_blanket_exclude_is_replaced_and_policies_stay_tracked() {
+        let old = "# git ls-files --others --exclude-from=.git/info/exclude\n.director/\n";
+        let new = exclude_state(old);
+        assert_eq!(
+            new,
+            "# git ls-files --others --exclude-from=.git/info/exclude\n.director/*\n!.director/policies/\n!.director/skills/\n"
+        );
+        assert_eq!(exclude_state(&new), new, "idempotent");
+        assert_eq!(
+            exclude_state(""),
+            ".director/*\n!.director/policies/\n!.director/skills/\n"
+        );
+    }
 }
