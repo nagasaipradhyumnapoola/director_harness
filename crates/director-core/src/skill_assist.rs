@@ -99,8 +99,18 @@ pub fn printable(s: &str, multiline: bool) -> String {
 /// Whether `source` is one the user named in their request: the assistant
 /// only fetches or reads what the user pointed it at.
 fn named_in(request: &str, source: &str) -> bool {
-    let s = source.trim().trim_end_matches(['/', '\\']);
-    !s.is_empty() && request.contains(s)
+    // Compared as whole tokens, not substrings: `.` or a prefix of a named
+    // URL is not something the user named.
+    fn norm(t: &str) -> &str {
+        let t = t.trim_end_matches(['.', ':', '!', '?']);
+        let t = t.trim_matches(|c: char| {
+            matches!(c, '"' | '\'' | '`' | '(' | ')' | '<' | '>' | ',' | ';')
+        });
+        let t = t.trim_end_matches(['/', '\\']);
+        t.strip_suffix(".git").unwrap_or(t)
+    }
+    let s = norm(source.trim());
+    s.len() > 1 && request.split_whitespace().any(|t| norm(t) == s)
 }
 
 impl Change {
@@ -916,6 +926,17 @@ mod tests {
         ));
         assert!(!named_in("organise my skills", "http://169.254.169.254/x"));
         assert!(!named_in("anything", "  "));
+        assert!(named_in("try `./skills/csv`.", "./skills/csv"));
+        assert!(named_in(
+            "clone https://github.com/a/b.git",
+            "https://github.com/a/b"
+        ));
+        assert!(!named_in(
+            "import https://github.com/a/b",
+            "https://github.com/a"
+        ));
+        assert!(!named_in("look in ./skills", "."));
+        assert!(!named_in("see C:/work/skills", "C:/"));
     }
 
     #[test]
