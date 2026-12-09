@@ -82,6 +82,20 @@ Format: context → decision → consequences. Status `accepted` unless noted. D
   - The digest excludes ignored files (e.g. `node_modules`, build output) and caches; every evidence record says so in its limitations.
   - Codex may still load a project's `.codex/config.toml` when the user has marked the project trusted; no flag turns that off.
 
+## ADR-015 Root-cause diagnosis from observable evidence
+- **Date:** 2026-12-09. **Context:** spec §23–26 and §120: diagnose instead of blindly re-prompting, keep the symptom apart from the cause, never present a plausible explanation as a confirmed one, and stop retrying what does not work.
+- **Decision:**
+  - **Only observable evidence.** The diagnosis reads check output (parsed from the full output into traces before it is cut to fit the evidence record), baselines, the files the run changed and a reproduction. It never uses a model to explain a failure, so an explanation can never be mistaken for evidence, and it costs nothing.
+  - **Localization by convergence.** The suspected origin is the innermost project frame outside the tests, ranked by how many failing checks reach it, then by whether a regression's file changed in this run. Callers are reported as where the symptom shows.
+  - **Reproduction without evidence.** Failed checks run a second time and the result is not recorded as evidence: a flaky pass must never verify a run. A failure that does not repeat is attributed to the check.
+  - **Confidence only from evidence.** Probable from one trace; strongly supported when several checks converge or a reproduced regression is in a changed file; confirmed only when the correction touched the suspected origin and the failing checks passed.
+  - **Escalation by signature.** A failure signature (error type, origin file and function, text with numbers masked) is compared across rounds, so a repeat or an oscillation is caught. Once: change approach. Twice: stop with `FinishReason::Stalled` and disclose the blocker; the terminal state still follows the evidence.
+  - **Experience.** Every record and its resolution (correction paths, whether it touched the origin, the lesson) is journaled and listed by `director failures`. Phase 4 memory will read them.
+- **Consequences:**
+  - The trace parser covers the common formats; output in other formats falls back to `path:line` mentions and, failing that, to the files the run changed as suspects (unresolved or probable, never more).
+  - Reproduction doubles the time of each failed check round. `RunConfig::reproduce` turns it off.
+  - A fix away from the suspected origin is accepted (the gate judges the checks, not the diagnosis), but the record keeps the earlier confidence and says the cause may have been worked around.
+
 ## ADR-009 Status island is a separate always-on-top Tauri window
 - **Decision:** frameless, transparent, non-focusable, click-through when collapsed, docked to top-centre; driven by runtime events.
 - **Consequences:** must be tested on Windows, macOS, Linux (X11/Wayland behaviour differs).

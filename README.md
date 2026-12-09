@@ -4,7 +4,7 @@ A Rust-first AI coding-agent harness for people who build by describing what the
 
 Director runs a deterministic kernel around the model. The model proposes; the kernel decides. Work is only marked done when a Completion Gate has evidence, tied to the exact version it checked, that every acceptance criterion passes.
 
-**Status: Phase 2 (verified execution) built; Phase 1's benchmark evidence pending.** The headless CLI runs tasks end to end with a native model loop or an external agent CLI, verifies them with checks bound to the exact workspace contents, judges requirements no command can check, and reviews the change. The desktop app does not exist yet.
+**Status: Phase 3 (root-cause intelligence) built; Phase 1's benchmark evidence pending.** The headless CLI runs tasks end to end with a native model loop or an external agent CLI, verifies them with checks bound to the exact workspace contents, judges requirements no command can check, diagnoses failures down to where they start, and reviews the change. The desktop app does not exist yet.
 
 ## Quickstart
 
@@ -42,6 +42,18 @@ How a run ends:
 - Evidence is bound to a SHA-256 digest of the workspace contents, the check itself and the OS. Any later change, by anyone, makes it stale.
 - `director status <task>` shows each criterion with its latest evidence, what it was before the work, and its limitations.
 
+### Diagnosis
+
+When checks fail, Director diagnoses the failure before the repair round, from the check output alone (it never claims to know the agent's reasoning):
+
+- Tracebacks, panics and stack traces (Python, pytest, Rust, Node, Go, Java, plus `path:line` mentions) are parsed from the full output. Frames in dependencies (`site-packages`, `node_modules`, `.venv`...) and in tests are kept apart from the project's own code.
+- **Symptom vs cause.** Each failing check is a symptom. The suspected cause is where the failures start in the project's code, ranked by how many failing checks reach it. A bug in a shared helper shows in every caller's test, but every trace ends in the helper, so the helper is named and the callers are listed as where the symptom shows.
+- **Reproduction.** The failing checks run once more, without counting as evidence. A failure that does not repeat is blamed on the check (flaky), not the code.
+- **Attribution.** Implementation defect, missing dependency, missing program or environment, flaky check, or unknown.
+- **Confidence:** unresolved, probable, strongly supported (several checks converge, or a reproduced regression in a file the run changed), confirmed (the fix at that place made the checks pass). Only evidence moves it.
+- The repair message carries the diagnosis and asks for the smallest fix at the cause. The same failure after a repair asks for a different approach; a third time, Director stops and says why (`stopped:`), instead of spending the budget on retries.
+- `director failures [task]` lists every diagnosis with its outcome: the files that fixed it, and whether the fix was at the suspected cause.
+
 ### Built-in code review
 
 After the checks pass, a reviewer model reads the run's diff like a review bot on a pull request and returns severity-tagged findings (ADR-013).
@@ -54,7 +66,7 @@ After the checks pass, a reviewer model reads the run's diff like a review bot o
 - `--review-agent codex` (or `claude`) lets an installed agent CLI review in read-only mode with its own login, so no API key is needed. If it edits any file, its review is thrown away.
 - The reviewer never sees `.env`, key files or Director's own state.
 
-Other commands: `director agents`, `director providers`, `director status <task>`, `director doctor`. Add `--json` to `run` for machine-readable events and results. SWE-bench tooling lives in [benchmarks/](benchmarks/README.md).
+Other commands: `director agents`, `director providers`, `director status <task>`, `director failures [task]`, `director doctor`. Add `--json` to `run` for machine-readable events and results. SWE-bench tooling lives in [benchmarks/](benchmarks/README.md).
 
 ## Goals
 
@@ -78,7 +90,7 @@ Rust + Tokio, SQLite (SQLx, FTS5), Axum local API, Tauri 2 + React + TypeScript 
 | [SECURITY_MODEL](docs/SECURITY_MODEL.md) | Trust boundaries, threats, defaults |
 | [HARNESS_RESEARCH](docs/HARNESS_RESEARCH.md) | Benchmarks and harness research with sources |
 | [EVALUATION_PLAN](docs/EVALUATION_PLAN.md) | Benchmarks, ablations, metrics, phase gates |
-| [IMPLEMENTATION_PLAN](docs/IMPLEMENTATION_PLAN.md) | Phases 0–12 and the Phase 1 breakdown |
+| [IMPLEMENTATION_PLAN](docs/IMPLEMENTATION_PLAN.md) | Phases 0–12 and the breakdowns of Phases 1 to 3 |
 | [UI_STYLE_PROMPT](docs/design/UI_STYLE_PROMPT.md) | Visual style, tokens, status island |
 | [ORCA_UI_REFERENCE](docs/design/ORCA_UI_REFERENCE.md) | UI and interaction inspiration |
 

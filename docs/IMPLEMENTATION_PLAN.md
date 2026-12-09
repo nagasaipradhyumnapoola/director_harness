@@ -52,6 +52,8 @@ Already in place from Phase 1: the Completion Gate (VERIFIED only with fresh evi
 
 Goal (§120): distinguish symptoms from underlying causes, and repair the cause. Exit test §132 (a bug in a shared component) runs in CI as `crates/director-core/tests/phase3_exit.rs`.
 
+Status as of 2026-12-09: steps 1 to 5 are built and tested (ADR-015). The §132 test drives a real Python project: Director names the shared helper as the cause, the agent fixes it there, the run verifies, and the record closes as confirmed.
+
 Everything below is built from observable execution events: check output, evidence, diffs and tool calls. Nothing claims access to a model's hidden reasoning (§25).
 
 1. **Trace analysis (§24).** Parse failing check output into structured failures: the error line (symptom), the error type, and the stack frames that point into the workspace. The parser handles Python tracebacks, pytest, Rust panics, Node/JS stacks, Java/Go frames, and generic `path:line`. Frames in dependencies (`site-packages`, `node_modules`, the standard library) are kept apart from project frames.
