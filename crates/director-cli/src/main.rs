@@ -1,5 +1,7 @@
 //! `director` command-line client.
 
+mod memory_cmd;
+
 use std::{
     io::Write as _,
     path::{Path, PathBuf},
@@ -69,6 +71,8 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Inspect and correct project memory.
+    Memory(memory_cmd::MemoryArgs),
     /// Check the environment: tools, keys, agents.
     Doctor {
         #[arg(long)]
@@ -236,6 +240,7 @@ async fn main() -> ExitCode {
             limit,
             json,
         } => failures(task_id.as_deref(), &repo, state_dir, limit, json).await,
+        Command::Memory(args) => memory_cmd::run(args).await,
         Command::Doctor { json } => doctor(json).await.map(|()| ExitCode::SUCCESS),
     };
     result.unwrap_or_else(|e| {
@@ -539,6 +544,12 @@ async fn run(args: RunArgs) -> Result<ExitCode> {
         );
     }
     let result = run_task(&mut kernel, &toolbox, backend, reviewer, &cfg, &cancel).await?;
+    // Verified outcomes become project experience (spec §34).
+    let memory = memory_cmd::open(&repo, args.state_dir.clone()).await?;
+    let version = kernel.snapshot().digest.map(str::to_owned);
+    memory
+        .learn_from_run(kernel.failures(), kernel.resolutions(), version)
+        .await?;
     drop(kernel); // closes the event channel
     let _ = printer.await;
     print_result(&result, args.json)?;

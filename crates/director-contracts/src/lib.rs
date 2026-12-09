@@ -9,6 +9,7 @@ pub mod diagnosis;
 pub mod event;
 pub mod goal;
 pub mod ids;
+pub mod memory;
 pub mod review;
 pub mod state;
 pub mod tool;
@@ -27,6 +28,7 @@ pub use goal::{
     VerificationMethod, WorkspaceVersion,
 };
 pub use ids::*;
+pub use memory::{MemoryCategory, MemoryKind, MemoryRecord};
 pub use review::{ReviewFinding, ReviewReport, Severity};
 pub use state::TaskState;
 pub use tool::{ToolCall, ToolObservation, ToolSpec, ToolStatus};

@@ -71,6 +71,42 @@ Everything below is built from observable execution events: check output, eviden
 
 The DistDebug subset needs the benchmark containers (blocked like Phase 1's evidence).
 
+## Phase 4 breakdown
+
+Goal (§121): the model gets the right context and skills for the task, and no more, and the project remembers what it learned. Measure quality and token use against Phase 3. There is no desktop app yet, so Skills settings and the Skill Assistant are CLI commands for now; the desktop screens come with the app.
+
+1. **Project memory (§32–33).** A SQLite store with FTS5 search in `.director/memory.db`, separate from the append-only journal because memory is edited.
+   - Each record has a category, a compact statement, a scope, a source, a kind (confirmed instruction, verified observation, hypothesis, exploratory) and the version it applies to. Records can be pinned, superseded and marked invalid.
+   - Edits keep the old revision and deletions are soft unless forced, so provenance and rollback survive.
+   - Duplicates are merged. A new statement that contradicts a pinned one is flagged, not silently accepted.
+   - Runs add verified experience automatically: resolved Failure Records become L3 records with their lesson.
+   - `director memory add|list|search|show|edit|pin|forget|export|import`.
+2. **Project policies (§29, §33).** Trusted rules in `.director/policies/*.toml`, enforced in code, not only described to the model.
+   - Rules: constraint text pinned into every context, protected paths, commands `run_command` refuses, checks every task must pass.
+   - The policy directory is itself protected.
+3. **Project digital twin (§35).** A compact structured description of the project, built without a model: languages, manifests and dependencies, components, entry points, test commands, open failures, the last verification states and the current content digest.
+   - Updated incrementally: only the parts whose source files changed are recomputed.
+   - `director twin` shows it; the Context Compiler draws on it.
+4. **Context Compiler (§28–29).** The first message is compiled in the spec's order: runtime rules, objective, Goal Contract, policies, task state, memory, skills, code locations, recent observations, tools.
+   - Mandatory constraints are pinned and never trimmed. Other sections have token budgets and are filled by deterministic relevance (keywords from the objective, file paths, symptoms of past failures), deduplicated.
+   - Progressive retrieval: the context names what was left out, and a `recall` tool fetches a memory record or more matches by ID or query.
+   - The system prompt stays a stable prefix for prompt caching. Each compiled context is journaled with per-section token estimates, so its cost can be measured.
+5. **Skill engine and router (§36, §39).** Agent Skills-compatible packages (`SKILL.md` with frontmatter, plus scripts, references, assets and so on) kept whole.
+   - Scopes: global (`~/.director/skills`), project (`.director/skills`), agent (named per agent CLI) and task (`--skill`). Precedence is task, then project, then agent, then global; same-name conflicts are reported.
+   - Import from a local folder or a git URL, recording the source, revision, license and the scripts it contains. Scripts are never made executable or run on import.
+   - The router matches deterministically on the objective, the languages and frameworks in the digital twin, and recent failure attributions.
+     - Stage 1: an index of names and descriptions.
+     - Stage 2: the selected `SKILL.md` body.
+     - Stage 3: a `read_skill_file` tool for its other files, on demand.
+   - Users can pin, exclude and activate skills by hand. Skills rank below policies and the user's instructions in the compiled context.
+   - `director skills list|show|import|enable|disable|remove|pin|exclude`.
+6. **Skill evaluation and Skill Assistant (§37, §38, §40).** Each run journals which skills were activated and how the task ended.
+   - `director skills stats` reports, per skill, how often it activated and its verified success rate with and without it, plus its token overhead. A skill is never promoted because a model says it is better.
+   - `director skills assist "<request>"` is a separate conversation with its own model and budget. Its tools are limited to the library: inspect, compare, import from a path or git URL, create, organise. It cannot install without the user's confirmation.
+7. **Measurement and exit tests.** Fixture tasks measure the compiled context's tokens against the Phase 3 prompt plus the whole skill library and memory, which is what loading everything would cost.
+   - Exit tests cover memory recall across runs, policy enforcement, router precision on fixtures, and that pinned constraints survive any budget.
+   - Then docs, CI and push.
+
 ## Blocked on user
 
 - Licence choice (ADR-011).
