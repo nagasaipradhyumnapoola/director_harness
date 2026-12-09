@@ -48,6 +48,8 @@ pub struct SelectedSkill {
     pub files: Vec<String>,
     /// The package folder, for `read_skill_file`.
     pub dir: std::path::PathBuf,
+    /// Its fingerprint, shortened: which version of the skill was used.
+    pub version: String,
 }
 
 /// Where the compiler draws from. Everything is optional: with nothing, the

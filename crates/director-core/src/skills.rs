@@ -704,6 +704,7 @@ impl Library {
                     instructions: s.body.clone(),
                     files: s.files.clone(),
                     dir: s.dir.clone(),
+                    version: s.fingerprint.chars().take(12).collect(),
                 })
                 .collect(),
             notes,
@@ -1063,6 +1064,130 @@ pub fn remove(root: &Path, name: &str) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
+// ---------------------------------------------------------------- evaluation
+
+/// Tasks needed on each side before a skill's rates are compared at all.
+pub const MIN_COMPARE: u32 = 5;
+
+/// Task states that say something about a skill. Cancelled tasks do not.
+const COUNTED: &[&str] = &[
+    "VERIFIED",
+    "PARTIALLY_VERIFIED",
+    "COMPLETED_WITH_LIMITATIONS",
+    "FAILED",
+];
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct VersionStats {
+    pub version: String,
+    pub tasks: u32,
+    pub verified: u32,
+}
+
+/// How tasks went with and without one skill (spec §40), from the journal:
+/// real outcomes only, never a model's opinion of the skill.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct SkillStats {
+    pub name: String,
+    pub tasks_with: u32,
+    pub verified_with: u32,
+    pub tasks_without: u32,
+    pub verified_without: u32,
+    /// Its share of the skills section, averaged over the tasks it was in.
+    pub avg_tokens: u32,
+    pub failures_with: u32,
+    pub failures_without: u32,
+    pub versions: Vec<VersionStats>,
+}
+
+impl SkillStats {
+    /// Whether there are enough tasks on both sides to compare.
+    pub const fn comparable(&self) -> bool {
+        self.tasks_with >= MIN_COMPARE && self.tasks_without >= MIN_COMPARE
+    }
+}
+
+fn rate(n: u32, of: u32) -> f64 {
+    if of == 0 {
+        0.0
+    } else {
+        f64::from(n) / f64::from(of)
+    }
+}
+
+impl SkillStats {
+    pub fn rate_with(&self) -> f64 {
+        rate(self.verified_with, self.tasks_with)
+    }
+
+    pub fn rate_without(&self) -> f64 {
+        rate(self.verified_without, self.tasks_without)
+    }
+}
+
+/// Per-skill outcomes over the journal's tasks, most used first.
+///
+/// "Without" is every other finished task in the project, not a controlled
+/// trial: tasks that get a skill differ from those that do not, so a gap is
+/// a reason to look closer, not proof. `director run --no-context` on the
+/// same task gives the controlled comparison.
+pub fn stats(runs: &[crate::journal::SkillRun]) -> Vec<SkillStats> {
+    let done: Vec<&crate::journal::SkillRun> = runs
+        .iter()
+        .filter(|r| COUNTED.contains(&r.state.as_str()))
+        .collect();
+    let names: BTreeSet<&str> = done
+        .iter()
+        .flat_map(|r| r.skills.iter().map(String::as_str))
+        .collect();
+    let mut out: Vec<SkillStats> = names
+        .into_iter()
+        .map(|name| {
+            let mut st = SkillStats {
+                name: name.to_owned(),
+                ..SkillStats::default()
+            };
+            let mut tokens = 0u64;
+            let mut versions: BTreeMap<String, (u32, u32)> = BTreeMap::new();
+            for r in &done {
+                let ok = u32::from(r.state == "VERIFIED");
+                if let Some(i) = r.skills.iter().position(|s| s == name) {
+                    st.tasks_with += 1;
+                    st.verified_with += ok;
+                    st.failures_with += r.failures;
+                    let n = u32::try_from(r.skills.len()).unwrap_or(1).max(1);
+                    tokens += u64::from(r.skill_tokens / n);
+                    let v = r
+                        .versions
+                        .get(i)
+                        .cloned()
+                        .unwrap_or_else(|| "unrecorded".into());
+                    let e = versions.entry(v).or_default();
+                    e.0 += 1;
+                    e.1 += ok;
+                } else {
+                    st.tasks_without += 1;
+                    st.verified_without += ok;
+                    st.failures_without += r.failures;
+                }
+            }
+            st.avg_tokens =
+                u32::try_from(tokens / u64::from(st.tasks_with.max(1))).unwrap_or(u32::MAX);
+            st.versions = versions
+                .into_iter()
+                .map(|(version, (tasks, verified))| VersionStats {
+                    version,
+                    tasks,
+                    verified,
+                })
+                .collect();
+            st
+        })
+        .collect();
+    out.sort_by(|a, b| b.tasks_with.cmp(&a.tasks_with).then(a.name.cmp(&b.name)));
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1081,6 +1206,49 @@ mod tests {
             &format!("---\nname: {name}\n{front}\n---\n{body}\n"),
         );
         dir
+    }
+
+    #[test]
+    fn stats_compare_tasks_with_and_without_and_split_versions() {
+        use crate::journal::SkillRun;
+        let run = |state: &str, skills: &[&str], versions: &[&str], failures: u32| SkillRun {
+            task_id: String::new(),
+            state: state.into(),
+            skills: skills.iter().map(|s| (*s).to_owned()).collect(),
+            versions: versions.iter().map(|s| (*s).to_owned()).collect(),
+            skill_tokens: 400,
+            failures,
+        };
+        let mut runs = Vec::new();
+        for i in 0..6 {
+            runs.push(run("VERIFIED", &["csv", "style"], &["v1", "s1"], 0));
+            runs.push(run(if i < 2 { "VERIFIED" } else { "FAILED" }, &[], &[], 1));
+        }
+        runs.push(run("VERIFIED", &["csv"], &["v2"], 0));
+        runs.push(run("CANCELLED", &["csv"], &["v2"], 0));
+        let st = stats(&runs);
+        let csv = st.iter().find(|s| s.name == "csv").expect("csv");
+        assert_eq!((csv.tasks_with, csv.verified_with), (7, 7));
+        assert_eq!((csv.tasks_without, csv.verified_without), (6, 2));
+        assert!(csv.comparable());
+        assert_eq!(csv.avg_tokens, (6 * 200 + 400) / 7);
+        assert_eq!((csv.failures_with, csv.failures_without), (0, 6));
+        assert_eq!(
+            csv.versions,
+            [
+                VersionStats {
+                    version: "v1".into(),
+                    tasks: 6,
+                    verified: 6
+                },
+                VersionStats {
+                    version: "v2".into(),
+                    tasks: 1,
+                    verified: 1
+                }
+            ]
+        );
+        assert_eq!(st[0].name, "csv", "most used first");
     }
 
     #[test]
@@ -1274,6 +1442,7 @@ mod tests {
             instructions: "body".into(),
             files: vec!["references/a.md".into()],
             dir,
+            version: "v1".into(),
         }];
         assert_eq!(
             read_skill_file(&sel, &json!({"skill":"s","path":"references/a.md"})),

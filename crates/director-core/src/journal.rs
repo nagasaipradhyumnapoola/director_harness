@@ -271,6 +271,73 @@ impl Journal {
     }
 }
 
+/// What one task's agent was given and how the task ended (from its latest
+/// compiled context), for measuring skills (spec §40).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkillRun {
+    pub task_id: String,
+    /// The task's state, as stored (`VERIFIED`, `FAILED`...).
+    pub state: String,
+    pub skills: Vec<String>,
+    /// Parallel to `skills`; empty for runs recorded before versions were.
+    pub versions: Vec<String>,
+    /// Estimated tokens of the skills section.
+    pub skill_tokens: u32,
+    /// Failures Director diagnosed in the task.
+    pub failures: u32,
+}
+
+impl Journal {
+    /// Every task with a compiled context, oldest first.
+    pub async fn skill_runs(&self) -> Result<Vec<SkillRun>, JournalError> {
+        let rows: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT e.task_id, e.payload, t.state FROM events e JOIN tasks t ON t.id = e.task_id \
+             WHERE e.kind = 'context_compiled' ORDER BY e.at, e.seq",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let failures: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT task_id, COUNT(*) FROM events WHERE kind = 'failure_diagnosed' GROUP BY task_id",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let failures: std::collections::BTreeMap<String, i64> = failures.into_iter().collect();
+        let mut order: Vec<String> = Vec::new();
+        let mut latest: std::collections::BTreeMap<String, SkillRun> =
+            std::collections::BTreeMap::new();
+        for (task_id, payload, state) in rows {
+            let EventKind::ContextCompiled {
+                sections,
+                skills,
+                skill_versions,
+            } = serde_json::from_str(&payload)?
+            else {
+                continue;
+            };
+            if !latest.contains_key(&task_id) {
+                order.push(task_id.clone());
+            }
+            let run = SkillRun {
+                failures: u32::try_from(failures.get(&task_id).copied().unwrap_or(0)).unwrap_or(0),
+                skill_tokens: sections
+                    .iter()
+                    .filter(|s| s.name == "skills")
+                    .map(|s| s.tokens)
+                    .sum(),
+                task_id: task_id.clone(),
+                state,
+                skills,
+                versions: skill_versions,
+            };
+            latest.insert(task_id, run);
+        }
+        Ok(order
+            .into_iter()
+            .filter_map(|t| latest.remove(&t))
+            .collect())
+    }
+}
+
 const fn kind_name(k: &EventKind) -> &'static str {
     match k {
         EventKind::TaskCreated { .. } => "task_created",

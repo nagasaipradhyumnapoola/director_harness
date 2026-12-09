@@ -640,9 +640,14 @@ impl Kernel {
         &mut self,
         sections: Vec<director_contracts::ContextSection>,
         skills: Vec<String>,
+        skill_versions: Vec<String>,
     ) -> Result<(), KernelError> {
-        self.emit(EventKind::ContextCompiled { sections, skills })
-            .await
+        self.emit(EventKind::ContextCompiled {
+            sections,
+            skills,
+            skill_versions,
+        })
+        .await
     }
 
     pub async fn record_failure(&mut self, record: FailureRecord) -> Result<(), KernelError> {

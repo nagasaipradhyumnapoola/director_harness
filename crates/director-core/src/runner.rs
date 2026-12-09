@@ -202,6 +202,7 @@ pub async fn run_task_with(
         .record_context(
             compiled.sections.clone(),
             ctx.skills.iter().map(|k| k.name.clone()).collect(),
+            ctx.skills.iter().map(|k| k.version.clone()).collect(),
         )
         .await?;
     let mut conversation = vec![Message::user_text(compiled.text.clone())];

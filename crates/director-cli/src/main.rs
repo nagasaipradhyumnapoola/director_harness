@@ -274,7 +274,7 @@ async fn main() -> ExitCode {
             json,
         } => failures(task_id.as_deref(), &repo, state_dir, limit, json).await,
         Command::Memory(args) => memory_cmd::run(args).await,
-        Command::Skills(args) => skills_cmd::run(args).map(|()| ExitCode::SUCCESS),
+        Command::Skills(args) => skills_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
         Command::Twin {
             repo,
             state_dir,

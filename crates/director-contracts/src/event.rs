@@ -80,6 +80,10 @@ pub enum EventKind {
         sections: Vec<crate::ContextSection>,
         #[serde(default)]
         skills: Vec<String>,
+        /// Each skill's version (its fingerprint, shortened), in the same
+        /// order, so an upgraded skill is measured apart from the old one.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        skill_versions: Vec<String>,
     },
     /// An automated code review of the run's changes (ADR-013).
     ReviewCompleted {

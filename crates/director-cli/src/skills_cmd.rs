@@ -92,6 +92,32 @@ pub enum SkillsCommand {
     Trust,
     /// Which skills the router would choose for a task, and why.
     Route { objective: String },
+    /// How tasks in this project went with and without each skill: verified
+    /// rates, diagnosed failures, token cost, per version. Measured from the
+    /// journal, never from a model's opinion.
+    Stats {
+        /// Director's state folder (default: <repo>/.director).
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+    },
+    /// Ask the Skill Assistant: a conversation of its own, with its own
+    /// model and budget, that can inspect, compare, measure and propose
+    /// changes to the library. Every change asks you first.
+    Assist {
+        request: String,
+        /// Its model, `preset/model`.
+        #[arg(long)]
+        model: String,
+        #[arg(long)]
+        base_url: Option<String>,
+        #[arg(long, default_value_t = 20)]
+        max_turns: u32,
+        /// Input plus output tokens over the whole conversation.
+        #[arg(long, default_value_t = 300_000)]
+        max_tokens: u64,
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+    },
 }
 
 fn require_home() -> Result<PathBuf> {
@@ -131,7 +157,140 @@ fn set(
         .with_context(|| format!("saving {}", at.join(skills::SETTINGS_FILE).display()))
 }
 
-pub fn run(args: SkillsArgs) -> Result<()> {
+fn pct(n: u32, of: u32) -> String {
+    if of == 0 {
+        "-".into()
+    } else {
+        format!("{:.0}%", f64::from(n) * 100.0 / f64::from(of))
+    }
+}
+
+async fn stats(repo: &Path, state_dir: Option<PathBuf>, json_out: bool) -> Result<()> {
+    let db = crate::state_dir(repo, state_dir)?.join("director.db");
+    let runs = director_core::journal::Journal::open(&db)
+        .await?
+        .skill_runs()
+        .await?;
+    let st = skills::stats(&runs);
+    if json_out {
+        println!("{}", serde_json::to_string_pretty(&st)?);
+        return Ok(());
+    }
+    if st.is_empty() {
+        println!("no finished task in this project used a skill yet");
+        return Ok(());
+    }
+    println!(
+        "{:<24} {:>6} {:>9} {:>8} {:>9} {:>8}  note",
+        "skill", "with", "verified", "without", "verified", "tokens"
+    );
+    for s in &st {
+        println!(
+            "{:<24} {:>6} {:>9} {:>8} {:>9} {:>8}  {}",
+            s.name,
+            s.tasks_with,
+            pct(s.verified_with, s.tasks_with),
+            s.tasks_without,
+            pct(s.verified_without, s.tasks_without),
+            s.avg_tokens,
+            if s.comparable() {
+                String::new()
+            } else {
+                format!("fewer than {} tasks on a side", skills::MIN_COMPARE)
+            }
+        );
+        if s.versions.len() > 1 {
+            for v in &s.versions {
+                println!(
+                    "    version {}: {} task(s), {} verified",
+                    v.version,
+                    v.tasks,
+                    pct(v.verified, v.tasks)
+                );
+            }
+        }
+    }
+    println!(
+        "\n\"without\" is every other finished task here, not a controlled trial; \
+         rerun the same task with --no-context to compare directly."
+    );
+    Ok(())
+}
+
+fn confirm(change: &director_core::skill_assist::Change) -> bool {
+    use std::io::{BufRead, IsTerminal, Write};
+    let what = change.describe();
+    if !std::io::stdin().is_terminal() {
+        eprintln!("proposed: {what} (declined: no terminal to confirm on)");
+        return false;
+    }
+    eprint!("The Skill Assistant proposes to {what}.\nApply? [y/N] ");
+    let _ = std::io::stderr().flush();
+    let mut line = String::new();
+    if std::io::stdin().lock().read_line(&mut line).is_err() {
+        return false;
+    }
+    matches!(line.trim(), "y" | "Y" | "yes")
+}
+
+pub async fn run(args: SkillsArgs) -> Result<()> {
+    match &args.command {
+        SkillsCommand::Stats { state_dir } => {
+            return stats(&args.repo, state_dir.clone(), args.json).await;
+        }
+        SkillsCommand::Assist {
+            request,
+            model,
+            base_url,
+            max_turns,
+            max_tokens,
+            state_dir,
+        } => {
+            let provider = director_providers::HttpProvider::from_ref(model, base_url.as_deref())
+                .context("--model")?;
+            let db = crate::state_dir(&args.repo, state_dir.clone())?.join("director.db");
+            let runs = director_core::journal::Journal::open(&db)
+                .await?
+                .skill_runs()
+                .await?;
+            let env = director_core::skill_assist::AssistEnv {
+                home: require_home()?,
+                repo: args.repo.clone(),
+                agent: args.agent.clone(),
+                runs,
+            };
+            let budget = director_core::skill_assist::AssistBudget {
+                max_turns: *max_turns,
+                max_total_tokens: *max_tokens,
+                ..Default::default()
+            };
+            let out =
+                director_core::skill_assist::assist(&provider, request, &env, budget, &mut confirm)
+                    .await;
+            if !out.reply.is_empty() {
+                println!("{}", out.reply.trim());
+            }
+            for a in &out.applied {
+                eprintln!("applied: {a}");
+            }
+            for d in &out.declined {
+                eprintln!("declined: {d}");
+            }
+            eprintln!(
+                "{} model call(s), {} tokens in, {} out",
+                out.usage.model_calls, out.usage.tokens_in, out.usage.tokens_out
+            );
+            if let Some(why) = out.stopped {
+                bail!("{why}");
+            }
+            return Ok(());
+        }
+        _ => {}
+    }
+    run_library(args)
+}
+
+fn run_library(args: SkillsArgs) -> Result<()> {
     let repo = args.repo.clone();
     let agent = args.agent.as_deref();
     let home = director_core::home::director_home();
@@ -207,6 +366,9 @@ pub fn run(args: SkillsArgs) -> Result<()> {
                 .count();
             println!("trusted {n} project skill(s) in {}", repo.display());
             Ok(())
+        }
+        SkillsCommand::Stats { .. } | SkillsCommand::Assist { .. } => {
+            unreachable!("handled in run")
         }
         SkillsCommand::Route { objective } => {
             let twin = director_core::twin::load(&repo.join(".director"));
