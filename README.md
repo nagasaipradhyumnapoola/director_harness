@@ -4,7 +4,7 @@ A Rust-first AI coding-agent harness for people who build by describing what the
 
 Director runs a deterministic kernel around the model. The model proposes; the kernel decides. Work is only marked done when a Completion Gate has evidence, tied to the exact version it checked, that every acceptance criterion passes.
 
-**Status: Phase 1 (minimal runtime) in progress.** The headless CLI runs tasks end to end with a native model loop or an external agent CLI, verifies them with deterministic checks, and reviews the change. The desktop app does not exist yet.
+**Status: Phase 2 (verified execution) built; Phase 1's benchmark evidence pending.** The headless CLI runs tasks end to end with a native model loop or an external agent CLI, verifies them with checks bound to the exact workspace contents, judges requirements no command can check, and reviews the change. The desktop app does not exist yet.
 
 ## Quickstart
 
@@ -29,9 +29,18 @@ director run --repo . --agent claude --task "..." --check "npm test"
 
 How a run ends:
 
-- **VERIFIED** only when every `--check` exits 0 on the final workspace. The agent's own "done" is never trusted.
-- Failed checks go back to the agent for repair rounds (`--max-repairs`).
-- Budgets: `--max-calls`, `--max-tokens`, `--max-minutes`, `--max-cost-usd` (fails closed when spend cannot be measured).
+- **VERIFIED** only when every mandatory criterion has fresh evidence for the final workspace contents, and at least one executed check proves the change. The agent's own "done" is never trusted.
+- Failed checks and unmet requirements go back to the agent for repair rounds (`--max-repairs`).
+- Budgets: `--max-calls`, `--max-tokens`, `--max-minutes`, `--max-cost-usd` (fails closed when spend cannot be measured). Part of each is held back until the agent stops, so the checks and the evaluator can always run.
+
+### Verification
+
+- `--check "<cmd>"`: must exit 0. Every check also runs once before any work. A check that already passed then cannot prove the task; it only guards against breakage.
+- `--regression "<cmd>"`: must keep passing, e.g. the existing test suite. Breaking it is reported as a regression, and the agent is told to restore the old behaviour.
+- `--require "<text>"`: a requirement no command can check, e.g. "keep the public API unchanged". After the checks pass, an independent evaluator (`--review-agent`, `--review-model`, or `--model`) reads the task, the diff and the repository, never the agent's own account, and judges each one. Each evaluation hides one requirement that is certainly not met; an evaluator that accepts it is ignored. An evaluator's verdict can hold a run back but never verify it alone.
+- `--protect <path>`: tests or fixtures the agent may not change. The edit tools refuse them; a change made any other way blocks VERIFIED until it is restored.
+- Evidence is bound to a SHA-256 digest of the workspace contents, the check itself and the OS. Any later change, by anyone, makes it stale.
+- `director status <task>` shows each criterion with its latest evidence, what it was before the work, and its limitations.
 
 ### Built-in code review
 

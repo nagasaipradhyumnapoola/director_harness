@@ -636,3 +636,46 @@ async fn s130_requirements_without_an_evaluator_are_never_verified() {
     assert_eq!(r.gate.unproven, 3);
     assert_eq!(r.attempts, 1);
 }
+
+/// `director status` reads the goal and the evidence back from the journal.
+#[tokio::test]
+async fn the_journal_keeps_the_goal_and_evidence() {
+    let dir = tempfile::tempdir().expect("tmp");
+    let toolbox = Toolbox::new(
+        Workspace::new(dir.path()).expect("ws"),
+        ToolLimits::default(),
+    );
+    let mut goal = GoalContract::from_objective(
+        "write lib.txt",
+        vec![AcceptanceCriterion::deterministic(
+            "lib.txt has add",
+            check_contains("add", "lib.txt"),
+        )],
+    );
+    goal.protected_paths = vec!["tests".into()];
+    let journal = Journal::in_memory().await.expect("journal");
+    let mut kernel = Kernel::start(
+        journal.clone(),
+        goal,
+        "mock/scripted",
+        BudgetLimits::default(),
+        None,
+    )
+    .await
+    .expect("kernel");
+    let model = implementer(&["add\n"]);
+    let r = run(&dir, &mut kernel, &toolbox, &model, 0).await;
+    assert_eq!(r.state, TaskState::Verified);
+
+    let id = r.task_id.parse().expect("id");
+    let stored = journal.task_goal(id).await.expect("goal").expect("some");
+    assert_eq!(stored.protected_paths, ["tests"]);
+    let evidence = journal.task_evidence(id).await.expect("evidence");
+    // The baseline (failed: no lib.txt yet) and the final check (passed).
+    assert_eq!(evidence.len(), 2);
+    assert!(evidence[0].baseline);
+    assert_eq!(
+        evidence[1].status,
+        director_contracts::CriterionStatus::Passed
+    );
+}

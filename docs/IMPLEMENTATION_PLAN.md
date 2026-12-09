@@ -37,12 +37,14 @@ Status as of 2026-12-08: steps 1 to 8 are built, tested and pushed. The exit evi
 
 Goal (§119): prove that deliberately incomplete work cannot be marked fully verified. Exit tests §130, §131, §134, §135 run in CI as `crates/director-core/tests/phase2_exit.rs`.
 
+Status as of 2026-12-09: steps 1 to 6 are built and tested; the exit tests pass on Windows and Linux CI (ADR-014).
+
 Already in place from Phase 1: the Completion Gate (VERIFIED only with fresh evidence for every mandatory criterion, empty contract never satisfied), evidence records, deterministic evaluators, the independent review stage.
 
 1. **Content-bound evidence (§22, §135).** Evidence is bound to a SHA-256 digest of the workspace contents (non-ignored files), the evaluator (criterion text + command) and the environment (OS, arch). The gate recomputes the digest at finish, so any change made outside Director's tools (a dependency bump, a hand edit, an agent writing behind our back) makes old evidence stale.
 2. **Baseline and regression protection (§21, §134, R-024).** Before any work, every check runs once on the untouched workspace. A regression check (`--regression`) that passed there and fails later is reported as a regression the change introduced. An acceptance check that already passed before any change cannot prove the task (negative control): it becomes a regression guard, and VERIFIED then needs some other criterion that does prove the change.
 3. **Protected evaluators (§20, §131).** `--protect <path>` files (tests, fixtures, check scripts) are fingerprinted at the start. If the agent changes one, the gate refuses VERIFIED and the agent is told to restore it. An agent may propose test changes, never silently weaken them.
-4. **Model-judged requirements (§20, §130).** `--require "<text>"` adds a mandatory requirement judged by an independent evaluator (a model or a read-only agent CLI) that sees the requirement, the diff and the repo, never the implementer's explanation. Each call carries a hidden canary requirement that is certainly not met: an evaluator that accepts it is unreliable and its verdicts count for nothing.
+4. **Model-judged requirements (§20, §130).** `--require "<text>"` adds a mandatory requirement judged by an independent evaluator (a model or a read-only agent CLI) that sees the requirement, the diff and the repo, never the implementer's explanation. Each call carries a hidden canary requirement that is certainly not met: an evaluator that accepts it is unreliable and its verdicts count for nothing. Verdicts can block VERIFIED but never establish it alone.
 5. **Verification budget reserve (§18).** Part of the wall-time and model-call budget is held back for checks and evaluation, so the implementation cannot spend everything and leave the work unverified.
 6. **Exit tests and CLI.** The four exit tests, CLI flags, `status` output with evidence and limitations, docs.
 

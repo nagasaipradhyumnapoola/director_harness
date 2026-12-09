@@ -4,7 +4,9 @@
 use std::{path::Path, str::FromStr};
 
 use chrono::{DateTime, Utc};
-use director_contracts::{Event, EventKind, RunId, TaskId, TaskState};
+use director_contracts::{
+    Event, EventKind, EvidenceRecord, GoalContract, RunId, TaskId, TaskState,
+};
 use sqlx::{
     Row, SqlitePool,
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous},
@@ -185,6 +187,32 @@ impl Journal {
                 })
             })
             .collect()
+    }
+
+    /// The goal contract a task was created with.
+    pub async fn task_goal(&self, task: TaskId) -> Result<Option<GoalContract>, JournalError> {
+        let json: Option<String> = sqlx::query_scalar("SELECT goal_json FROM tasks WHERE id = ?")
+            .bind(task.to_string())
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(json.map(|j| serde_json::from_str(&j)).transpose()?)
+    }
+
+    /// Every piece of evidence recorded for a task, oldest first, across runs.
+    pub async fn task_evidence(&self, task: TaskId) -> Result<Vec<EvidenceRecord>, JournalError> {
+        let rows: Vec<String> = sqlx::query_scalar(
+            "SELECT payload FROM events WHERE task_id = ? AND kind = 'evidence_recorded' ORDER BY at, seq",
+        )
+        .bind(task.to_string())
+        .fetch_all(&self.pool)
+        .await?;
+        let mut out = Vec::with_capacity(rows.len());
+        for p in rows {
+            if let EventKind::EvidenceRecorded { evidence } = serde_json::from_str(&p)? {
+                out.push(evidence);
+            }
+        }
+        Ok(out)
     }
 
     /// Current derived state of a task.

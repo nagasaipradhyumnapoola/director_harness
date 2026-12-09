@@ -137,6 +137,22 @@ struct RunArgs {
     /// never be VERIFIED.
     #[arg(long = "check")]
     checks: Vec<String>,
+    /// Command that must keep passing, e.g. the existing test suite. A check
+    /// that passed before the work and fails after is reported as a
+    /// regression. Repeatable.
+    #[arg(long = "regression")]
+    regressions: Vec<String>,
+    /// A requirement no command can check, in plain words. Judged after the
+    /// checks pass by the evaluator (--review-agent or --review-model, else
+    /// --model) with a hidden control requirement. It can hold a run back,
+    /// never verify it alone. Repeatable.
+    #[arg(long = "require")]
+    requirements: Vec<String>,
+    /// File or directory that defines how the work is checked (tests,
+    /// fixtures). The agent may not change it; if it does, the run cannot be
+    /// verified until it is restored. Repeatable.
+    #[arg(long = "protect")]
+    protected: Vec<String>,
     #[arg(long, default_value_t = 100)]
     max_calls: u32,
     #[arg(long)]
@@ -165,11 +181,13 @@ struct RunArgs {
     /// of a native run. Off in the bare profile.
     #[arg(long, value_enum, default_value = "advisory")]
     review: ReviewArg,
-    /// Reviewer model, `preset/model`. Defaults to --model.
+    /// Reviewer model, `preset/model`. Defaults to --model. Also judges
+    /// --require.
     #[arg(long, conflicts_with = "review_agent")]
     review_model: Option<String>,
     /// Let an installed agent CLI review the change in read-only mode, using
-    /// its own login instead of an API key: `codex` or `claude`.
+    /// its own login instead of an API key: `codex` or `claude`. Also judges
+    /// --require.
     #[arg(long)]
     review_agent: Option<String>,
     /// Model for --review-agent, passed to the agent's own model flag.
@@ -300,11 +318,20 @@ async fn run(args: RunArgs) -> Result<ExitCode> {
     let journal =
         Journal::open(&state_dir(&repo, args.state_dir.clone())?.join("director.db")).await?;
 
-    let criteria = args
-        .checks
-        .iter()
-        .map(|c| AcceptanceCriterion::deterministic(format!("`{c}` exits 0"), c.clone()))
-        .collect();
+    let criteria =
+        args.checks
+            .iter()
+            .map(|c| AcceptanceCriterion::deterministic(format!("`{c}` exits 0"), c.clone()))
+            .chain(args.regressions.iter().map(|c| {
+                AcceptanceCriterion::regression(format!("`{c}` keeps passing"), c.clone())
+            }))
+            .chain(
+                args.requirements
+                    .iter()
+                    .filter(|r| !r.trim().is_empty())
+                    .map(|r| AcceptanceCriterion::requirement(r.trim())),
+            )
+            .collect();
     let objective = match (&args.task, &args.task_file) {
         (Some(t), _) => t.clone(),
         (None, Some(f)) => {
@@ -315,7 +342,22 @@ async fn run(args: RunArgs) -> Result<ExitCode> {
     if objective.trim().is_empty() {
         bail!("the task is empty");
     }
-    let goal = GoalContract::from_objective(objective, criteria);
+    let mut goal = GoalContract::from_objective(objective, criteria);
+    for p in &args.protected {
+        let inside = toolbox
+            .workspace()
+            .resolve(p)
+            .with_context(|| format!("--protect {p}: must be a path inside the repository"))?;
+        if !inside.exists() {
+            bail!(
+                "--protect {p}: no such file or directory in {}",
+                args.repo.display()
+            );
+        }
+    }
+    goal.protected_paths.clone_from(&args.protected);
+    // A judge is needed for the review or for --require.
+    let judging = !matches!(args.review, ReviewArg::Off) || !args.requirements.is_empty();
     let limits = BudgetLimits {
         max_model_calls: Some(args.max_calls),
         max_tokens: args.max_tokens,
@@ -375,24 +417,24 @@ async fn run(args: RunArgs) -> Result<ExitCode> {
     if args.max_cost_usd.is_some()
         && args.review_model.is_some()
         && args.review_model != args.model
-        && !matches!(args.review, ReviewArg::Off)
+        && judging
     {
         bail!(
             "--max-cost-usd: the review model's spend cannot be priced; \
              review with the same --model, or pass --review off"
         );
     }
-    let review_agent = match (&args.review, &args.review_agent) {
-        (ReviewArg::Off, _) | (_, None) => None,
-        (_, Some(id)) => Some(resolve_review_agent(
+    let review_agent = match (judging, &args.review_agent) {
+        (false, _) | (_, None) => None,
+        (true, Some(id)) => Some(resolve_review_agent(
             id,
             args.review_agent_model.clone(),
             args.max_cost_usd.is_some(),
         )?),
     };
-    let review_provider = match (&args.review, &args.review_model) {
-        (ReviewArg::Off, _) => None,
-        (_, Some(m)) if Some(m) != args.model.as_ref() => {
+    let review_provider = match (judging, &args.review_model) {
+        (false, _) => None,
+        (true, Some(m)) if Some(m) != args.model.as_ref() => {
             Some(HttpProvider::from_ref(m, None).context("--review-model")?)
         }
         _ => None,
@@ -450,7 +492,7 @@ async fn run(args: RunArgs) -> Result<ExitCode> {
         },
         ..RunConfig::default()
     };
-    let reviewer = if matches!(args.review, ReviewArg::Off) {
+    let reviewer = if !judging {
         None
     } else if let Some(a) = review_agent {
         Some(Reviewer::Agent(a))
@@ -461,9 +503,15 @@ async fn run(args: RunArgs) -> Result<ExitCode> {
             .as_ref()
             .map(|p| Reviewer::Model(p as &dyn director_providers::ModelProvider))
     };
-    if reviewer.is_none() && !matches!(args.review, ReviewArg::Off) && !args.json {
+    if reviewer.is_none() && judging && !args.json {
         eprintln!(
-            "note: no reviewer; pass --review-agent codex (or claude) or --review-model              to review agent runs"
+            "note: no reviewer or evaluator; pass --review-agent codex (or claude) or \
+             --review-model{}",
+            if args.requirements.is_empty() {
+                " to review agent runs"
+            } else {
+                ". Without one, --require stays unproven"
+            }
         );
     }
     let result = run_task(&mut kernel, &toolbox, backend, reviewer, &cfg, &cancel).await?;
@@ -556,6 +604,38 @@ fn print_result(r: &RunResult, json: bool) -> Result<()> {
         "checks:   {} of {} mandatory passed ({} stale, {} failed, {} unproven)",
         r.gate.passed, r.gate.mandatory, r.gate.stale, r.gate.failed, r.gate.unproven
     );
+    let g = &r.gate;
+    if g.proving > 0 {
+        eprintln!(
+            "proof:    {} passing check(s) failed before the change",
+            g.proving
+        );
+    }
+    if g.regressions > 0 {
+        eprintln!(
+            "regressed: {} check(s) passed before the change and fail now",
+            g.regressions
+        );
+    }
+    if g.tampered > 0 {
+        eprintln!(
+            "protected: {} protected file(s) changed; the checks cannot be trusted until they are restored",
+            g.tampered
+        );
+    }
+    if g.non_discriminating > 0 {
+        eprintln!(
+            "note:     {} check(s) already passed before any change: they guard against \
+             breakage but cannot prove the task",
+            g.non_discriminating
+        );
+    }
+    if g.passed > 0 && g.proving == 0 && g.passed + g.waived == g.mandatory {
+        eprintln!(
+            "note:     nothing executed proves the change; add a --check that fails \
+             without it (an evaluator's verdict alone never verifies)"
+        );
+    }
     eprintln!("attempts: {}", r.attempts);
     eprintln!(
         "usage:    {} calls, {} in / {} out tokens ({} cached), {:.1}s",
@@ -570,7 +650,7 @@ fn print_result(r: &RunResult, json: bool) -> Result<()> {
         eprintln!("summary:  {}", r.summary.trim());
     }
     if r.gate.mandatory == 0 {
-        eprintln!("note:     no --check was given, so nothing was verified");
+        eprintln!("note:     no --check or --require was given, so nothing was verified");
     }
     if let Some(review) = &r.review {
         print_review(review);
@@ -644,13 +724,54 @@ async fn status(task_id: &str, repo: &Path, state: Option<PathBuf>) -> Result<Ex
     let dir = state.unwrap_or_else(|| repo.join(".director"));
     let journal = Journal::open(&dir.join("director.db")).await?;
     let id = task_id.parse().context("task id")?;
-    match journal.task_state(id).await? {
-        Some(s) => {
-            println!("{task_id}: {s}");
-            Ok(ExitCode::SUCCESS)
-        }
-        None => bail!("no task {task_id} in {}", dir.display()),
+    let Some(state) = journal.task_state(id).await? else {
+        bail!("no task {task_id} in {}", dir.display());
+    };
+    println!("{task_id}: {state}");
+    let Some(goal) = journal.task_goal(id).await? else {
+        return Ok(ExitCode::SUCCESS);
+    };
+    let evidence = journal.task_evidence(id).await?;
+    if !goal.protected_paths.is_empty() {
+        println!("protected: {}", goal.protected_paths.join(", "));
     }
+    for c in &goal.acceptance_criteria {
+        let latest = evidence
+            .iter()
+            .rfind(|e| e.criterion_id == c.id && !e.baseline);
+        let before = evidence
+            .iter()
+            .rfind(|e| e.criterion_id == c.id && e.baseline)
+            .map(|e| format!(", before the work: {:?}", e.status))
+            .unwrap_or_default();
+        let kind = match (c.verification_method, c.kind) {
+            (director_contracts::VerificationMethod::Model, _) => "requirement",
+            (_, director_contracts::CriterionKind::Regression) => "regression",
+            _ => "check",
+        };
+        println!("\n{kind}: {}", c.expected_behavior);
+        match latest {
+            None => println!("  no evidence{before}"),
+            Some(e) => {
+                println!(
+                    "  {:?} at workspace v{}{before}",
+                    e.status, e.evaluated_version.0
+                );
+                println!("  by: {}", e.procedure);
+                let observed = e.observed_result.trim();
+                if !observed.is_empty() {
+                    let (cut, _) = director_tools::bound(observed, 600);
+                    for line in cut.lines() {
+                        println!("  | {line}");
+                    }
+                }
+                for l in &e.limitations {
+                    println!("  limitation: {l}");
+                }
+            }
+        }
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 async fn doctor(json: bool) -> Result<()> {

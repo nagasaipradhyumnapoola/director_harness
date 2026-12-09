@@ -69,6 +69,19 @@ Format: context → decision → consequences. Status `accepted` unless noted. D
   - Under `--max-cost-usd`, the reviewer must be the priced model.
   - The bare profile never reviews, so the ablation baseline stays bare.
 
+## ADR-014 Verified execution: evidence bound to contents, baselines, protected evaluators, judged requirements
+- **Date:** 2026-12-09. **Context:** spec §18–22 and §119: deliberately incomplete work must never be marked fully verified. Phase 1's gate trusted a version counter that only Director's own tools moved, treated a check that passed before the change as proof, and had no answer for requirements no command can test.
+- **Decision:**
+  - **Contents, not counters.** Evidence records the SHA-256 digest of the workspace (files the ignore rules keep, plus a fixed skip list of caches), the evaluator (method, expected behaviour, command) and the environment (`os-arch`). The kernel measures at bind, around every check run and at finish; any difference moves the version. Evidence counts only while all three still match.
+  - **Baseline.** Before any work, every check runs on the untouched workspace. That evidence never counts for the final state. A regression check (`--regression`) that passed there and fails later is a regression. An acceptance check that passed there cannot prove the task: VERIFIED needs at least one passing criterion that failed before (negative control, §20).
+  - **Protected evaluators.** `--protect` paths are hashed directly (ignore rules do not apply). The edit tools refuse them; a change by any other route is detected, blocks VERIFIED, and the repair message asks for an exact restore.
+  - **Judged requirements.** `--require` criteria are judged after the checks pass by an independent evaluator (model or read-only agent CLI, shared with the reviewer in `judge.rs`). It gets the task, the requirements, a fenced diff and the repository, never the implementer's conversation. One control requirement that is certainly not met is hidden among them, in varied forms; accepting or skipping it voids every verdict. Model verdicts never count as proving: they can hold a run back, not carry it, because text written by the agent can steer any reader.
+  - **Verification reserve.** While the agent works, the budget governor holds back what verification needs (about twice the baseline check time; model calls, tokens and a tenth of the cost for a model evaluator), each capped at a quarter of the limit.
+- **Consequences:**
+  - A run with only `--require` ends at best PARTIALLY_VERIFIED. That is deliberate: give it a `--check` that fails before the change.
+  - The digest excludes ignored files (e.g. `node_modules`, build output) and caches; every evidence record says so in its limitations.
+  - Codex may still load a project's `.codex/config.toml` when the user has marked the project trusted; no flag turns that off.
+
 ## ADR-009 Status island is a separate always-on-top Tauri window
 - **Decision:** frameless, transparent, non-focusable, click-through when collapsed, docked to top-centre; driven by runtime events.
 - **Consequences:** must be tested on Windows, macOS, Linux (X11/Wayland behaviour differs).
