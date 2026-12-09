@@ -256,9 +256,9 @@ fn join_output(out: &[u8], err: &[u8]) -> String {
     s
 }
 
-/// Shells that run a command given as text (`sh -c "..."`), which the word
-/// matcher cannot see into.
-const NESTED_SHELLS: &[&str] = &[
+/// Shells: refused when given a command as text (`sh -c`, `cmd /c`,
+/// `powershell -Command`), which the matcher cannot see into.
+const SHELLS: &[&str] = &[
     "sh",
     "bash",
     "zsh",
@@ -266,61 +266,171 @@ const NESTED_SHELLS: &[&str] = &[
     "ksh",
     "fish",
     "cmd",
-    "cmd.exe",
     "powershell",
-    "powershell.exe",
     "pwsh",
-    "pwsh.exe",
-    "eval",
-    "exec",
-    "xargs",
-    "env",
+    "wsl",
+    "busybox",
 ];
 
-fn command_words(s: &str) -> Vec<String> {
-    // Quotes and escape characters (`\` in sh, `^` in cmd) do not change
-    // which program runs: `g\it pu"sh"` is `git push`.
+/// Interpreters: refused when given code inline (`python -c`, `node -e`).
+const INTERPRETERS: &[&str] = &[
+    "python",
+    "python3",
+    "py",
+    "node",
+    "deno",
+    "bun",
+    "perl",
+    "ruby",
+    "php",
+    "lua",
+    "osascript",
+];
+
+/// Always refused while commands are restricted: they run text as a command.
+const EVALUATORS: &[&str] = &["eval", "xargs", "parallel", "invoke-expression", "iex"];
+
+/// One word of a command, in the two forms it may take: with quotes and
+/// escape characters dropped (`g\it` is `git` in sh), and as the file name
+/// of a path (`C:\Git\bin\git.exe` and `/usr/bin/git` are `git`).
+struct Word {
+    unescaped: String,
+    program: String,
+}
+
+impl Word {
+    fn is(&self, w: &str) -> bool {
+        self.unescaped == w || self.program == w
+    }
+}
+
+fn program_name(path: &str) -> String {
+    let base = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    let lower = base.to_ascii_lowercase();
+    for ext in [".exe", ".cmd", ".bat", ".com", ".ps1"] {
+        if let Some(stem) = lower.strip_suffix(ext) {
+            return stem.to_owned();
+        }
+    }
+    lower
+}
+
+/// The simple commands in `s` (split at `;`, `|`, `&`, parentheses,
+/// newlines and backticks), each as its words.
+fn simple_commands(s: &str) -> Vec<Vec<Word>> {
     s.to_lowercase()
-        .replace(['"', '\'', '\\', '^'], "")
-        .split(|c: char| {
-            c.is_whitespace() || matches!(c, ';' | '|' | '&' | '(' | ')' | '<' | '>' | '`')
+        .split(['\n', ';', '|', '&', '(', ')', '`', '{', '}'])
+        .map(|cmd| {
+            cmd.split(|c: char| c.is_whitespace() || matches!(c, '<' | '>'))
+                .map(|w| w.replace(['"', '\'', '^'], ""))
+                .filter(|w| !w.is_empty())
+                .map(|w| Word {
+                    unescaped: w.replace('\\', ""),
+                    program: program_name(&w),
+                })
+                .collect::<Vec<_>>()
         })
-        .filter(|w| !w.is_empty())
-        .map(str::to_owned)
+        .filter(|c| !c.is_empty())
         .collect()
+}
+
+/// Whether `cmd` runs `pattern`: its first word appears as a word of the
+/// command, and its other words follow in order, with anything between
+/// (options, wrappers such as `env` or `sudo`). Broad on purpose: a deny
+/// rule refusing a harmless command is better than one that misses.
+fn runs(cmd: &[Word], pattern: &[String]) -> bool {
+    let Some((first, rest)) = pattern.split_first() else {
+        return false;
+    };
+    cmd.iter().enumerate().any(|(i, w)| {
+        if !w.is(first) {
+            return false;
+        }
+        let mut need = rest.iter();
+        let mut next = need.next();
+        for later in &cmd[i + 1..] {
+            match next {
+                Some(n) if later.is(n) => next = need.next(),
+                Some(_) => {}
+                None => break,
+            }
+        }
+        next.is_none()
+    })
+}
+
+/// Whether a simple command hides what it runs: an evaluator, a shell given
+/// a command as text, or an interpreter given code inline.
+fn hides_command(cmd: &[Word]) -> bool {
+    cmd.iter().enumerate().any(|(i, w)| {
+        if EVALUATORS.iter().any(|e| w.is(e)) {
+            return true;
+        }
+        let shell = SHELLS.iter().any(|s| w.is(s));
+        let interpreter = INTERPRETERS.iter().any(|s| w.is(s));
+        if !shell && !interpreter {
+            return false;
+        }
+        cmd[i + 1..].iter().any(|a| {
+            let a = a.unescaped.as_str();
+            let flag = a.starts_with('-') || a.starts_with('/');
+            if !flag {
+                return false;
+            }
+            let name = a.trim_start_matches(['-', '/']);
+            if shell {
+                // sh -c, bash -lc, cmd /c and /k, powershell -Command,
+                // -EncodedCommand and their abbreviations (-c, -e, -enc).
+                (!a.starts_with("--") && name.contains('c'))
+                    || name == "k"
+                    || (!name.is_empty()
+                        && ("encodedcommand".starts_with(name) || "command".starts_with(name)))
+            } else {
+                matches!(name, "c" | "e" | "r" | "p" | "eval" | "print" | "e:")
+            }
+        })
+    })
 }
 
 /// Why a project policy's `deny_commands` refuses `command`, if it does.
 ///
-/// Commands are compared as words: lowercased, quotes and escape
-/// characters dropped, split on whitespace and shell separators, so
-/// `GIT "push"` and `g\it push` match `git push` and `git pushx` does not.
-/// While any pattern is set, commands the matcher cannot read are refused
-/// too: command substitution, variable expansion and a nested shell or
-/// `eval`. A guardrail against the agent's ordinary commands, not a sandbox:
-/// a script file the agent writes can still run anything.
+/// Each pattern is matched against every simple command: program names are
+/// compared by file name (`/usr/bin/git`, `git.exe`), quotes and escape
+/// characters do not count (`g\it pu"sh"`), and options or wrappers between
+/// the pattern's words do not hide it (`sudo git -C dir push`). While any
+/// pattern is set, commands the matcher cannot read are refused too:
+/// variable expansion, `$(...)`, backticks, `%VAR%`, `eval`, `xargs`, a shell
+/// given a command as text, an interpreter given inline code.
+///
+/// A guardrail against the agent's ordinary commands, not a sandbox: a
+/// script file the agent writes can still run anything.
 pub fn denied_by(command: &str, patterns: &[String]) -> Option<String> {
     let patterns: Vec<Vec<String>> = patterns
         .iter()
-        .map(|p| command_words(p))
+        .map(|p| {
+            p.to_lowercase()
+                .split_whitespace()
+                .map(|w| program_name(&w.replace(['"', '\''], "")))
+                .collect::<Vec<_>>()
+        })
         .filter(|p| !p.is_empty())
         .collect();
     if patterns.is_empty() {
         return None;
     }
-    let cmd = command_words(command);
-    if let Some(p) = patterns
-        .iter()
-        .find(|p| cmd.windows(p.len()).any(|w| w == p.as_slice()))
-    {
-        return Some(format!("`{}` is not allowed in this project", p.join(" ")));
+    let commands = simple_commands(command);
+    for p in &patterns {
+        if commands.iter().any(|c| runs(c, p)) {
+            return Some(format!("`{}` is not allowed in this project", p.join(" ")));
+        }
     }
     let opaque = command.contains('$') || command.contains('`') || command.contains('%');
-    if opaque || cmd.iter().any(|w| NESTED_SHELLS.contains(&w.as_str())) {
+    if opaque || commands.iter().any(|c| hides_command(c)) {
         return Some(
             "commands are restricted in this project, so commands Director cannot read \
-             (variables, `$(...)`, backticks, `%VAR%`, a nested shell, `eval`) are refused; \
-             write the command out in full"
+             (variables, `$(...)`, backticks, `%VAR%`, `eval`, `xargs`, a shell given a command \
+             as text, an interpreter given inline code) are refused; write the command out in \
+             full or put it in a script file"
                 .into(),
         );
     }
@@ -383,6 +493,24 @@ mod tests {
         assert!(opaque("bash -c 'ls'"));
         assert!(opaque("cmd /c %X%"));
         assert!(opaque("eval something"));
+        // Paths, options and wrappers between the words do not hide it.
+        assert!(hit("/usr/bin/git push"));
+        assert!(hit("C:\\Program Files\\Git\\bin\\git.exe push"));
+        assert!(hit("sudo env A=1 git -C repo -c x=y push origin"));
+        assert!(hit("nohup timeout 5 git push"));
+        // Shells and interpreters given code as text.
+        assert!(opaque("bash -lc 'ls'"));
+        assert!(opaque("cmd /c dir"));
+        assert!(opaque("powershell -EncodedCommand ZQBjAGgAbwA="));
+        assert!(opaque("pwsh -c ls"));
+        assert!(opaque("python3 -c 'import os'"));
+        assert!(opaque("/usr/bin/node -e 'x'"));
+        assert!(opaque("echo push | xargs git"));
+        // Ordinary use of the same programs is fine.
+        assert_eq!(denied_by("python -m pytest -q", &deny), None);
+        assert_eq!(denied_by("bash scripts/check.sh", &deny), None);
+        assert_eq!(denied_by("node --version", &deny), None);
+        assert_eq!(denied_by("git log --oneline", &deny), None);
         assert_eq!(denied_by("git pushx", &deny), None);
         assert_eq!(denied_by("git status && cargo test", &deny), None);
         // Nothing is restricted without a pattern.
