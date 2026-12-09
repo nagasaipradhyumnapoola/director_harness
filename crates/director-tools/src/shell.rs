@@ -395,20 +395,29 @@ fn is_one_of(w: &Word, names: &[&str]) -> bool {
 /// spelling: `.//dev/stdin`, `dev/fd/0` run from `/`, or a Windows device
 /// such as `..\CON` (whose separators `unescaped` has dropped, so its file
 /// name is checked in `program`).
+/// A path the shell expands (`/d?v/stdin`, `~x`) or a URL / `data:` specifier
+/// is not a script file Director can name, so it counts as one too.
 fn is_stream(w: &Word) -> bool {
     let p = w.unescaped.as_str();
     p == "-"
-        || ["dev/", "proc/", "fd/", "stdin"]
+        || ["dev/", "proc/", "fd/", "stdin", "://", "data:"]
             .iter()
             .any(|s| p.contains(s))
+        || p.contains(['*', '?', '[', ']', '~'])
         || matches!(w.program.as_str(), "con" | "con:" | "conin$")
 }
 
 /// Options Python may get before its file or `-m module`. Words are
 /// lowercased, so each must take no value and carry no code in either case
-/// (`-u`/`-U`, `-b`/`-B`, `-q`, `-s`/`-S`, `-O`, `-OO`). Other interpreters
-/// get none: their single-letter options overlap with ones that take values.
-const SAFE_PYTHON_OPTIONS: &[&str] = &["-u", "-b", "-q", "-s", "-o", "-oo"];
+/// and in Python 2 (`-u`/`-U`, `-b`/`-B`, `-s`/`-S`, `-O`, `-OO`; not `-q`,
+/// whose `-Q` took a value). Other interpreters get none: their
+/// single-letter options overlap with ones that take values.
+const SAFE_PYTHON_OPTIONS: &[&str] = &["-u", "-b", "-s", "-o", "-oo"];
+
+/// Runtimes that take a subcommand (`deno eval`, `bun x`): only these
+/// subcommands, followed by a file, are allowed.
+const RUNTIME_SUBCOMMANDS: &[(&str, &[&str])] =
+    &[("deno", &["run", "test"]), ("bun", &["run", "test"])];
 
 /// Options PowerShell may get before `-File`.
 const SAFE_POWERSHELL_OPTIONS: &[&str] = &["-noprofile", "-nop", "-noninteractive", "-nologo"];
@@ -459,6 +468,15 @@ fn runs_hidden_code(cmd: &[Word], i: usize, runner: Runner) -> bool {
         }
         Runner::Interpreter => {
             let python = is_one_of(&cmd[i], &["python", "py", "pypy"]);
+            if let Some((_, allowed)) = RUNTIME_SUBCOMMANDS.iter().find(|(n, _)| cmd[i].is(n)) {
+                let sub = rest.next().map(|w| w.unescaped.as_str());
+                if !sub.is_some_and(|s| allowed.contains(&s)) {
+                    return true; // eval, repl, x, a bare file: fail closed
+                }
+                if rest.clone().next().is_none() {
+                    return false; // `bun test`, `deno run` from config
+                }
+            }
             for w in rest.by_ref() {
                 let a = w.unescaped.as_str();
                 if python && a == "-m" {
@@ -668,6 +686,14 @@ mod tests {
         assert!(opaque("python ./dev/fd/0"));
         assert!(opaque("bash ..\\..\\CON"));
         assert!(opaque("bash /dev/stdin"));
+        assert!(opaque("bash /d?v/stdin"));
+        assert!(opaque("bash /*/stdin"));
+        assert!(opaque("deno eval x"));
+        assert!(opaque("bun x pkg"));
+        assert!(opaque("deno run https://example.com/x.ts"));
+        assert!(opaque("python -q"));
+        assert_eq!(denied_by("bun test", &deny), None);
+        assert_eq!(denied_by("deno run scripts/build.ts", &deny), None);
         assert_eq!(denied_by("bash scripts/check.sh > /dev/null", &deny), None);
         assert_eq!(denied_by("git pushx", &deny), None);
         assert_eq!(denied_by("git status && cargo test", &deny), None);
