@@ -236,6 +236,8 @@ const fn kind_name(k: &EventKind) -> &'static str {
         EventKind::WorkspaceChanged { .. } => "workspace_changed",
         EventKind::ReviewCompleted { .. } => "review_completed",
         EventKind::ProtectedChanged { .. } => "protected_changed",
+        EventKind::FailureDiagnosed { .. } => "failure_diagnosed",
+        EventKind::FailureResolved { .. } => "failure_resolved",
         EventKind::RunFinished { .. } => "run_finished",
     }
 }

@@ -16,6 +16,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
+    diagnose,
     gate::{self, FinishReason, GateReport},
     kernel::{Kernel, KernelError},
     mask::{MaskPolicy, mask},
@@ -57,6 +58,9 @@ pub struct RunConfig {
     /// which checks already passed and which failures are regressions. Off in
     /// the bare profile.
     pub baseline: bool,
+    /// Run failed checks a second time before diagnosing them (spec §24),
+    /// to tell a real failure from a flaky one. Off in the bare profile.
+    pub reproduce: bool,
 }
 
 impl Default for RunConfig {
@@ -71,6 +75,7 @@ impl Default for RunConfig {
             default_agent_timeout: Duration::from_secs(1800),
             review: ReviewMode::Advisory,
             baseline: true,
+            reproduce: true,
         }
     }
 }
@@ -285,6 +290,9 @@ pub async fn run_task(
                 .saturating_sub(unjudgeable)
                 > 0;
             if !gate.all_satisfied() && fixable {
+                if cfg.profile == Profile::Full {
+                    diagnose_round(kernel, toolbox, cfg, attempts).await?;
+                }
                 if out_of_rounds {
                     break FinishReason::BudgetExhausted;
                 }
@@ -398,6 +406,53 @@ fn check_repair_prompt(kernel: &Kernel) -> String {
         text.push_str(&prompt::protected_prompt(kernel.tampered()));
     }
     text
+}
+
+/// Diagnoses this round's failed checks and journals the Failure Record.
+async fn diagnose_round(
+    kernel: &mut Kernel,
+    toolbox: &Toolbox,
+    cfg: &RunConfig,
+    round: u32,
+) -> Result<(), KernelError> {
+    let ids: Vec<_> =
+        diagnose::failed_checks(&kernel.goal().acceptance_criteria, kernel.evidence())
+            .iter()
+            .map(|f| f.criterion.id)
+            .collect();
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let reproduced = if cfg.reproduce && kernel.budget().exhausted().is_none() {
+        kernel
+            .reproduce(toolbox.workspace(), cfg.check_timeout, &ids)
+            .await?
+    } else {
+        None
+    };
+    let ctx = diagnose::Context {
+        changed: kernel.changed_since_start(),
+        reproduced,
+        top_level: top_level(toolbox.workspace().root()),
+    };
+    let failed = diagnose::failed_checks(&kernel.goal().acceptance_criteria, kernel.evidence());
+    let record = diagnose::diagnose(kernel.task_id(), round, kernel.version(), &failed, &ctx);
+    if let Some(record) = record {
+        kernel.record_failure(record).await?;
+    }
+    Ok(())
+}
+
+/// Names at the workspace root, and under `src/` and `lib/`, to tell a
+/// project module from a missing dependency.
+fn top_level(root: &std::path::Path) -> std::collections::BTreeSet<String> {
+    ["", "src", "lib"]
+        .iter()
+        .filter_map(|d| std::fs::read_dir(root.join(d)).ok())
+        .flatten()
+        .filter_map(Result::ok)
+        .filter_map(|e| e.file_name().to_str().map(str::to_owned))
+        .collect()
 }
 
 /// Whether every command-checked mandatory criterion passed (or is waived)

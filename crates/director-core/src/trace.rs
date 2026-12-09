@@ -242,28 +242,28 @@ impl PathCache {
     }
 }
 
-/// `strip_prefix`, case-insensitive on Windows.
+/// `strip_prefix`, case-insensitive on Windows. Compares whole path
+/// components, so case folding (which can change a string's length) never
+/// produces an offset into the original.
 fn strip_prefix_ci(p: &Path, root: &Path) -> Option<PathBuf> {
     if let Ok(rel) = p.strip_prefix(root) {
         return Some(rel.to_owned());
     }
-    if cfg!(windows) {
-        let (ps, rs) = (
-            p.to_string_lossy().replace('/', "\\").to_lowercase(),
-            root.to_string_lossy().replace('/', "\\").to_lowercase(),
-        );
-        let rs = rs
-            .trim_start_matches(r"\\?\")
-            .trim_end_matches('\\')
-            .to_owned();
-        let ps2 = ps.trim_start_matches(r"\\?\");
-        if let Some(rest) = ps2.strip_prefix(&rs) {
-            let orig = p.to_string_lossy();
-            let cut = orig.len() - rest.len();
-            return Some(PathBuf::from(orig[cut..].trim_start_matches(['\\', '/'])));
+    if !cfg!(windows) {
+        return None;
+    }
+    let fold = |c: std::path::Component<'_>| {
+        let s = c.as_os_str().to_string_lossy().to_lowercase();
+        s.strip_prefix(r"\\?\")
+            .map_or_else(|| s.clone(), str::to_owned)
+    };
+    let mut rest = p.components();
+    for r in root.components() {
+        if fold(rest.next()?) != fold(r) {
+            return None;
         }
     }
-    None
+    Some(rest.as_path().to_owned())
 }
 
 fn python(lines: &[&str], paths: &mut PathCache) -> Vec<TraceFailure> {
@@ -697,5 +697,27 @@ FAILED tests/test_report.py::test_render - TypeError: can only concatenate
         a.symptom = "make: *** [all] Error 2".into();
         assert_eq!(signature(&a), signature(&f[0]));
         assert!(parse("", dir.path()).is_empty());
+    }
+
+    #[test]
+    fn paths_whose_case_folding_changes_length_do_not_panic() {
+        let dir = project(&["a.py"]);
+        // `İ` lowercases to two characters; check output is repository-controlled.
+        let out = "Traceback (most recent call last):\n  File \"C:\\İİİİ\\x\\a.py\", line 1, in f\nValueError: x\n";
+        let f = parse(out, dir.path());
+        assert!(!f[0].frames[0].in_project);
+        #[cfg(windows)]
+        {
+            let root = Path::new(r"C:\Users\Me\Repo");
+            assert_eq!(
+                strip_prefix_ci(Path::new(r"c:\users\me\repo\app\u.py"), root),
+                Some(PathBuf::from(r"app\u.py"))
+            );
+            assert_eq!(
+                strip_prefix_ci(Path::new(r"\\?\C:\USERS\me\Repo\u.py"), root),
+                Some(PathBuf::from("u.py"))
+            );
+            assert_eq!(strip_prefix_ci(Path::new(r"C:\İİ\Repo\u.py"), root), None);
+        }
     }
 }

@@ -3,6 +3,7 @@
 //! decides.
 
 pub mod budget;
+pub mod diagnose;
 pub mod gate;
 pub mod journal;
 pub mod judge;

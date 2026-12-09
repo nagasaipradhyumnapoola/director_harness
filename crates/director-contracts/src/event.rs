@@ -66,6 +66,14 @@ pub enum EventKind {
     ProtectedChanged {
         paths: Vec<String>,
     },
+    /// A diagnosed failure (spec §25): symptoms, suspected cause, confidence.
+    FailureDiagnosed {
+        record: crate::FailureRecord,
+    },
+    /// How a diagnosed failure ended: the correction and whether it held.
+    FailureResolved {
+        resolution: crate::FailureResolution,
+    },
     /// An automated code review of the run's changes (ADR-013).
     ReviewCompleted {
         report: crate::ReviewReport,

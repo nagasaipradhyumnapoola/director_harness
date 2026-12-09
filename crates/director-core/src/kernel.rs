@@ -6,8 +6,8 @@ use std::{collections::BTreeMap, time::Duration};
 use chrono::Utc;
 use director_contracts::{
     BudgetLimits, CriterionId, CriterionStatus, Event, EventId, EventKind, EvidenceId,
-    EvidenceRecord, GoalContract, ReviewReport, RunId, TaskId, TaskState, ToolCall,
-    ToolObservation, Usage, VerificationMethod, WorkspaceVersion,
+    EvidenceRecord, FailureRecord, GoalContract, ReviewReport, RunId, TaskId, TaskState, ToolCall,
+    ToolObservation, TraceFailure, Usage, VerificationMethod, WorkspaceVersion,
 };
 
 use director_tools::{
@@ -61,6 +61,62 @@ pub struct Kernel {
     protected_start: Option<BTreeMap<String, String>>,
     /// Protected files that currently differ from the start.
     tampered: Vec<String>,
+    /// Contents when the run bound the workspace: "changed in this run".
+    start_digest: Option<ContentDigest>,
+    /// Diagnosed failures not yet resolved, with the file hashes at the
+    /// time, so the correction can be read off when the checks pass.
+    open_failures: Vec<(FailureRecord, BTreeMap<String, String>)>,
+}
+
+/// One run of one check command.
+struct CheckRun {
+    status: CriterionStatus,
+    observed: String,
+    limitations: Vec<String>,
+    traces: Vec<TraceFailure>,
+}
+
+async fn execute_check(command: &str, root: &std::path::Path, timeout: Duration) -> CheckRun {
+    match run_shell(command, root, timeout).await {
+        Ok(r) if r.timed_out => CheckRun {
+            status: CriterionStatus::Failed,
+            observed: format!("timed out after {}s", timeout.as_secs()),
+            limitations: vec!["check timed out".to_owned()],
+            traces: Vec::new(),
+        },
+        Ok(r) => {
+            let code = r
+                .exit_code
+                .map_or_else(|| "signal".to_owned(), |c| c.to_string());
+            let status = if r.exit_code == Some(0) {
+                CriterionStatus::Passed
+            } else {
+                CriterionStatus::Failed
+            };
+            // Parsed from the full output: the stored excerpt may cut the
+            // middle of a long traceback.
+            let traces = if status == CriterionStatus::Failed {
+                crate::trace::parse(&r.output, root)
+            } else {
+                Vec::new()
+            };
+            CheckRun {
+                status,
+                observed: format!(
+                    "exit code: {code}\n{}",
+                    bound(&r.output, MAX_EVIDENCE_OUTPUT_BYTES).0
+                ),
+                limitations: vec![],
+                traces,
+            }
+        }
+        Err(e) => CheckRun {
+            status: CriterionStatus::Blocked,
+            observed: format!("could not run check: {e}"),
+            limitations: vec!["check did not run".to_owned()],
+            traces: Vec::new(),
+        },
+    }
 }
 
 /// The workspace state a piece of evidence describes.
@@ -111,6 +167,8 @@ impl Kernel {
             last_check_time: Duration::ZERO,
             protected_start: None,
             tampered: Vec::new(),
+            start_digest: None,
+            open_failures: Vec::new(),
         };
         k.emit(EventKind::TaskCreated { goal }).await?;
         Ok(k)
@@ -121,6 +179,9 @@ impl Kernel {
     }
     pub const fn run_id(&self) -> RunId {
         self.run_id
+    }
+    pub const fn version(&self) -> WorkspaceVersion {
+        self.version
     }
     pub const fn state(&self) -> TaskState {
         self.state
@@ -326,6 +387,9 @@ impl Kernel {
             }
             _ => None,
         };
+        if self.start_digest.is_none() {
+            self.start_digest = Some(now.clone());
+        }
         self.digest = Some(now);
         match changed {
             Some(paths) => {
@@ -413,43 +477,12 @@ impl Kernel {
             .collect();
         let mut results = Vec::with_capacity(checks.len());
         for (criterion_id, command) in checks {
-            let mut traces = Vec::new();
-            let (status, observed, limitations) =
-                match run_shell(&command, ws.root(), timeout).await {
-                    Ok(r) if r.timed_out => (
-                        CriterionStatus::Failed,
-                        format!("timed out after {}s", timeout.as_secs()),
-                        vec!["check timed out".to_owned()],
-                    ),
-                    Ok(r) => {
-                        let code = r
-                            .exit_code
-                            .map_or_else(|| "signal".to_owned(), |c| c.to_string());
-                        let status = if r.exit_code == Some(0) {
-                            CriterionStatus::Passed
-                        } else {
-                            CriterionStatus::Failed
-                        };
-                        // Parsed from the full output: the stored excerpt
-                        // may cut the middle of a long traceback.
-                        if status == CriterionStatus::Failed {
-                            traces = crate::trace::parse(&r.output, ws.root());
-                        }
-                        (
-                            status,
-                            format!(
-                                "exit code: {code}\n{}",
-                                bound(&r.output, MAX_EVIDENCE_OUTPUT_BYTES).0
-                            ),
-                            vec![],
-                        )
-                    }
-                    Err(e) => (
-                        CriterionStatus::Blocked,
-                        format!("could not run check: {e}"),
-                        vec!["check did not run".to_owned()],
-                    ),
-                };
+            let CheckRun {
+                status,
+                observed,
+                limitations,
+                traces,
+            } = execute_check(&command, ws.root(), timeout).await;
             results.push((criterion_id, command, status, observed, limitations, traces));
         }
 
@@ -525,6 +558,72 @@ impl Kernel {
         .await?;
         self.evidence.push(evidence);
         Ok(())
+    }
+
+    /// Files whose contents differ from when the run started.
+    pub fn changed_since_start(&self) -> Vec<String> {
+        match (&self.start_digest, &self.digest) {
+            (Some(a), Some(b)) => a.changed_paths(b),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Runs the given checks again without recording evidence (spec §24,
+    /// reproduction). `Some(true)` when every one failed again the same way;
+    /// a flaky pass here must never count as verification.
+    pub async fn reproduce(
+        &mut self,
+        ws: &Workspace,
+        timeout: Duration,
+        ids: &[CriterionId],
+    ) -> Result<Option<bool>, KernelError> {
+        let mut all_same = true;
+        let mut ran = false;
+        for id in ids {
+            let Some(c) = self.goal.acceptance_criteria.iter().find(|c| c.id == *id) else {
+                continue;
+            };
+            let Some(command) = c.check_command.clone() else {
+                continue;
+            };
+            let Some(before) = self
+                .evidence
+                .iter()
+                .rev()
+                .find(|e| e.criterion_id == *id && !e.baseline)
+            else {
+                continue;
+            };
+            let signatures = |t: &[TraceFailure]| {
+                let mut s: Vec<String> = t.iter().map(crate::trace::signature).collect();
+                s.sort_unstable();
+                s.dedup();
+                s
+            };
+            let expected = signatures(&before.traces);
+            let again = execute_check(&command, ws.root(), timeout).await;
+            ran = true;
+            all_same &= again.status == before.status && signatures(&again.traces) == expected;
+        }
+        // A check that rewrites files leaves new contents behind.
+        self.measure().await?;
+        Ok(ran.then_some(all_same))
+    }
+
+    /// Journals a diagnosis and keeps it open until its checks pass.
+    pub async fn record_failure(&mut self, record: FailureRecord) -> Result<(), KernelError> {
+        let files = self
+            .digest
+            .as_ref()
+            .map(|d| d.files.clone())
+            .unwrap_or_default();
+        self.open_failures.push((record.clone(), files));
+        self.emit(EventKind::FailureDiagnosed { record }).await
+    }
+
+    /// Diagnoses recorded in this run, oldest first.
+    pub fn open_failures(&self) -> impl Iterator<Item = &FailureRecord> {
+        self.open_failures.iter().map(|(r, _)| r)
     }
 
     /// Measures the workspace and returns what evidence taken now describes.
