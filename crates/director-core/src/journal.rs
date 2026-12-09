@@ -5,7 +5,8 @@ use std::{path::Path, str::FromStr};
 
 use chrono::{DateTime, Utc};
 use director_contracts::{
-    Event, EventKind, EvidenceRecord, GoalContract, RunId, TaskId, TaskState,
+    Event, EventKind, EvidenceRecord, FailureRecord, FailureResolution, GoalContract, RunId,
+    TaskId, TaskState,
 };
 use sqlx::{
     Row, SqlitePool,
@@ -215,6 +216,39 @@ impl Journal {
         Ok(out)
     }
 
+    /// Diagnosed failures with their outcome, newest first: one task's, or
+    /// the whole project's (the experience later runs can learn from).
+    pub async fn failures(
+        &self,
+        task: Option<TaskId>,
+        limit: u32,
+    ) -> Result<Vec<(FailureRecord, Option<FailureResolution>)>, JournalError> {
+        let rows: Vec<String> = sqlx::query_scalar(
+            "SELECT payload FROM events WHERE kind IN ('failure_diagnosed', 'failure_resolved') AND (?1 IS NULL OR task_id = ?1) ORDER BY at, seq",
+        )
+        .bind(task.map(|t| t.to_string()))
+        .fetch_all(&self.pool)
+        .await?;
+        let mut records: Vec<(FailureRecord, Option<FailureResolution>)> = Vec::new();
+        for p in rows {
+            match serde_json::from_str(&p)? {
+                EventKind::FailureDiagnosed { record } => records.push((record, None)),
+                EventKind::FailureResolved { resolution } => {
+                    if let Some(slot) = records
+                        .iter_mut()
+                        .find(|(r, _)| r.id == resolution.failure_id)
+                    {
+                        slot.1 = Some(resolution);
+                    }
+                }
+                _ => {}
+            }
+        }
+        records.reverse();
+        records.truncate(limit as usize);
+        Ok(records)
+    }
+
     /// Current derived state of a task.
     pub async fn task_state(&self, task: TaskId) -> Result<Option<String>, JournalError> {
         Ok(sqlx::query_scalar("SELECT state FROM tasks WHERE id = ?")
@@ -289,6 +323,68 @@ mod tests {
         let replay = j.events_after(run, 1).await.expect("replay");
         assert_eq!(replay.len(), 1);
         assert_eq!(replay[0].seq, 2);
+    }
+
+    #[tokio::test]
+    async fn failures_come_back_with_their_outcome_newest_first() {
+        use director_contracts::{
+            Confidence, FailureId, FailureRecord, FailureResolution, WorkspaceVersion,
+        };
+        let j = Journal::in_memory().await.expect("open");
+        let (task, run) = (TaskId::new(), RunId::new());
+        j.begin_run(run, task, "m", Utc::now()).await.expect("run");
+        let record = |round| FailureRecord {
+            schema_version: 1,
+            id: FailureId::new(),
+            task_id: task,
+            round,
+            workspace_version: WorkspaceVersion(round.into()),
+            criterion_ids: vec![],
+            evidence_ids: vec![],
+            symptom: format!("error {round}"),
+            reproduced: Some(true),
+            hypotheses: vec![],
+            signature: String::new(),
+        };
+        let (first, second) = (record(1), record(2));
+        let resolved = FailureResolution {
+            failure_id: first.id,
+            correction_paths: vec!["a.py".into()],
+            touched_origin: true,
+            verified: true,
+            confidence: Confidence::Confirmed,
+            lesson: "fixed".into(),
+        };
+        let kinds = [
+            EventKind::FailureDiagnosed {
+                record: first.clone(),
+            },
+            EventKind::FailureDiagnosed {
+                record: second.clone(),
+            },
+            EventKind::FailureResolved {
+                resolution: resolved.clone(),
+            },
+        ];
+        for (seq, kind) in (1..).zip(kinds) {
+            j.append(&event(task, run, seq, kind))
+                .await
+                .expect("append");
+        }
+        let got = j.failures(Some(task), 10).await.expect("failures");
+        assert_eq!(got.len(), 2);
+        assert_eq!((got[0].0.id, got[0].1.as_ref()), (second.id, None));
+        assert_eq!(
+            (got[1].0.id, got[1].1.as_ref()),
+            (first.id, Some(&resolved))
+        );
+        assert_eq!(j.failures(None, 1).await.expect("all").len(), 1);
+        assert!(
+            j.failures(Some(TaskId::new()), 10)
+                .await
+                .expect("other")
+                .is_empty()
+        );
     }
 
     #[tokio::test]

@@ -56,6 +56,19 @@ enum Command {
         #[arg(long)]
         state_dir: Option<PathBuf>,
     },
+    /// List diagnosed failures (symptom, suspected cause, confidence,
+    /// outcome) for one task, or the project's most recent.
+    Failures {
+        task_id: Option<String>,
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+        #[arg(long, default_value_t = 20)]
+        limit: u32,
+        #[arg(long)]
+        json: bool,
+    },
     /// Check the environment: tools, keys, agents.
     Doctor {
         #[arg(long)]
@@ -216,6 +229,13 @@ async fn main() -> ExitCode {
             repo,
             state_dir,
         } => status(&task_id, &repo, state_dir).await,
+        Command::Failures {
+            task_id,
+            repo,
+            state_dir,
+            limit,
+            json,
+        } => failures(task_id.as_deref(), &repo, state_dir, limit, json).await,
         Command::Doctor { json } => doctor(json).await.map(|()| ExitCode::SUCCESS),
     };
     result.unwrap_or_else(|e| {
@@ -728,9 +748,9 @@ fn providers(json: bool) -> Result<()> {
 }
 
 async fn status(task_id: &str, repo: &Path, state: Option<PathBuf>) -> Result<ExitCode> {
-    let dir = state.unwrap_or_else(|| repo.join(".director"));
-    let journal = Journal::open(&dir.join("director.db")).await?;
     let id = task_id.parse().context("task id")?;
+    let dir = state.unwrap_or_else(|| repo.join(".director"));
+    let journal = open_existing(&dir).await?;
     let Some(state) = journal.task_state(id).await? else {
         bail!("no task {task_id} in {}", dir.display());
     };
@@ -897,4 +917,79 @@ fn print_review(review: &director_contracts::ReviewReport) {
         };
         eprintln!("  - [{:?}] {place}{}", f.severity, f.title);
     }
+}
+
+/// Opens the journal of earlier runs; an error naming the directory when
+/// there is none (opening would create an empty one).
+async fn open_existing(dir: &Path) -> Result<Journal> {
+    let db = dir.join("director.db");
+    if !db.is_file() {
+        bail!(
+            "no Director runs recorded in {} (pass --repo or --state-dir)",
+            dir.display()
+        );
+    }
+    Ok(Journal::open(&db).await?)
+}
+
+/// Lists diagnosed failures: symptom, suspected cause, confidence, outcome.
+async fn failures(
+    task_id: Option<&str>,
+    repo: &Path,
+    state: Option<PathBuf>,
+    limit: u32,
+    json: bool,
+) -> Result<ExitCode> {
+    let task = task_id.map(str::parse).transpose().context("task id")?;
+    let dir = state.unwrap_or_else(|| repo.join(".director"));
+    let journal = open_existing(&dir).await?;
+    let found = journal.failures(task, limit).await?;
+    if json {
+        let rows: Vec<_> = found
+            .iter()
+            .map(|(record, resolution)| serde_json::json!({ "record": record, "resolution": resolution }))
+            .collect();
+        println!("{}", serde_json::to_string_pretty(&rows)?);
+        return Ok(ExitCode::SUCCESS);
+    }
+    if found.is_empty() {
+        println!("no diagnosed failures in {}", dir.display());
+        return Ok(ExitCode::SUCCESS);
+    }
+    for (r, resolution) in &found {
+        println!("{} (task {}, round {})", r.id, r.task_id, r.round);
+        for line in r.symptom.lines() {
+            println!("  symptom:  {line}");
+        }
+        if let Some(rep) = r.reproduced {
+            println!(
+                "  repeated: {}",
+                if rep {
+                    "yes, the same way"
+                } else {
+                    "no: flaky"
+                }
+            );
+        }
+        for (i, h) in r.hypotheses.iter().enumerate() {
+            let label = if i == 0 { "cause" } else { "also" };
+            println!(
+                "  {label}:    [{}] {}",
+                director_core::prompt::confidence_words(h.confidence),
+                h.statement
+            );
+        }
+        match resolution {
+            None => println!("  outcome:  open"),
+            Some(res) => {
+                println!(
+                    "  outcome:  {} [{}]",
+                    res.lesson,
+                    director_core::prompt::confidence_words(res.confidence)
+                );
+            }
+        }
+        println!();
+    }
+    Ok(ExitCode::SUCCESS)
 }

@@ -84,7 +84,10 @@ async fn setup(
         ToolLimits::default(),
     );
     let goal = GoalContract::from_objective("fix the labels", criteria);
-    let journal = Journal::in_memory().await.expect("journal");
+    std::fs::create_dir_all(dir.path().join(".director")).expect("state dir");
+    let journal = Journal::open(&dir.path().join(".director/director.db"))
+        .await
+        .expect("journal");
     let limits = BudgetLimits {
         max_model_calls: Some(calls),
         ..BudgetLimits::default()
@@ -165,7 +168,7 @@ async fn s132_a_bug_in_a_shared_component_is_traced_to_it_and_repaired_there() {
         eprintln!("skipped: no Python interpreter");
         return;
     };
-    let (_dir, mut kernel, toolbox) = setup(12, |root| shared_bug(root, py)).await;
+    let (dir, mut kernel, toolbox) = setup(12, |root| shared_bug(root, py)).await;
 
     // The agent first patches the symptom in one caller. Only a diagnosis
     // naming the helper sends it to the cause.
@@ -192,7 +195,7 @@ async fn s132_a_bug_in_a_shared_component_is_traced_to_it_and_repaired_there() {
 
     // One diagnosis: the two checks still failing after the caller patch
     // both fail inside the helper, and failed again when reproduced.
-    let records: Vec<_> = kernel.open_failures().cloned().collect();
+    let records = kernel.failures();
     assert_eq!(records.len(), 1, "{records:#?}");
     let rec = &records[0];
     assert_eq!(rec.reproduced, Some(true));
@@ -214,6 +217,41 @@ async fn s132_a_bug_in_a_shared_component_is_traced_to_it_and_repaired_there() {
         "callers are reported as where the symptom shows: {:?}",
         lead.support
     );
+
+    // Experience: the fix at the suspected origin made the checks pass,
+    // so the hypothesis is confirmed, and the lesson says where it was.
+    let resolved = kernel.resolutions();
+    assert_eq!(resolved.len(), 1, "{resolved:#?}");
+    let res = &resolved[0];
+    assert_eq!(res.failure_id, rec.id);
+    assert!(res.verified && res.touched_origin, "{res:#?}");
+    assert_eq!(res.correction_paths, ["app/util.py"]);
+    assert_eq!(res.confidence, Confidence::Confirmed);
+    assert!(
+        res.lesson.contains("the cause was in app/util.py"),
+        "{}",
+        res.lesson
+    );
+
+    // The record and its outcome are kept in the journal for later runs.
+    let journal = Journal::open(&dir.path().join(".director/director.db"))
+        .await
+        .expect("journal");
+    let kept = journal.failures(None, 10).await.expect("failures");
+    assert_eq!(kept.len(), 1);
+    assert_eq!(&kept[0].0, rec);
+    assert_eq!(kept[0].1.as_ref(), Some(res));
+    if let Ok(keep) = std::env::var("DIRECTOR_KEEP_FIXTURE") {
+        let _ = std::fs::remove_dir_all(&keep);
+        let _ = std::fs::create_dir_all(&keep);
+        // The journal is in WAL mode: its recent pages are in the side files.
+        for f in ["director.db", "director.db-wal", "director.db-shm"] {
+            let _ = std::fs::copy(
+                dir.path().join(".director").join(f),
+                Path::new(&keep).join(f),
+            );
+        }
+    }
 
     // The agent was told where the cause is, and how sure Director is.
     let texts: Vec<String> = provider.requests().iter().filter_map(last_text).collect();
@@ -244,6 +282,10 @@ async fn s26_a_failure_that_keeps_coming_back_stops_the_run() {
 
     assert_eq!(r.attempts, 3, "stopped on the third identical failure");
     assert_eq!(r.state, TaskState::Failed);
+    // Every diagnosis ends with an outcome, here "still failing".
+    assert_eq!(kernel.failures().len(), 3);
+    assert_eq!(kernel.resolutions().len(), 3);
+    assert!(kernel.resolutions().iter().all(|r| !r.verified));
     let blocker = r.blocker.expect("disclosed");
     assert!(blocker.contains("same failure came back"), "{blocker}");
     let texts: Vec<String> = provider.requests().iter().filter_map(last_text).collect();

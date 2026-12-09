@@ -494,8 +494,13 @@ fn describe(f: &StackFrame) -> String {
     }
 }
 
+/// The first line, without a trailing "(n of m checks)" count.
 fn first_line(s: &str) -> &str {
-    s.lines().next().unwrap_or("")
+    let line = s.lines().next().unwrap_or("");
+    match line.rfind(" (") {
+        Some(i) if line.ends_with(" checks)") => &line[..i],
+        _ => line,
+    }
 }
 
 /// The criteria whose latest evidence failed, with their evidence.

@@ -6,8 +6,9 @@ use std::{collections::BTreeMap, time::Duration};
 use chrono::Utc;
 use director_contracts::{
     BudgetLimits, CriterionId, CriterionStatus, Event, EventId, EventKind, EvidenceId,
-    EvidenceRecord, FailureRecord, GoalContract, ReviewReport, RunId, TaskId, TaskState, ToolCall,
-    ToolObservation, TraceFailure, Usage, VerificationMethod, WorkspaceVersion,
+    EvidenceRecord, FailureRecord, FailureResolution, GoalContract, ReviewReport, RunId, TaskId,
+    TaskState, ToolCall, ToolObservation, TraceFailure, Usage, VerificationMethod,
+    WorkspaceVersion,
 };
 
 use director_tools::{
@@ -66,6 +67,21 @@ pub struct Kernel {
     /// Diagnosed failures not yet resolved, with the file hashes at the
     /// time, so the correction can be read off when the checks pass.
     open_failures: Vec<(FailureRecord, BTreeMap<String, String>)>,
+    /// Every diagnosis of this run, and how each ended (spec §25).
+    failures: Vec<FailureRecord>,
+    resolutions: Vec<FailureResolution>,
+}
+
+/// Paths that differ between two file-hash maps.
+fn changed_between(old: &BTreeMap<String, String>, new: &BTreeMap<String, String>) -> Vec<String> {
+    let mut out: Vec<String> = old
+        .iter()
+        .filter(|(p, h)| new.get(*p) != Some(h))
+        .map(|(p, _)| p.clone())
+        .chain(new.keys().filter(|p| !old.contains_key(*p)).cloned())
+        .collect();
+    out.sort_unstable();
+    out
 }
 
 /// One run of one check command.
@@ -169,6 +185,8 @@ impl Kernel {
             tampered: Vec::new(),
             start_digest: None,
             open_failures: Vec::new(),
+            failures: Vec::new(),
+            resolutions: Vec::new(),
         };
         k.emit(EventKind::TaskCreated { goal }).await?;
         Ok(k)
@@ -535,6 +553,9 @@ impl Kernel {
             self.push_evidence(evidence).await?;
         }
         self.last_check_time = started.elapsed();
+        if !baseline {
+            self.resolve_failures(false).await?;
+        }
         Ok(())
     }
 
@@ -618,12 +639,52 @@ impl Kernel {
             .map(|d| d.files.clone())
             .unwrap_or_default();
         self.open_failures.push((record.clone(), files));
+        self.failures.push(record.clone());
         self.emit(EventKind::FailureDiagnosed { record }).await
     }
 
-    /// Diagnoses recorded in this run, oldest first.
-    pub fn open_failures(&self) -> impl Iterator<Item = &FailureRecord> {
-        self.open_failures.iter().map(|(r, _)| r)
+    /// Every diagnosis recorded in this run, oldest first.
+    pub fn failures(&self) -> &[FailureRecord] {
+        &self.failures
+    }
+
+    /// How diagnosed failures ended, in the order they did.
+    pub fn resolutions(&self) -> &[FailureResolution] {
+        &self.resolutions
+    }
+
+    /// Closes the diagnoses whose checks all pass now: the correction is
+    /// what changed since the diagnosis. With `finishing`, the rest close
+    /// as still failing, so every record has an outcome in the journal.
+    async fn resolve_failures(&mut self, finishing: bool) -> Result<(), KernelError> {
+        let now = self
+            .digest
+            .as_ref()
+            .map(|d| d.files.clone())
+            .unwrap_or_default();
+        let passing = |id: &CriterionId, goal: &GoalContract| {
+            goal.acceptance_criteria
+                .iter()
+                .find(|c| c.id == *id)
+                .is_some_and(|c| c.status == CriterionStatus::Passed)
+        };
+        let mut still_open = Vec::new();
+        for (record, then) in std::mem::take(&mut self.open_failures) {
+            let fixed = record
+                .criterion_ids
+                .iter()
+                .all(|id| passing(id, &self.goal))
+                && self.tampered.is_empty();
+            if !fixed && !finishing {
+                still_open.push((record, then));
+                continue;
+            }
+            let resolution = crate::diagnose::resolve(&record, changed_between(&then, &now), fixed);
+            self.resolutions.push(resolution.clone());
+            self.emit(EventKind::FailureResolved { resolution }).await?;
+        }
+        self.open_failures = still_open;
+        Ok(())
     }
 
     /// Measures the workspace and returns what evidence taken now describes.
@@ -691,6 +752,7 @@ impl Kernel {
     ) -> Result<TaskState, KernelError> {
         // Judge the files as they are at the end, not as last measured.
         self.measure().await?;
+        self.resolve_failures(true).await?;
         let mut target = gate::decide_terminal_state(&self.gate(), reason);
         if target == TaskState::Verified && self.review_objection {
             // Checks pass, but the reviewer's blocking findings stand.
