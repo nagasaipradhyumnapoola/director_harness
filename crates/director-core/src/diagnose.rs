@@ -788,7 +788,12 @@ mod tests {
         ] {
             assert!(is_test_path(p), "{p}");
         }
-        for p in ["app/util.py", "src/attest.rs", "contest.py", "app/latest.py"] {
+        for p in [
+            "app/util.py",
+            "src/attest.rs",
+            "contest.py",
+            "app/latest.py",
+        ] {
             assert!(!is_test_path(p), "{p}");
         }
     }

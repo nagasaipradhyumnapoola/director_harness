@@ -1,12 +1,13 @@
 //! The run loop: execute, verify, repair, finish. Works the same for the
 //! native model loop and for external agent CLIs.
 
+use std::fmt::Write as _;
 use std::{path::PathBuf, time::Duration};
 
 use director_agents::{AgentInvocation, AgentPermissions, AgentSpec, AgentTransport};
 use director_contracts::{
-    BudgetLimits, CriterionStatus, InvocationId, Pricing, ReviewReport, TaskState, ToolCall,
-    ToolSpec, ToolStatus, Usage,
+    BudgetLimits, CriterionStatus, FailureRecord, InvocationId, Pricing, ReviewReport, TaskState,
+    ToolCall, ToolSpec, ToolStatus, Usage,
 };
 use director_providers::{Block, Message, ModelProvider, ModelRequest, Role, StopReason};
 use director_tools::{Toolbox, base_commit};
@@ -102,6 +103,8 @@ pub struct RunResult {
     pub summary: String,
     /// The last code review, if one ran.
     pub review: Option<ReviewReport>,
+    /// Why Director stopped retrying, when the same failure kept coming back.
+    pub blocker: Option<String>,
 }
 
 enum AttemptEnd {
@@ -166,6 +169,9 @@ pub async fn run_task(
     let mut repair: Option<String> = None;
     let mut attempts = 0u32;
     let mut summary = String::new();
+    let mut blocker = None;
+    // Failure signatures seen at the end of each failed round (spec §26).
+    let mut seen: Vec<String> = Vec::new();
     let max_repairs = match cfg.profile {
         Profile::Full => cfg.max_repairs,
         Profile::Bare => 0,
@@ -290,13 +296,31 @@ pub async fn run_task(
                 .saturating_sub(unjudgeable)
                 > 0;
             if !gate.all_satisfied() && fixable {
-                if cfg.profile == Profile::Full {
-                    diagnose_round(kernel, toolbox, cfg, attempts).await?;
+                let record = if cfg.profile == Profile::Full {
+                    diagnose_round(kernel, toolbox, cfg, attempts).await?
+                } else {
+                    None
+                };
+                // The same failure (or one seen before: oscillation) after a
+                // repair means the approach is not working. Once: change
+                // approach. Twice: stop and say why.
+                let repeats = record
+                    .as_ref()
+                    .map_or(0, |r| seen.iter().filter(|s| **s == r.signature).count());
+                if let Some(r) = &record {
+                    seen.push(r.signature.clone());
+                }
+                if repeats >= 2 {
+                    blocker = record.as_ref().map(stall_disclosure);
+                    break FinishReason::Stalled;
                 }
                 if out_of_rounds {
                     break FinishReason::BudgetExhausted;
                 }
-                let text = check_repair_prompt(kernel);
+                let mut text = check_repair_prompt(kernel);
+                if let Some(r) = &record {
+                    text.push_str(&prompt::diagnosis_prompt(r, repeats));
+                }
                 conversation.push(Message::user_text(text.clone()));
                 repair = Some(text);
                 kernel
@@ -364,8 +388,29 @@ pub async fn run_task(
         attempts,
         summary,
         review: kernel.last_review().cloned(),
+        blocker,
     })
 }
+
+/// What to tell the user when Director stops retrying.
+fn stall_disclosure(r: &FailureRecord) -> String {
+    let symptom = r.symptom.lines().next().unwrap_or("");
+    match r.hypotheses.first() {
+        Some(h) => format!(
+            "the same failure came back after repeated repairs ({symptom}); stopped instead of \
+             retrying. Last diagnosis ({}): {}",
+            prompt::confidence_words(h.confidence),
+            h.statement
+        ),
+        None => format!(
+            "the same failure came back after repeated repairs ({symptom}); stopped instead of retrying"
+        ),
+    }
+}
+
+/// After this many identical calls with identical results, the result
+/// carries a note that repeating it tells nothing new.
+const REPEAT_NOTICE: u32 = 3;
 
 /// The repair message after failed acceptance checks.
 fn check_repair_prompt(kernel: &Kernel) -> String {
@@ -414,14 +459,14 @@ async fn diagnose_round(
     toolbox: &Toolbox,
     cfg: &RunConfig,
     round: u32,
-) -> Result<(), KernelError> {
+) -> Result<Option<FailureRecord>, KernelError> {
     let ids: Vec<_> =
         diagnose::failed_checks(&kernel.goal().acceptance_criteria, kernel.evidence())
             .iter()
             .map(|f| f.criterion.id)
             .collect();
     if ids.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     let reproduced = if cfg.reproduce && kernel.budget().exhausted().is_none() {
         kernel
@@ -437,10 +482,10 @@ async fn diagnose_round(
     };
     let failed = diagnose::failed_checks(&kernel.goal().acceptance_criteria, kernel.evidence());
     let record = diagnose::diagnose(kernel.task_id(), round, kernel.version(), &failed, &ctx);
-    if let Some(record) = record {
-        kernel.record_failure(record).await?;
+    if let Some(record) = &record {
+        kernel.record_failure(record.clone()).await?;
     }
-    Ok(())
+    Ok(record)
 }
 
 /// Names at the workspace root, and under `src/` and `lib/`, to tell a
@@ -565,6 +610,9 @@ async fn native_attempt(
         }
     };
     tools.push(finish_tool());
+    // How often each exact call returned each exact result (spec §26).
+    let mut repeats: std::collections::HashMap<(String, String, String), u32> =
+        std::collections::HashMap::new();
     loop {
         if cancel.is_cancelled() {
             return Ok(AttemptEnd::Cancelled);
@@ -643,10 +691,23 @@ async fn native_attempt(
                 () = cancel.cancelled() => return Ok(AttemptEnd::Cancelled),
             };
             kernel.record_tool_completed(&obs).await?;
+            let seen = repeats
+                .entry((tc.name.clone(), tc.args.to_string(), obs.summary.clone()))
+                .or_default();
+            *seen += 1;
+            let mut content = obs.summary;
+            if *seen >= REPEAT_NOTICE {
+                let _ = write!(
+                    content,
+                    "\n\n[Director: you have made this exact call {seen} times and got the same \
+                     result each time. Repeating it will not tell you anything new: try a \
+                     different step.]"
+                );
+            }
             results.push(Block::ToolResult {
                 id: tc.id.clone(),
                 name: tc.name.clone(),
-                content: obs.summary,
+                content,
                 is_error: obs.status != ToolStatus::Ok,
             });
         }

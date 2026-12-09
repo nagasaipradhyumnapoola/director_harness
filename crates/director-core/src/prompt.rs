@@ -2,7 +2,9 @@
 
 use std::fmt::Write as _;
 
-use director_contracts::{GoalContract, VerificationMethod};
+use director_contracts::{
+    Attribution, Confidence, FailureRecord, GoalContract, VerificationMethod,
+};
 
 pub const SYSTEM_PROMPT: &str = "\
 You are Director's coding agent, working inside a software repository.
@@ -100,6 +102,79 @@ pub fn repair_prompt(failures: &[CheckFailure], unmet: &[UnmetRequirement]) -> S
         let mark = if f.regression { " (REGRESSION)" } else { "" };
         let _ = write!(p, "\n`{}`{mark}:\n{}\n", f.command, f.observed);
     }
+    p
+}
+
+/// Words for a confidence level, as the agent reads them.
+pub const fn confidence_words(c: Confidence) -> &'static str {
+    match c {
+        Confidence::Confirmed => "confirmed",
+        Confidence::StronglySupported => "strongly supported",
+        Confidence::Probable => "probable",
+        Confidence::Unresolved => "unresolved",
+    }
+}
+
+/// Added to the repair message: what the failure is, where it seems to
+/// start, and how sure Director is (spec §23). `repeats` counts earlier
+/// rounds that ended with this same failure.
+pub fn diagnosis_prompt(record: &FailureRecord, repeats: usize) -> String {
+    let mut p = String::new();
+    if repeats > 0 {
+        p.push_str(
+            "\nYour last change did not change this failure: the same error, in the same \
+             place. Stop the current approach. Before editing again, run the failing check \
+             yourself, read the code at the suspected origin and the code that calls it, \
+             and work out which assumption was wrong. Then make a different change.\n",
+        );
+    }
+    let _ = writeln!(
+        p,
+        "\nDirector's diagnosis, from the check output (it cannot see your reasoning):\n\
+         Symptom: {}",
+        record.symptom.replace('\n', "\n  ")
+    );
+    for (i, h) in record.hypotheses.iter().take(3).enumerate() {
+        let label = if i == 0 {
+            "Likely cause"
+        } else {
+            "Also possible"
+        };
+        let _ = writeln!(
+            p,
+            "{label} ({}): {}",
+            confidence_words(h.confidence),
+            h.statement
+        );
+        for s in &h.support {
+            let _ = writeln!(p, "  - {s}");
+        }
+    }
+    let Some(lead) = record.hypotheses.first() else {
+        return p;
+    };
+    let advice = match (lead.attribution, lead.confidence) {
+        (Attribution::VerificationFailure, _) => {
+            "Do not change the code to fit one run. Find what makes the check give \
+             different results (timing, order, shared state, the network), or say in \
+             your summary that the check is flaky."
+        }
+        (Attribution::EnvironmentFailure | Attribution::DependencyFailure, _) => {
+            "This is outside the code. If you can install or configure it within the \
+             project, do; otherwise say so in your summary instead of changing the code \
+             to avoid it."
+        }
+        (_, Confidence::Unresolved) => {
+            "The output does not show where the failure starts. Reproduce it and find \
+             the first place it goes wrong before you edit anything."
+        }
+        _ => {
+            "Fix the cause where it starts, with the smallest change that makes every \
+             failing check pass. Do not patch each caller, and do not change the tests to \
+             hide the symptom."
+        }
+    };
+    let _ = writeln!(p, "{advice}");
     p
 }
 

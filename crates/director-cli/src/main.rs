@@ -656,6 +656,9 @@ fn print_result(r: &RunResult, json: bool) -> Result<()> {
     if r.gate.mandatory == 0 {
         eprintln!("note:     no --check or --require was given, so nothing was verified");
     }
+    if let Some(b) = &r.blocker {
+        eprintln!("stopped:  {b}");
+    }
     if let Some(review) = &r.review {
         print_review(review);
     }

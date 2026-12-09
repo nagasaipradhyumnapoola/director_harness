@@ -78,6 +78,9 @@ pub enum FinishReason {
     Cancelled,
     /// An unrecoverable runtime or provider error.
     Error,
+    /// The same failure kept coming back after repairs, so Director stopped
+    /// instead of retrying (spec §26). The state still follows the evidence.
+    Stalled,
 }
 
 /// Counts over **mandatory** criteria, evaluated against one workspace version.
@@ -443,11 +446,12 @@ mod tests {
         ]
     }
 
-    const FINISHES: [FinishReason; 4] = [
+    const FINISHES: [FinishReason; 5] = [
         FinishReason::ModelDone,
         FinishReason::BudgetExhausted,
         FinishReason::Cancelled,
         FinishReason::Error,
+        FinishReason::Stalled,
     ];
 
     #[test]
