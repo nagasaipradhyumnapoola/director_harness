@@ -18,8 +18,8 @@ use serde_json::{Value, json};
 pub use bound::bound;
 pub use diff::{WorkspaceDiff, base_commit, is_secret_path, workspace_diff};
 pub use digest::{
-    ContentDigest, DIGEST_SCOPE, digest, digest_async, is_protected, normalize_protected,
-    protected_digest, protected_digest_async, sha256_hex,
+    ContentDigest, DIGEST_SCOPE, canonical_protected, digest, digest_async, is_protected,
+    normalize_protected, protected_digest, protected_digest_async, sha256_hex,
 };
 pub use shell::{CommandOutput, kill_tree, run_shell};
 pub use workspace::{Workspace, WorkspaceError};
@@ -106,7 +106,10 @@ impl Toolbox {
     /// relative to the workspace).
     #[must_use]
     pub fn protecting(mut self, paths: &[String]) -> Self {
-        self.protected = paths.iter().map(|p| normalize_protected(p)).collect();
+        self.protected = paths
+            .iter()
+            .filter_map(|p| canonical_protected(&self.ws, p))
+            .collect();
         self
     }
 

@@ -344,18 +344,22 @@ async fn run(args: RunArgs) -> Result<ExitCode> {
     }
     let mut goal = GoalContract::from_objective(objective, criteria);
     for p in &args.protected {
-        let inside = toolbox
-            .workspace()
-            .resolve(p)
-            .with_context(|| format!("--protect {p}: must be a path inside the repository"))?;
-        if !inside.exists() {
+        let Some(rel) = director_tools::canonical_protected(toolbox.workspace(), p) else {
+            bail!(
+                "--protect {p}: must be a file or directory inside the repository, not the repository itself"
+            );
+        };
+        if !repo.join(&rel).exists() {
             bail!(
                 "--protect {p}: no such file or directory in {}",
                 args.repo.display()
             );
         }
+        // Stored as the edit tools spell paths, so every spelling matches.
+        if !goal.protected_paths.contains(&rel) {
+            goal.protected_paths.push(rel);
+        }
     }
-    goal.protected_paths.clone_from(&args.protected);
     // A judge is needed for the review or for --require.
     let judging = !matches!(args.review, ReviewArg::Off) || !args.requirements.is_empty();
     let limits = BudgetLimits {

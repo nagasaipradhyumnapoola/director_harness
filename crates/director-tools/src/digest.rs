@@ -156,6 +156,16 @@ pub fn normalize_protected(raw: &str) -> String {
     p.trim_end_matches('/').to_owned()
 }
 
+/// The workspace-relative form of a protected path as the edit tools see
+/// paths (`..` and `.` resolved, `/` separators), so any spelling of the same
+/// path matches. `None` for a path outside the workspace or the root itself,
+/// which cannot be protected (nothing could be edited).
+pub fn canonical_protected(ws: &Workspace, raw: &str) -> Option<String> {
+    let abs = ws.resolve(&normalize_protected(raw)).ok()?;
+    let rel = normalize_protected(&ws.display(&abs));
+    (!rel.is_empty() && rel != ".").then_some(rel)
+}
+
 /// Whether workspace-relative `rel` is, or is inside, a protected path.
 /// Case-insensitive on Windows, where the file system is.
 pub fn is_protected(rel: &str, protected: &[String]) -> bool {
@@ -270,6 +280,13 @@ mod tests {
         std::fs::write(dir.path().join("tests/t.py"), "pass").expect("write");
         assert_ne!(protected_digest(&ws, &prot), before);
         assert!(is_protected("tests/t.py", &[normalize_protected("tests")]));
+        // Any spelling of the same path is the same path; the root and
+        // paths outside cannot be protected.
+        for spelling in ["tests", "./tests/", "tests/../tests", "src/../tests"] {
+            assert_eq!(canonical_protected(&ws, spelling).as_deref(), Some("tests"));
+        }
+        assert_eq!(canonical_protected(&ws, "."), None);
+        assert_eq!(canonical_protected(&ws, "../x"), None);
         assert!(!is_protected(
             "tests2/t.py",
             &[normalize_protected("tests")]
