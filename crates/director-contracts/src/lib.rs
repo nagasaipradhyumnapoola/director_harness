@@ -5,6 +5,7 @@
 //! helpers; the kernel in `director-core` owns all state changes.
 
 pub mod budget;
+pub mod context;
 pub mod diagnosis;
 pub mod event;
 pub mod goal;
@@ -19,6 +20,7 @@ pub mod twin;
 pub const SCHEMA_VERSION: u32 = 1;
 
 pub use budget::{BudgetLimits, Pricing, Usage};
+pub use context::ContextSection;
 pub use diagnosis::{
     Attribution, Confidence, FailureRecord, FailureResolution, Hypothesis, Location, StackFrame,
     TraceFailure,

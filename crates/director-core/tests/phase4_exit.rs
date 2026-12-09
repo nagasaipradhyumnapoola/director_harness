@@ -225,3 +225,140 @@ async fn policies_are_enforced_not_just_described() {
         "the policy is untouched"
     );
 }
+
+/// What one run learns, the next run is given: a verified root cause from
+/// run 1 reaches run 2's compiled context, with the project description and
+/// the place to look, and `recall` finds it on demand.
+#[tokio::test]
+async fn a_lesson_from_one_run_reaches_the_next() {
+    let Some(py) = python() else {
+        eprintln!("skipped: no Python interpreter");
+        return;
+    };
+    let dir = tempfile::tempdir().expect("tmp");
+    let root = dir.path();
+    write(root, "app/__init__.py", "");
+    write(
+        root,
+        "app/calc.py",
+        "def total(xs):\n    return sum(xs) + \"\"\n",
+    );
+    write(
+        root,
+        "tests/check_total.py",
+        "import sys\nsys.path.insert(0, '.')\nfrom app.calc import total\nassert total([1, 2]) == 3\n",
+    );
+    let ws = Workspace::new(root).expect("ws");
+    let toolbox = Toolbox::new(ws.clone(), ToolLimits::default());
+    let memory = director_core::memory::MemoryStore::open(&root.join(".director/memory.db"))
+        .await
+        .expect("memory");
+
+    // Run 1: the first attempt changes nothing; the diagnosis names
+    // app/calc.py; the second attempt fixes it there.
+    let goal = GoalContract::from_objective(
+        "make the totals work",
+        vec![AcceptanceCriterion::deterministic(
+            "totals",
+            format!("{py} tests/check_total.py"),
+        )],
+    );
+    let step = AtomicUsize::new(0);
+    let provider = FnProvider::new(|_req: &ModelRequest| {
+        match step.fetch_add(1, Ordering::SeqCst) {
+            0 | 2 => finish(),
+            1 => call(
+                "w",
+                "write_file",
+                json!({"path": "app/calc.py", "content": "def total(xs):\n    return sum(xs)\n"}),
+            ),
+            _ => finish(),
+        }
+    });
+    let mut k = kernel(root, goal, 10).await;
+    let first = run(&mut k, &toolbox, &provider).await;
+    assert_eq!(first.state, TaskState::Verified, "{first:?}");
+    let learned = memory
+        .learn_from_run(k.failures(), k.resolutions(), None)
+        .await
+        .expect("learn");
+    assert_eq!(learned.len(), 1, "one verified lesson");
+    let twin = director_core::twin::refresh(&ws, &root.join(".director"), Some(k.journal()))
+        .await
+        .expect("twin");
+    drop(k);
+
+    // Run 2: a new task in the same area.
+    let goal = GoalContract::from_objective(
+        "Add an optional discount to total() in app/calc.py",
+        vec![AcceptanceCriterion::deterministic(
+            "discount",
+            format!(
+                "{py} -c \"import sys; sys.path.insert(0, '.'); from app.calc import total; assert total([10], 1) == 9\""
+            ),
+        )],
+    );
+    let ctx = director_core::context::TaskContext {
+        memory: Some(memory.clone()),
+        twin: Some(twin),
+        ..Default::default()
+    };
+    let step = AtomicUsize::new(0);
+    let first_message = Mutex::new(String::new());
+    let recalled = Mutex::new(String::new());
+    let tools = Mutex::new(Vec::<String>::new());
+    let provider = FnProvider::new(|req: &ModelRequest| {
+        match step.fetch_add(1, Ordering::SeqCst) {
+            0 => {
+                *first_message.lock().expect("lock") = first_text(req);
+                *tools.lock().expect("lock") = req.tools.iter().map(|t| t.name.clone()).collect();
+                call("r", "recall", json!({"query": "calc total"}))
+            }
+            1 => {
+                *recalled.lock().expect("lock") = shown(req).last().cloned().unwrap_or_default();
+                call(
+                    "w",
+                    "write_file",
+                    json!({"path": "app/calc.py", "content": "def total(xs, discount=0):\n    return sum(xs) - discount\n"}),
+                )
+            }
+            _ => finish(),
+        }
+    });
+    let mut k = kernel(root, goal, 10).await;
+    let cfg = RunConfig {
+        max_repairs: 0,
+        review: ReviewMode::Off,
+        check_timeout: Duration::from_secs(60),
+        ..RunConfig::default()
+    };
+    let second = director_core::run_task_with(
+        &mut k,
+        &toolbox,
+        Backend::Native(&provider),
+        None,
+        &cfg,
+        &CancellationToken::new(),
+        &ctx,
+    )
+    .await
+    .expect("run");
+    assert_eq!(second.state, TaskState::Verified, "{second:?}");
+
+    let text = first_message.lock().expect("lock").clone();
+    for must in [
+        "Add an optional discount",
+        "the cause was in app/calc.py",
+        "About this project",
+        "Python",
+        "- app/calc.py",
+    ] {
+        assert!(text.contains(must), "`{must}` missing from:\n{text}");
+    }
+    assert!(tools.lock().expect("lock").contains(&"recall".to_owned()));
+    assert!(
+        recalled.lock().expect("lock").contains("app/calc.py"),
+        "recall found the lesson: {}",
+        recalled.lock().expect("lock")
+    );
+}

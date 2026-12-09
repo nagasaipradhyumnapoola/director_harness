@@ -3,6 +3,7 @@
 //! decides.
 
 pub mod budget;
+pub mod context;
 pub mod diagnose;
 pub mod gate;
 pub mod home;
@@ -25,4 +26,4 @@ pub use gate::{FinishReason, GateReport, Snapshot};
 pub use journal::{Journal, JournalError};
 pub use kernel::{Kernel, KernelError};
 pub use review::{AgentReviewer, ReviewMode, ReviewSettings, Reviewer};
-pub use runner::{Backend, Profile, RunConfig, RunResult, run_task};
+pub use runner::{Backend, Profile, RunConfig, RunResult, run_task, run_task_with};

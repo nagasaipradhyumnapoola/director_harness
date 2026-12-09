@@ -74,6 +74,13 @@ pub enum EventKind {
     FailureResolved {
         resolution: crate::FailureResolution,
     },
+    /// The agent's first message was compiled from these sections
+    /// (spec §29); their sizes measure what the context cost.
+    ContextCompiled {
+        sections: Vec<crate::ContextSection>,
+        #[serde(default)]
+        skills: Vec<String>,
+    },
     /// An automated code review of the run's changes (ADR-013).
     ReviewCompleted {
         report: crate::ReviewReport,

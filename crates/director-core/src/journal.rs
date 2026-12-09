@@ -285,6 +285,7 @@ const fn kind_name(k: &EventKind) -> &'static str {
         EventKind::ProtectedChanged { .. } => "protected_changed",
         EventKind::FailureDiagnosed { .. } => "failure_diagnosed",
         EventKind::FailureResolved { .. } => "failure_resolved",
+        EventKind::ContextCompiled { .. } => "context_compiled",
         EventKind::RunFinished { .. } => "run_finished",
     }
 }

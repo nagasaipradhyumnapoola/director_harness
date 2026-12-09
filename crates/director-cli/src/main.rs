@@ -16,7 +16,7 @@ use director_contracts::{
 };
 use director_core::{
     AgentReviewer, Backend, Journal, Kernel, Profile, ReviewMode, Reviewer, RunConfig, RunResult,
-    policy::Policies, run_task,
+    context::TaskContext, policy::Policies, run_task_with,
 };
 use director_providers::{HttpProvider, PRESETS};
 use director_tools::{ToolLimits, Toolbox, Workspace};
@@ -191,6 +191,10 @@ struct RunArgs {
     /// verified until it is restored. Repeatable.
     #[arg(long = "protect")]
     protected: Vec<String>,
+    /// Give the agent only the task: no project memory, project description
+    /// or skills (for comparing what the context is worth).
+    #[arg(long)]
+    no_context: bool,
     #[arg(long, default_value_t = 100)]
     max_calls: u32,
     #[arg(long)]
@@ -677,11 +681,40 @@ async fn run(args: RunArgs) -> Result<ExitCode> {
             }
         );
     }
-    let result = run_task(&mut kernel, &toolbox, backend, reviewer, &cfg, &cancel).await?;
-    // Verified outcomes become project experience (spec §34), and the twin
-    // follows the project (spec §35: updated from actual events).
+    // The agent's context: project memory and the digital twin (spec §29).
     let memory = memory_cmd::open(&repo, args.state_dir.clone()).await?;
     let state = state_dir(&repo, args.state_dir.clone())?;
+    let ctx = if args.no_context {
+        TaskContext::default()
+    } else {
+        let twin =
+            match director_core::twin::refresh(toolbox.workspace(), &state, Some(kernel.journal()))
+                .await
+            {
+                Ok(t) => Some(t),
+                Err(e) => {
+                    eprintln!("warning: could not describe the project: {e}");
+                    None
+                }
+            };
+        TaskContext {
+            memory: Some(memory.clone()),
+            twin,
+            ..TaskContext::default()
+        }
+    };
+    let result = run_task_with(
+        &mut kernel,
+        &toolbox,
+        backend,
+        reviewer,
+        &cfg,
+        &cancel,
+        &ctx,
+    )
+    .await?;
+    // Verified outcomes become project experience (spec §34), and the twin
+    // follows the project (spec §35: updated from actual events).
     if let Err(e) =
         director_core::twin::refresh(toolbox.workspace(), &state, Some(kernel.journal())).await
     {

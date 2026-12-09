@@ -198,8 +198,10 @@ pub fn protected_prompt(paths: &[String]) -> String {
 }
 
 /// Full prompt for an external agent CLI, which runs its own loop.
-pub fn external_prompt(goal: &GoalContract, repair: Option<&str>) -> String {
-    let mut p = task_prompt(goal);
+/// The message for an external agent: the compiled context (see
+/// [`crate::context::compile`]) plus its working instructions.
+pub fn external_prompt(context: &str, repair: Option<&str>) -> String {
+    let mut p = context.to_owned();
     p.push_str("\nWork in the current directory. Make the changes directly in the files; do not just describe them.\n");
     if let Some(r) = repair {
         p.push('\n');

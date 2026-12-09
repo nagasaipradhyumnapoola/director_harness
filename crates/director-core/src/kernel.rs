@@ -635,6 +635,16 @@ impl Kernel {
     }
 
     /// Journals a diagnosis and keeps it open until its checks pass.
+    /// Journals what the agent's first message was compiled from (spec §29).
+    pub async fn record_context(
+        &mut self,
+        sections: Vec<director_contracts::ContextSection>,
+        skills: Vec<String>,
+    ) -> Result<(), KernelError> {
+        self.emit(EventKind::ContextCompiled { sections, skills })
+            .await
+    }
+
     pub async fn record_failure(&mut self, record: FailureRecord) -> Result<(), KernelError> {
         let files = self
             .digest

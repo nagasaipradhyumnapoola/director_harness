@@ -17,6 +17,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
+    context::{self, TaskContext},
     diagnose,
     gate::{self, FinishReason, GateReport},
     kernel::{Kernel, KernelError},
@@ -138,6 +139,36 @@ pub async fn run_task(
     cfg: &RunConfig,
     cancel: &CancellationToken,
 ) -> Result<RunResult, KernelError> {
+    run_task_with(
+        kernel,
+        toolbox,
+        backend,
+        reviewer,
+        cfg,
+        cancel,
+        &TaskContext::default(),
+    )
+    .await
+}
+
+/// [`run_task`] with project memory, the digital twin and selected skills
+/// compiled into the agent's context (spec §29).
+pub async fn run_task_with(
+    kernel: &mut Kernel,
+    toolbox: &Toolbox,
+    backend: Backend<'_>,
+    reviewer: Option<Reviewer<'_>>,
+    cfg: &RunConfig,
+    cancel: &CancellationToken,
+    ctx: &TaskContext,
+) -> Result<RunResult, KernelError> {
+    // The bare profile is the ablation baseline: nothing compiled in.
+    let bare = TaskContext::default();
+    let ctx = if cfg.profile == Profile::Bare {
+        &bare
+    } else {
+        ctx
+    };
     // Protected files are refused by the edit tools and watched by the kernel.
     let protected_toolbox = toolbox.clone().protecting(&kernel.goal().protected_paths);
     let toolbox = &protected_toolbox;
@@ -165,7 +196,15 @@ pub async fn run_task(
     }
     // Measured after the baseline, which timed the checks.
     let reserve = verification_reserve(kernel, has_commands, has_requirements, reviewer.as_ref());
-    let mut conversation = vec![Message::user_text(prompt::task_prompt(kernel.goal()))];
+    let native = matches!(backend, Backend::Native(_));
+    let compiled = context::compile(kernel.goal(), ctx, toolbox.workspace().root(), native).await;
+    kernel
+        .record_context(
+            compiled.sections.clone(),
+            ctx.skills.iter().map(|k| k.name.clone()).collect(),
+        )
+        .await?;
+    let mut conversation = vec![Message::user_text(compiled.text.clone())];
     let mut repair: Option<String> = None;
     let mut attempts = 0u32;
     let mut summary = String::new();
@@ -199,7 +238,7 @@ pub async fn run_task(
         kernel.hold_for_verification(reserve);
         let end = match &backend {
             Backend::Native(p) => {
-                native_attempt(kernel, toolbox, *p, &mut conversation, cfg, cancel).await?
+                native_attempt(kernel, toolbox, *p, &mut conversation, cfg, ctx, cancel).await?
             }
             Backend::External {
                 spec,
@@ -208,7 +247,7 @@ pub async fn run_task(
                 permissions,
                 transport,
             } => {
-                let inv_prompt = prompt::external_prompt(kernel.goal(), repair.as_deref());
+                let inv_prompt = prompt::external_prompt(&compiled.text, repair.as_deref());
                 let timeout = kernel
                     .budget()
                     .remaining()
@@ -599,9 +638,13 @@ async fn native_attempt(
     provider: &dyn ModelProvider,
     conversation: &mut Vec<Message>,
     cfg: &RunConfig,
+    ctx: &TaskContext,
     cancel: &CancellationToken,
 ) -> Result<AttemptEnd, KernelError> {
     let mut tools = Toolbox::specs();
+    if ctx.memory.is_some() {
+        tools.push(context::recall_tool());
+    }
     let system = match cfg.profile {
         Profile::Full => prompt::SYSTEM_PROMPT,
         Profile::Bare => {
@@ -667,6 +710,16 @@ async fn native_attempt(
                     is_error: false,
                 });
                 finished = Some(s);
+                continue;
+            }
+            if let (Some(store), "recall") = (&ctx.memory, tc.name.as_str()) {
+                let (content, is_error) = context::recall(store, &tc.args).await;
+                results.push(Block::ToolResult {
+                    id: tc.id.clone(),
+                    name: tc.name.clone(),
+                    content,
+                    is_error,
+                });
                 continue;
             }
             if !tools.iter().any(|t| t.name == tc.name) {
