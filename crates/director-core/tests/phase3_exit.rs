@@ -165,6 +165,11 @@ fn shared_bug(root: &Path, py: &str) -> Vec<AcceptanceCriterion> {
 #[tokio::test]
 async fn s132_a_bug_in_a_shared_component_is_traced_to_it_and_repaired_there() {
     let Some(py) = python() else {
+        // CI must run it; a developer machine without Python may skip it.
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "the §132 exit test needs Python on CI"
+        );
         eprintln!("skipped: no Python interpreter");
         return;
     };
