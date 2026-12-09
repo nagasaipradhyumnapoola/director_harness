@@ -691,7 +691,12 @@ async fn run(args: RunArgs) -> Result<ExitCode> {
         );
     }
     // The agent's context: project memory and the digital twin (spec §29).
-    let memory = memory_cmd::open(&repo, args.state_dir.clone()).await?;
+    let (memory, memory_owned) = memory_cmd::open(&repo, args.state_dir.clone()).await?;
+    if !memory_owned && !args.no_context {
+        eprintln!(
+            "note: this repository's memory store was not created by you, so the agent does not see it;              read it with `director memory list`, then `director memory trust`"
+        );
+    }
     let state = state_dir(&repo, args.state_dir.clone())?;
     let ctx = if args.no_context {
         TaskContext::default()
@@ -733,7 +738,7 @@ async fn run(args: RunArgs) -> Result<ExitCode> {
             println!("note: {n}");
         }
         TaskContext {
-            memory: Some(memory.clone()),
+            memory: memory_owned.then(|| memory.clone()),
             twin,
             skills: routed.selected,
             ..TaskContext::default()

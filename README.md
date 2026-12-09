@@ -77,7 +77,7 @@ Each task's first message is compiled, not dumped (ADR-017):
 
 The parts it draws on:
 
-- **Memory** (`.director/memory.db`, `director memory add|list|search|show|edit|pin|unpin|forget|supersede|export|import`). Each record has a category, a kind (the user's instruction, an observation backed by evidence, a hypothesis, exploratory), a scope and its source. Edits keep the old revision. A statement that contradicts a pinned one is flagged. Resolved failures are added automatically as lessons, so the next run starts with what the last one learned.
+- **Memory** (`.director/memory.db`, `director memory add|list|search|show|edit|pin|unpin|forget|supersede|rollback|export|import|trust`). Each record has a category, a kind (the user's instruction, an observation backed by evidence, a hypothesis, exploratory), a scope and its source. Edits keep the old revision. A statement that contradicts a pinned one is flagged. Resolved failures are added automatically as lessons, so the next run starts with what the last one learned. A store Director did not create for you (one that came with the repository) is left out of runs until you read it and run `director memory trust`. `memory import` drops pins and confirmations unless you pass `--keep-confirmations`.
 - **Policies** (`.director/policies/*.toml`) are enforced in code, not just described:
 
   ```toml

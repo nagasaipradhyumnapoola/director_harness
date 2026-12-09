@@ -50,6 +50,10 @@ CREATE TABLE IF NOT EXISTS memory_revisions (
 CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
     id UNINDEXED, statement, applies_to, tokenize = 'porter unicode61'
 );
+CREATE TABLE IF NOT EXISTS meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 ";
 
 /// What a new statement is, for [`MemoryStore::add`].
@@ -136,6 +140,22 @@ impl MemoryStore {
             .await?;
         sqlx::raw_sql(SCHEMA).execute(&pool).await?;
         Ok(Self { pool })
+    }
+
+    /// This store's random identity, created on first use. Whoever owns the
+    /// store records it outside the repository, so a store that arrived with
+    /// a repository is told apart from one the user built.
+    pub async fn store_id(&self) -> Result<String, MemoryError> {
+        let fresh = MemoryId::new().to_string();
+        sqlx::query("INSERT OR IGNORE INTO meta (key, value) VALUES ('store_id', ?)")
+            .bind(&fresh)
+            .execute(&self.pool)
+            .await?;
+        Ok(
+            sqlx::query_scalar("SELECT value FROM meta WHERE key = 'store_id'")
+                .fetch_one(&self.pool)
+                .await?,
+        )
     }
 
     pub async fn in_memory() -> Result<Self, MemoryError> {
@@ -564,6 +584,25 @@ mod tests {
     use director_contracts::{
         Attribution, Confidence, FailureId, Hypothesis, Location, TaskId, WorkspaceVersion,
     };
+
+    #[tokio::test]
+    async fn the_store_id_is_stable_and_unique() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let a = MemoryStore::open(&dir.path().join("a.db"))
+            .await
+            .expect("a");
+        let id = a.store_id().await.expect("id");
+        assert_eq!(a.store_id().await.expect("again"), id);
+        drop(a);
+        let a = MemoryStore::open(&dir.path().join("a.db"))
+            .await
+            .expect("reopen");
+        assert_eq!(a.store_id().await.expect("reopened"), id);
+        let b = MemoryStore::open(&dir.path().join("b.db"))
+            .await
+            .expect("b");
+        assert_ne!(b.store_id().await.expect("b id"), id);
+    }
 
     #[tokio::test]
     async fn add_search_and_dedup() {
