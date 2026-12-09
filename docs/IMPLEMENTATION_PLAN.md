@@ -77,7 +77,7 @@ Goal (§121): the model gets the right context and skills for the task, and no m
 
 Status as of 2026-12-10: steps 1 to 7 are built and tested (ADR-016, ADR-017). Exit tests in `crates/director-core/tests/phase4_exit.rs` cover policy enforcement, memory recall across runs, and routing a skill whose files are read on demand. Measurements in `phase4_measure.rs`: compiled context about 10% of loading everything on a fixture task; router precision and recall 1.00 on 12 fixed tasks; the task and pinned rules survive a one-token budget.
 
-1. **Project memory (§32–33).** A SQLite store with FTS5 search in `.director/memory.db`, separate from the append-only journal because memory is edited.
+1. **Project memory (§32–33).** A SQLite store with FTS5 search, kept in the user's Director home (ADR-018), separate from the append-only journal because memory is edited.
    - Each record has a category, a compact statement, a scope, a source, a kind (confirmed instruction, verified observation, hypothesis, exploratory) and the version it applies to. Records can be pinned, superseded and marked invalid.
    - Edits keep the old revision and deletions are soft unless forced, so provenance and rollback survive.
    - Duplicates are merged. A new statement that contradicts a pinned one is flagged, not silently accepted.
@@ -108,6 +108,22 @@ Status as of 2026-12-10: steps 1 to 7 are built and tested (ADR-016, ADR-017). E
 7. **Measurement and exit tests.** Fixture tasks measure the compiled context's tokens against the Phase 3 prompt plus the whole skill library and memory, which is what loading everything would cost.
    - Exit tests cover memory recall across runs, policy enforcement, router precision on fixtures, and that pinned constraints survive any budget.
    - Then docs, CI and push.
+
+## Phase 5 breakdown
+
+Goal (§122, §17): use the least scaffolding that is enough for the task and the model, add more only when evidence shows it helps, and measure which configuration helps which kind of task. The exit evidence in the table, a full headline benchmark run, needs the benchmark containers and API keys (see "Blocked on user"). Everything else is built and measured locally.
+
+1. **Versioned profiles as data (§17).** Today's `full`/`bare` switch becomes named profiles, each a list of scaffolding elements with a version: what context is compiled, the baseline run, reproduction, diagnosis, repair rounds, review, and what regression protection is required.
+   - Built in: `direct`, `standard`, `diagnostic`, `high-assurance`, and `bare` (the ablation baseline). `full` stays as another name for `standard`.
+   - Not built yet, because they need tools Director does not have: `visual` (a browser, Phase 10), `research` (web search), `experimental` (RSI, Phase 11). `architectural` needs an impact preview over the twin's components and is deferred until there is one.
+   - Removable scaffolding: `--without baseline,review,...` turns single elements off, so each element can be measured on its own.
+2. **Choosing the minimum sufficient profile.** Deterministic, journaled with its reasons, overridable with `--profile`.
+   - Inputs: the objective's words, the Goal Contract (checks, regressions, requirements, protected paths), the project's policies, open failures in the twin, the model's tier, and the budget.
+   - Sensitive work (auth, payments, credentials, data migrations, policy-protected paths) gets `high-assurance`. A failing behaviour to fix gets `diagnostic`. A small, well-checked change gets `direct`. Everything else gets `standard`.
+3. **Model-aware scaffolding and adaptive tools.** A model tier, from a table of known model families, with a conservative default for unknown models. A light model never starts at `direct`, gets the full repair guidance, and sees a smaller, stricter tool set. Profiles without compiled context do not offer `recall` or `read_skill_file`.
+4. **Bounded escalation and adaptive verification.** A run moves up only on evidence: `direct` to `standard` after a failed verification, then `standard` to `diagnostic` when a failure stays unresolved. There are at most two steps and each is journaled with its evidence. Verification follows the profile: `direct` runs the task's checks, `standard` adds the baseline and regressions, `diagnostic` adds reproduction, and `high-assurance` adds a blocking review and warns when no regression check protects the change.
+5. **Strategy evaluation.** `director profiles list|show|stats` reports results per profile version and task category from the journal: verified rate, escalations, tokens, cost and model calls. `director eval` runs a suite of fixture tasks under several profiles or element sets, each in a fresh copy of its repository, and tabulates which configuration verified which task at what cost.
+6. **Exit tests, docs, push.**
 
 ## Blocked on user
 

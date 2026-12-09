@@ -14,6 +14,25 @@ pub fn director_home() -> Option<PathBuf> {
         .map(|h| PathBuf::from(h).join(".director"))
 }
 
+/// Where one repository's private state lives (journal, memory, the
+/// project description): in the user's home, never in the repository.
+/// A repository can only ship files, and the agent's edit tools are
+/// confined to the workspace, so neither can plant or rewrite what the
+/// agent is later told the project "remembers".
+pub fn project_state_dir(home: &std::path::Path, repo: &std::path::Path) -> PathBuf {
+    let canonical = repo.canonicalize().unwrap_or_else(|_| repo.to_path_buf());
+    let key = director_tools::sha256_bytes(canonical.to_string_lossy().as_bytes());
+    let name: String = canonical
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        .take(32)
+        .collect();
+    home.join("projects").join(format!("{name}-{}", &key[..16]))
+}
+
 /// Whether `line` (a repository and a fingerprint) is recorded in the trust
 /// file `file` under `home`. Trust is per repository and per exact content:
 /// any change to the files needs confirming again.

@@ -246,7 +246,9 @@ struct RunArgs {
     /// Native loop profile. `bare` is the ablation baseline.
     #[arg(long, value_enum, default_value = "full", requires = "model")]
     profile: ProfileArg,
-    /// Where the journal lives. Defaults to `<repo>/.director`.
+    /// Where Director's private state lives (journal, memory, project
+    /// description). Defaults to a folder for this repository under the
+    /// Director home (`DIRECTOR_HOME`, else `~/.director/projects/`).
     #[arg(long)]
     state_dir: Option<PathBuf>,
     /// Print events as JSON lines and a final result object on stdout.
@@ -293,8 +295,20 @@ async fn main() -> ExitCode {
     })
 }
 
+/// Where a repository's private state lives: `--state-dir` if given, else
+/// the user's Director home (ADR-018). Not created.
+fn state_path(repo: &Path, explicit: Option<PathBuf>) -> Result<PathBuf> {
+    if let Some(dir) = explicit {
+        return Ok(dir);
+    }
+    let home = director_core::home::director_home()
+        .context("no home directory for Director's state; set DIRECTOR_HOME or pass --state-dir")?;
+    Ok(director_core::home::project_state_dir(&home, repo))
+}
+
+/// [`state_path`], created.
 fn state_dir(repo: &Path, explicit: Option<PathBuf>) -> Result<PathBuf> {
-    let dir = explicit.unwrap_or_else(|| repo.join(".director"));
+    let dir = state_path(repo, explicit)?;
     std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
     // Keep Director's private state out of the user's diffs, but not the
     // project's own policies and skills, which belong in version control.
@@ -691,12 +705,7 @@ async fn run(args: RunArgs) -> Result<ExitCode> {
         );
     }
     // The agent's context: project memory and the digital twin (spec §29).
-    let (memory, memory_owned) = memory_cmd::open(&repo, args.state_dir.clone()).await?;
-    if !memory_owned && !args.no_context {
-        eprintln!(
-            "note: this repository's memory store was not created by you, so the agent does not see it;              read it with `director memory list`, then `director memory trust`"
-        );
-    }
+    let memory = memory_cmd::open(&repo, args.state_dir.clone()).await?;
     let state = state_dir(&repo, args.state_dir.clone())?;
     let ctx = if args.no_context {
         TaskContext::default()
@@ -738,7 +747,7 @@ async fn run(args: RunArgs) -> Result<ExitCode> {
             println!("note: {n}");
         }
         TaskContext {
-            memory: memory_owned.then(|| memory.clone()),
+            memory: Some(memory.clone()),
             twin,
             skills: routed.selected,
             ..TaskContext::default()
@@ -975,7 +984,7 @@ fn providers(json: bool) -> Result<()> {
 
 async fn status(task_id: &str, repo: &Path, state: Option<PathBuf>) -> Result<ExitCode> {
     let id = task_id.parse().context("task id")?;
-    let dir = state.unwrap_or_else(|| repo.join(".director"));
+    let dir = state_path(repo, state)?;
     let journal = open_existing(&dir).await?;
     let Some(state) = journal.task_state(id).await? else {
         bail!("no task {task_id} in {}", dir.display());
@@ -1170,7 +1179,7 @@ async fn failures(
     json: bool,
 ) -> Result<ExitCode> {
     let task = task_id.map(str::parse).transpose().context("task id")?;
-    let dir = state.unwrap_or_else(|| repo.join(".director"));
+    let dir = state_path(repo, state)?;
     let journal = open_existing(&dir).await?;
     let found = journal.failures(task, limit).await?;
     if json {

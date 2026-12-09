@@ -96,7 +96,8 @@ pub enum SkillsCommand {
     /// rates, diagnosed failures, token cost, per version. Measured from the
     /// journal, never from a model's opinion.
     Stats {
-        /// Director's state folder (default: <repo>/.director).
+        /// Director's state folder (default: this repository's folder in the
+        /// Director home).
         #[arg(long)]
         state_dir: Option<PathBuf>,
     },
@@ -374,7 +375,9 @@ fn run_library(args: SkillsArgs) -> Result<()> {
             unreachable!("handled in run")
         }
         SkillsCommand::Route { objective } => {
-            let twin = director_core::twin::load(&repo.join(".director"));
+            let twin = crate::state_path(&repo, None)
+                .ok()
+                .and_then(|d| director_core::twin::load(&d));
             let r = lib.route(&objective, twin.as_ref(), &[], 3);
             if args.json {
                 let sel: Vec<_> = r

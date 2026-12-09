@@ -131,3 +131,14 @@ Format: context → decision → consequences. Status `accepted` unless noted. D
   - Word matching misses synonyms the skill does not list ("ship" for "deploy"). Skill authors fix that with keywords. An embedding index can come later behind the same interface, if measurements show it helps.
   - Token counts are estimates (bytes/4), not a tokenizer's counts.
   - Skills settings and the Skill Assistant are CLI commands until the desktop app exists. The assistant has no web research, because Director has no web tool yet.
+
+## ADR-018 Private state lives in the user's home, not the repository
+- **Date:** 2026-12-10. **Context:** the journal, project memory and the digital twin were in `<repo>/.director/`. A security review showed that a cloned repository can ship a `memory.db` whose pinned "user-confirmed" records go into every task's context. An agent steered by injected text can also rewrite the store, or the cached twin, during a run, and the change persists into later runs. Binding trust to an id stored inside the file does not help, because whoever can write the file keeps the id.
+- **Decision:**
+  - The repository's `.director/` holds only shared, trust-gated content: `policies/` and `skills/`, both bound to fingerprints the user confirms (ADR-016, ADR-017).
+  - Private state lives in `<Director home>/projects/<repo name>-<sha256 of the canonical path, 16 hex>/`. That covers the journal, memory and the twin. `--state-dir` overrides it. With no home directory, Director refuses and asks for `DIRECTOR_HOME` or `--state-dir`.
+  - `memory import` keeps only statements, as hypotheses with the file as their source, unless `--keep-confirmations` says the file is the user's own export.
+- **Consequences:**
+  - A planted `<repo>/.director/memory.db` or `twin.json` is never read. State from before this change, under `<repo>/.director/`, is left where it was and not migrated.
+  - The agent's edit tools are confined to the workspace, so they cannot reach the home folder. `run_command` is a guardrail, not a sandbox (ADR-016), so full protection still needs the agent sandbox (spec §107).
+  - Team-shared memory goes through `memory export` and `memory import`, where it arrives unconfirmed.

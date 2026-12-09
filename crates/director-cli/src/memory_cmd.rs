@@ -95,47 +95,15 @@ pub enum MemoryCommand {
         #[arg(long)]
         keep_confirmations: bool,
     },
-    /// Use this store in your runs although Director did not create it here
-    /// (it came with the repository, or from before stores were registered).
-    /// Read it first with `director memory list`.
-    Trust,
 }
 
-/// Stores this user owns, in their Director home: "<db path>\t<store id>".
-const OWNED_FILE: &str = "owned_memory.txt";
-
-/// The project memory store under the state directory, and whether it is
-/// the user's own: created by Director here, or trusted with `memory trust`.
-/// A store that arrived with the repository is someone else's words, so it
-/// stays out of the agent's context until the user trusts it.
-pub async fn open(repo: &Path, state: Option<PathBuf>) -> Result<(MemoryStore, bool)> {
-    let dir = state.unwrap_or_else(|| repo.join(".director"));
-    let path = dir.join("memory.db");
-    let existed = path.exists();
-    let store = MemoryStore::open(&path)
+/// The project memory store, in the repository's state folder in the
+/// user's home (ADR-018): never a file the repository could ship.
+pub async fn open(repo: &Path, state: Option<PathBuf>) -> Result<MemoryStore> {
+    let dir = crate::state_dir(repo, state)?;
+    MemoryStore::open(&dir.join("memory.db"))
         .await
-        .with_context(|| format!("opening project memory in {}", dir.display()))?;
-    let line = owned_line(&path, &store).await?;
-    let home = director_core::home::director_home();
-    if !existed {
-        if let Some(h) = &home {
-            director_core::home::add_trusted(h, OWNED_FILE, &line)
-                .with_context(|| format!("recording {} as yours", path.display()))?;
-        }
-    }
-    Ok((
-        store,
-        director_core::home::is_trusted(home.as_deref(), OWNED_FILE, &line),
-    ))
-}
-
-async fn owned_line(path: &Path, store: &MemoryStore) -> Result<String> {
-    let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    Ok(format!(
-        "{}\t{}",
-        canonical.to_string_lossy(),
-        store.store_id().await?
-    ))
+        .with_context(|| format!("opening project memory in {}", dir.display()))
 }
 
 fn id(s: &str) -> Result<MemoryId> {
@@ -150,14 +118,8 @@ fn category(s: &str) -> Result<MemoryCategory> {
 }
 
 pub async fn run(args: MemoryArgs) -> Result<std::process::ExitCode> {
-    let (store, owned) = open(&args.repo, args.state_dir.clone()).await?;
+    let store = open(&args.repo, args.state_dir.clone()).await?;
     let json = args.json;
-    if !owned && !matches!(args.command, MemoryCommand::Trust) {
-        eprintln!(
-            "note: Director did not create this memory store, so runs do not use it; \
-             read it, then `director memory trust`"
-        );
-    }
     match args.command {
         MemoryCommand::Add {
             statement,
@@ -256,17 +218,6 @@ pub async fn run(args: MemoryArgs) -> Result<std::process::ExitCode> {
                 None => print!("{text}"),
             }
         }
-        MemoryCommand::Trust => {
-            let path = args
-                .state_dir
-                .clone()
-                .unwrap_or_else(|| args.repo.join(".director"))
-                .join("memory.db");
-            let home = director_core::home::director_home()
-                .context("no home directory to record trust in; set DIRECTOR_HOME")?;
-            director_core::home::add_trusted(&home, OWNED_FILE, &owned_line(&path, &store).await?)?;
-            println!("runs in this repository now use {}", path.display());
-        }
         MemoryCommand::Import {
             file,
             keep_confirmations,
@@ -282,12 +233,16 @@ pub async fn run(args: MemoryArgs) -> Result<std::process::ExitCode> {
                 let mut rec: MemoryRecord = serde_json::from_str(line)
                     .with_context(|| format!("{} line {}", file.display(), n + 1))?;
                 if !keep_confirmations {
-                    // The file says who confirmed what; only you can.
+                    // The file says who confirmed what and what evidence
+                    // there is; only you and Director's own runs can. What
+                    // is kept is the statement, as a hypothesis from the file.
                     rec.pinned = false;
                     rec.user_confirmed = false;
-                    if rec.kind == MemoryKind::Instruction {
-                        rec.kind = MemoryKind::Hypothesis;
-                    }
+                    rec.kind = MemoryKind::Hypothesis;
+                    rec.source = format!("import:{}", file.display());
+                    rec.evidence.clear();
+                    rec.supersedes = None;
+                    rec.revision = 1;
                 }
                 records.push(rec);
             }
