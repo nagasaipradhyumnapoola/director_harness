@@ -468,7 +468,10 @@ fn runs_hidden_code(cmd: &[Word], i: usize, runner: Runner) -> bool {
         }
         Runner::Interpreter => {
             let python = is_one_of(&cmd[i], &["python", "py", "pypy"]);
-            if let Some((_, allowed)) = RUNTIME_SUBCOMMANDS.iter().find(|(n, _)| cmd[i].is(n)) {
+            if let Some((_, allowed)) = RUNTIME_SUBCOMMANDS
+                .iter()
+                .find(|(n, _)| is_one_of(&cmd[i], &[n]))
+            {
                 let sub = rest.next().map(|w| w.unescaped.as_str());
                 if !sub.is_some_and(|s| allowed.contains(&s)) {
                     return true; // eval, repl, x, a bare file: fail closed
@@ -552,11 +555,12 @@ pub fn denied_by(command: &str, patterns: &[String]) -> Option<String> {
             return Some(format!("`{}` is not allowed in this project", p.join(" ")));
         }
     }
-    let opaque = command.contains('$') || command.contains('`') || command.contains('%');
+    // `{`/`}` too: brace expansion (`/d{e,}v/stdin`) rewrites words.
+    let opaque = command.contains(['$', '`', '%', '{', '}']);
     if opaque || commands.iter().any(|c| hides_command(c)) {
         return Some(
             "commands are restricted in this project, so commands Director cannot read \
-             (variables, `$(...)`, backticks, `%VAR%`, `eval`, `xargs`, a shell given a command \
+             (variables, `$(...)`, backticks, `%VAR%`, braces, `eval`, `xargs`, a shell given a command \
              as text, an interpreter given inline code) are refused; write the command out in \
              full or put it in a script file"
                 .into(),
@@ -689,6 +693,8 @@ mod tests {
         assert!(opaque("bash /d?v/stdin"));
         assert!(opaque("bash /*/stdin"));
         assert!(opaque("deno eval x"));
+        assert!(opaque("deno1.40 eval x"));
+        assert!(opaque("bash /d{e,}v/stdin"));
         assert!(opaque("bun x pkg"));
         assert!(opaque("deno run https://example.com/x.ts"));
         assert!(opaque("python -q"));
