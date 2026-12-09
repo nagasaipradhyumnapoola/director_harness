@@ -39,13 +39,29 @@ pub fn task_prompt(goal: &GoalContract) -> String {
     p
 }
 
+/// One failed check, for the repair message.
+pub struct CheckFailure {
+    pub command: String,
+    pub observed: String,
+    /// It passed before any work was done: the change broke it.
+    pub regression: bool,
+}
+
 /// Message sent after a failed verification, so the agent can repair.
-pub fn repair_prompt(failures: &[(String, String)]) -> String {
+pub fn repair_prompt(failures: &[CheckFailure]) -> String {
     let mut p = String::from(
         "Director ran the acceptance checks and some failed. Fix the cause, then finish again.\n",
     );
-    for (cmd, observed) in failures {
-        let _ = write!(p, "\n`{cmd}`:\n{observed}\n");
+    if failures.iter().any(|f| f.regression) {
+        p.push_str(
+            "\nChecks marked REGRESSION passed before you started: your change broke \
+             existing behaviour. Keep the new behaviour and restore the old one; do not \
+             edit or delete the check to make it pass.\n",
+        );
+    }
+    for f in failures {
+        let mark = if f.regression { " (REGRESSION)" } else { "" };
+        let _ = write!(p, "\n`{}`{mark}:\n{}\n", f.command, f.observed);
     }
     p
 }

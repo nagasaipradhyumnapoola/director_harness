@@ -53,6 +53,7 @@ pub struct Kernel {
     /// Contents at the last measurement. The gate compares evidence with it.
     digest: Option<ContentDigest>,
     environment: String,
+    last_check_time: Duration,
 }
 
 impl Kernel {
@@ -84,6 +85,7 @@ impl Kernel {
             workspace: None,
             digest: None,
             environment: gate::environment(),
+            last_check_time: Duration::ZERO,
         };
         k.emit(EventKind::TaskCreated { goal }).await?;
         Ok(k)
@@ -296,6 +298,31 @@ impl Kernel {
         ws: &Workspace,
         timeout: Duration,
     ) -> Result<GateReport, KernelError> {
+        self.run_checks(ws, timeout, false).await?;
+        Ok(self.gate())
+    }
+
+    /// Runs every check once on the untouched workspace, before any work
+    /// (spec §21). Its evidence never counts for the final state; it tells
+    /// the gate which checks already passed (they cannot prove the change)
+    /// and which later failures are regressions.
+    pub async fn baseline(&mut self, ws: &Workspace, timeout: Duration) -> Result<(), KernelError> {
+        self.run_checks(ws, timeout, true).await
+    }
+
+    /// Wall time the last round of checks took; a guide for how much time to
+    /// hold back for the next one.
+    pub const fn last_check_time(&self) -> Duration {
+        self.last_check_time
+    }
+
+    async fn run_checks(
+        &mut self,
+        ws: &Workspace,
+        timeout: Duration,
+        baseline: bool,
+    ) -> Result<(), KernelError> {
+        let started = std::time::Instant::now();
         if self.workspace.is_none() {
             self.workspace = Some(ws.clone());
         }
@@ -354,6 +381,10 @@ impl Kernel {
         // nobody evaluated: its results describe the contents before it ran.
         let touched = self.measure().await?;
         for (criterion_id, command, status, observed, mut limitations) in results {
+            if baseline {
+                limitations.push("baseline: taken before any work".to_owned());
+            }
+            limitations.push(director_tools::DIGEST_SCOPE.to_owned());
             if !touched.is_empty() {
                 limitations.push(format!(
                     "the checks changed project files ({}), so this result describes \
@@ -382,6 +413,7 @@ impl Kernel {
                 content_digest: digest.clone(),
                 evaluator_digest,
                 environment: Some(self.environment.clone()),
+                baseline,
             };
             if let Some(c) = self
                 .goal
@@ -389,7 +421,9 @@ impl Kernel {
                 .iter_mut()
                 .find(|c| c.id == criterion_id)
             {
-                c.status = status;
+                if !baseline {
+                    c.status = status;
+                }
                 c.evidence_ids.push(evidence.id);
             }
             self.emit(EventKind::EvidenceRecorded {
@@ -398,7 +432,8 @@ impl Kernel {
             .await?;
             self.evidence.push(evidence);
         }
-        Ok(self.gate())
+        self.last_check_time = started.elapsed();
+        Ok(())
     }
 
     /// Ends the run in the terminal state the gate policy picks.

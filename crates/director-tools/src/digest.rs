@@ -53,16 +53,24 @@ impl ContentDigest {
     }
 }
 
-/// Never part of the project's contents: VCS data, Director's state, and
+/// Skipped at any depth: VCS metadata (also of nested repositories) and
 /// caches that interpreters and test runners write as a side effect.
-const SKIPPED: [&str; 6] = [
+const SKIPPED_ANYWHERE: [&str; 5] = [
     ".git",
-    ".director",
     "__pycache__",
     ".pytest_cache",
     ".mypy_cache",
     ".ruff_cache",
 ];
+
+/// What the digest does not cover, for evidence limitations.
+pub const DIGEST_SCOPE: &str = "content digest covers files kept by the ignore rules;      it excludes ignored files, `.git`, interpreter caches (__pycache__, .pytest_cache,      .mypy_cache, .ruff_cache) and Director's own `.director/` at the root";
+
+fn skipped(e: &ignore::DirEntry) -> bool {
+    let name = e.file_name();
+    // Director's state lives only at the root; a nested `.director` is project content.
+    (e.depth() == 1 && name == ".director") || SKIPPED_ANYWHERE.iter().any(|s| name == *s)
+}
 
 pub(crate) fn hex(bytes: &[u8]) -> String {
     let mut s = String::with_capacity(bytes.len() * 2);
@@ -114,7 +122,7 @@ pub fn digest(ws: &Workspace) -> ContentDigest {
         .hidden(false)
         .follow_links(false)
         .require_git(false)
-        .filter_entry(|e| !SKIPPED.iter().any(|s| e.file_name() == *s))
+        .filter_entry(|e| !skipped(e))
         .build()
         .filter_map(Result::ok)
     {
@@ -184,5 +192,10 @@ mod tests {
         std::fs::create_dir(dir.path().join(".director")).expect("mkdir");
         std::fs::write(dir.path().join(".director/director.db"), "x").expect("write");
         assert_eq!(digest(&ws), before);
+
+        // Deeper down, a directory of that name is just project content.
+        std::fs::create_dir_all(dir.path().join("src/.director")).expect("mkdir");
+        std::fs::write(dir.path().join("src/.director/code.py"), "x").expect("write");
+        assert_ne!(digest(&ws), before);
     }
 }

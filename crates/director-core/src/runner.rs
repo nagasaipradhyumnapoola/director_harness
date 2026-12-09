@@ -16,7 +16,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    gate::{FinishReason, GateReport},
+    gate::{self, FinishReason, GateReport},
     kernel::{Kernel, KernelError},
     mask::{MaskPolicy, mask},
     prompt,
@@ -52,6 +52,10 @@ pub struct RunConfig {
     /// Code review after the checks pass. Needs a reviewer model; never runs
     /// in the bare profile.
     pub review: ReviewMode,
+    /// Run every check once before any work (spec §21), so the gate knows
+    /// which checks already passed and which failures are regressions. Off in
+    /// the bare profile.
+    pub baseline: bool,
 }
 
 impl Default for RunConfig {
@@ -65,6 +69,7 @@ impl Default for RunConfig {
             check_timeout: Duration::from_secs(900),
             default_agent_timeout: Duration::from_secs(1800),
             review: ReviewMode::Advisory,
+            baseline: true,
         }
     }
 }
@@ -132,6 +137,11 @@ pub async fn run_task(
         .acceptance_criteria
         .iter()
         .any(|c| c.check_command.is_some());
+    if has_checks && cfg.baseline && cfg.profile == Profile::Full {
+        kernel
+            .baseline(toolbox.workspace(), cfg.check_timeout)
+            .await?;
+    }
     let mut conversation = vec![Message::user_text(prompt::task_prompt(kernel.goal()))];
     let mut repair: Option<String> = None;
     let mut attempts = 0u32;
@@ -215,7 +225,11 @@ pub async fn run_task(
             let gate = kernel
                 .verify(toolbox.workspace(), cfg.check_timeout)
                 .await?;
-            if !gate.all_satisfied() {
+            // Only failures the agent can act on are worth a repair round.
+            // When every check passes but none proves the change, the
+            // contract is too weak, and no edit can fix that.
+            let fixable = gate.failed + gate.stale + gate.unproven > 0;
+            if !gate.all_satisfied() && fixable {
                 if out_of_rounds {
                     break FinishReason::BudgetExhausted;
                 }
@@ -296,18 +310,22 @@ pub async fn run_task(
 
 /// The repair message after failed acceptance checks.
 fn check_repair_prompt(kernel: &Kernel) -> String {
-    let failures: Vec<(String, String)> = kernel
+    let evidence = kernel.evidence();
+    let failures: Vec<prompt::CheckFailure> = kernel
         .goal()
         .acceptance_criteria
         .iter()
         .filter(|c| c.status != CriterionStatus::Passed && c.status != CriterionStatus::Waived)
         .filter_map(|c| {
-            let ev = kernel
-                .evidence()
+            let ev = evidence
                 .iter()
                 .rev()
-                .find(|e| e.criterion_id == c.id)?;
-            Some((ev.procedure.clone(), ev.observed_result.clone()))
+                .find(|e| e.criterion_id == c.id && !e.baseline)?;
+            Some(prompt::CheckFailure {
+                command: ev.procedure.clone(),
+                observed: ev.observed_result.clone(),
+                regression: gate::baseline_status(c, evidence) == Some(CriterionStatus::Passed),
+            })
         })
         .collect();
     prompt::repair_prompt(&failures)

@@ -18,8 +18,8 @@ pub const SCHEMA_VERSION: u32 = 1;
 pub use budget::{BudgetLimits, Pricing, Usage};
 pub use event::{Event, EventKind};
 pub use goal::{
-    AcceptanceCriterion, CriterionStatus, EvidenceRecord, GoalContract, VerificationMethod,
-    WorkspaceVersion,
+    AcceptanceCriterion, CriterionKind, CriterionStatus, EvidenceRecord, GoalContract,
+    VerificationMethod, WorkspaceVersion,
 };
 pub use ids::*;
 pub use review::{ReviewFinding, ReviewReport, Severity};

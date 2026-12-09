@@ -46,6 +46,19 @@ pub enum CriterionStatus {
     Waived,
 }
 
+/// What a criterion is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CriterionKind {
+    /// Proves the requested change: expected to fail before the work and
+    /// pass after it.
+    #[default]
+    Acceptance,
+    /// Guards what already worked (spec §21 "Regression"): expected to pass
+    /// before and after. It can never prove the change on its own.
+    Regression,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AcceptanceCriterion {
     pub id: CriterionId,
@@ -56,6 +69,8 @@ pub struct AcceptanceCriterion {
     pub mandatory: bool,
     pub status: CriterionStatus,
     pub evidence_ids: Vec<EvidenceId>,
+    #[serde(default)]
+    pub kind: CriterionKind,
 }
 
 impl AcceptanceCriterion {
@@ -68,6 +83,15 @@ impl AcceptanceCriterion {
             mandatory: true,
             status: CriterionStatus::NotEvaluated,
             evidence_ids: Vec::new(),
+            kind: CriterionKind::Acceptance,
+        }
+    }
+
+    /// A check that must keep passing, e.g. the existing test suite.
+    pub fn regression(expected_behavior: impl Into<String>, command: impl Into<String>) -> Self {
+        Self {
+            kind: CriterionKind::Regression,
+            ..Self::deterministic(expected_behavior, command)
         }
     }
 }
@@ -131,4 +155,8 @@ pub struct EvidenceRecord {
     /// Where it ran, e.g. `windows-x86_64`.
     #[serde(default)]
     pub environment: Option<String>,
+    /// Taken on the untouched workspace before any work: says what already
+    /// held, never proves the change.
+    #[serde(default)]
+    pub baseline: bool,
 }

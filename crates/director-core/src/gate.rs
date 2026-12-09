@@ -7,7 +7,8 @@
 //! nothing.
 
 use director_contracts::{
-    AcceptanceCriterion, CriterionStatus, EvidenceRecord, TaskState, WorkspaceVersion,
+    AcceptanceCriterion, CriterionKind, CriterionStatus, EvidenceRecord, TaskState,
+    WorkspaceVersion,
 };
 use serde::Serialize;
 
@@ -90,17 +91,51 @@ pub struct GateReport {
     pub stale: usize,
     /// No usable evidence (never run, inconclusive, blocked, needs human).
     pub unproven: usize,
+    /// Passed criteria that prove the change: acceptance criteria that did
+    /// not already pass before any work was done.
+    pub proving: usize,
+    /// Acceptance checks that already passed on the untouched workspace.
+    /// They still have to pass, but cannot prove the task (negative control,
+    /// spec §21: an evaluator that accepts an unchanged workspace must not
+    /// establish completion).
+    pub non_discriminating: usize,
+    /// Checks that passed before the work and fail now: the change broke them.
+    pub regressions: usize,
 }
 
 impl GateReport {
-    /// True only when there is at least one mandatory criterion and every one
-    /// is passed (fresh evidence) or explicitly waived.
+    /// True only when there is at least one mandatory criterion, every one is
+    /// passed (fresh evidence) or explicitly waived, and something that
+    /// passed actually proves the change.
     ///
     /// An empty contract is *not* satisfied: "nothing was checked" must never
-    /// read as "everything passed".
+    /// read as "everything passed". Nor is a contract of checks that all
+    /// passed before anything changed: "nothing broke" is not "it is done".
     pub const fn all_satisfied(&self) -> bool {
-        self.mandatory > 0 && self.passed + self.waived == self.mandatory
+        self.mandatory > 0
+            && self.passed + self.waived == self.mandatory
+            && (self.proving > 0 || self.passed == 0)
     }
+}
+
+/// What the baseline run (before any work) found for `c`, if it ran.
+pub fn baseline_status(
+    c: &AcceptanceCriterion,
+    evidence: &[EvidenceRecord],
+) -> Option<CriterionStatus> {
+    evidence
+        .iter()
+        .rev()
+        .find(|e| e.baseline && e.criterion_id == c.id)
+        .map(|e| e.status)
+}
+
+/// True when `c` guards existing behaviour instead of proving the change:
+/// declared a regression check, or an acceptance check that already passed
+/// before any work.
+pub fn is_guard(c: &AcceptanceCriterion, evidence: &[EvidenceRecord]) -> bool {
+    c.kind == CriterionKind::Regression
+        || baseline_status(c, evidence) == Some(CriterionStatus::Passed)
 }
 
 /// Evaluates the gate. For each criterion the latest evidence wins.
@@ -116,16 +151,33 @@ pub fn evaluate(
             r.waived += 1;
             continue;
         }
+        let before = baseline_status(c, evidence);
+        let guard = is_guard(c, evidence);
+        if c.kind == CriterionKind::Acceptance && before == Some(CriterionStatus::Passed) {
+            r.non_discriminating += 1;
+        }
+        // Baseline evidence says what held before the work; it never counts
+        // for the current state, even if the workspace is back to it.
         let latest = evidence
             .iter()
-            .filter(|e| e.criterion_id == c.id)
+            .filter(|e| e.criterion_id == c.id && !e.baseline)
             .max_by_key(|e| (e.evaluated_version, e.executed_at));
         match latest {
             None => r.unproven += 1,
             Some(e) if !is_fresh(e, c, now) => r.stale += 1,
             Some(e) => match e.status {
-                CriterionStatus::Passed => r.passed += 1,
-                CriterionStatus::Failed => r.failed += 1,
+                CriterionStatus::Passed => {
+                    r.passed += 1;
+                    if !guard {
+                        r.proving += 1;
+                    }
+                }
+                CriterionStatus::Failed => {
+                    r.failed += 1;
+                    if before == Some(CriterionStatus::Passed) {
+                        r.regressions += 1;
+                    }
+                }
                 _ => r.unproven += 1,
             },
         }
@@ -186,6 +238,7 @@ mod tests {
             content_digest: Some(format!("digest-{v}")),
             evaluator_digest: Some(evaluator_digest(c)),
             environment: Some("test-env".into()),
+            baseline: false,
         }
     }
 
@@ -261,6 +314,68 @@ mod tests {
         assert_eq!(r.stale, 1);
     }
 
+    fn baseline(c: &AcceptanceCriterion, status: CriterionStatus) -> EvidenceRecord {
+        EvidenceRecord {
+            baseline: true,
+            ..evidence(c, 0, status)
+        }
+    }
+
+    #[test]
+    fn a_check_that_passed_before_the_work_cannot_prove_it() {
+        let c = AcceptanceCriterion::deterministic("tests pass", "true");
+        let ev = [
+            baseline(&c, CriterionStatus::Passed),
+            evidence(&c, 1, CriterionStatus::Passed),
+        ];
+        let r = evaluate(std::slice::from_ref(&c), &ev, &at(1));
+        assert_eq!((r.passed, r.proving, r.non_discriminating), (1, 0, 1));
+        assert!(!r.all_satisfied());
+
+        // With one check that failed before and passes now, the guard is fine.
+        let new = AcceptanceCriterion::deterministic("feature works", "true");
+        let mut ev = ev.to_vec();
+        ev.push(baseline(&new, CriterionStatus::Failed));
+        ev.push(evidence(&new, 1, CriterionStatus::Passed));
+        let r = evaluate(&[c, new], &ev, &at(1));
+        assert_eq!((r.passed, r.proving), (2, 1));
+        assert!(r.all_satisfied());
+    }
+
+    #[test]
+    fn regressions_are_named_and_block() {
+        let guard = AcceptanceCriterion::regression("old tests pass", "true");
+        let new = AcceptanceCriterion::deterministic("feature works", "true");
+        let ev = [
+            baseline(&guard, CriterionStatus::Passed),
+            baseline(&new, CriterionStatus::Failed),
+            evidence(&guard, 1, CriterionStatus::Failed),
+            evidence(&new, 1, CriterionStatus::Passed),
+        ];
+        let r = evaluate(&[guard.clone(), new.clone()], &ev, &at(1));
+        assert_eq!((r.regressions, r.failed, r.proving), (1, 1, 1));
+        assert!(!r.all_satisfied());
+
+        // A regression check alone never proves the change.
+        let r = evaluate(
+            std::slice::from_ref(&guard),
+            &[evidence(&guard, 1, CriterionStatus::Passed)],
+            &at(1),
+        );
+        assert!(!r.all_satisfied());
+    }
+
+    #[test]
+    fn baseline_evidence_never_counts_for_the_current_state() {
+        let c = AcceptanceCriterion::deterministic("feature works", "true");
+        let r = evaluate(
+            std::slice::from_ref(&c),
+            &[baseline(&c, CriterionStatus::Passed)],
+            &at(0),
+        );
+        assert_eq!((r.passed, r.unproven), (0, 1));
+    }
+
     #[test]
     fn waived_counts_but_is_reported_separately() {
         let mut c = AcceptanceCriterion::deterministic("docs updated", "true");
@@ -279,6 +394,13 @@ mod tests {
             GateReport {
                 mandatory: 2,
                 passed: 2,
+                proving: 2,
+                ..base
+            },
+            GateReport {
+                mandatory: 2,
+                passed: 2,
+                non_discriminating: 2,
                 ..base
             },
             GateReport {

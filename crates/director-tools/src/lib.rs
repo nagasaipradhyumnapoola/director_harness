@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 
 pub use bound::bound;
 pub use diff::{WorkspaceDiff, base_commit, is_secret_path, workspace_diff};
-pub use digest::{ContentDigest, digest, digest_async, sha256_hex};
+pub use digest::{ContentDigest, DIGEST_SCOPE, digest, digest_async, sha256_hex};
 pub use shell::{CommandOutput, kill_tree, run_shell};
 pub use workspace::{Workspace, WorkspaceError};
 
