@@ -299,6 +299,31 @@ async fn main() -> ExitCode {
 /// the user's Director home (ADR-018). Not created.
 fn state_path(repo: &Path, explicit: Option<PathBuf>) -> Result<PathBuf> {
     if let Some(dir) = explicit {
+        // Inside the repository, a cloned repository or the agent could
+        // write it, which is what keeping it in the home prevents.
+        let canonical_repo = repo.canonicalize().unwrap_or_else(|_| repo.to_path_buf());
+        let absolute = if dir.is_absolute() {
+            dir.clone()
+        } else {
+            std::env::current_dir()?.join(&dir)
+        };
+        // The nearest part that exists, so a folder not yet created is
+        // judged by where it would be.
+        let resolved = absolute
+            .ancestors()
+            .find_map(|a| {
+                a.canonicalize()
+                    .ok()
+                    .map(|c| c.join(absolute.strip_prefix(a).unwrap_or(Path::new(""))))
+            })
+            .unwrap_or(absolute);
+        if resolved.starts_with(&canonical_repo) {
+            bail!(
+                "--state-dir {} is inside the repository; Director's state must be where neither \
+                 the repository nor the agent can write it (ADR-018)",
+                dir.display()
+            );
+        }
         return Ok(dir);
     }
     let home = director_core::home::director_home()
@@ -310,17 +335,6 @@ fn state_path(repo: &Path, explicit: Option<PathBuf>) -> Result<PathBuf> {
 fn state_dir(repo: &Path, explicit: Option<PathBuf>) -> Result<PathBuf> {
     let dir = state_path(repo, explicit)?;
     std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
-    // Keep Director's private state out of the user's diffs, but not the
-    // project's own policies and skills, which belong in version control.
-    let git_exclude = repo.join(".git").join("info").join("exclude");
-    if dir.starts_with(repo) && git_exclude.parent().is_some_and(Path::is_dir) {
-        let current = std::fs::read_to_string(&git_exclude).unwrap_or_default();
-        let updated = exclude_state(&current);
-        if updated != current {
-            std::fs::write(&git_exclude, updated)
-                .with_context(|| format!("updating {}", git_exclude.display()))?;
-        }
-    }
     Ok(dir)
 }
 
@@ -399,25 +413,6 @@ fn show_policies(repo: &Path, trust: bool, json: bool) -> Result<()> {
         }
     }
     Ok(())
-}
-
-const EXCLUDE: [&str; 3] = [".director/*", "!.director/policies/", "!.director/skills/"];
-
-/// `.git/info/exclude` with Director's lines. An older blanket `.director/`
-/// line is replaced: git cannot re-include files under an excluded folder.
-fn exclude_state(current: &str) -> String {
-    let mut lines: Vec<&str> = current
-        .lines()
-        .filter(|l| l.trim() != ".director/")
-        .collect();
-    for e in EXCLUDE {
-        if !lines.iter().any(|l| l.trim() == e) {
-            lines.push(e);
-        }
-    }
-    let mut out = lines.join("\n");
-    out.push('\n');
-    out
 }
 
 fn resolve_agent(
@@ -1230,24 +1225,4 @@ async fn failures(
         println!();
     }
     Ok(ExitCode::SUCCESS)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::exclude_state;
-
-    #[test]
-    fn the_old_blanket_exclude_is_replaced_and_policies_stay_tracked() {
-        let old = "# git ls-files --others --exclude-from=.git/info/exclude\n.director/\n";
-        let new = exclude_state(old);
-        assert_eq!(
-            new,
-            "# git ls-files --others --exclude-from=.git/info/exclude\n.director/*\n!.director/policies/\n!.director/skills/\n"
-        );
-        assert_eq!(exclude_state(&new), new, "idempotent");
-        assert_eq!(
-            exclude_state(""),
-            ".director/*\n!.director/policies/\n!.director/skills/\n"
-        );
-    }
 }

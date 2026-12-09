@@ -136,7 +136,7 @@ Format: context → decision → consequences. Status `accepted` unless noted. D
 - **Date:** 2026-12-10. **Context:** the journal, project memory and the digital twin were in `<repo>/.director/`. A security review showed that a cloned repository can ship a `memory.db` whose pinned "user-confirmed" records go into every task's context. An agent steered by injected text can also rewrite the store, or the cached twin, during a run, and the change persists into later runs. Binding trust to an id stored inside the file does not help, because whoever can write the file keeps the id.
 - **Decision:**
   - The repository's `.director/` holds only shared, trust-gated content: `policies/` and `skills/`, both bound to fingerprints the user confirms (ADR-016, ADR-017).
-  - Private state lives in `<Director home>/projects/<repo name>-<sha256 of the canonical path, 16 hex>/`. That covers the journal, memory and the twin. `--state-dir` overrides it. With no home directory, Director refuses and asks for `DIRECTOR_HOME` or `--state-dir`.
+  - Private state lives in `<Director home>/projects/<repo name>-<sha256 of the canonical path, 16 hex>/`. That covers the journal, memory and the twin. `--state-dir` overrides it, but never to a folder inside the repository. With no home directory, Director refuses and asks for `DIRECTOR_HOME` or `--state-dir`.
   - `memory import` keeps only statements, as hypotheses with the file as their source, unless `--keep-confirmations` says the file is the user's own export.
 - **Consequences:**
   - A planted `<repo>/.director/memory.db` or `twin.json` is never read. State from before this change, under `<repo>/.director/`, is left where it was and not migrated.
