@@ -198,8 +198,9 @@ struct RunArgs {
     /// or skills (for comparing what the context is worth).
     #[arg(long)]
     no_context: bool,
-    /// A skill for this task: a package folder (or a folder of them), or
-    /// the name of one in the library to activate by hand. Repeatable.
+    /// A skill for this task: a package folder written as a path (`./x`,
+    /// `skills/x`; or a folder of packages), or the name of one in the
+    /// library to activate by hand. Repeatable.
     #[arg(long = "skill")]
     skills: Vec<String>,
     #[arg(long, default_value_t = 100)]
@@ -706,12 +707,14 @@ async fn run(args: RunArgs) -> Result<ExitCode> {
                 }
             };
         // Skills (spec §39): folders given are task scope, names are
-        // activated by hand, the rest is up to the router.
+        // activated by hand, the rest is up to the router. A folder must be
+        // written as a path (`./x`, `skills/x`): a bare word is always a
+        // name, never a folder the repository could plant.
         let (paths, names): (Vec<String>, Vec<String>) = args
             .skills
             .iter()
             .cloned()
-            .partition(|s| Path::new(s).is_dir());
+            .partition(|s| s.contains(['/', '\\']) || s.starts_with('.'));
         let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
         let library = director_core::skills::Library::load(
             director_core::home::director_home().as_deref(),

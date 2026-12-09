@@ -561,6 +561,24 @@ impl Library {
                 TRUST_FILE,
                 &format!("{repo_id}\t{project_fingerprint}"),
             );
+        // An untrusted project skill must not hide a trusted copy of the
+        // same name: the trusted one is used, the project one is shadowed.
+        if !project_trusted {
+            for w in &mut skills {
+                if w.scope != Scope::Project {
+                    continue;
+                }
+                let best = shadowed
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, s)| s.name == w.name && s.scope != Scope::Project)
+                    .max_by_key(|(_, s)| s.scope)
+                    .map(|(i, _)| i);
+                if let Some(i) = best {
+                    std::mem::swap(w, &mut shadowed[i]);
+                }
+            }
+        }
         Self {
             skills,
             shadowed,
@@ -618,8 +636,12 @@ impl Library {
         }
         for name in manual {
             match self.get(name) {
+                Some(s) if !self.status(s).trusted => notes.push(format!(
+                    "`{name}` is a project skill this repository ships and you have not trusted yet; \
+                     read it with `director skills show {name}`, then `director skills trust`"
+                )),
                 Some(s) if !picked.iter().any(|(p, _)| p.name == s.name) => {
-                    picked.push((s, "activated by hand".into()))
+                    picked.push((s, "activated by hand".into()));
                 }
                 Some(_) => {}
                 None => notes.push(format!("no skill named `{name}`")),
@@ -820,11 +842,15 @@ pub fn read_skill_file(skills: &[SelectedSkill], args: &Value) -> (String, bool)
             true,
         );
     }
+    // Only the files the package lists (what its fingerprint covers): never
+    // a hidden file, never anything reached through a link.
+    let listed = rel == SKILL_FILE || skill.files.iter().any(|f| f == rel);
     let path = skill.dir.join(rel);
-    let inside = match (path.canonicalize(), skill.dir.canonicalize()) {
-        (Ok(p), Ok(d)) => p.starts_with(&d) && p.is_file(),
-        _ => false,
-    };
+    let inside = listed
+        && match (path.canonicalize(), skill.dir.canonicalize()) {
+            (Ok(p), Ok(d)) => p.starts_with(&d) && p.is_file(),
+            _ => false,
+        };
     if !inside {
         let mut avail = vec![SKILL_FILE.to_owned()];
         avail.extend(skill.files.iter().cloned());
@@ -1103,16 +1129,33 @@ mod tests {
             "misnamed/SKILL.md",
             "---\nname: other\ndescription: d\n---\n",
         );
+        package(
+            &project_root(repo.path()),
+            "deploy",
+            "description: project deploy steps",
+            "deploy",
+        );
         let lib = Library::load(Some(home.path()), repo.path(), None, &[]);
+        // Untrusted, the project copy cannot hide the trusted global one.
         let lint = lib.get("lint").expect("lint");
-        assert_eq!(lint.scope, Scope::Project);
+        assert_eq!(lint.scope, Scope::Global);
+        assert!(lib.status(lint).routable());
         assert_eq!(lib.shadowed.len(), 1);
         assert_eq!(lib.problems.len(), 1, "{:?}", lib.problems);
         assert!(!lib.project_trusted);
-        assert!(!lib.status(lint).routable());
+        let deploy = lib.get("deploy").expect("deploy");
+        assert!(!lib.status(deploy).routable());
+        // Nor is it activated by name before the user trusts it.
+        let r = lib.route("x", None, &["deploy".into()], 3);
+        assert!(
+            r.selected.is_empty() && r.notes[0].contains("not trusted"),
+            "{:?}",
+            r.notes
+        );
         lib.trust(home.path()).expect("trust");
         let lib = Library::load(Some(home.path()), repo.path(), None, &[]);
         assert!(lib.project_trusted);
+        assert_eq!(lib.get("lint").expect("lint").scope, Scope::Project);
         // A change to a project skill needs trusting again.
         write(
             &project_root(repo.path()),
@@ -1224,6 +1267,7 @@ mod tests {
         let dir = package(root.path(), "s", "description: d", "body");
         write(&dir, "references/a.md", "alpha");
         write(root.path(), "secret.txt", "no");
+        write(&dir, ".hidden/x.md", "not fingerprinted");
         let sel = vec![SelectedSkill {
             name: "s".into(),
             reason: String::new(),
@@ -1242,6 +1286,7 @@ mod tests {
             "C:/x",
             "references/../../secret.txt",
             "missing.md",
+            ".hidden/x.md",
         ] {
             assert!(
                 read_skill_file(&sel, &json!({"skill":"s","path":bad})).1,
