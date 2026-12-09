@@ -96,21 +96,33 @@ pub fn printable(s: &str, multiline: bool) -> String {
         .collect()
 }
 
-/// Whether `source` is one the user named in their request: the assistant
-/// only fetches or reads what the user pointed it at.
-fn named_in(request: &str, source: &str) -> bool {
+/// The source as the user wrote it in their request, if the model's
+/// `source` names it: the assistant only fetches or reads what the user
+/// pointed it at, and it uses the user's text, never the model's.
+fn named_source(request: &str, source: &str) -> Option<String> {
     // Compared as whole tokens, not substrings: `.` or a prefix of a named
-    // URL is not something the user named.
-    fn norm(t: &str) -> &str {
-        let t = t.trim_end_matches(['.', ':', '!', '?']);
-        let t = t.trim_matches(|c: char| {
-            matches!(c, '"' | '\'' | '`' | '(' | ')' | '<' | '>' | ',' | ';')
-        });
+    // URL is not something the user named. Only a trailing slash or `.git`
+    // is ignored on either side.
+    fn key(t: &str) -> &str {
         let t = t.trim_end_matches(['/', '\\']);
         t.strip_suffix(".git").unwrap_or(t)
     }
-    let s = norm(source.trim());
-    s.len() > 1 && request.split_whitespace().any(|t| norm(t) == s)
+    let has_parent = |t: &str| t.split(['/', '\\']).any(|p| p == "..");
+    let s = source.trim();
+    if s.len() < 2 || has_parent(s) {
+        return None;
+    }
+    request.split_whitespace().find_map(|t| {
+        // Punctuation the user typed around it, outer first.
+        let t = t.trim_end_matches(['.', ':', '!', '?', ',', ';']);
+        let t = t.trim_matches(|c: char| matches!(c, '"' | '\'' | '`' | '(' | ')' | '<' | '>'));
+        (!has_parent(t) && key(t).len() > 1 && key(t) == key(s)).then(|| t.to_owned())
+    })
+}
+
+#[cfg(test)]
+fn named_in(request: &str, source: &str) -> bool {
+    named_source(request, source).is_some()
 }
 
 impl Change {
@@ -775,8 +787,19 @@ fn run_tool(env: &AssistEnv, request: &str, name: &str, a: &Value) -> (String, b
         }
         "inspect_source" => {
             let source = a["source"].as_str().unwrap_or_default();
-            if named_in(request, source) {
-                inspect(source, a["path"].as_str().filter(|p| !p.is_empty()))
+            let sub = a["path"].as_str().filter(|p| !p.is_empty());
+            let sub_ok = sub.is_none_or(|p| {
+                !p.starts_with(['/', '\\'])
+                    && !p.contains(':')
+                    && !p.split(['/', '\\']).any(|s| s == "..")
+            });
+            if !sub_ok {
+                Err(format!(
+                    "`{}` is not a folder inside the source",
+                    sub.unwrap_or_default()
+                ))
+            } else if let Some(named) = named_source(request, source) {
+                inspect(&named, sub)
             } else {
                 Err(format!(
                     "`{source}` is not in the user's request; only sources the user named can be \
@@ -937,6 +960,13 @@ mod tests {
         ));
         assert!(!named_in("look in ./skills", "."));
         assert!(!named_in("see C:/work/skills", "C:/"));
+        // The model's spelling never reaches the filesystem.
+        assert!(!named_in("look in ./x", "./x/.."));
+        assert!(!named_in("look in ./x/..", "./x/.."));
+        assert_eq!(
+            named_source("from `./skills/csv`.", "./skills/csv/").as_deref(),
+            Some("./skills/csv")
+        );
     }
 
     #[test]
