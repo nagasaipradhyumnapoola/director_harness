@@ -20,6 +20,7 @@ use crate::{
     kernel::{Kernel, KernelError},
     mask::{MaskPolicy, mask},
     prompt,
+    requirements::{self, Outcome},
     review::{self, ReviewMode, ReviewSettings, Reviewer},
 };
 
@@ -118,6 +119,9 @@ fn finish_tool() -> ToolSpec {
 ///
 /// `reviewer`, when given, reviews the change once the checks pass (see
 /// [`ReviewMode`]); blocking findings send the agent back for a repair round.
+/// It also judges the requirements that no command can check
+/// ([`requirements`]), whatever the review mode. Without one, those
+/// requirements stay unproven and the run cannot be verified.
 pub async fn run_task(
     kernel: &mut Kernel,
     toolbox: &Toolbox,
@@ -135,12 +139,18 @@ pub async fn run_task(
         .await?;
     kernel.transition(TaskState::Executing, "starting").await?;
 
-    let has_checks = kernel
+    let has_commands = kernel
         .goal()
         .acceptance_criteria
         .iter()
         .any(|c| c.check_command.is_some());
-    if has_checks && cfg.baseline && cfg.profile == Profile::Full {
+    let has_requirements = kernel
+        .goal()
+        .acceptance_criteria
+        .iter()
+        .any(requirements::is_requirement);
+    let has_checks = has_commands || has_requirements;
+    if has_commands && cfg.baseline && cfg.profile == Profile::Full {
         kernel
             .baseline(toolbox.workspace(), cfg.check_timeout)
             .await?;
@@ -153,18 +163,22 @@ pub async fn run_task(
         Profile::Full => cfg.max_repairs,
         Profile::Bare => 0,
     };
-    // The review compares against where the run started. Outside git there
-    // is nothing to compare: advisory mode skips the review, blocking mode
-    // records that it could not run.
-    let reviewer = match (cfg.profile, cfg.review, reviewer) {
-        (Profile::Full, ReviewMode::Advisory | ReviewMode::Blocking, Some(r)) => {
-            match base_commit(toolbox.workspace().root()).await {
-                Some(base) => Some((r, Some(base))),
-                None if cfg.review == ReviewMode::Blocking => Some((r, None)),
-                None => None,
-            }
-        }
-        _ => None,
+    // The review and the requirement evaluator compare against where the
+    // run started. Outside git there is no diff: advisory mode skips the
+    // review, blocking mode records that it could not run.
+    let base = match &reviewer {
+        Some(_) => base_commit(toolbox.workspace().root()).await,
+        None => None,
+    };
+    let reviewing = cfg.profile == Profile::Full
+        && match cfg.review {
+            ReviewMode::Off => false,
+            ReviewMode::Advisory => base.is_some(),
+            ReviewMode::Blocking => true,
+        };
+    let settings = ReviewSettings {
+        max_output_tokens: cfg.max_output_tokens,
+        pricing: cfg.pricing,
     };
 
     let reason = loop {
@@ -200,7 +214,7 @@ pub async fn run_task(
             AttemptEnd::Budget => {
                 // The work may be done even if the agent never said so:
                 // the gate judges the workspace, not the agent's ending.
-                if has_checks {
+                if has_commands {
                     kernel
                         .transition(TaskState::Verifying, "budget spent; checking the work")
                         .await?;
@@ -225,13 +239,39 @@ pub async fn run_task(
                     "agent finished; running acceptance checks",
                 )
                 .await?;
-            let gate = kernel
+            let mut gate = kernel
                 .verify(toolbox.workspace(), cfg.check_timeout)
                 .await?;
+            // Requirements are judged only once the commands pass: an
+            // evaluator's time is wasted on a change that is still broken.
+            let mut unjudgeable = 0;
+            if has_requirements && commands_hold(kernel) {
+                let outcome = requirements::evaluate(
+                    kernel,
+                    toolbox,
+                    reviewer.as_ref(),
+                    base.as_deref(),
+                    settings,
+                    cancel,
+                )
+                .await?;
+                if outcome == Outcome::WorkspaceChanged && has_commands {
+                    kernel
+                        .verify(toolbox.workspace(), cfg.check_timeout)
+                        .await?;
+                }
+                if matches!(outcome, Outcome::Unusable | Outcome::WorkspaceChanged) {
+                    // No edit by the agent can make a broken evaluator work.
+                    unjudgeable = requirement_count(kernel);
+                }
+                gate = kernel.gate();
+            }
             // Only failures the agent can act on are worth a repair round.
             // When every check passes but none proves the change, the
             // contract is too weak, and no edit can fix that.
-            let fixable = gate.failed + gate.stale + gate.unproven + gate.tampered > 0;
+            let fixable = (gate.failed + gate.stale + gate.unproven + gate.tampered)
+                .saturating_sub(unjudgeable)
+                > 0;
             if !gate.all_satisfied() && fixable {
                 if out_of_rounds {
                     break FinishReason::BudgetExhausted;
@@ -247,7 +287,7 @@ pub async fn run_task(
         }
 
         // Checks pass (or there are none): review the change.
-        let Some((who, base)) = &reviewer else {
+        let Some(who) = reviewer.as_ref().filter(|_| reviewing) else {
             break FinishReason::ModelDone;
         };
         if !has_checks {
@@ -255,11 +295,7 @@ pub async fn run_task(
                 .transition(TaskState::Verifying, "agent finished; reviewing the change")
                 .await?;
         }
-        let settings = ReviewSettings {
-            max_output_tokens: cfg.max_output_tokens,
-            pricing: cfg.pricing,
-        };
-        let report = match base {
+        let report = match &base {
             Some(base) => {
                 let outcome = review::review(kernel, toolbox, who, base, settings, cancel).await;
                 if outcome.workspace_changed {
@@ -318,6 +354,7 @@ fn check_repair_prompt(kernel: &Kernel) -> String {
         .goal()
         .acceptance_criteria
         .iter()
+        .filter(|c| c.check_command.is_some())
         .filter(|c| c.status != CriterionStatus::Passed && c.status != CriterionStatus::Waived)
         .filter_map(|c| {
             let ev = evidence
@@ -331,11 +368,45 @@ fn check_repair_prompt(kernel: &Kernel) -> String {
             })
         })
         .collect();
-    let mut text = prompt::repair_prompt(&failures);
+    let unmet: Vec<prompt::UnmetRequirement> = kernel
+        .goal()
+        .acceptance_criteria
+        .iter()
+        .filter(|c| requirements::is_requirement(c) && c.status == CriterionStatus::Failed)
+        .filter_map(|c| {
+            let ev = evidence.iter().rev().find(|e| e.criterion_id == c.id)?;
+            Some(prompt::UnmetRequirement {
+                requirement: c.expected_behavior.clone(),
+                reason: ev.observed_result.clone(),
+            })
+        })
+        .collect();
+    let mut text = prompt::repair_prompt(&failures, &unmet);
     if !kernel.tampered().is_empty() {
         text.push_str(&prompt::protected_prompt(kernel.tampered()));
     }
     text
+}
+
+/// Whether every command-checked mandatory criterion passed (or is waived)
+/// and no protected file was changed.
+fn commands_hold(kernel: &Kernel) -> bool {
+    kernel.tampered().is_empty()
+        && kernel
+            .goal()
+            .acceptance_criteria
+            .iter()
+            .filter(|c| c.mandatory && c.check_command.is_some())
+            .all(|c| matches!(c.status, CriterionStatus::Passed | CriterionStatus::Waived))
+}
+
+fn requirement_count(kernel: &Kernel) -> usize {
+    kernel
+        .goal()
+        .acceptance_criteria
+        .iter()
+        .filter(|c| requirements::is_requirement(c) && c.status != CriterionStatus::Waived)
+        .count()
 }
 
 async fn native_attempt(

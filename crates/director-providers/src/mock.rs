@@ -43,3 +43,37 @@ impl ModelProvider for ScriptedProvider {
             .ok_or_else(|| ProviderError::Decode("scripted provider ran out of responses".into()))
     }
 }
+
+/// A provider that answers each request with a function of it: for tests
+/// whose replies depend on what is asked (e.g. randomised prompts).
+pub struct FnProvider<F> {
+    answer: F,
+    requests: Mutex<Vec<ModelRequest>>,
+}
+
+impl<F: Fn(&ModelRequest) -> ModelResponse + Send + Sync> FnProvider<F> {
+    pub fn new(answer: F) -> Self {
+        Self {
+            answer,
+            requests: Mutex::default(),
+        }
+    }
+
+    pub fn requests(&self) -> Vec<ModelRequest> {
+        self.requests.lock().map(|r| r.clone()).unwrap_or_default()
+    }
+}
+
+#[async_trait]
+impl<F: Fn(&ModelRequest) -> ModelResponse + Send + Sync> ModelProvider for FnProvider<F> {
+    fn model_ref(&self) -> &str {
+        "mock/fn"
+    }
+
+    async fn complete(&self, req: &ModelRequest) -> Result<ModelResponse, ProviderError> {
+        if let Ok(mut r) = self.requests.lock() {
+            r.push(req.clone());
+        }
+        Ok((self.answer)(req))
+    }
+}

@@ -118,7 +118,7 @@ async fn a_false_claim_of_done_is_never_verified() {
     // The model saw the real check output when asked to repair.
     let last = model.requests().pop().expect("requests");
     let text = serde_json::to_string(&last.messages).expect("json");
-    assert!(text.contains("some failed"));
+    assert!(text.contains("Failed acceptance checks"));
 }
 
 #[tokio::test]

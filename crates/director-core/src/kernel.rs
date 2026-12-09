@@ -1,15 +1,14 @@
 //! The kernel: owns task state, the journal, budgets, the workspace version
 //! and evidence. Every state change goes through here and is journaled.
 
-use std::time::Duration;
+use std::{collections::BTreeMap, time::Duration};
 
 use chrono::Utc;
 use director_contracts::{
-    BudgetLimits, CriterionStatus, Event, EventId, EventKind, EvidenceId, EvidenceRecord,
-    GoalContract, ReviewReport, RunId, TaskId, TaskState, ToolCall, ToolObservation, Usage,
-    VerificationMethod, WorkspaceVersion,
+    BudgetLimits, CriterionId, CriterionStatus, Event, EventId, EventKind, EvidenceId,
+    EvidenceRecord, GoalContract, ReviewReport, RunId, TaskId, TaskState, ToolCall,
+    ToolObservation, Usage, VerificationMethod, WorkspaceVersion,
 };
-use std::collections::BTreeMap;
 
 use director_tools::{
     ContentDigest, Workspace, bound, digest_async, protected_digest_async, run_shell,
@@ -62,6 +61,22 @@ pub struct Kernel {
     protected_start: Option<BTreeMap<String, String>>,
     /// Protected files that currently differ from the start.
     tampered: Vec<String>,
+}
+
+/// The workspace state a piece of evidence describes.
+#[derive(Debug, Clone)]
+pub struct EvidencePoint {
+    pub version: WorkspaceVersion,
+    pub digest: Option<String>,
+}
+
+/// One evaluator verdict on one criterion.
+#[derive(Debug, Clone)]
+pub struct Judgement {
+    pub criterion_id: CriterionId,
+    pub status: CriterionStatus,
+    pub observed: String,
+    pub limitations: Vec<String>,
 }
 
 impl Kernel {
@@ -187,6 +202,11 @@ impl Kernel {
         }
         self.last_review = Some(report.clone());
         self.emit(EventKind::ReviewCompleted { report }).await
+    }
+
+    /// Adds spending that is not a turn of the agent (e.g. an evaluator).
+    pub fn charge(&mut self, usage: &Usage) {
+        self.budget.record(usage);
     }
 
     pub async fn record_model(
@@ -462,24 +482,87 @@ impl Kernel {
                 environment: Some(self.environment.clone()),
                 baseline,
             };
-            if let Some(c) = self
-                .goal
-                .acceptance_criteria
-                .iter_mut()
-                .find(|c| c.id == criterion_id)
-            {
-                if !baseline {
-                    c.status = status;
-                }
-                c.evidence_ids.push(evidence.id);
-            }
-            self.emit(EventKind::EvidenceRecorded {
-                evidence: evidence.clone(),
-            })
-            .await?;
-            self.evidence.push(evidence);
+            self.push_evidence(evidence).await?;
         }
         self.last_check_time = started.elapsed();
+        Ok(())
+    }
+
+    /// Records one piece of evidence and, unless it is a baseline, sets the
+    /// criterion's status from it.
+    async fn push_evidence(&mut self, evidence: EvidenceRecord) -> Result<(), KernelError> {
+        if let Some(c) = self
+            .goal
+            .acceptance_criteria
+            .iter_mut()
+            .find(|c| c.id == evidence.criterion_id)
+        {
+            if !evidence.baseline {
+                c.status = evidence.status;
+            }
+            c.evidence_ids.push(evidence.id);
+        }
+        self.emit(EventKind::EvidenceRecorded {
+            evidence: evidence.clone(),
+        })
+        .await?;
+        self.evidence.push(evidence);
+        Ok(())
+    }
+
+    /// Measures the workspace and returns what evidence taken now describes.
+    /// Take it *before* an evaluator looks, so a change made while it looks
+    /// leaves its verdicts stale.
+    pub async fn evidence_point(&mut self) -> Result<EvidencePoint, KernelError> {
+        self.measure().await?;
+        Ok(EvidencePoint {
+            version: self.version,
+            digest: self.digest.as_ref().map(|d| d.root.clone()),
+        })
+    }
+
+    /// Records verdicts of a model or agent evaluator on requirements.
+    pub async fn record_judgements(
+        &mut self,
+        at: &EvidencePoint,
+        procedure: &str,
+        verdicts: Vec<Judgement>,
+    ) -> Result<(), KernelError> {
+        for v in verdicts {
+            let Some(c) = self
+                .goal
+                .acceptance_criteria
+                .iter()
+                .find(|c| c.id == v.criterion_id)
+            else {
+                continue;
+            };
+            let mut limitations = v.limitations;
+            if !self.tampered.is_empty() {
+                limitations.push(format!(
+                    "protected files were changed ({})",
+                    self.tampered.join(", ")
+                ));
+            }
+            let evidence = EvidenceRecord {
+                schema_version: director_contracts::SCHEMA_VERSION,
+                id: EvidenceId::new(),
+                task_id: self.task_id,
+                criterion_id: c.id,
+                evaluated_version: at.version,
+                method: VerificationMethod::Model,
+                executed_at: Utc::now(),
+                procedure: procedure.to_owned(),
+                observed_result: bound(&v.observed, MAX_EVIDENCE_OUTPUT_BYTES).0,
+                status: v.status,
+                limitations,
+                content_digest: at.digest.clone(),
+                evaluator_digest: Some(gate::evaluator_digest(c)),
+                environment: Some(self.environment.clone()),
+                baseline: false,
+            };
+            self.push_evidence(evidence).await?;
+        }
         Ok(())
     }
 

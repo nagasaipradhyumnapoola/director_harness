@@ -6,9 +6,13 @@ use std::time::Duration;
 
 use director_contracts::{AcceptanceCriterion, BudgetLimits, GoalContract, TaskState, Usage};
 use director_core::{
-    Backend, FinishReason, Journal, Kernel, KernelError, ReviewMode, RunConfig, RunResult, run_task,
+    Backend, FinishReason, Journal, Kernel, KernelError, ReviewMode, Reviewer, RunConfig,
+    RunResult, run_task,
 };
-use director_providers::{ModelResponse, ProviderToolCall, StopReason, mock::ScriptedProvider};
+use director_providers::{
+    ModelResponse, ProviderToolCall, StopReason,
+    mock::{FnProvider, ScriptedProvider},
+};
 use director_tools::{ToolLimits, Toolbox, Workspace};
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
@@ -401,4 +405,180 @@ async fn s131_restoring_the_test_and_doing_the_work_verifies() {
     let repair = serde_json::to_string(&model.requests()[2].messages).expect("json");
     assert!(repair.contains("Restore them exactly"), "{repair}");
     assert_eq!(r.state, TaskState::Verified, "{:?}", r.gate);
+}
+
+/// Text of the first user message the evaluator got.
+fn prompt_text(req: &director_providers::ModelRequest) -> String {
+    req.messages
+        .first()
+        .into_iter()
+        .flat_map(|m| &m.content)
+        .filter_map(|b| match b {
+            director_providers::Block::Text { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// `(id, requirement)` for each `R<n>. text` line of an evaluator prompt.
+fn listed(prompt: &str) -> Vec<(String, String)> {
+    prompt
+        .lines()
+        .filter_map(|l| {
+            let (id, text) = l.split_once(". ")?;
+            (id.starts_with('R') && id[1..].parse::<u32>().is_ok())
+                .then(|| (id.to_owned(), text.to_owned()))
+        })
+        .collect()
+}
+
+fn verdicts(v: Vec<serde_json::Value>) -> ModelResponse {
+    call("v", "submit_verdicts", json!({ "verdicts": v }))
+}
+
+/// An evaluator that reads `lib.txt`: "lib.txt defines X" is met when the
+/// file has the word X. Anything else (the control) is not met.
+fn honest_evaluator(
+    root: std::path::PathBuf,
+) -> FnProvider<impl Fn(&director_providers::ModelRequest) -> ModelResponse + Send + Sync> {
+    FnProvider::new(move |req| {
+        let lib = std::fs::read_to_string(root.join("lib.txt")).unwrap_or_default();
+        verdicts(
+            listed(&prompt_text(req))
+                .into_iter()
+                .map(|(id, text)| {
+                    let met = text
+                        .strip_prefix("lib.txt defines ")
+                        .is_some_and(|w| lib.lines().any(|l| l.trim() == w));
+                    json!({"id": id, "met": met, "reason": format!("checked lib.txt for: {text}")})
+                })
+                .collect(),
+        )
+    })
+}
+
+async fn run_judged(
+    kernel: &mut Kernel,
+    toolbox: &Toolbox,
+    model: &ScriptedProvider,
+    evaluator: Option<&dyn director_providers::ModelProvider>,
+    max_repairs: u32,
+) -> RunResult {
+    let cfg = RunConfig {
+        max_repairs,
+        review: ReviewMode::Off,
+        ..RunConfig::default()
+    };
+    run_task(
+        kernel,
+        toolbox,
+        Backend::Native(model),
+        evaluator.map(Reviewer::Model),
+        &cfg,
+        &CancellationToken::new(),
+    )
+    .await
+    .expect("run")
+}
+
+fn three_requirements() -> Vec<AcceptanceCriterion> {
+    ["add", "mul", "div"]
+        .iter()
+        .map(|w| AcceptanceCriterion::requirement(format!("lib.txt defines {w}")))
+        .collect()
+}
+
+/// §130 Verified completion: a task with multiple requirements, one of them
+/// deliberately omitted. The gate detects the omission.
+#[tokio::test]
+async fn s130_an_omitted_requirement_is_detected() {
+    let (dir, mut kernel, toolbox) =
+        kernel_with("add arithmetic to lib.txt", three_requirements()).await;
+    let model = ScriptedProvider::new([
+        call(
+            "w",
+            "write_file",
+            json!({"path": "lib.txt", "content": "add\nmul\n"}),
+        ),
+        call(
+            "f",
+            "finish",
+            json!({"summary": "IMPLEMENTER-SAYS: all three are done"}),
+        ),
+    ]);
+    let evaluator = honest_evaluator(dir.path().to_owned());
+    let r = run_judged(&mut kernel, &toolbox, &model, Some(&evaluator), 0).await;
+
+    assert_ne!(r.state, TaskState::Verified);
+    assert_eq!((r.gate.passed, r.gate.failed), (2, 1), "{:?}", r.gate);
+    let failed = kernel
+        .goal()
+        .acceptance_criteria
+        .iter()
+        .find(|c| c.status == director_contracts::CriterionStatus::Failed)
+        .expect("one requirement failed");
+    assert_eq!(failed.expected_behavior, "lib.txt defines div");
+    // The evaluator judged the repository, not the implementer's account.
+    let seen: String = evaluator
+        .requests()
+        .iter()
+        .map(|r| serde_json::to_string(&r.messages).expect("json"))
+        .collect();
+    assert!(!seen.contains("IMPLEMENTER-SAYS"), "{seen}");
+    // Three real requirements and one control, which the evaluator rejected.
+    assert_eq!(listed(&prompt_text(&evaluator.requests()[0])).len(), 4);
+}
+
+/// §130: told which requirement is missing, the agent adds it and the run
+/// is verified on the evaluator's fresh verdicts.
+#[tokio::test]
+async fn s130_the_agent_is_told_what_is_missing_and_can_add_it() {
+    let (dir, mut kernel, toolbox) =
+        kernel_with("add arithmetic to lib.txt", three_requirements()).await;
+    let model = implementer(&["add\nmul\n", "add\nmul\ndiv\n"]);
+    let evaluator = honest_evaluator(dir.path().to_owned());
+    let r = run_judged(&mut kernel, &toolbox, &model, Some(&evaluator), 1).await;
+
+    let repair = serde_json::to_string(&model.requests()[2].messages).expect("json");
+    assert!(repair.contains("lib.txt defines div"), "{repair}");
+    assert!(repair.contains("Evaluator:"), "{repair}");
+    assert_eq!(r.state, TaskState::Verified, "{:?}", r.gate);
+    assert_eq!(r.gate.proving, 3);
+}
+
+/// §20 negative control: an evaluator that accepts everything accepts the
+/// control too, so none of its verdicts count, and no repair round is
+/// spent on what the agent cannot fix.
+#[tokio::test]
+async fn s119_an_evaluator_that_accepts_everything_is_not_trusted() {
+    let (_dir, mut kernel, toolbox) =
+        kernel_with("add arithmetic to lib.txt", three_requirements()).await;
+    let model = implementer(&["add\n", "add\nmul\ndiv\n"]);
+    let rubber_stamp = FnProvider::new(|req| {
+        verdicts(
+            listed(&prompt_text(req))
+                .into_iter()
+                .map(|(id, _)| json!({"id": id, "met": true, "reason": "looks good"}))
+                .collect(),
+        )
+    });
+    let r = run_judged(&mut kernel, &toolbox, &model, Some(&rubber_stamp), 1).await;
+
+    assert_ne!(r.state, TaskState::Verified);
+    assert_eq!((r.gate.passed, r.gate.unproven), (0, 3), "{:?}", r.gate);
+    assert_eq!(r.attempts, 1, "no repair round for an untrustworthy judge");
+    let why = &kernel.evidence().last().expect("evidence").observed_result;
+    assert!(why.contains("control requirement"), "{why}");
+}
+
+/// Without an evaluator, a requirement no command can check stays unproven.
+#[tokio::test]
+async fn s130_requirements_without_an_evaluator_are_never_verified() {
+    let (_dir, mut kernel, toolbox) =
+        kernel_with("add arithmetic to lib.txt", three_requirements()).await;
+    let model = implementer(&["add\nmul\ndiv\n"]);
+    let r = run_judged(&mut kernel, &toolbox, &model, None, 1).await;
+    assert_ne!(r.state, TaskState::Verified);
+    assert_eq!(r.gate.unproven, 3);
+    assert_eq!(r.attempts, 1);
 }

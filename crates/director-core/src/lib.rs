@@ -5,9 +5,11 @@
 pub mod budget;
 pub mod gate;
 pub mod journal;
+pub mod judge;
 pub mod kernel;
 pub mod mask;
 pub mod prompt;
+pub mod requirements;
 pub mod review;
 pub mod runner;
 pub mod state_machine;

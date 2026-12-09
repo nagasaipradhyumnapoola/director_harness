@@ -2,7 +2,7 @@
 
 use std::fmt::Write as _;
 
-use director_contracts::GoalContract;
+use director_contracts::{GoalContract, VerificationMethod};
 
 pub const SYSTEM_PROMPT: &str = "\
 You are Director's coding agent, working inside a software repository.
@@ -36,10 +36,22 @@ pub fn task_prompt(goal: &GoalContract) -> String {
             let _ = writeln!(p, "- `{c}`");
         }
     }
+    let reqs: Vec<_> = goal
+        .acceptance_criteria
+        .iter()
+        .filter(|c| c.mandatory && c.verification_method == VerificationMethod::Model)
+        .map(|c| c.expected_behavior.as_str())
+        .collect();
+    if !reqs.is_empty() {
+        p.push_str(
+            "\nAn independent evaluator will also read your change and check these requirements:\n",
+        );
+        for r in reqs {
+            let _ = writeln!(p, "- {r}");
+        }
+    }
     if !goal.protected_paths.is_empty() {
-        p.push_str("
-These paths are protected: they define how the work is checked. Do not change them; if one looks wrong, say so in your summary:
-");
+        p.push_str("\nThese paths are protected: they define how the work is checked. Do not change them; if one looks wrong, say so in your summary:\n");
         for path in &goal.protected_paths {
             let _ = writeln!(p, "- {path}");
         }
@@ -55,11 +67,28 @@ pub struct CheckFailure {
     pub regression: bool,
 }
 
+/// A requirement the evaluator found unmet, for the repair message.
+pub struct UnmetRequirement {
+    pub requirement: String,
+    pub reason: String,
+}
+
 /// Message sent after a failed verification, so the agent can repair.
-pub fn repair_prompt(failures: &[CheckFailure]) -> String {
+pub fn repair_prompt(failures: &[CheckFailure], unmet: &[UnmetRequirement]) -> String {
     let mut p = String::from(
-        "Director ran the acceptance checks and some failed. Fix the cause, then finish again.\n",
+        "Director checked your work and it is not done yet. Fix the cause, then finish again.\n",
     );
+    if !unmet.is_empty() {
+        p.push_str(
+            "\nAn independent evaluator read the repository and found these requirements not met:\n",
+        );
+        for u in unmet {
+            let _ = write!(p, "\n- {}\n  Evaluator: {}\n", u.requirement, u.reason);
+        }
+    }
+    if !failures.is_empty() {
+        p.push_str("\nFailed acceptance checks:\n");
+    }
     if failures.iter().any(|f| f.regression) {
         p.push_str(
             "\nChecks marked REGRESSION passed before you started: your change broke \

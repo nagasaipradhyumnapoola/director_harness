@@ -87,6 +87,16 @@ impl AcceptanceCriterion {
         }
     }
 
+    /// A requirement no command can check, judged by an independent
+    /// evaluator that reads the change (spec §20).
+    pub fn requirement(expected_behavior: impl Into<String>) -> Self {
+        Self {
+            verification_method: VerificationMethod::Model,
+            check_command: None,
+            ..Self::deterministic(expected_behavior, String::new())
+        }
+    }
+
     /// A check that must keep passing, e.g. the existing test suite.
     pub fn regression(expected_behavior: impl Into<String>, command: impl Into<String>) -> Self {
         Self {
