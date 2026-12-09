@@ -75,6 +75,8 @@ The DistDebug subset needs the benchmark containers (blocked like Phase 1's evid
 
 Goal (§121): the model gets the right context and skills for the task, and no more, and the project remembers what it learned. Measure quality and token use against Phase 3. There is no desktop app yet, so Skills settings and the Skill Assistant are CLI commands for now; the desktop screens come with the app.
 
+Status as of 2026-12-10: steps 1 to 7 are built and tested (ADR-016, ADR-017). Exit tests in `crates/director-core/tests/phase4_exit.rs` cover policy enforcement, memory recall across runs, and routing a skill whose files are read on demand. Measurements in `phase4_measure.rs`: compiled context about 10% of loading everything on a fixture task; router precision and recall 1.00 on 12 fixed tasks; the task and pinned rules survive a one-token budget.
+
 1. **Project memory (§32–33).** A SQLite store with FTS5 search in `.director/memory.db`, separate from the append-only journal because memory is edited.
    - Each record has a category, a compact statement, a scope, a source, a kind (confirmed instruction, verified observation, hypothesis, exploratory) and the version it applies to. Records can be pinned, superseded and marked invalid.
    - Edits keep the old revision and deletions are soft unless forced, so provenance and rollback survive.

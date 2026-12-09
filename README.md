@@ -66,6 +66,41 @@ After the checks pass, a reviewer model reads the run's diff like a review bot o
 - `--review-agent codex` (or `claude`) lets an installed agent CLI review in read-only mode with its own login, so no API key is needed. If it edits any file, its review is thrown away.
 - The reviewer never sees `.env`, key files or Director's own state.
 
+### Project memory, policies and context
+
+Each task's first message is compiled, not dumped (ADR-017):
+
+- **Pinned, never trimmed:** the task, its Goal Contract, the project's policy constraints and pinned memory.
+- **Budgeted** (estimated tokens): relevant memory, the selected skills, a summary of the project and the files to look at first. What did not fit is counted and named, and a native agent can fetch it with the `recall` tool.
+- The result is deterministic, so provider prompt caches stay warm. Every compiled context is journaled with per-section token counts. `--no-context` turns it off.
+- On a fixture CSV task the compiled context is about 10% of what loading the whole skill library, all memory and the project summary would cost (`crates/director-core/tests/phase4_measure.rs`).
+
+The parts it draws on:
+
+- **Memory** (`.director/memory.db`, `director memory add|list|search|show|edit|pin|unpin|forget|supersede|export|import`). Each record has a category, a kind (the user's instruction, an observation backed by evidence, a hypothesis, exploratory), a scope and its source. Edits keep the old revision. A statement that contradicts a pinned one is flagged. Resolved failures are added automatically as lessons, so the next run starts with what the last one learned.
+- **Policies** (`.director/policies/*.toml`) are enforced in code, not just described:
+
+  ```toml
+  constraints = ["Money amounts are integers in cents."]
+  protect = ["tests/golden"]
+  deny_commands = ["git push", "npm publish"]
+  required_checks = ["cargo test --workspace"]
+  ```
+
+  A repository's policies apply only after you trust them (`director policies --trust`), and changing them needs trusting again. `deny_commands` is a guardrail, not a sandbox (ADR-016).
+- **Digital twin** (`director twin`): languages, manifests, components, entry points, test commands, open failures and recent verification results. It is built without a model and updated incrementally.
+
+### Skills
+
+Agent Skills-compatible packages (a folder with `SKILL.md` plus scripts, references and assets), kept whole (spec §36, §39):
+
+- **Scopes**, in rising precedence: global (`~/.director/skills`), agent (`--agent`), project (`.director/skills`, shared through git) and task (`--skill ./path`). A same-name skill shadows the lower one, and this is reported.
+- **Project skills are instructions from the repository's authors.** They are not used, routed or activated by name until you run `director skills trust`. Until then they cannot hide a trusted global skill of the same name.
+- **Routing is deterministic.** Words from the task are matched against each skill's name, keywords and description, with a bonus for the project's language. A skill written for another language is never chosen, and a weak match beside a strong one is dropped. On 12 fixture tasks this gives precision 1.00 and recall 1.00. The agent sees the selected `SKILL.md` bodies and reads other files with `read_skill_file`, which serves only the files the package lists.
+- `director skills list|show|import|remove|enable|disable|pin|unpin|exclude|include|trust|route`. Import takes a folder or a git URL, records its source, revision and license, never sets executable bits and never overwrites.
+- **`director skills stats`** shows how finished tasks went with and without each skill: verified rate, diagnosed failures, token cost, and results per version. It is measured from the journal, never from a model's opinion of a skill.
+- **`director skills assist "<request>" --model preset/model`** runs the Skill Assistant, a conversation of its own with its own turn and token budget. It can list, read, compare and measure skills, and inspect a folder or URL you named without installing it, flagging risky script patterns. Every change it proposes (import, create, remove, pin...) asks you at the terminal first. It has no web search, so give it the URL.
+
 Other commands: `director agents`, `director providers`, `director status <task>`, `director failures [task]`, `director doctor`. Add `--json` to `run` for machine-readable events and results. SWE-bench tooling lives in [benchmarks/](benchmarks/README.md).
 
 ## Goals

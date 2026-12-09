@@ -117,3 +117,17 @@ Format: context → decision → consequences. Status `accepted` unless noted. D
   - A script file the agent writes can still run anything. This is the documented limit. The protected policy folder stops the agent from changing the rules themselves.
   - Some ordinary commands are refused while rules are set (`bash -x script.sh`, `node -r ts-node/register x.ts`). Projects that need them can drop the rule or wrap them in a script.
   - External agents run their own commands, so the rule cannot apply to them. `director run` warns when both are set.
+
+## ADR-017 Compiled context and a deterministic, measured skill library
+- **Date:** 2026-12-10. **Context:** spec §28–29, §32–40, §121: the agent should get the project's rules, memory and skills it needs for the task and no more, and skills should be judged by results. Loading everything is expensive and buries the rules. Letting a model choose context or rate skills makes runs unrepeatable and lets text in a repository steer the agent.
+- **Decision:**
+  - **Compile, do not dump.** The first message is built from sections in a fixed order. The task, its Goal Contract, policy constraints and pinned memory are never trimmed. Memory, skills, the project summary and places to look have token budgets. What is left out is counted and named, and the native agent can fetch it with `recall`. Output is deterministic, so provider prompt caches stay warm, and each compiled context is journaled with per-section token counts.
+  - **Route without a model.** Skills are scored on the task's words against each skill's name, keywords and description, plus the project's language from the digital twin and known failures. A skill for another language is never chosen. One weaker than half of the best match is dropped. Selection is in three stages: an index, the `SKILL.md` body, then files read on demand, limited to the files the package lists.
+  - **Repository content is untrusted until the user says otherwise.** Project policies and project skills apply only after `trust`, which is bound to their fingerprint. Before that, a project skill cannot be routed, activated by name, or hide a trusted skill of the same name.
+  - **Measure skills by outcomes.** Each run records the skills it used and their versions. `skills stats` compares verified rates with and without a skill, per version, and states that this is observational, not a controlled trial. No skill is promoted because a model says it is better.
+  - **The Skill Assistant proposes; the user decides.** It is a separate conversation with its own budget. It reads only the library and sources the user named in the request (using the user's text, not the model's). Every change is confirmed at the terminal, in a prompt that control characters cannot redraw.
+- **Consequences:**
+  - Measured on fixtures: compiled context is about 10% of loading everything, and routing on 12 tasks has precision and recall of 1.00 (`tests/phase4_measure.rs`). Fixtures are not real projects. The numbers guard against regressions; they are not a benchmark.
+  - Word matching misses synonyms the skill does not list ("ship" for "deploy"). Skill authors fix that with keywords. An embedding index can come later behind the same interface, if measurements show it helps.
+  - Token counts are estimates (bytes/4), not a tokenizer's counts.
+  - Skills settings and the Skill Assistant are CLI commands until the desktop app exists. The assistant has no web research, because Director has no web tool yet.
