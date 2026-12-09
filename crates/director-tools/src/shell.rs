@@ -391,18 +391,24 @@ fn is_one_of(w: &Word, names: &[&str]) -> bool {
     })
 }
 
-/// Paths that name stdin or an already open file rather than a script.
-fn is_stream(path: &str) -> bool {
-    path == "-"
-        || path.starts_with("/dev/")
-        || path.starts_with("/proc/")
-        || matches!(path, "con" | "con:" | "conin$")
+/// Whether a would-be script names stdin or an already open file, in any
+/// spelling: `.//dev/stdin`, `dev/fd/0` run from `/`, or a Windows device
+/// such as `..\CON` (whose separators `unescaped` has dropped, so its file
+/// name is checked in `program`).
+fn is_stream(w: &Word) -> bool {
+    let p = w.unescaped.as_str();
+    p == "-"
+        || ["dev/", "proc/", "fd/", "stdin"]
+            .iter()
+            .any(|s| p.contains(s))
+        || matches!(w.program.as_str(), "con" | "con:" | "conin$")
 }
 
-/// Options an interpreter may get before its file or module: none carries
-/// code or takes a value (`-m` is handled on its own). Words are lowercase.
-const SAFE_INTERPRETER_OPTIONS: &[&str] =
-    &["-u", "-b", "-o", "-oo", "-i", "-q", "-w", "-s", "--test"];
+/// Options Python may get before its file or `-m module`. Words are
+/// lowercased, so each must take no value and carry no code in either case
+/// (`-u`/`-U`, `-b`/`-B`, `-q`, `-s`/`-S`, `-O`, `-OO`). Other interpreters
+/// get none: their single-letter options overlap with ones that take values.
+const SAFE_PYTHON_OPTIONS: &[&str] = &["-u", "-b", "-q", "-s", "-o", "-oo"];
 
 /// Options PowerShell may get before `-File`.
 const SAFE_POWERSHELL_OPTIONS: &[&str] = &["-noprofile", "-nop", "-noninteractive", "-nologo"];
@@ -435,31 +441,33 @@ fn runs_hidden_code(cmd: &[Word], i: usize, runner: Runner) -> bool {
     {
         return false;
     }
-    let mut rest = args.iter().map(|a| a.unescaped.as_str());
+    let mut rest = args.iter();
     match runner {
         Runner::Shell => !rest.next().is_some_and(|first| {
-            !first.starts_with('-') && !first.starts_with('+') && !is_stream(first)
+            let f = first.unescaped.as_str();
+            !f.starts_with('-') && !f.starts_with('+') && !is_stream(first)
         }),
         Runner::PowerShell => {
             let mut next = rest.next();
-            while next.is_some_and(|a| SAFE_POWERSHELL_OPTIONS.contains(&a)) {
+            while next.is_some_and(|a| SAFE_POWERSHELL_OPTIONS.contains(&a.unescaped.as_str())) {
                 next = rest.next();
             }
-            let script = match next {
-                Some("-file" | "-f") => rest.next(),
-                _ => None,
-            };
-            !script.is_some_and(|p| p.ends_with(".ps1") && !is_stream(p))
+            let script = next
+                .filter(|a| matches!(a.unescaped.as_str(), "-file" | "-f"))
+                .and_then(|_| rest.next());
+            !script.is_some_and(|p| p.unescaped.ends_with(".ps1") && !is_stream(p))
         }
         Runner::Interpreter => {
-            for a in rest.by_ref() {
-                if a == "-m" {
+            let python = is_one_of(&cmd[i], &["python", "py", "pypy"]);
+            for w in rest.by_ref() {
+                let a = w.unescaped.as_str();
+                if python && a == "-m" {
                     return false; // the next word is a module name
                 }
-                if SAFE_INTERPRETER_OPTIONS.contains(&a) {
+                if python && SAFE_PYTHON_OPTIONS.contains(&a) {
                     continue;
                 }
-                return a.starts_with('-') || a.starts_with('/') && a.len() <= 3 || is_stream(a);
+                return a.starts_with('-') || a.starts_with('/') && a.len() <= 3 || is_stream(w);
             }
             true // nothing to run but stdin
         }
@@ -478,8 +486,8 @@ fn hides_command(cmd: &[Word]) -> bool {
             return true;
         }
         if w.is("cmd") {
-            // cmd.exe runs only commands given as text (/c, /k).
-            return !cmd[i + 1..].iter().all(|a| a.unescaped == "/?");
+            // cmd.exe runs only commands given as text (/c, /k) or stdin.
+            return true;
         }
         if is_one_of(w, &["powershell", "pwsh"]) {
             return runs_hidden_code(cmd, i, Runner::PowerShell);
@@ -651,6 +659,16 @@ mod tests {
         assert!(opaque("mawk x"));
         assert!(opaque("nawk x"));
         assert_eq!(denied_by("python -u -m pytest", &deny), None);
+        assert!(opaque("cmd"));
+        assert!(opaque("python -W x -i"));
+        assert!(opaque("python -X x -i"));
+        assert!(opaque("php -B code -R x f"));
+        assert!(opaque("perl -i -e x"));
+        assert!(opaque("bash .//dev/stdin"));
+        assert!(opaque("python ./dev/fd/0"));
+        assert!(opaque("bash ..\\..\\CON"));
+        assert!(opaque("bash /dev/stdin"));
+        assert_eq!(denied_by("bash scripts/check.sh > /dev/null", &deny), None);
         assert_eq!(denied_by("git pushx", &deny), None);
         assert_eq!(denied_by("git status && cargo test", &deny), None);
         // Nothing is restricted without a pattern.

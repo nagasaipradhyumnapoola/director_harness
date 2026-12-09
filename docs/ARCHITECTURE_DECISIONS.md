@@ -106,3 +106,14 @@ Format: context → decision → consequences. Status `accepted` unless noted. D
 ## ADR-011 Licence — **open**
 - **Context:** public repository with no licence = all rights reserved by default.
 - **Decision:** pending user choice (e.g. MIT, Apache-2.0, or proprietary).
+
+## ADR-016 Deny rules are a guardrail on the agent's commands, not a sandbox
+- **Date:** 2026-12-09. **Context:** spec §33: a project policy can forbid commands (`deny_commands`). Five rounds of security review showed that a matcher over command text can be routed around in many small ways (paths, wrappers, option values, stdin, encodings).
+- **Decision:**
+  - **Match broadly.** A pattern matches any simple command in which its first word is a command word (compared by file name, quotes and escapes dropped) and its other words follow in order. A false refusal is cheap: the agent is told why and does the task another way.
+  - **Fail closed on what cannot be read.** While any rule is set, these are refused: expansions (`$`, backticks, `%VAR%`), evaluators (`eval`, `xargs`, `source`, `busybox`, every awk, `cmd`, `Invoke-Expression`), `env` with options, and redirects into a shell or interpreter. A shell or interpreter is allowed only when it is given a script file (or, for Python, `-m module`) with nothing before it except options known to take no value. PowerShell is allowed only as `-File <path>.ps1`.
+  - **Say what it is.** The docs, the refusal text and this ADR call it a guardrail. Real enforcement means running the agent where the command cannot reach the network or the credentials. That is the agent sandboxing in spec §107 and the reproducible environments in §70, not more text matching.
+- **Consequences:**
+  - A script file the agent writes can still run anything. This is the documented limit. The protected policy folder stops the agent from changing the rules themselves.
+  - Some ordinary commands are refused while rules are set (`bash -x script.sh`, `node -r ts-node/register x.ts`). Projects that need them can drop the rule or wrap them in a script.
+  - External agents run their own commands, so the rule cannot apply to them. `director run` warns when both are set.
