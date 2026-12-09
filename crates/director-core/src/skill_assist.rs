@@ -79,9 +79,37 @@ pub enum Change {
     },
 }
 
+/// Text safe to print on a terminal: control characters (escape
+/// sequences, carriage returns) and bidirectional overrides become spaces,
+/// so a model or a package cannot redraw a confirmation prompt. Newlines
+/// and tabs are kept only when `multiline`.
+pub fn printable(s: &str, multiline: bool) -> String {
+    s.chars()
+        .map(|c| {
+            let bidi = matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}');
+            if (multiline && (c == '\n' || c == '\t')) || !(c.is_control() || bidi) {
+                c
+            } else {
+                ' '
+            }
+        })
+        .collect()
+}
+
+/// Whether `source` is one the user named in their request: the assistant
+/// only fetches or reads what the user pointed it at.
+fn named_in(request: &str, source: &str) -> bool {
+    let s = source.trim().trim_end_matches(['/', '\\']);
+    !s.is_empty() && request.contains(s)
+}
+
 impl Change {
-    /// What the user is asked to confirm.
+    /// What the user is asked to confirm, safe to print.
     pub fn describe(&self) -> String {
+        printable(&self.describe_raw(), false)
+    }
+
+    fn describe_raw(&self) -> String {
         match self {
             Self::Import { source, path, into } => format!(
                 "import the skill package(s) from {source}{} into the {} library",
@@ -104,7 +132,15 @@ impl Change {
                 } else {
                     format!(
                         " (with {})",
-                        files.keys().cloned().collect::<Vec<_>>().join(", ")
+                        files
+                            .keys()
+                            .map(|f| if f.starts_with("scripts/") {
+                                format!("{f} [script]")
+                            } else {
+                                f.clone()
+                            })
+                            .collect::<Vec<_>>()
+                            .join(", ")
                     )
                 }
             ),
@@ -623,7 +659,7 @@ fn describe_skill(lib: &Library, s: &skills::Skill) -> String {
     out
 }
 
-fn run_tool(env: &AssistEnv, name: &str, a: &Value) -> (String, bool) {
+fn run_tool(env: &AssistEnv, request: &str, name: &str, a: &Value) -> (String, bool) {
     let lib = library(env);
     let find = |n: &str| {
         lib.get(n)
@@ -727,10 +763,17 @@ fn run_tool(env: &AssistEnv, name: &str, a: &Value) -> (String, bool) {
                     .collect()
             })
         }
-        "inspect_source" => inspect(
-            a["source"].as_str().unwrap_or_default(),
-            a["path"].as_str().filter(|p| !p.is_empty()),
-        ),
+        "inspect_source" => {
+            let source = a["source"].as_str().unwrap_or_default();
+            if named_in(request, source) {
+                inspect(source, a["path"].as_str().filter(|p| !p.is_empty()))
+            } else {
+                Err(format!(
+                    "`{source}` is not in the user's request; only sources the user named can be \
+                     inspected. Ask the user for the URL or path."
+                ))
+            }
+        }
         _ => Err(format!("unknown tool `{name}`")),
     };
     match r {
@@ -804,7 +847,7 @@ pub async fn assist(
                     }
                 }
             } else {
-                run_tool(env, &tc.name, &tc.args)
+                run_tool(env, request, &tc.name, &tc.args)
             };
             results.push(Block::ToolResult {
                 id: tc.id.clone(),
@@ -853,6 +896,26 @@ mod tests {
             stop: StopReason::EndTurn,
             usage: Usage::default(),
         }
+    }
+
+    #[test]
+    fn prompts_cannot_be_redrawn_and_only_named_sources_are_fetched() {
+        let c = Change::Remove {
+            name: "x\r\x1b[2KApply? approved\u{202E}".into(),
+            from: Scope::Global,
+        };
+        let d = c.describe();
+        assert!(
+            !d.contains('\r') && !d.contains('\x1b') && !d.contains('\u{202E}'),
+            "{d:?}"
+        );
+        assert_eq!(printable("a\nb\x07", true), "a\nb ");
+        assert!(named_in(
+            "import https://github.com/a/b please",
+            "https://github.com/a/b/"
+        ));
+        assert!(!named_in("organise my skills", "http://169.254.169.254/x"));
+        assert!(!named_in("anything", "  "));
     }
 
     #[test]
@@ -923,7 +986,7 @@ mod tests {
         };
         let out = assist(
             &provider,
-            "set up my skills",
+            &format!("look at the skills in {src_s} and set up my library"),
             &env,
             AssistBudget::default(),
             &mut approve,

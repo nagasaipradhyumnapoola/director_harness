@@ -268,7 +268,10 @@ pub async fn run(args: SkillsArgs) -> Result<()> {
                 director_core::skill_assist::assist(&provider, request, &env, budget, &mut confirm)
                     .await;
             if !out.reply.is_empty() {
-                println!("{}", out.reply.trim());
+                println!(
+                    "{}",
+                    director_core::skill_assist::printable(out.reply.trim(), true)
+                );
             }
             for a in &out.applied {
                 eprintln!("applied: {a}");
