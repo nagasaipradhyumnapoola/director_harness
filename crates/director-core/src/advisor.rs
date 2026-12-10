@@ -20,22 +20,36 @@ use serde_json::{Value, json};
 use crate::prompt::clip;
 use crate::skill_assist::printable;
 
-/// Characters that do not show in a terminal but reach the agent: controls
-/// other than newline and tab, and the format, line and paragraph
-/// separators (Unicode Cc, Cf, Zl, Zp, including the tag block). A task
-/// holding any of them could read differently from what the user approved.
+/// Characters that may not show as what they are in a terminal, yet reach
+/// the agent. This is an allowlist: a character passes only if it is a
+/// newline, a tab, or in a visible general category (letters, marks,
+/// numbers, punctuation, symbols, space separators). That leaves out
+/// controls, format characters, line and paragraph separators, private-use
+/// and unassigned code points. Visible-category characters that still
+/// render as nothing are refused by name: variation selectors, the
+/// combining grapheme joiner, Hangul and Khmer fillers, Mongolian
+/// variation selectors and the blank Braille pattern.
 pub fn hidden_chars(s: &str) -> Vec<char> {
-    let hidden = |c: char| {
-        (c.is_control() && c != '\n' && c != '\t')
-            || matches!(c,
-                '\u{00AD}' | '\u{0600}'..='\u{0605}' | '\u{061C}' | '\u{06DD}' | '\u{070F}'
-                | '\u{0890}'..='\u{0891}' | '\u{08E2}' | '\u{180E}' | '\u{200B}'..='\u{200F}'
-                | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206F}'
-                | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}' | '\u{110BD}' | '\u{110CD}'
-                | '\u{13430}'..='\u{1343F}' | '\u{1BCA0}'..='\u{1BCA3}'
-                | '\u{1D173}'..='\u{1D17A}' | '\u{E0001}' | '\u{E0020}'..='\u{E007F}')
+    use unicode_properties::{GeneralCategory, GeneralCategoryGroup as G, UnicodeGeneralCategory};
+    let blank = |c: char| {
+        matches!(c,
+            '\u{034F}' | '\u{115F}' | '\u{1160}' | '\u{17B4}' | '\u{17B5}'
+            | '\u{180B}'..='\u{180F}' | '\u{2800}' | '\u{3164}' | '\u{FE00}'..='\u{FE0F}'
+            | '\u{FFA0}' | '\u{E0100}'..='\u{E01EF}')
     };
-    let mut out: Vec<char> = s.chars().filter(|c| hidden(*c)).collect();
+    let visible = |c: char| {
+        c == '\n'
+            || c == '\t'
+            || (!blank(c)
+                && match c.general_category_group() {
+                    G::Letter | G::Mark | G::Number | G::Punctuation | G::Symbol => true,
+                    // Only space separators: line and paragraph separators
+                    // break lines the user does not see.
+                    G::Separator => c.general_category() == GeneralCategory::SpaceSeparator,
+                    G::Other => false,
+                })
+    };
+    let mut out: Vec<char> = s.chars().filter(|c| !visible(*c)).collect();
     out.sort_unstable();
     out.dedup();
     out
@@ -785,12 +799,25 @@ mod tests {
             "a\u{2028}b",
             "a\rb",
             "\u{FEFF}go",
+            "a\u{034F}b",
+            "\u{3164}",
+            "\u{115F}x",
+            "\u{FFA0}",
+            "\u{2800}",
+            "x\u{FE0F}",
+            "x\u{E0100}",
+            "\u{E000}",
+            "\u{F0000}",
+            "\u{0378}",
         ] {
             let r =
                 handoff_from(&json!({"kind": "send_to_agent", "title": "x", "content": hidden}));
             assert!(r.is_err(), "{hidden:?}");
         }
-        assert!(hidden_chars("line one\n\tindented, café, 日本").is_empty());
+        assert!(
+            hidden_chars("line one\n\tindented, café, 日本, naïve (e\u{0301}), ½ → ✓ $€")
+                .is_empty()
+        );
         // A thread edited on disk is caught when applied.
         let tmp = tempfile::tempdir().expect("tmp");
         let mut t = Thread::new("mock/x", None);
