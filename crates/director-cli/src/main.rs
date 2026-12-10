@@ -4,6 +4,7 @@ mod eval_cmd;
 mod memory_cmd;
 mod profiles_cmd;
 mod providers_cmd;
+mod sessions_cmd;
 mod skills_cmd;
 
 use std::{
@@ -76,6 +77,9 @@ enum Command {
     Memory(memory_cmd::MemoryArgs),
     /// The skill library: list, import, pin, exclude, trust, route.
     Skills(skills_cmd::SkillsArgs),
+    /// Agent session history: find, search, import and resume Claude Code
+    /// and Codex sessions with their original model.
+    Sessions(sessions_cmd::SessionsArgs),
     /// Execution profiles: list, show, and results per profile and task kind.
     Profiles(profiles_cmd::ProfilesArgs),
     /// Run a suite of fixture tasks under several profiles and compare.
@@ -325,6 +329,7 @@ async fn main() -> ExitCode {
         } => failures(task_id.as_deref(), &repo, state_dir, limit, json).await,
         Command::Memory(args) => memory_cmd::run(args).await,
         Command::Skills(args) => skills_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
+        Command::Sessions(args) => sessions_cmd::run(args).await,
         Command::Profiles(args) => profiles_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
         Command::Eval(args) => eval_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
         Command::Twin {

@@ -8,6 +8,7 @@ pub mod detect;
 pub mod headless;
 pub mod login;
 pub mod registry;
+pub mod sessions;
 pub mod shim;
 
 pub use acp::run_acp;
