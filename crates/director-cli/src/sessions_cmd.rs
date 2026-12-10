@@ -138,7 +138,7 @@ fn all_sessions(hs: &[Harness], limit: usize) -> Vec<(Session, bool)> {
     out
 }
 
-fn find(reference: &str) -> Result<Session> {
+pub(crate) fn find(reference: &str) -> Result<Session> {
     let (h, id) = match reference.split_once(':') {
         Some((h, id)) => (
             Some(Harness::parse(h).with_context(|| format!("unknown harness `{h}`"))?),

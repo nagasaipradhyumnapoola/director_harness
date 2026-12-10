@@ -1,5 +1,6 @@
 //! `director` command-line client.
 
+mod advisor_cmd;
 mod eval_cmd;
 mod memory_cmd;
 mod profiles_cmd;
@@ -77,6 +78,9 @@ enum Command {
     Memory(memory_cmd::MemoryArgs),
     /// The skill library: list, import, pin, exclude, trust, route.
     Skills(skills_cmd::SkillsArgs),
+    /// Project Advisor: a read-only conversation about the project; what it
+    /// proposes happens only when you apply it.
+    Advisor(advisor_cmd::AdvisorArgs),
     /// Agent session history: find, search, import and resume Claude Code
     /// and Codex sessions with their original model.
     Sessions(sessions_cmd::SessionsArgs),
@@ -330,6 +334,7 @@ async fn main() -> ExitCode {
         Command::Memory(args) => memory_cmd::run(args).await,
         Command::Skills(args) => skills_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
         Command::Sessions(args) => sessions_cmd::run(args).await,
+        Command::Advisor(args) => advisor_cmd::run(args).await,
         Command::Profiles(args) => profiles_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
         Command::Eval(args) => eval_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
         Command::Twin {

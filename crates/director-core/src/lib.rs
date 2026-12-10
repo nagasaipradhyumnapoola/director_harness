@@ -2,6 +2,7 @@
 //! governor, event journal and the run loop. The model proposes; this crate
 //! decides.
 
+pub mod advisor;
 pub mod budget;
 pub mod context;
 pub mod diagnose;
