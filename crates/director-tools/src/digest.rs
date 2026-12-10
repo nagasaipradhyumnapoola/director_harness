@@ -91,62 +91,101 @@ pub fn sha256_bytes(bytes: &[u8]) -> String {
 }
 
 fn hash_file(path: &Path, is_symlink: bool) -> String {
-    let result = if is_symlink {
-        std::fs::read_link(path).map(|t| {
-            let mut h = Sha256::new();
-            h.update(b"symlink\0");
-            h.update(t.to_string_lossy().as_bytes());
-            h.finalize()
-        })
-    } else {
-        (|| -> io::Result<_> {
-            let mut f = std::fs::File::open(path)?;
-            let mut h = Sha256::new();
-            let mut buf = vec![0u8; 64 * 1024];
-            loop {
-                let n = f.read(&mut buf)?;
-                if n == 0 {
-                    break;
-                }
-                h.update(&buf[..n]);
+    if is_symlink {
+        return match std::fs::read_link(path) {
+            Ok(t) => symlink_hash(&t),
+            Err(e) => unreadable_hash(e.kind()),
+        };
+    }
+    let result = (|| -> io::Result<_> {
+        let mut f = std::fs::File::open(path)?;
+        let mut h = Sha256::new();
+        let mut buf = vec![0u8; 64 * 1024];
+        loop {
+            let n = f.read(&mut buf)?;
+            if n == 0 {
+                break;
             }
-            Ok(h.finalize())
-        })()
-    };
+            h.update(&buf[..n]);
+        }
+        Ok(h.finalize())
+    })();
     match result {
         Ok(d) => hex(&d),
-        Err(e) => format!("unreadable:{:?}", e.kind()),
+        Err(e) => unreadable_hash(e.kind()),
     }
 }
 
-/// Hashes the workspace. Blocking file IO: call from `spawn_blocking` in
-/// async code (see [`digest_async`]).
-pub fn digest(ws: &Workspace) -> ContentDigest {
-    let mut files = BTreeMap::new();
-    for entry in ignore::WalkBuilder::new(ws.root())
+/// One file in the digest's scope.
+#[derive(Debug, Clone)]
+pub struct ScopedFile {
+    /// Workspace-relative path with `/` separators.
+    pub rel: String,
+    pub path: std::path::PathBuf,
+    pub is_symlink: bool,
+}
+
+/// Every file the content digest covers (see [`DIGEST_SCOPE`]), sorted by
+/// relative path. Native version control snapshots exactly this set, so a
+/// version's digest and the evidence digest agree.
+pub fn scoped_files(ws: &Workspace) -> Vec<ScopedFile> {
+    let mut out: Vec<ScopedFile> = ignore::WalkBuilder::new(ws.root())
         .hidden(false)
         .follow_links(false)
         .require_git(false)
         .filter_entry(|e| !skipped(e))
         .build()
         .filter_map(Result::ok)
-    {
-        let Some(t) = entry.file_type() else { continue };
-        if t.is_dir() {
-            continue;
-        }
-        let path = entry.path();
-        files.insert(ws.display(path), hash_file(path, t.is_symlink()));
-    }
+        .filter_map(|entry| {
+            let t = entry.file_type()?;
+            (!t.is_dir()).then(|| ScopedFile {
+                rel: ws.display(entry.path()),
+                path: entry.path().to_path_buf(),
+                is_symlink: t.is_symlink(),
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| a.rel.cmp(&b.rel));
+    out
+}
+
+/// The digest's per-file hash of a symlink: its target path.
+pub fn symlink_hash(target: &Path) -> String {
+    let mut h = Sha256::new();
+    h.update(b"symlink\0");
+    h.update(target.to_string_lossy().as_bytes());
+    hex(&h.finalize())
+}
+
+/// The digest's per-file hash of an unreadable file.
+pub fn unreadable_hash(kind: io::ErrorKind) -> String {
+    format!("unreadable:{kind:?}")
+}
+
+/// Root hash over `(path, file hash)` pairs, as [`ContentDigest::root`].
+pub fn digest_root(files: &BTreeMap<String, String>) -> String {
     let mut root = Sha256::new();
-    for (p, h) in &files {
+    for (p, h) in files {
         root.update(p.as_bytes());
         root.update(b"\0");
         root.update(h.as_bytes());
         root.update(b"\n");
     }
+    hex(&root.finalize())
+}
+
+/// Hashes the workspace. Blocking file IO: call from `spawn_blocking` in
+/// async code (see [`digest_async`]).
+pub fn digest(ws: &Workspace) -> ContentDigest {
+    let files: BTreeMap<String, String> = scoped_files(ws)
+        .into_iter()
+        .map(|f| {
+            let h = hash_file(&f.path, f.is_symlink);
+            (f.rel, h)
+        })
+        .collect();
     ContentDigest {
-        root: hex(&root.finalize()),
+        root: digest_root(&files),
         files,
     }
 }
