@@ -76,8 +76,8 @@ pub fn check_key(key: &str) -> Result<(), StoreError> {
     }
     for seg in key.split('/') {
         if seg.is_empty()
-            || seg == "."
-            || seg == ".."
+            || seg.ends_with('.')
+            || windows_device(seg)
             || !seg
                 .bytes()
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b))
@@ -86,6 +86,17 @@ pub fn check_key(key: &str) -> Result<(), StoreError> {
         }
     }
     Ok(())
+}
+
+/// Names Windows reserves for devices, with or without an extension
+/// (`nul`, `con.txt`, `com1`): opening one in a folder store would reach
+/// the device instead of a file.
+fn windows_device(seg: &str) -> bool {
+    let stem = seg.split('.').next().unwrap_or(seg);
+    matches!(stem, "con" | "prn" | "aux" | "nul")
+        || (stem.len() == 4
+            && (stem.starts_with("com") || stem.starts_with("lpt"))
+            && stem.as_bytes()[3].is_ascii_digit())
 }
 
 /// Like [`check_key`] for a listing prefix, which may be empty or end in `/`.
@@ -111,7 +122,23 @@ mod tests {
             assert!(check_key(k).is_ok(), "{k}");
         }
         for k in [
-            "", "/a", "a/", "a//b", "../a", "a/../b", "A", "a b", "a\\b", "c:", "ü",
+            "",
+            "/a",
+            "a/",
+            "a//b",
+            "../a",
+            "a/../b",
+            "A",
+            "a b",
+            "a\\b",
+            "c:",
+            "ü",
+            "p/x/con",
+            "p/nul.txt/y",
+            "com1",
+            "p/lpt9.json",
+            "p/a.",
+            "p/x./y",
         ] {
             assert!(check_key(k).is_err(), "{k}");
         }
