@@ -8,6 +8,14 @@
 //! when the relay first starts, can add and revoke device tokens. Pairing
 //! hands a phone a link whose fragment (never sent to any server) carries
 //! the relay address, the phone's token and the project identity.
+//!
+//! What the relay cannot see, it can still change for a browser: the web
+//! client it serves is the code that holds the project key on the phone. A
+//! relay operator, or anyone who can rewrite its responses, could serve a
+//! client that sends the key away. So the relay must be one the user runs or
+//! trusts, reached over https (plain http only on this machine), and
+//! [`Pairing::link`] refuses to make a link for anything else. Rust devices
+//! never run code from the relay and are not exposed this way.
 
 use std::{
     collections::BTreeMap,
@@ -135,7 +143,12 @@ impl Relay {
         }
         check_key(&format!("p/{project}"))?;
         let t = new_token()?;
-        let mut tokens = self.tokens.write().await;
+        let mut guard = self.tokens.write().await;
+        // Change a copy and save it first: a failed save must not leave a
+        // token working that the file does not know about.
+        let mut tokens = Tokens {
+            tokens: guard.tokens.clone(),
+        };
         tokens.tokens.retain(|e| e.name != name);
         tokens.tokens.push(TokenEntry {
             name: name.to_owned(),
@@ -145,16 +158,28 @@ impl Relay {
             created_at: Utc::now(),
         });
         save_tokens(&self.tokens_path, &tokens)?;
+        *guard = tokens;
         Ok(t)
     }
 
     /// Revokes a device: its token stops working at once.
+    ///
+    /// Revoking does not change the project key: a device that was paired
+    /// still holds it and can read any sealed value it obtains elsewhere.
+    /// Rotating the key means starting a new project in the cloud.
     pub async fn revoke(&self, name: &str) -> Result<bool, StoreError> {
-        let mut tokens = self.tokens.write().await;
-        let before = tokens.tokens.len();
+        let mut guard = self.tokens.write().await;
+        let mut tokens = Tokens {
+            tokens: guard.tokens.clone(),
+        };
         tokens.tokens.retain(|e| e.name != name || e.admin);
-        let removed = tokens.tokens.len() != before;
-        save_tokens(&self.tokens_path, &tokens)?;
+        let removed = tokens.tokens.len() != guard.tokens.len();
+        if removed {
+            // Saved before it takes effect here, so a revoke that reports
+            // success also survives a restart.
+            save_tokens(&self.tokens_path, &tokens)?;
+            *guard = tokens;
+        }
         Ok(removed)
     }
 
@@ -194,7 +219,12 @@ fn save_tokens(path: &Path, tokens: &Tokens) -> Result<(), StoreError> {
     let json =
         serde_json::to_vec_pretty(tokens).map_err(|e| StoreError::Protocol(e.to_string()))?;
     let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, json)?;
+    let mut open = std::fs::OpenOptions::new();
+    open.write(true).create(true).truncate(true);
+    // Hashes only, but still nobody else's to read on a shared machine.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
+    std::io::Write::write_all(&mut open.open(&tmp)?, &json)?;
     std::fs::rename(&tmp, path)?;
     Ok(())
 }
@@ -442,6 +472,24 @@ pub fn router(relay: Arc<Relay>) -> Router {
         .with_state(relay)
 }
 
+/// Refuses a relay address that is not https, unless it is this machine.
+fn check_transport(base: &str) -> Result<(), StoreError> {
+    let url = reqwest::Url::parse(base)
+        .map_err(|e| StoreError::Protocol(format!("relay {base}: {e}")))?;
+    let loopback = match url.host() {
+        Some(url::Host::Domain(d)) => d == "localhost",
+        Some(url::Host::Ipv4(a)) => a.is_loopback(),
+        Some(url::Host::Ipv6(a)) => a.is_loopback(),
+        None => false,
+    };
+    if url.scheme() != "https" && !(url.scheme() == "http" && loopback) {
+        return Err(StoreError::Protocol(
+            "relays must use https (plain http only on this machine)".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Storage through a relay, for devices.
 pub struct RelayStore {
     base: String,
@@ -459,24 +507,15 @@ impl std::fmt::Debug for RelayStore {
 
 impl RelayStore {
     pub fn new(base: &str, token: &str) -> Result<Self, StoreError> {
-        let url = reqwest::Url::parse(base)
-            .map_err(|e| StoreError::Protocol(format!("relay {base}: {e}")))?;
-        let loopback = match url.host() {
-            Some(url::Host::Domain(d)) => d == "localhost",
-            Some(url::Host::Ipv4(a)) => a.is_loopback(),
-            Some(url::Host::Ipv6(a)) => a.is_loopback(),
-            None => false,
-        };
-        if url.scheme() != "https" && !loopback {
-            return Err(StoreError::Protocol(
-                "relays must use https (plain http only on this machine)".into(),
-            ));
-        }
+        check_transport(base)?;
         Ok(Self {
             base: base.trim_end_matches('/').to_owned(),
             token: token.to_owned(),
             http: reqwest::Client::builder()
                 .timeout(std::time::Duration::from_secs(120))
+                // A redirect would carry the bearer token, or the request,
+                // to whatever host the relay names.
+                .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .map_err(|e| StoreError::Io(e.to_string()))?,
         })
@@ -590,7 +629,7 @@ impl ObjectStore for RelayStore {
 }
 
 /// What a pairing link carries, in its fragment.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Pairing {
     pub relay: String,
     pub token: String,
@@ -601,16 +640,30 @@ pub struct Pairing {
     pub device: String,
 }
 
+/// Leaves out the token and the key, which unlock the project.
+impl std::fmt::Debug for Pairing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Pairing")
+            .field("relay", &self.relay)
+            .field("project", &self.project)
+            .field("device", &self.device)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Pairing {
     /// `https://relay/#pair=<base64url json>`: opening it on a phone loads
-    /// the web client, which keeps the fragment on the phone.
-    pub fn link(&self) -> String {
-        let json = serde_json::to_vec(self).unwrap_or_default();
-        format!(
+    /// the web client, which keeps the fragment on the phone. Refused for a
+    /// relay reached over plain http from elsewhere: the page that link loads
+    /// is handed the key, and over http anyone on the way could replace it.
+    pub fn link(&self) -> Result<String, StoreError> {
+        check_transport(&self.relay)?;
+        let json = serde_json::to_vec(self).map_err(|e| StoreError::Protocol(e.to_string()))?;
+        Ok(format!(
             "{}/#pair={}",
             self.relay.trim_end_matches('/'),
             b64url(&json)
-        )
+        ))
     }
 
     pub fn from_link(link: &str) -> Option<Self> {
@@ -731,8 +784,19 @@ mod tests {
             key: "00".repeat(32),
             device: "phone".into(),
         };
-        let link = p.link();
+        let link = p.link().expect("link");
         assert!(link.starts_with("https://relay.example/#pair="));
+        assert!(!format!("{p:?}").contains("drt_x"));
+        let plain = Pairing {
+            relay: "http://relay.example".into(),
+            ..p.clone()
+        };
+        assert!(plain.link().is_err());
+        let local = Pairing {
+            relay: "http://127.0.0.1:8080".into(),
+            ..p.clone()
+        };
+        assert!(local.link().is_ok());
         assert_eq!(Pairing::from_link(&link), Some(p));
         assert_eq!(Pairing::from_link("https://x/#pair=!!"), None);
     }

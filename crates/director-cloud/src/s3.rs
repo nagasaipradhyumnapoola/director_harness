@@ -90,6 +90,9 @@ impl S3Store {
         let base = format!("{}://{host}", url.scheme());
         let http = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(120))
+            // Signed requests go to the endpoint the user named, never to
+            // one a response points at.
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| StoreError::Io(e.to_string()))?;
         Ok(Self {

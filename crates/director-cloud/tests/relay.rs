@@ -94,7 +94,8 @@ async fn devices_share_a_project_through_the_relay() {
         key: key.clone(),
         device: "phone".into(),
     }
-    .link();
+    .link()
+    .expect("link");
     let p = Pairing::from_link(&link).expect("parse");
     let repo2 = tmp.path().join("phone/repo");
     let state2 = tmp.path().join("phone/state");
