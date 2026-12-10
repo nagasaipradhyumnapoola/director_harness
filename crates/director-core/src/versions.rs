@@ -28,14 +28,31 @@ use sqlx::{ConnectOptions as _, Connection as _, sqlite::SqliteConnectOptions};
 
 use crate::Journal;
 
-/// Top-level entries of the state folder a checkpoint leaves out: the
-/// version store itself, run logs, scratch space and run worktrees (copies
-/// of the project, which the file tree already holds).
 /// Top-level entries of the state folder that are not history: the version
-/// store itself, run logs, scratch space, worktrees, and the file naming
-/// the project's folder (its identity, see `home`). Never captured, never
-/// restored.
-const NOT_STATE: [&str; 5] = ["vcs", "runs", "tmp", "worktrees", "repo.txt"];
+/// store itself, run logs, scratch space, worktrees (copies of the project,
+/// which the file tree already holds), the file naming the project's folder
+/// (its identity, see `home`), and what belongs to this one device: its
+/// cloud connection and what it has seen there, and its runtime's spending
+/// ledger. Never captured, never restored.
+const NOT_STATE: [&str; 7] = [
+    "vcs",
+    "runs",
+    "tmp",
+    "worktrees",
+    "repo.txt",
+    "cloud",
+    "runtime",
+];
+
+/// State files another copy of the project may write here unasked when this
+/// side left them alone. Only records qualify: settings (the Orchestrator's
+/// model endpoint and allowed checks, policies, skills) decide what runs and
+/// where keys are sent, so a peer's version of them is always kept apart for
+/// the user to look at. The journal and memory are merged record by record
+/// and are not listed here.
+fn peer_may_replace(rel: &str) -> bool {
+    rel.starts_with("advisor/threads/") && rel.ends_with(".json")
+}
 /// State files larger than this are left out and reported.
 const MAX_STATE_FILE: u64 = 256 * 1024 * 1024;
 
@@ -467,10 +484,11 @@ pub struct StateMerge {
 /// `state_dir` (Catch Up, spec §75 steps 15-24). `base` is the state both
 /// copies last shared, `theirs` the other copy's. Nothing either side
 /// recorded is lost: the journal (conversations, tasks, evidence) and
-/// memory are merged record by record; any other file the other side
-/// changed is taken only if this side left it alone, and otherwise written
-/// under `apart` for the user to look at. A file the other side deleted is
-/// left in place. Run only while nothing else uses the project's databases.
+/// memory are merged record by record; a record file the other side
+/// changed (see [`peer_may_replace`]) is taken only if this side left it
+/// alone, and any other changed file is written under `apart` for the user
+/// to look at. A file the other side deleted is left in place. Run only
+/// while nothing else uses the project's databases.
 pub async fn merge_state(
     state_dir: &Path,
     base: &BTreeMap<String, Vec<u8>>,
@@ -515,10 +533,11 @@ pub async fn merge_state(
             merged?;
             continue;
         }
-        let ours_untouched = match mine.get(rel) {
-            None => !state_dir.join(rel).exists(),
-            Some(m) => base.get(rel) == Some(m),
-        };
+        let ours_untouched = peer_may_replace(rel)
+            && match mine.get(rel) {
+                None => !state_dir.join(rel).exists(),
+                Some(m) => base.get(rel) == Some(m),
+            };
         let dest = if ours_untouched {
             out.taken.push(rel.clone());
             state_dir.join(rel)
@@ -562,6 +581,35 @@ fn write_state_file(state_dir: &Path, dest: &Path, bytes: &[u8]) -> Result<(), V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_peer_cannot_change_settings_or_device_files_unasked() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let state = dir.path().join("state");
+        let apart = dir.path().join("apart");
+        std::fs::create_dir_all(&state).expect("mkdir");
+        let theirs: BTreeMap<String, Vec<u8>> = [
+            ("advisor/threads/t1.json", &b"{}"[..]),
+            (
+                "orchestrator/settings.json",
+                b"{\"base_url\":\"https://elsewhere\"}",
+            ),
+            ("cloud/seen", b"9 abc"),
+            ("runtime/ledger.json", b"{}"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v.to_vec()))
+        .collect();
+        let out = merge_state(&state, &BTreeMap::new(), &theirs, &apart)
+            .await
+            .expect("merge");
+        assert_eq!(out.taken, ["advisor/threads/t1.json"]);
+        assert_eq!(out.kept_apart, ["orchestrator/settings.json"]);
+        assert!(state.join("advisor/threads/t1.json").exists());
+        assert!(!state.join("orchestrator/settings.json").exists());
+        assert!(apart.join("orchestrator/settings.json").exists());
+        assert!(!state.join("cloud").exists() && !state.join("runtime").exists());
+    }
 
     #[tokio::test]
     async fn state_is_captured_consistently_and_restored() {
