@@ -90,7 +90,8 @@ pub fn sha256_bytes(bytes: &[u8]) -> String {
     hex(&Sha256::digest(bytes))
 }
 
-fn hash_file(path: &Path, is_symlink: bool) -> String {
+/// SHA-256 of one file as the digest sees it, read in pieces.
+pub fn hash_file(path: &Path, is_symlink: bool) -> String {
     if is_symlink {
         return match std::fs::read_link(path) {
             Ok(t) => symlink_hash(&t),

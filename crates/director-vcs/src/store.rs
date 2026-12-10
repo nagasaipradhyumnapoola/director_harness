@@ -12,7 +12,7 @@
 
 use std::{
     fmt,
-    io::Write as _,
+    io::{Read as _, Write as _},
     path::{Path, PathBuf},
     str::FromStr,
 };
@@ -26,6 +26,10 @@ const RAW: u8 = 0;
 const ZSTD: u8 = 1;
 /// Bodies smaller than this are stored raw: compression would not pay.
 const COMPRESS_FROM: usize = 256;
+/// The largest object body. Larger files are left out of versions (and
+/// listed as such), and a compressed object that would expand past it is
+/// refused, so a crafted bundle cannot exhaust memory.
+pub const MAX_OBJECT: u64 = 4 << 30;
 
 /// What an object holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -155,6 +159,9 @@ impl Store {
     /// Stores `body` and returns its id. An object that already exists is
     /// not written again (deduplication).
     pub fn put(&self, kind: Kind, body: &[u8]) -> Result<ObjectId, VcsError> {
+        if body.len() as u64 > MAX_OBJECT {
+            return Err(VcsError::Invalid("object is too large to store".into()));
+        }
         let id = self.id_of(kind, body);
         let path = self.path(&id);
         if path.is_file() {
@@ -203,10 +210,30 @@ impl Store {
     }
 
     /// Stores a raw object file from a bundle after checking it.
+    ///
+    /// The body is hashed as it is decompressed and never held in memory,
+    /// and decompression stops past [`MAX_OBJECT`].
     pub fn put_raw(&self, id: &ObjectId, bytes: &[u8]) -> Result<(), VcsError> {
-        let (kind, body) = decode(bytes).ok_or_else(|| VcsError::Corrupt(id.to_hex()))?;
-        if self.id_of(kind, &body) != *id {
-            return Err(VcsError::Corrupt(id.to_hex()));
+        let corrupt = || VcsError::Corrupt(id.to_hex());
+        let (kind, codec, payload) = header(bytes).ok_or_else(corrupt)?;
+        let mut h = blake3::Hasher::new_keyed(&self.key);
+        h.update(&[kind.tag()]);
+        match codec {
+            RAW if payload.len() as u64 <= MAX_OBJECT => {
+                h.update(payload);
+            }
+            ZSTD => {
+                let d = zstd::stream::read::Decoder::new(payload).map_err(|_| corrupt())?;
+                let n =
+                    std::io::copy(&mut d.take(MAX_OBJECT + 1), &mut h).map_err(|_| corrupt())?;
+                if n > MAX_OBJECT {
+                    return Err(corrupt());
+                }
+            }
+            _ => return Err(corrupt()),
+        }
+        if ObjectId(*h.finalize().as_bytes()) != *id {
+            return Err(corrupt());
         }
         let path = self.path(id);
         if !path.is_file() {
@@ -263,14 +290,29 @@ fn encode(body: &[u8]) -> Result<(u8, Vec<u8>), VcsError> {
     Ok((RAW, body.to_vec()))
 }
 
-fn decode(bytes: &[u8]) -> Option<(Kind, Vec<u8>)> {
+fn header(bytes: &[u8]) -> Option<(Kind, u8, &[u8])> {
     let rest = bytes.strip_prefix(MAGIC)?;
     let (&tag, rest) = rest.split_first()?;
     let (&codec, payload) = rest.split_first()?;
-    let kind = Kind::from_tag(tag)?;
+    Some((Kind::from_tag(tag)?, codec, payload))
+}
+
+fn decode(bytes: &[u8]) -> Option<(Kind, Vec<u8>)> {
+    let (kind, codec, payload) = header(bytes)?;
     let body = match codec {
         RAW => payload.to_vec(),
-        ZSTD => zstd::stream::decode_all(payload).ok()?,
+        ZSTD => {
+            let mut out = Vec::new();
+            zstd::stream::read::Decoder::new(payload)
+                .ok()?
+                .take(MAX_OBJECT + 1)
+                .read_to_end(&mut out)
+                .ok()?;
+            if out.len() as u64 > MAX_OBJECT {
+                return None;
+            }
+            out
+        }
         _ => return None,
     };
     Some((kind, body))

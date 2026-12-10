@@ -183,6 +183,12 @@ pub fn scan(
                     continue;
                 }
             }
+        } else if size > crate::store::MAX_OBJECT {
+            // Too large to keep: the digest still sees its real content.
+            out.digest_files
+                .insert(f.rel.clone(), director_tools::hash_file(&f.path, false));
+            out.unreadable.push(f.rel);
+            continue;
         } else {
             match std::fs::read(&f.path) {
                 Ok(b) => {
