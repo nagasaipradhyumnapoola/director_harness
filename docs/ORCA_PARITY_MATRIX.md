@@ -20,7 +20,7 @@ Last verified: 2026-12-10.
 
 | ID | Orca feature (source) | Director today | Gap and plan | Phase | Acceptance test |
 |---|---|---|---|---|---|
-| O-A01 | Preconfigured catalogue of 42 agent CLIs with auto-setup (agents/supported) | Partial: 15 in `director-agents` registry (Claude Code, Codex, Gemini, OpenCode, Cursor, Copilot, Qwen, Goose, Aider, Amp, Droid, Crush, Auggie, DeepSeek Harness, echo) | Add the other 27 (Grok, Muse Code, Pi, OMP, Prime Agent, Antigravity, Ante, Kilocode, Kiro, Autohand, Cline, CodeBuddy, Codebuff, Freebuff, Command Code, Reasonix, ZCode, Continue, Devin, Kimi, Mistral Vibe, MiniMax, Qoder, Rovo Dev, Hermes, OpenClaw, Trae) with detection and headless or ACP invocation | 9 | `director agents` lists all 42; detection test per entry |
+| O-A01 | Preconfigured catalogue of agent CLIs with auto-setup: 46 launch commands in Orca's catalogue (agents/supported; `tui-agent-config`) | Partial: every Orca agent is in the `director-agents` registry with its detection names and interactive launch (command, arguments, how the first prompt is given: argument, flag or paste); 15 also run headless or over ACP | The other 31 run only through their own interface, which needs the runtime terminal (O-C01) | 9 | `every_orca_agent_is_in_the_registry`, `every_agent_can_be_started_some_way`; a TUI-only agent receives its prompt in a PTY |
 | O-A02 | Claude Agent Teams launch with native panes (agents/supported) | Missing | Launch Claude Code team mode in split terminal panes once the terminal exists | 10 | team launch opens one pane per member |
 | O-A03 | Permissions default per agent, autonomous launch defaults (agents/supported, model/agents-sessions) | Partial: Director's own runs have permission policies; external agents run headless with their own flags | Per-agent permission default in settings, passed as the CLI's own flag | 10 | launching each agent uses the chosen mode |
 | O-A04 | Claude Code: auto `~/.claude` setup, usage, subagent transcript navigation (agents/claude-code) | Partial: sessions import and resume with the original model; subagent transcripts read | Usage panel and subagent navigation in the app | 10 | subagent transcript opens from its parent |
@@ -29,7 +29,7 @@ Last verified: 2026-12-10.
 | O-A07 | Codex: per-tab server, nested Task subagents, restart chip, WSL (agents/codex) | Partial: Codex runs headless and its sessions resume | Per-terminal server and restart chip arrive with the terminal; WSL with O-I05 | 9 / 10 | Codex launches inside a WSL host |
 | O-A08 | Cursor CLI model selection and plan usage (agents/cursor-cli) | Partial: runs headless | Model picker and usage | 10 | chosen model is passed to the CLI |
 | O-A09 | GLM and other model backends through agent harnesses (agents/glm-agent) | Exceeds: Director's own runtime reaches any OpenAI-compatible, Anthropic, local or subscription model directly | Document per-agent backend settings | 10 | GLM run through Director's runtime |
-| O-A10 | Hermes agent, gateway, permission modes (agents/hermes) | Missing | Registry entry plus ACP chat | 9 | Hermes listed and launchable |
+| O-A10 | Hermes agent, gateway, permission modes (agents/hermes) | Partial: registry entry with `hermes --tui` | ACP chat and gateway | 9 | Hermes listed and launchable |
 | O-A11 | Hibernation of idle agent terminals with auto-resume (agents/hibernation) | Missing | Idle window per workspace; pause the process tree, resume the same session on return | 10 | idle agent sleeps and resumes its session |
 | O-A12 | Per-repo hooks, worktree setup hooks, CLAUDE.md / AGENTS.md, restart-safe status hooks (agents/hooks-memory) | Partial: project memory, policies and skills of Director's own; other harnesses' sessions read | Read CLAUDE.md / AGENTS.md into context; setup hooks per copy; status hooks for external agents | 10 | AGENTS.md rules appear in the run's context |
 | O-A13 | MCP servers: one list per host, sign in once, shared by every agent (agents/mcp-servers) | Missing | Host-level MCP registry, passed to ACP sessions and written to each agent's config on launch; OAuth tokens in the OS keychain | 10 | one server added once is visible to two agents |
@@ -157,4 +157,4 @@ Last verified: 2026-12-10.
 
 ## Totals
 
-Rows: 89. Implemented 2, Exceeds 5, Equivalent 3, Partial 27, Missing 51, Blocked 1. Phase 9 closes the remote, cloud, mobile-web, SSH, WSL, relay and agent-catalogue rows; Phase 10 the rest except installers, managed configuration and localization (Phase 12).
+Rows: 89. Implemented 2, Exceeds 5, Equivalent 3, Partial 28, Missing 50, Blocked 1. Phase 9 closes the remote, cloud, mobile-web, SSH, WSL, relay and agent-catalogue rows; Phase 10 the rest except installers, managed configuration and localization (Phase 12).

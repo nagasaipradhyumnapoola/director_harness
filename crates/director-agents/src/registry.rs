@@ -4,6 +4,12 @@
 //! vendor's docs. Unverified entries are probed by `director doctor`
 //! (`--help` must mention every flag) before Director runs them. CLI flags
 //! drift between releases, so this table is data, not code paths.
+//!
+//! `tui` says how to start the agent's own interactive interface in a
+//! terminal and hand it the first prompt. The command names and prompt
+//! modes follow Orca's agent catalogue (v1.4.304, MIT), which runs every
+//! agent this way; Director uses them for agents with no headless or ACP
+//! mode, and for terminal sessions the user opens.
 
 use serde::Serialize;
 
@@ -41,6 +47,43 @@ pub struct Headless {
     pub output: OutputDialect,
 }
 
+/// How the first prompt reaches an agent's interactive interface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case", tag = "mode", content = "value")]
+pub enum PromptInput {
+    /// As the last argument; `separated` puts `--` before it, so a prompt
+    /// that starts with `-` is not read as a flag.
+    Argv { separated: bool },
+    /// After this flag, e.g. Gemini's `-i <prompt>`.
+    Flag(&'static str),
+    /// Typed into the interface once it is up, as one bracketed paste
+    /// followed by Enter.
+    Paste,
+}
+
+/// Interactive launch in a terminal.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct Tui {
+    /// Executable when it differs from the detected one (DeepSeek Harness
+    /// ships its interface as `dsh-tui`).
+    pub binary: Option<&'static str>,
+    /// Arguments before the prompt, e.g. Kiro's `chat --tui`.
+    pub args: &'static [&'static str],
+    pub prompt: PromptInput,
+}
+
+const fn tui(args: &'static [&'static str], prompt: PromptInput) -> Option<Tui> {
+    Some(Tui {
+        binary: None,
+        args,
+        prompt,
+    })
+}
+
+const ARGV: PromptInput = PromptInput::Argv { separated: false };
+const ARGV_SEP: PromptInput = PromptInput::Argv { separated: true };
+const PASTE: PromptInput = PromptInput::Paste;
+
 #[derive(Debug, Clone, Copy, Serialize)]
 pub struct AgentSpec {
     pub id: &'static str,
@@ -52,6 +95,7 @@ pub struct AgentSpec {
     pub headless: Option<Headless>,
     /// Arguments that start the CLI as an ACP (Agent Client Protocol) server.
     pub acp_args: Option<&'static [&'static str]>,
+    pub tui: Option<Tui>,
     pub verified: bool,
 }
 
@@ -89,17 +133,20 @@ impl AgentSpec {
             (true, true) => "headless+acp",
             (true, false) => "headless",
             (false, true) => "acp",
+            (false, false) if self.tui.is_some() => "tui",
             (false, false) => "detect-only",
         }
     }
 }
 
-const fn detect_only(
+/// An agent Director reaches only through its interactive interface.
+const fn tui_only(
     id: &'static str,
     name: &'static str,
     vendor: &'static str,
     docs: &'static str,
     binaries: &'static [&'static str],
+    tui: Option<Tui>,
 ) -> AgentSpec {
     AgentSpec {
         id,
@@ -109,6 +156,7 @@ const fn detect_only(
         binaries,
         headless: None,
         acp_args: None,
+        tui,
         verified: false,
     }
 }
@@ -150,6 +198,7 @@ pub const AGENTS: &[AgentSpec] = &[
             output: OutputDialect::ClaudeStreamJson,
         }),
         acp_args: None,
+        tui: tui(NONE, ARGV_SEP),
         verified: true,
     },
     AgentSpec {
@@ -170,6 +219,7 @@ pub const AGENTS: &[AgentSpec] = &[
             output: OutputDialect::CodexJsonl,
         }),
         acp_args: None,
+        tui: tui(NONE, ARGV_SEP),
         verified: true,
     },
     AgentSpec {
@@ -188,6 +238,7 @@ pub const AGENTS: &[AgentSpec] = &[
             output: OutputDialect::GenericJsonl,
         }),
         acp_args: Some(&["--experimental-acp"]),
+        tui: tui(NONE, PromptInput::Flag("-i")),
         verified: false,
     },
     AgentSpec {
@@ -206,6 +257,7 @@ pub const AGENTS: &[AgentSpec] = &[
             output: OutputDialect::GenericJsonl,
         }),
         acp_args: Some(&["--experimental-acp"]),
+        tui: tui(NONE, PASTE),
         verified: false,
     },
     AgentSpec {
@@ -224,6 +276,7 @@ pub const AGENTS: &[AgentSpec] = &[
             output: OutputDialect::GenericJsonl,
         }),
         acp_args: None,
+        tui: tui(NONE, ARGV),
         verified: false,
     },
     AgentSpec {
@@ -242,6 +295,7 @@ pub const AGENTS: &[AgentSpec] = &[
             output: OutputDialect::GenericJsonl,
         }),
         acp_args: Some(&["acp"]),
+        tui: tui(NONE, PromptInput::Flag("--prompt")),
         verified: false,
     },
     AgentSpec {
@@ -260,6 +314,7 @@ pub const AGENTS: &[AgentSpec] = &[
             output: OutputDialect::Text,
         }),
         acp_args: None,
+        tui: tui(NONE, PromptInput::Flag("-i")),
         verified: false,
     },
     AgentSpec {
@@ -284,6 +339,7 @@ pub const AGENTS: &[AgentSpec] = &[
             output: OutputDialect::Text,
         }),
         acp_args: None,
+        tui: tui(NONE, PASTE),
         verified: true,
     },
     AgentSpec {
@@ -302,6 +358,7 @@ pub const AGENTS: &[AgentSpec] = &[
             output: OutputDialect::Text,
         }),
         acp_args: Some(&["acp"]),
+        tui: tui(NONE, PASTE),
         verified: false,
     },
     AgentSpec {
@@ -320,6 +377,7 @@ pub const AGENTS: &[AgentSpec] = &[
             output: OutputDialect::Text,
         }),
         acp_args: None,
+        tui: tui(NONE, PASTE),
         verified: false,
     },
     AgentSpec {
@@ -338,6 +396,7 @@ pub const AGENTS: &[AgentSpec] = &[
             output: OutputDialect::Text,
         }),
         acp_args: None,
+        tui: tui(NONE, ARGV),
         verified: false,
     },
     AgentSpec {
@@ -356,6 +415,7 @@ pub const AGENTS: &[AgentSpec] = &[
             output: OutputDialect::Text,
         }),
         acp_args: None,
+        tui: tui(NONE, PASTE),
         verified: false,
     },
     AgentSpec {
@@ -374,6 +434,7 @@ pub const AGENTS: &[AgentSpec] = &[
             output: OutputDialect::Text,
         }),
         acp_args: None,
+        tui: tui(NONE, PASTE),
         verified: false,
     },
     AgentSpec {
@@ -384,173 +445,262 @@ pub const AGENTS: &[AgentSpec] = &[
         binaries: &["dsh"],
         headless: None,
         acp_args: Some(&["--profile", "acp"]),
+        tui: Some(Tui {
+            binary: Some("dsh-tui"),
+            args: &["."],
+            prompt: PASTE,
+        }),
         verified: false,
     },
-    detect_only(
+    tui_only(
         "muse",
         "Muse Code",
         "Meta",
         "https://dev.meta.ai/docs/muse-code",
         &["muse"],
+        tui(&["--trust-workspace"], PASTE),
     ),
-    detect_only("grok", "Grok CLI", "xAI", "https://x.ai/cli", &["grok"]),
-    detect_only("pi", "Pi", "Pi", "https://pi.dev", &["pi"]),
-    detect_only("omp", "OMP", "OMP", "https://omp.sh", &["omp"]),
-    detect_only(
+    tui_only(
+        "grok",
+        "Grok CLI",
+        "xAI",
+        "https://x.ai/cli",
+        &["grok"],
+        tui(NONE, ARGV_SEP),
+    ),
+    tui_only("pi", "Pi", "Pi", "https://pi.dev", &["pi"], tui(NONE, ARGV)),
+    tui_only(
+        "omp",
+        "OMP",
+        "OMP",
+        "https://omp.sh",
+        &["omp"],
+        tui(NONE, ARGV),
+    ),
+    tui_only(
         "prime-agent",
         "Prime Agent",
         "Prime Intellect",
         "https://github.com/PrimeIntellect-ai/prime-agent",
         &["prime-agent", "prime"],
+        tui(NONE, ARGV_SEP),
     ),
-    detect_only(
+    tui_only(
         "antigravity",
         "Antigravity",
         "Google",
         "https://antigravity.google/docs/getting-started?tab=cli",
-        &["antigravity"],
+        &["agy", "antigravity"],
+        tui(NONE, PASTE),
     ),
-    detect_only(
+    tui_only(
         "ante",
         "Ante",
         "Antigma Labs",
         "https://github.com/AntigmaLabs/ante-preview",
         &["ante"],
+        tui(NONE, PASTE),
     ),
-    detect_only(
+    tui_only(
         "kilocode",
         "Kilocode",
         "Kilo",
         "https://kilo.ai/docs/cli",
-        &["kilocode", "kilo"],
+        &["kilo", "kilocode"],
+        tui(NONE, PASTE),
     ),
-    detect_only(
+    tui_only(
         "kiro",
         "Kiro",
         "Kiro",
         "https://kiro.dev/docs/cli/",
         &["kiro-cli", "kiro"],
+        tui(&["chat", "--tui"], PASTE),
     ),
-    detect_only(
+    tui_only(
         "autohand",
         "Autohand",
         "Autohand",
         "https://github.com/autohandai/code-cli",
         &["autohand"],
+        tui(NONE, PASTE),
     ),
-    detect_only(
+    tui_only(
         "cline",
         "Cline",
         "Cline",
         "https://docs.cline.bot/cline-cli/overview",
         &["cline"],
+        tui(NONE, PASTE),
     ),
-    detect_only(
+    tui_only(
         "codebuddy",
         "CodeBuddy",
         "Tencent",
         "https://www.codebuddy.ai/cli",
-        &["codebuddy"],
+        &["codebuddy", "cbc"],
+        tui(NONE, ARGV),
     ),
-    detect_only(
+    tui_only(
         "codebuff",
         "Codebuff",
         "Codebuff",
         "https://www.codebuff.com/docs/help/quick-start",
         &["codebuff"],
+        tui(NONE, PASTE),
     ),
-    detect_only(
+    tui_only(
         "freebuff",
         "Freebuff",
         "Freebuff",
         "https://freebuff.com/cli",
         &["freebuff"],
+        tui(NONE, PASTE),
     ),
-    detect_only(
+    tui_only(
         "command-code",
         "Command Code",
         "Command Code",
         "https://commandcode.ai/docs/quickstart",
-        &["commandcode"],
+        &["command-code", "commandcode"],
+        tui(&["--trust"], ARGV),
     ),
-    detect_only(
+    tui_only(
         "reasonix",
         "Reasonix",
         "Reasonix",
         "https://github.com/esengine/DeepSeek-Reasonix",
         &["reasonix"],
+        tui(NONE, PASTE),
     ),
-    detect_only(
+    tui_only(
         "zcode",
         "ZCode",
         "Z.ai",
         "https://zcode.z.ai/en/docs",
         &["zcode"],
+        tui(NONE, PASTE),
     ),
-    detect_only(
+    tui_only(
         "continue",
         "Continue",
         "Continue",
         "https://docs.continue.dev/cli/quickstart",
         &["cn"],
+        tui(NONE, PASTE),
     ),
-    detect_only(
+    tui_only(
         "devin",
         "Devin",
         "Cognition",
         "https://devin.ai/cli",
         &["devin"],
+        tui(NONE, ARGV_SEP),
     ),
-    detect_only(
+    tui_only(
         "kimi",
         "Kimi Code",
         "Moonshot",
         "https://www.kimi.com/code/docs/en/kimi-code-cli/getting-started.html",
-        &["kimi"],
+        &["kimi", "kimi-code"],
+        tui(NONE, PASTE),
     ),
-    detect_only(
+    tui_only(
         "mistral-vibe",
         "Mistral Vibe",
         "Mistral",
         "https://github.com/mistralai/mistral-vibe",
-        &["vibe"],
+        &["vibe", "mistral-vibe"],
+        tui(NONE, PASTE),
     ),
-    detect_only(
+    tui_only(
         "minimax",
         "MiniMax",
         "MiniMax",
         "https://www.minimax.chat",
-        &["minimax"],
+        &["mcode", "minimax"],
+        tui(NONE, ARGV_SEP),
     ),
-    detect_only(
+    tui_only(
         "qoder",
         "Qoder CLI",
         "Qoder",
         "https://docs.qoder.com/cli",
         &["qodercli", "qoder"],
+        tui(NONE, PASTE),
     ),
-    detect_only(
+    tui_only(
         "rovo",
         "Rovo Dev",
         "Atlassian",
         "https://support.atlassian.com/rovo/docs/install-and-run-rovo-dev-cli-on-your-device/",
         &["acli"],
+        tui(&["rovodev", "run"], PASTE),
     ),
-    detect_only(
+    tui_only(
         "hermes",
         "Hermes",
         "Nous Research",
         "https://hermes-agent.nousresearch.com/docs/",
         &["hermes"],
+        tui(&["--tui"], PASTE),
     ),
-    detect_only(
+    tui_only(
         "openclaw",
         "OpenClaw",
         "OpenClaw",
         "https://github.com/openclaw/openclaw",
         &["openclaw"],
+        tui(NONE, PASTE),
     ),
-    detect_only("trae", "Trae", "Trae", "https://www.trae.ai/", &["traecli"]),
+    tui_only(
+        "trae",
+        "Trae",
+        "Trae",
+        "https://www.trae.ai/",
+        &["traecli"],
+        tui(NONE, ARGV_SEP),
+    ),
+    tui_only(
+        "openclaude",
+        "OpenClaude",
+        "OpenClaude",
+        "https://www.npmjs.com/package/@gitlawb/openclaude",
+        &["openclaude"],
+        tui(NONE, ARGV),
+    ),
+    tui_only(
+        "opencode2",
+        "OpenCode 2",
+        "SST",
+        "https://opencode.ai/docs/",
+        &["opencode2"],
+        tui(&["--standalone"], PromptInput::Flag("--prompt")),
+    ),
+    tui_only(
+        "mimo-code",
+        "MiMo Code",
+        "Xiaomi",
+        "https://mimo.xiaomi.com",
+        &["mimo"],
+        tui(NONE, PromptInput::Flag("--prompt")),
+    ),
+    tui_only(
+        "qoder-cn",
+        "Qoder CLI China",
+        "Qoder",
+        "https://qoder.cn",
+        &["qoderclicn", "qodercn"],
+        tui(NONE, PASTE),
+    ),
+    tui_only(
+        "jcode",
+        "Jcode",
+        "Jcode",
+        "https://jcode.sh",
+        &["jcode"],
+        tui(NONE, PASTE),
+    ),
 ];
 
 pub fn find(id: &str) -> Option<&'static AgentSpec> {
@@ -585,5 +735,86 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Every agent Orca v1.4.304 launches (its `tui-agent-config`), by the
+    /// command Orca detects. Claude Agent Teams is left out: it is Orca's
+    /// own wrapper around `claude`.
+    const ORCA_AGENT_COMMANDS: &[&str] = &[
+        "claude",
+        "codebuddy",
+        "openclaude",
+        "codex",
+        "autohand",
+        "ante",
+        "traecli",
+        "opencode",
+        "opencode2",
+        "mimo",
+        "mcode",
+        "pi",
+        "omp",
+        "prime-agent",
+        "qodercli",
+        "qoderclicn",
+        "gemini",
+        "agy",
+        "aider",
+        "goose",
+        "amp",
+        "kilo",
+        "kiro-cli",
+        "crush",
+        "auggie",
+        "cline",
+        "freebuff",
+        "codebuff",
+        "command-code",
+        "cn",
+        "cursor-agent",
+        "droid",
+        "kimi",
+        "vibe",
+        "qwen",
+        "acli",
+        "hermes",
+        "openclaw",
+        "copilot",
+        "grok",
+        "muse",
+        "dsh",
+        "zcode",
+        "devin",
+        "jcode",
+        "reasonix",
+    ];
+
+    #[test]
+    fn every_orca_agent_is_in_the_registry() {
+        for cmd in ORCA_AGENT_COMMANDS {
+            assert!(
+                AGENTS.iter().any(|a| a.binaries.contains(cmd)),
+                "no registry entry detects `{cmd}`"
+            );
+        }
+    }
+
+    #[test]
+    fn every_agent_can_be_started_some_way() {
+        for a in AGENTS.iter().filter(|a| a.id != "echo") {
+            assert!(
+                a.headless.is_some() || a.acp_args.is_some() || a.tui.is_some(),
+                "{} has no way to run",
+                a.id
+            );
+            if let Some(t) = a.tui {
+                if let PromptInput::Flag(f) = t.prompt {
+                    assert!(f.starts_with('-'), "{}: {f}", a.id);
+                }
+                assert!(t.args.iter().all(|x| !x.contains("{prompt}")), "{}", a.id);
+            }
+        }
+        assert_eq!(find("trae").map(AgentSpec::tier), Some("tui"));
+        assert_eq!(find("claude").map(AgentSpec::tier), Some("headless"));
     }
 }

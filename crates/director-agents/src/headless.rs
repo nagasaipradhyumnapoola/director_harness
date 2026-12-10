@@ -350,6 +350,7 @@ mod tests {
                 output: OutputDialect::Text,
             }),
             acp_args: None,
+            tui: None,
             verified: true,
         }));
         let dir = tempfile::tempdir().expect("tmp");

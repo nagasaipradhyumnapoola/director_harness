@@ -367,6 +367,7 @@ fn fake_agent(script: &str) -> AgentReviewer {
             output: OutputDialect::Text,
         }),
         acp_args: None,
+        tui: None,
         verified: true,
     }));
     AgentReviewer {
