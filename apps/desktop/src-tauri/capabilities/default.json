@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "What both windows may do: the core defaults. Each window talks to Director through the local API, not through Tauri.",
+  "windows": ["main", "island"],
+  "permissions": ["core:default"]
+}

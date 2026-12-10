@@ -1,0 +1,26 @@
+[package]
+name = "director-desktop"
+version = "0.1.0"
+edition = "2024"
+description = "Director's desktop app and status island"
+license = "Apache-2.0"
+publish = false
+
+# Built on its own, not with the CLI workspace: Tauri needs a webview
+# toolchain the CLI builds do not.
+[workspace]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+director-core = { path = "../../../crates/director-core" }
+director-server = { path = "../../../crates/director-server", features = ["keychain"] }
+serde = { version = "1", features = ["derive"] }
+tauri = { version = "2", features = [] }
+tokio = { version = "1", features = ["sync"] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

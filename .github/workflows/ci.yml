@@ -54,6 +54,49 @@ jobs:
           path: target/x86_64-unknown-linux-musl/release/director
           retention-days: 14
 
+  # The desktop app's React UI: types, unit tests, production build.
+  desktop-ui:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
+  # The Tauri shell. Windows only: WebView2 ships with the runner, where
+  # Linux would need the WebKitGTK stack installed first.
+  desktop-shell:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.97.0"
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/src-tauri
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - run: npm ci && npm run build
+        working-directory: apps/desktop
+      - run: cargo fmt --check
+        working-directory: apps/desktop/src-tauri
+      - run: cargo clippy --locked -- -D warnings
+        working-directory: apps/desktop/src-tauri
+
   benchmark-adapter:
     runs-on: ubuntu-latest
     steps:
