@@ -9,6 +9,12 @@ use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand};
 use director_core::advisor::{self, AdvisorBudget, AdvisorEnv, Applied, Attached, Thread};
 use director_core::memory::{Filter, MemoryStore};
+use director_core::skill_assist::printable;
+
+/// Model-written text for one line of the terminal.
+fn line(s: &str) -> String {
+    printable(s, false)
+}
 
 #[derive(Args)]
 pub struct AdvisorArgs {
@@ -128,17 +134,17 @@ fn print_handoffs(t: &Thread, only: Option<&[usize]>) {
             continue;
         }
         let state = match (&h.applied_at, &h.applied_to) {
-            (Some(_), Some(to)) => format!("applied: {to}"),
+            (Some(_), Some(to)) => format!("applied: {}", line(to)),
             _ => "proposed".into(),
         };
         println!(
             "  [{}] {} - {}{} ({state})",
             i + 1,
             h.kind.label(),
-            h.title,
+            line(&h.title),
             h.target
                 .as_deref()
-                .map(|t| format!(" -> {t}"))
+                .map(|t| format!(" -> {}", line(t)))
                 .unwrap_or_default()
         );
     }
@@ -244,7 +250,10 @@ pub async fn run(args: AdvisorArgs) -> Result<ExitCode> {
                     println!("  director advisor apply {} <n>", t.id);
                 }
                 for r in &reply.refused {
-                    eprintln!("refused: the Advisor asked for `{r}`, which it does not have");
+                    eprintln!(
+                        "refused: the Advisor asked for `{}`, which it does not have",
+                        line(r)
+                    );
                 }
                 eprintln!(
                     "thread {} ({} model call(s), {} tokens in, {} out)",
@@ -271,11 +280,11 @@ pub async fn run(args: AdvisorArgs) -> Result<ExitCode> {
                     println!(
                         "{}  {:<24} {}{}",
                         t.id,
-                        t.model,
-                        t.title.as_deref().unwrap_or(""),
+                        line(&t.model),
+                        line(t.title.as_deref().unwrap_or("")),
                         t.attached
                             .as_deref()
-                            .map(|a| format!("  (side chat: {a})"))
+                            .map(|a| format!("  (side chat: {})", line(a)))
                             .unwrap_or_default()
                     );
                 }
@@ -311,7 +320,7 @@ pub async fn run(args: AdvisorArgs) -> Result<ExitCode> {
             match advisor::apply(&state, &mut t, index)? {
                 Applied::Prompt(p) => {
                     advisor::save(&state, &t)?;
-                    println!("{p}");
+                    println!("{}", printable(&p, true));
                 }
                 Applied::Saved(p) => {
                     advisor::save(&state, &t)?;
@@ -328,10 +337,20 @@ pub async fn run(args: AdvisorArgs) -> Result<ExitCode> {
                         }
                     };
                     let to = agent.clone().or(model.clone()).unwrap_or_default();
+                    // The whole task is shown, not only its title: the model
+                    // wrote it, and the user is about to run it.
                     let what = format!(
-                        "Send \"{}\" to {to}{}",
-                        t.handoffs[index].title,
-                        if worktree { " in a new worktree" } else { "" }
+                        "The Advisor's handoff \"{}\" will run as a task on {}{} in {}.\n\
+                         --- task ---\n{}\n--- end of task ---",
+                        line(&t.handoffs[index].title),
+                        line(&to),
+                        if worktree {
+                            ", in a new git worktree"
+                        } else {
+                            ""
+                        },
+                        repo.display(),
+                        printable(prompt.trim(), true)
                     );
                     if !yes && !confirm(&what) {
                         return Ok(ExitCode::from(3));
@@ -346,13 +365,13 @@ pub async fn run(args: AdvisorArgs) -> Result<ExitCode> {
                     };
                     advisor::mark_sent(&mut t, index, &place);
                     advisor::save(&state, &t)?;
-                    eprintln!("starting: {place}");
+                    eprintln!("starting: {}", line(&place));
                     let mut cmd = tokio::process::Command::new(std::env::current_exe()?);
                     cmd.arg("run")
                         .arg("--repo")
                         .arg(&dir)
-                        .arg("--task")
-                        .arg(&prompt);
+                        // `--task=` keeps a task that starts with `-` a value.
+                        .arg(format!("--task={prompt}"));
                     if let Some(a) = &agent {
                         cmd.args(["--agent", a]);
                     }

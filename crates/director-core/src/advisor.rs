@@ -18,6 +18,18 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::prompt::clip;
+use crate::skill_assist::printable;
+
+/// A suggested agent id or `[account@]preset/model`: it becomes a command
+/// argument, so nothing that could read as a flag or carry terminal
+/// control characters gets through.
+fn valid_target(t: &str) -> bool {
+    !t.is_empty()
+        && t.len() <= 120
+        && t.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && t.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | '@' | ':'))
+}
 
 /// Longest slice of an attached conversation one tool call returns.
 const ATTACHED_PAGE: usize = 12_000;
@@ -328,20 +340,32 @@ fn handoff_from(args: &Value) -> Result<Handoff, String> {
         .as_str()
         .and_then(HandoffKind::parse)
         .ok_or("kind must be copy_prompt, save_draft, proposal or send_to_agent")?;
-    let title = args["title"].as_str().unwrap_or("").trim();
+    // The title is shown on one line next to a prompt the user answers, so
+    // it may not carry control characters, newlines or bidi overrides.
+    let title = printable(args["title"].as_str().unwrap_or(""), false);
+    let title = title.trim();
     let content = args["content"].as_str().unwrap_or("").trim();
     if title.is_empty() || content.is_empty() {
         return Err("a handoff needs a title and its full content".into());
     }
+    let target = match args["target"]
+        .as_str()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+    {
+        None => None,
+        Some(t) if valid_target(t) => Some(t.to_owned()),
+        Some(_) => {
+            return Err(
+                "target must be an agent id or preset/model (letters, digits, - _ . / @ :)".into(),
+            );
+        }
+    };
     Ok(Handoff {
         kind,
         title: clip(title, 200),
         content: content.to_owned(),
-        target: args["target"]
-            .as_str()
-            .map(str::trim)
-            .filter(|t| !t.is_empty())
-            .map(str::to_owned),
+        target,
         proposed_at: Utc::now(),
         applied_at: None,
         applied_to: None,
@@ -416,8 +440,9 @@ pub async fn converse(
             } else {
                 let r = run_tool(env, toolbox.as_ref(), &tc.name, &tc.args).await;
                 if !tools.iter().any(|t| t.name == tc.name) {
-                    out.refused.push(tc.name.clone());
-                    thread.refused.push(tc.name.clone());
+                    let name = clip(&printable(&tc.name, false), 64);
+                    out.refused.push(name.clone());
+                    thread.refused.push(name);
                 }
                 r
             };
@@ -620,6 +645,21 @@ mod tests {
         assert_eq!(h.kind, HandoffKind::SendToAgent);
         assert_eq!(h.target.as_deref(), Some("codex"));
         assert!(h.applied_at.is_none());
+        for bad in ["--full", "codex; rm -rf /", "a\u{1b}[2Jb", ""] {
+            let r = handoff_from(
+                &json!({"kind": "send_to_agent", "title": "x", "content": "y", "target": bad}),
+            );
+            assert!(bad.is_empty() == r.is_ok(), "{bad:?}");
+        }
+        let h = handoff_from(
+            &json!({"kind": "proposal", "title": "a\u{1b}[2J\nb\u{202e}c", "content": "y"}),
+        )
+        .expect("valid");
+        assert!(
+            !h.title.chars().any(|c| c.is_control() || c == '\u{202e}'),
+            "{:?}",
+            h.title
+        );
     }
 
     #[test]
