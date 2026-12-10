@@ -318,9 +318,44 @@ pub fn flatten(store: &Store, id: &ObjectId) -> Result<Flat, VcsError> {
 }
 
 /// A name a tree may hold: one path component, never `.` or `..`. Trees
-/// from a bundle are untrusted input and must not write outside the root.
+/// from a bundle or another device are untrusted input and must not write
+/// outside the root.
+///
+/// Nor may a tree name `.git` or `.director` at any depth: snapshots never
+/// contain them, and a version that did could plant git hooks or Director
+/// settings that run on the next command. Windows reaches the same folder
+/// through other spellings, so the check ignores case, trailing dots and
+/// spaces, and the 8.3 short name `git~1`; and on Windows a `:` would name an
+/// alternate data stream of some other file, so it is refused there too.
 fn safe_name(n: &str) -> bool {
-    !n.is_empty() && n != "." && n != ".." && !n.contains(['/', '\\', '\0'])
+    if n.is_empty() || n == "." || n == ".." || n.contains(['/', '\\', '\0']) {
+        return false;
+    }
+    if cfg!(windows) && n.contains(':') {
+        return false;
+    }
+    let plain = n.trim_end_matches(['.', ' ']).to_ascii_lowercase();
+    !matches!(plain.as_str(), ".git" | "git~1" | ".director" | "direct~1")
+}
+
+/// Whether a link at `rel` pointing to `target` stays inside the workspace.
+/// Judged by the path's words alone, since the target may not exist yet: an
+/// absolute target, or one whose `..` climb above the root, does not.
+fn link_stays_inside(rel: &str, target: &Path) -> bool {
+    use std::path::Component;
+    let mut depth = rel.split('/').count().saturating_sub(1);
+    for c in target.components() {
+        match c {
+            Component::Normal(_) => depth += 1,
+            Component::CurDir => {}
+            Component::ParentDir => match depth.checked_sub(1) {
+                Some(d) => depth = d,
+                None => return false,
+            },
+            Component::RootDir | Component::Prefix(_) => return false,
+        }
+    }
+    true
 }
 
 /// How the working tree differs from a version (or one version from
@@ -378,7 +413,15 @@ pub fn write_file(ws: &Workspace, store: &Store, rel: &str, f: &FileState) -> Re
     match f.kind {
         EntryKind::Symlink => {
             let target = PathBuf::from(String::from_utf8_lossy(&body).into_owned());
-            make_symlink(&target, &path)?;
+            if link_stays_inside(rel, &target) {
+                make_symlink(&target, &path)?;
+            } else {
+                // A link out of the workspace would let later writes, or the
+                // agent's tools, reach files elsewhere on this machine. Keep
+                // the target as text instead, as Windows does without the
+                // link privilege.
+                std::fs::write(&path, &body)?;
+            }
         }
         EntryKind::File | EntryKind::Exec => {
             std::fs::write(&path, &body)?;
@@ -450,4 +493,51 @@ pub fn apply(
         write_file(ws, store, p, &target[p])?;
     }
     Ok(c)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_that_reach_git_or_director_are_refused() {
+        for bad in [
+            ".git",
+            ".GIT",
+            ".git.",
+            ".git ",
+            "git~1",
+            "GIT~1",
+            ".director",
+            ".Director..",
+            "..",
+            ".",
+            "",
+            "a/b",
+            "a\\b",
+        ] {
+            assert!(!safe_name(bad), "{bad:?} should be refused");
+        }
+        for ok in ["src", ".github", ".gitignore", "git", "director", "x.git"] {
+            assert!(safe_name(ok), "{ok:?} should be allowed");
+        }
+        assert_eq!(safe_name("a:b"), !cfg!(windows));
+    }
+
+    #[test]
+    fn links_must_stay_inside_the_workspace() {
+        assert!(link_stays_inside("a/link", Path::new("../b")));
+        assert!(link_stays_inside("a/b/link", Path::new("../../c/./d")));
+        assert!(link_stays_inside("link", Path::new("src/lib.rs")));
+        assert!(!link_stays_inside("link", Path::new("../outside")));
+        assert!(!link_stays_inside("a/link", Path::new("../../outside")));
+        assert!(!link_stays_inside("a/link", Path::new("b/../../../x")));
+        let abs = if cfg!(windows) {
+            "C:\\Windows"
+        } else {
+            "/etc/passwd"
+        };
+        assert!(!link_stays_inside("link", Path::new(abs)));
+        assert!(!link_stays_inside("link", Path::new("/rooted")));
+    }
 }
