@@ -18,9 +18,9 @@ pub mod types;
 
 use std::time::Duration;
 
-use async_trait::async_trait;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 
+pub use async_trait::async_trait;
 pub use presets::{PRESETS, Preset, Protocol};
 pub use types::{Block, Message, ModelRequest, ModelResponse, ProviderToolCall, Role, StopReason};
 

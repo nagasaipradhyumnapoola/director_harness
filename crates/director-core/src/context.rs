@@ -60,6 +60,19 @@ pub struct TaskContext {
     pub twin: Option<ProjectTwin>,
     pub skills: Vec<SelectedSkill>,
     pub budget: ContextBudget,
+    /// Tools the host adds to the run, such as an orchestrated worker's
+    /// message bus. Kept by every profile: they are how the worker talks to
+    /// the rest of the plan, not scaffolding.
+    pub host_tools: Option<std::sync::Arc<dyn HostTools>>,
+}
+
+/// Tools a host adds to a native run (spec §51, §52). The runner offers
+/// [`HostTools::specs`] and sends every call to one of them here.
+#[director_providers::async_trait]
+pub trait HostTools: Send + Sync + std::fmt::Debug {
+    fn specs(&self) -> Vec<director_contracts::ToolSpec>;
+    /// The result text and whether it is an error.
+    async fn call(&self, name: &str, args: &serde_json::Value) -> (String, bool);
 }
 
 impl TaskContext {
@@ -78,6 +91,7 @@ impl TaskContext {
                 project_tokens: 0,
                 ..self.budget
             },
+            host_tools: self.host_tools.clone(),
         }
     }
 }

@@ -137,6 +137,29 @@ pub struct Published {
     pub changes: Changes,
 }
 
+struct ThreeWay {
+    result: Flat,
+    conflicts: Vec<String>,
+    auto_merged: Vec<String>,
+}
+
+/// Work done elsewhere, merged with the project's current version but not
+/// yet applied (see [`Vcs::plan_integration`]).
+#[derive(Debug, Clone)]
+pub struct IntegrationPlan {
+    /// The version the plan was made against; applying it is refused once
+    /// HEAD has moved.
+    pub head: ObjectId,
+    /// The merged files.
+    pub result: Flat,
+    /// Paths changed on both sides that could not be merged. A plan with
+    /// conflicts cannot be applied.
+    pub conflicts: Vec<String>,
+    pub auto_merged: Vec<String>,
+    /// What the work changed relative to its base.
+    pub changed: Changes,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Strategy {
     /// Merge text line by line; leave markers where both sides changed the
@@ -875,6 +898,135 @@ impl Vcs {
         let o = self.files(&ours)?;
         let t = self.files(&theirs)?;
         let ours_label = self.refs()?.branch().unwrap_or("ours").to_owned();
+        let ThreeWay {
+            result,
+            conflicts,
+            auto_merged,
+        } = self.three_way(&b, &o, &t, strategy, &ours_label, other)?;
+        tree::apply(ws, &self.store, &current, &result)?;
+        if conflicts.is_empty() {
+            let mut cp = Checkpoint::new(
+                CheckpointKind::Merge,
+                format!("Merged {other} into {ours_label}"),
+            );
+            cp.state = state;
+            let p = self.publish(ws, cp, vec![theirs], None)?;
+            return Ok(MergeOutcome::Merged {
+                version: p.id,
+                auto_merged,
+            });
+        }
+        let ms = MergeState {
+            ours,
+            theirs,
+            base,
+            theirs_name: other.to_owned(),
+            conflicts: conflicts.clone(),
+        };
+        store::write_atomic(&self.merge_path(), &serde_json::to_vec_pretty(&ms)?)?;
+        Ok(MergeOutcome::Conflicts {
+            conflicts,
+            auto_merged,
+        })
+    }
+
+    /// Writes the files of version `id` into `dest`, an empty folder: an
+    /// isolated copy of the project for a worker (spec §52).
+    pub fn materialize(&self, id: &ObjectId, dest: &Workspace) -> Result<(), VcsError> {
+        self.materialize_files(&self.files(id)?, dest)
+    }
+
+    /// Writes `files` into `dest`, an empty folder.
+    pub fn materialize_files(&self, files: &Flat, dest: &Workspace) -> Result<(), VcsError> {
+        tree::apply(dest, &self.store, &Flat::new(), files)?;
+        Ok(())
+    }
+
+    /// The files of a folder outside the project, such as a worker's copy,
+    /// stored as blobs. A fresh scan: the project's file cache is not used
+    /// or changed, since it describes a different folder.
+    pub fn capture(&self, ws: &Workspace) -> Result<tree::Scan, VcsError> {
+        let mut index = tree::Index::default();
+        tree::scan(ws, &self.store, Some(&self.store), &mut index)
+    }
+
+    /// Merges `theirs`, work started from version `base`, with HEAD (spec
+    /// §156). Nothing in the working tree changes: unsaved work is first
+    /// kept in a recovery version, so HEAD is what the project holds. The
+    /// caller checks the plan's result, then applies it with
+    /// [`Self::apply_integration`].
+    pub fn plan_integration(
+        &self,
+        ws: &Workspace,
+        base: &ObjectId,
+        theirs: &Flat,
+        label: &str,
+    ) -> Result<IntegrationPlan, VcsError> {
+        let _lock = self.lock()?;
+        if self.merge_state()?.is_some() {
+            return Err(VcsError::MergeInProgress);
+        }
+        self.protect_working_tree(ws, &format!("Before integrating {label}"), None)?;
+        let head = self
+            .head()?
+            .ok_or_else(|| VcsError::Invalid("nothing to integrate into: no version yet".into()))?;
+        let b = self.files(base)?;
+        let o = self.files(&head)?;
+        let ours_label = self.refs()?.branch().unwrap_or("HEAD").to_owned();
+        let tw = self.three_way(&b, &o, theirs, Strategy::Manual, &ours_label, label)?;
+        Ok(IntegrationPlan {
+            head,
+            result: tw.result,
+            conflicts: tw.conflicts,
+            auto_merged: tw.auto_merged,
+            changed: tree::changes(&b, theirs),
+        })
+    }
+
+    /// Applies a plan from [`Self::plan_integration`] to the working tree
+    /// and records it as a merge version. Refused when the plan has
+    /// conflicts, when HEAD moved since, or when the working tree changed
+    /// since: the plan's checks no longer describe what would be written.
+    pub fn apply_integration(
+        &self,
+        ws: &Workspace,
+        plan: &IntegrationPlan,
+        mut cp: Checkpoint,
+    ) -> Result<ObjectId, VcsError> {
+        let _lock = self.lock()?;
+        if !plan.conflicts.is_empty() {
+            return Err(VcsError::Invalid(format!(
+                "the work conflicts with the project in {}",
+                plan.conflicts.join(", ")
+            )));
+        }
+        if self.head()? != Some(plan.head) {
+            return Err(VcsError::Invalid(
+                "the project has a new version since the work was checked; check it again".into(),
+            ));
+        }
+        if !self.status(ws)?.is_empty() {
+            return Err(VcsError::Invalid(
+                "the project changed since the work was checked; check it again".into(),
+            ));
+        }
+        let current = self.scan(ws, false)?.files;
+        tree::apply(ws, &self.store, &current, &plan.result)?;
+        cp.kind = CheckpointKind::Merge;
+        Ok(self.publish(ws, cp, Vec::new(), None)?.id)
+    }
+
+    /// Merges file sets three ways: `b` the common base, `o` ours, `t`
+    /// theirs. Nothing is written but the blobs of merged text.
+    fn three_way(
+        &self,
+        b: &Flat,
+        o: &Flat,
+        t: &Flat,
+        strategy: Strategy,
+        ours_label: &str,
+        theirs_label: &str,
+    ) -> Result<ThreeWay, VcsError> {
         let same = |x: Option<&FileState>, y: Option<&FileState>| match (x, y) {
             (Some(x), Some(y)) => x.id == y.id && x.kind == y.kind,
             (None, None) => true,
@@ -898,7 +1050,7 @@ impl Vcs {
                         let texts = (self.text(fb)?, self.text(fo)?, self.text(ft)?);
                         match (texts, fo, ft) {
                             ((Some(tb), Some(to), Some(tt)), Some(so), Some(_)) => {
-                                let m = diff3::merge(&tb, &to, &tt, &ours_label, other);
+                                let m = diff3::merge(&tb, &to, &tt, ours_label, theirs_label);
                                 let bytes = m.text.into_bytes();
                                 if m.conflicts > 0 {
                                     conflicts.push(p.clone());
@@ -927,28 +1079,8 @@ impl Vcs {
                 result.insert(p.clone(), f);
             }
         }
-        tree::apply(ws, &self.store, &current, &result)?;
-        if conflicts.is_empty() {
-            let mut cp = Checkpoint::new(
-                CheckpointKind::Merge,
-                format!("Merged {other} into {ours_label}"),
-            );
-            cp.state = state;
-            let p = self.publish(ws, cp, vec![theirs], None)?;
-            return Ok(MergeOutcome::Merged {
-                version: p.id,
-                auto_merged,
-            });
-        }
-        let ms = MergeState {
-            ours,
-            theirs,
-            base,
-            theirs_name: other.to_owned(),
-            conflicts: conflicts.clone(),
-        };
-        store::write_atomic(&self.merge_path(), &serde_json::to_vec_pretty(&ms)?)?;
-        Ok(MergeOutcome::Conflicts {
+        Ok(ThreeWay {
+            result,
             conflicts,
             auto_merged,
         })

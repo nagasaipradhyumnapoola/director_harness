@@ -239,6 +239,7 @@ async fn compiled_context_is_a_fraction_of_loading_everything() {
         twin: Some(twin.clone()),
         skills: routed.selected,
         budget: ContextBudget::default(),
+        host_tools: None,
     };
     let compiled = context::compile(&goal, &ctx, &root, true).await;
     let (c, e) = (

@@ -805,6 +805,11 @@ async fn native_attempt(
     if !ctx.skills.is_empty() {
         tools.push(crate::skills::read_skill_file_tool());
     }
+    let host_specs = ctx
+        .host_tools
+        .as_ref()
+        .map(|h| h.specs())
+        .unwrap_or_default();
     let system = match sc.tools {
         Tools::Full => prompt::SYSTEM_PROMPT,
         Tools::Strict => {
@@ -820,6 +825,7 @@ async fn native_attempt(
             prompt::BARE_SYSTEM_PROMPT
         }
     };
+    tools.extend(host_specs.iter().cloned());
     tools.push(finish_tool());
     // How often each exact call returned each exact result (spec §26).
     let mut repeats: std::collections::HashMap<(String, String, String), u32> =
@@ -883,6 +889,18 @@ async fn native_attempt(
             }
             if let (Some(store), "recall") = (&ctx.memory, tc.name.as_str()) {
                 let (content, is_error) = context::recall(store, &tc.args).await;
+                results.push(Block::ToolResult {
+                    id: tc.id.clone(),
+                    name: tc.name.clone(),
+                    content,
+                    is_error,
+                });
+                continue;
+            }
+            if let Some(h) = &ctx.host_tools
+                && host_specs.iter().any(|t| t.name == tc.name)
+            {
+                let (content, is_error) = h.call(&tc.name, &tc.args).await;
                 results.push(Block::ToolResult {
                     id: tc.id.clone(),
                     name: tc.name.clone(),
