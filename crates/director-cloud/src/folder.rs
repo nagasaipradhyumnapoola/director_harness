@@ -2,6 +2,15 @@
 //! home server, or the relay's own store (spec §67, "self-hosted storage",
 //! "local network storage", "external drives").
 //!
+//! Where conditional writes hold: between processes on one machine (the
+//! relay's own store, a drive several runtimes on one host share), and
+//! between machines on a network share whose server enforces file locks
+//! (SMB, NFSv4). A folder that a sync service copies between machines
+//! (Dropbox, OneDrive, iCloud Drive, Syncthing) is not shared storage:
+//! each machine writes its own copy, so two devices can both "win" a
+//! condition and the service later keeps one of them. Several devices
+//! working at once need the relay or an S3-compatible store instead.
+//!
 //! Values live under `<root>/data/<key>`. Conditional writes hold a lock
 //! file (`<root>/lock`) so several processes, or machines sharing the
 //! folder, see each condition hold. Values are written to a temporary name
