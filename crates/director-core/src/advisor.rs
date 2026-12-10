@@ -66,7 +66,7 @@ fn describe_hidden(cs: &[char]) -> String {
 /// A suggested agent id or `[account@]preset/model`: it becomes a command
 /// argument, so nothing that could read as a flag or carry terminal
 /// control characters gets through.
-fn valid_target(t: &str) -> bool {
+pub fn valid_target(t: &str) -> bool {
     !t.is_empty()
         && t.len() <= 120
         && t.starts_with(|c: char| c.is_ascii_alphanumeric())
@@ -738,6 +738,34 @@ pub fn mark_sent(thread: &mut Thread, index: usize, to: impl Into<String>) {
         h.applied_at = Some(Utc::now());
         h.applied_to = Some(to.into());
     }
+}
+
+/// A git worktree on a new branch `director/side-<name>`, for a side agent,
+/// under `<state>/worktrees`.
+pub fn side_worktree(
+    repo: &Path,
+    state_dir: &Path,
+    name: &str,
+) -> Result<(PathBuf, String), String> {
+    if !valid_id(name) {
+        return Err("invalid worktree name".into());
+    }
+    let path = state_dir.join("worktrees").join(name);
+    let branch = format!("director/side-{name}");
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["worktree", "add", "-b", &branch])
+        .arg(&path)
+        .output()
+        .map_err(|e| format!("running git: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "git worktree add failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    Ok((path, branch))
 }
 
 /// The thread as text, for display and export.

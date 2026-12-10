@@ -273,6 +273,33 @@ pub fn resolve(
     })
 }
 
+/// Where `p`'s key would come from, for display: `env VAR`, `keychain
+/// (account)`, `missing (VAR)` or `not needed`. Never the key itself.
+pub fn key_source(
+    p: &crate::presets::Preset,
+    accounts: &Accounts,
+    store: &dyn crate::keys::KeyStore,
+) -> String {
+    if let Some((_, var)) = p.api_key() {
+        return format!("env {var}");
+    }
+    for a in accounts.of_preset(p.id).filter(|a| !a.paused) {
+        if store
+            .get(&crate::keys::entry_name(p.id, &a.name))
+            .ok()
+            .flatten()
+            .is_some()
+        {
+            return format!("keychain ({})", a.name);
+        }
+    }
+    if p.key_required {
+        format!("missing ({})", p.key_env.join(" or "))
+    } else {
+        "not needed".to_owned()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -2,7 +2,7 @@
 //! about the project, side chats attached to a session or task, and
 //! explicit handoffs: nothing it proposes happens until `apply`.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
@@ -110,26 +110,6 @@ fn confirm(what: &str) -> bool {
         return false;
     }
     matches!(line.trim(), "y" | "Y" | "yes")
-}
-
-/// A git worktree on a new branch, for a side agent.
-fn side_worktree(repo: &Path, state: &Path, name: &str) -> Result<(PathBuf, String)> {
-    let path = state.join("worktrees").join(name);
-    let branch = format!("director/side-{name}");
-    let out = std::process::Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args(["worktree", "add", "-b", &branch])
-        .arg(&path)
-        .output()
-        .context("running git")?;
-    if !out.status.success() {
-        bail!(
-            "git worktree add failed: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
-    }
-    Ok((path, branch))
 }
 
 pub async fn run(args: AdvisorArgs) -> Result<ExitCode> {
@@ -311,7 +291,8 @@ pub async fn run(args: AdvisorArgs) -> Result<ExitCode> {
                     }
                     let (dir, place) = if worktree {
                         let name = format!("{}-{n}", t.id);
-                        let (p, b) = side_worktree(&repo, &state, &name)?;
+                        let (p, b) = advisor::side_worktree(&repo, &state, &name)
+                            .map_err(|e| anyhow::anyhow!(e))?;
                         let place = format!("{to}, worktree {} on {b}", p.display());
                         (p, place)
                     } else {

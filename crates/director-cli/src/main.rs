@@ -53,6 +53,16 @@ enum Command {
     /// Model providers: presets, accounts, keys (OS keychain), model
     /// discovery, local servers and agent CLI logins.
     Providers(providers_cmd::ProvidersArgs),
+    /// Serve the local API for the desktop app: loopback HTTP and a
+    /// WebSocket event stream, behind the token in <home>/server/token.
+    Serve {
+        /// 0 picks a free port; the chosen one is in <home>/server/server.json.
+        #[arg(long, default_value_t = 7860)]
+        port: u16,
+        /// 127.0.0.1 or ::1; nothing else is accepted.
+        #[arg(long, default_value = "127.0.0.1")]
+        host: std::net::IpAddr,
+    },
     /// Show the state of a task.
     Status {
         task_id: String,
@@ -319,6 +329,7 @@ async fn main() -> ExitCode {
         Command::Run(args) => run(*args).await,
         Command::Agents { json } => agents(json).map(|()| ExitCode::SUCCESS),
         Command::Providers(args) => providers_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
+        Command::Serve { port, host } => serve(host, port).await.map(|()| ExitCode::SUCCESS),
         Command::Status {
             task_id,
             repo,
@@ -391,10 +402,36 @@ fn state_path(repo: &Path, explicit: Option<PathBuf>) -> Result<PathBuf> {
     Ok(director_core::home::project_state_dir(&home, repo))
 }
 
+async fn serve(host: std::net::IpAddr, port: u16) -> Result<()> {
+    let home = director_core::home::director_home()
+        .context("no home directory for Director's state; set DIRECTOR_HOME")?;
+    let (listener, state) = director_server::bind(director_server::Config {
+        home: home.clone(),
+        exe: std::env::current_exe()?,
+        addr: std::net::SocketAddr::new(host, port),
+    })
+    .await?;
+    let addr = listener.local_addr()?;
+    eprintln!(
+        "Director API on http://{addr}/api/v1 (token in {})\nCtrl-C to stop.",
+        director_server::server_dir(&home).join("token").display()
+    );
+    director_server::serve(listener, state, async {
+        let _ = tokio::signal::ctrl_c().await;
+    })
+    .await?;
+    Ok(())
+}
+
 /// [`state_path`], created.
 fn state_dir(repo: &Path, explicit: Option<PathBuf>) -> Result<PathBuf> {
+    let recorded = explicit.is_none();
     let dir = state_path(repo, explicit)?;
     std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    if recorded {
+        // Lets `director serve` and the desktop app list the project.
+        let _ = director_core::home::record_repo(&dir, repo);
+    }
     Ok(dir)
 }
 

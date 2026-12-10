@@ -22,6 +22,7 @@ pub mod runner;
 pub mod skill_assist;
 pub mod skills;
 pub mod state_machine;
+pub mod status;
 pub mod trace;
 pub mod twin;
 

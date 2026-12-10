@@ -190,6 +190,40 @@ impl Journal {
             .collect()
     }
 
+    /// Every event appended after `cursor`, across runs, oldest first, with
+    /// its cursor (the row's insertion order; the table is append-only, so
+    /// it only grows). Clients pass the last cursor back to resume.
+    pub async fn events_since(
+        &self,
+        cursor: i64,
+        limit: u32,
+    ) -> Result<Vec<(i64, Event)>, JournalError> {
+        let rows = sqlx::query(
+            "SELECT rowid AS cursor, id, task_id, run_id, seq, payload, at FROM events \
+             WHERE rowid > ? ORDER BY rowid LIMIT ?",
+        )
+        .bind(cursor)
+        .bind(i64::from(limit))
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter()
+            .map(|r| {
+                Ok((
+                    r.get::<i64, _>("cursor"),
+                    Event {
+                        id: r.get::<String, _>("id").parse()?,
+                        task_id: r.get::<String, _>("task_id").parse()?,
+                        run_id: r.get::<String, _>("run_id").parse()?,
+                        seq: u64::try_from(r.get::<i64, _>("seq")).unwrap_or(0),
+                        at: DateTime::parse_from_rfc3339(&r.get::<String, _>("at"))?
+                            .with_timezone(&Utc),
+                        kind: serde_json::from_str(&r.get::<String, _>("payload"))?,
+                    },
+                ))
+            })
+            .collect()
+    }
+
     /// The goal contract a task was created with.
     pub async fn task_goal(&self, task: TaskId) -> Result<Option<GoalContract>, JournalError> {
         let json: Option<String> = sqlx::query_scalar("SELECT goal_json FROM tasks WHERE id = ?")

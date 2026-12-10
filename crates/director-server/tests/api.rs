@@ -1,0 +1,338 @@
+//! The local API end to end, over a real loopback socket: authentication,
+//! DNS-rebinding protection, projects, tasks, event replay by cursor, the
+//! WebSocket stream, and the Advisor's explicit handoff.
+
+use std::path::{Path, PathBuf};
+
+use director_contracts::{BudgetLimits, GoalContract, TaskState};
+use director_core::advisor::{Handoff, HandoffKind, Thread};
+use director_core::{Journal, Kernel};
+use director_server::{Config, PROTOCOL, TOKEN_PROTOCOL, bind, serve};
+use futures_util::StreamExt;
+use serde_json::{Value, json};
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+struct Running {
+    base: String,
+    port: u16,
+    token: String,
+    home: PathBuf,
+    _tmp: tempfile::TempDir,
+    stop: Option<tokio::sync::oneshot::Sender<()>>,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        if let Some(s) = self.stop.take() {
+            let _ = s.send(());
+        }
+    }
+}
+
+async fn start() -> Running {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let home = tmp.path().join("home");
+    let (listener, state) = bind(Config {
+        home: home.clone(),
+        exe: "director-not-used".into(),
+        addr: "127.0.0.1:0".parse().expect("addr"),
+    })
+    .await
+    .expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    tokio::spawn(async move {
+        serve(listener, state, async {
+            let _ = rx.await;
+        })
+        .await
+        .expect("serve");
+    });
+    let token = std::fs::read_to_string(home.join("server").join("token")).expect("token");
+    Running {
+        base: format!("http://127.0.0.1:{port}/api/v1"),
+        port,
+        token,
+        home,
+        _tmp: tmp,
+        stop: Some(tx),
+    }
+}
+
+impl Running {
+    async fn get(&self, path: &str) -> (u16, Value) {
+        let r = reqwest::Client::new()
+            .get(format!("{}{path}", self.base))
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .expect("get");
+        let code = r.status().as_u16();
+        (code, r.json().await.unwrap_or(Value::Null))
+    }
+
+    async fn post(&self, path: &str, body: Value) -> (u16, Value) {
+        let r = reqwest::Client::new()
+            .post(format!("{}{path}", self.base))
+            .bearer_auth(&self.token)
+            .json(&body)
+            .send()
+            .await
+            .expect("post");
+        let code = r.status().as_u16();
+        (code, r.json().await.unwrap_or(Value::Null))
+    }
+
+    async fn add_project(&self, repo: &Path) -> String {
+        let (code, p) = self.post("/projects", json!({"repo": repo})).await;
+        assert_eq!(code, 200, "{p}");
+        p["id"].as_str().expect("id").to_owned()
+    }
+
+    fn state_dir(&self, repo: &Path) -> PathBuf {
+        director_core::home::project_state_dir(&self.home, repo)
+    }
+}
+
+#[tokio::test]
+async fn every_route_but_health_needs_the_token_and_a_loopback_host() {
+    let s = start().await;
+    let c = reqwest::Client::new();
+    let r = c
+        .get(format!("{}/health", s.base))
+        .send()
+        .await
+        .expect("health");
+    assert_eq!(r.status().as_u16(), 200);
+    let r = c
+        .get(format!("{}/projects", s.base))
+        .send()
+        .await
+        .expect("get");
+    assert_eq!(r.status().as_u16(), 401);
+    let r = c
+        .get(format!("{}/projects", s.base))
+        .bearer_auth("0".repeat(64))
+        .send()
+        .await
+        .expect("get");
+    assert_eq!(r.status().as_u16(), 401);
+    assert_eq!(s.get("/projects").await, (200, json!([])));
+    // A page on another domain that resolves to 127.0.0.1 sends its own Host.
+    let r = c
+        .get(format!("{}/projects", s.base))
+        .bearer_auth(&s.token)
+        .header(
+            reqwest::header::HOST,
+            format!("attacker.example:{}", s.port),
+        )
+        .send()
+        .await
+        .expect("get");
+    assert_eq!(r.status().as_u16(), 421);
+    // The discovery file names the port and never the token.
+    let info = std::fs::read_to_string(s.home.join("server").join("server.json")).expect("info");
+    assert!(info.contains(&s.port.to_string()) && !info.contains(&s.token));
+}
+
+#[tokio::test]
+async fn projects_tasks_and_events_replay_from_a_cursor() {
+    let s = start().await;
+    let repo = s._tmp.path().join("app");
+    std::fs::create_dir_all(&repo).expect("mkdir");
+    let id = s.add_project(&repo).await;
+    let (_, list) = s.get("/projects").await;
+    assert_eq!(list[0]["name"], "app");
+    assert_eq!(s.get("/projects/nope/tasks").await.0, 404);
+
+    // A task recorded the way `director run` records one.
+    let journal = Journal::open(&s.state_dir(&repo).join("director.db"))
+        .await
+        .expect("journal");
+    let mut k = Kernel::start(
+        journal,
+        GoalContract::from_objective("add pagination", Vec::new()),
+        "mock/scripted",
+        BudgetLimits::default(),
+        None,
+    )
+    .await
+    .expect("kernel");
+    k.transition(TaskState::Understanding, "reading")
+        .await
+        .expect("transition");
+
+    let (code, tasks) = s.get(&format!("/projects/{id}/tasks")).await;
+    assert_eq!(code, 200);
+    assert_eq!(tasks[0]["objective"], "add pagination");
+    assert_eq!(tasks[0]["state"], "UNDERSTANDING");
+    let task_id = tasks[0]["id"].as_str().expect("id");
+    let (code, t) = s.get(&format!("/projects/{id}/tasks/{task_id}")).await;
+    assert_eq!(code, 200);
+    assert_eq!(t["goal"]["user_objective"], "add pagination");
+
+    let (_, all) = s.get(&format!("/projects/{id}/events")).await;
+    let events = all["events"].as_array().expect("events");
+    assert!(events.len() >= 2, "{all}");
+    let first = events[0]["cursor"].as_i64().expect("cursor");
+    let last = all["cursor"].as_i64().expect("cursor");
+    assert!(last > first);
+    let (_, rest) = s.get(&format!("/projects/{id}/events?after={first}")).await;
+    assert_eq!(
+        rest["events"].as_array().expect("rest").len(),
+        events.len() - 1
+    );
+    let (_, none) = s.get(&format!("/projects/{id}/events?after={last}")).await;
+    assert!(none["events"].as_array().expect("none").is_empty());
+    assert_eq!(none["cursor"], last);
+
+    let (_, island) = s.get("/status").await;
+    assert_eq!(island["working"], 1);
+    assert_eq!(island["top"]["objective"], "add pagination");
+}
+
+#[tokio::test]
+async fn the_stream_sends_status_and_resumes_events_after_a_cursor() {
+    let s = start().await;
+    let repo = s._tmp.path().join("app");
+    std::fs::create_dir_all(&repo).expect("mkdir");
+    let id = s.add_project(&repo).await;
+    let journal = Journal::open(&s.state_dir(&repo).join("director.db"))
+        .await
+        .expect("journal");
+    let _k = Kernel::start(
+        journal,
+        GoalContract::from_objective("stream me", Vec::new()),
+        "mock/scripted",
+        BudgetLimits::default(),
+        None,
+    )
+    .await
+    .expect("kernel");
+
+    let connect = |after: i64, token: String| {
+        let url = format!(
+            "ws://127.0.0.1:{}/api/v1/stream?project={id}&after={after}",
+            s.port
+        );
+        async move {
+            let mut req = url.into_client_request().expect("request");
+            req.headers_mut().insert(
+                "Sec-WebSocket-Protocol",
+                format!("{PROTOCOL}, {TOKEN_PROTOCOL}{token}")
+                    .parse()
+                    .expect("header"),
+            );
+            tokio_tungstenite::connect_async(req).await
+        }
+    };
+    assert!(
+        connect(0, "f".repeat(64)).await.is_err(),
+        "a wrong token must not connect"
+    );
+
+    let (mut ws, resp) = connect(0, s.token.clone()).await.expect("connect");
+    assert_eq!(
+        resp.headers()
+            .get("Sec-WebSocket-Protocol")
+            .and_then(|v| v.to_str().ok()),
+        Some(PROTOCOL)
+    );
+    let mut cursors = Vec::new();
+    let mut saw_status = false;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    while (!saw_status || cursors.is_empty()) && tokio::time::Instant::now() < deadline {
+        let Ok(Some(Ok(msg))) =
+            tokio::time::timeout(std::time::Duration::from_secs(5), ws.next()).await
+        else {
+            break;
+        };
+        let Ok(text) = msg.to_text() else { continue };
+        let v: Value = serde_json::from_str(text).expect("json");
+        match v["type"].as_str() {
+            Some("event") => cursors.push(v["cursor"].as_i64().expect("cursor")),
+            Some("status") => saw_status = true,
+            _ => {}
+        }
+    }
+    assert!(saw_status, "no status message");
+    assert!(!cursors.is_empty(), "no events");
+    let last = *cursors.last().expect("last");
+    drop(ws);
+
+    // Reconnecting from the last cursor replays nothing already seen.
+    let (mut ws, _) = connect(last, s.token.clone()).await.expect("reconnect");
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(1500);
+    while tokio::time::Instant::now() < deadline {
+        let Ok(Some(Ok(msg))) =
+            tokio::time::timeout(std::time::Duration::from_millis(500), ws.next()).await
+        else {
+            continue;
+        };
+        if let Ok(text) = msg.to_text() {
+            let v: Value = serde_json::from_str(text).expect("json");
+            assert_ne!(v["type"], "event", "replayed {v}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn sending_a_handoff_needs_confirmation_of_the_exact_text() {
+    let s = start().await;
+    let repo = s._tmp.path().join("app");
+    std::fs::create_dir_all(&repo).expect("mkdir");
+    let id = s.add_project(&repo).await;
+    let state = s.state_dir(&repo);
+
+    let mut t = Thread::new("mock/scripted", None);
+    for (kind, content) in [
+        (HandoffKind::CopyPrompt, "Write tests for src/db.rs"),
+        (HandoffKind::SendToAgent, "Implement a connection pool"),
+    ] {
+        t.handoffs.push(Handoff {
+            kind,
+            title: "x".into(),
+            content: content.into(),
+            target: Some("codex".into()),
+            proposed_at: chrono::Utc::now(),
+            applied_at: None,
+            applied_to: None,
+        });
+    }
+    director_core::advisor::save(&state, &t).expect("save");
+
+    let (code, th) = s
+        .get(&format!("/projects/{id}/advisor/threads/{}", t.id))
+        .await;
+    assert_eq!(code, 200);
+    let sha = th["handoffs"][1]["content_sha256"]
+        .as_str()
+        .expect("sha")
+        .to_owned();
+
+    let apply = |n: usize| format!("/projects/{id}/advisor/threads/{}/handoffs/{n}/apply", t.id);
+    let (code, v) = s.post(&apply(1), json!({})).await;
+    assert_eq!(code, 200, "{v}");
+    assert_eq!(v["text"], "Write tests for src/db.rs");
+
+    let (code, _) = s.post(&apply(2), json!({})).await;
+    assert_eq!(code, 409, "unconfirmed");
+    let (code, _) = s
+        .post(
+            &apply(2),
+            json!({"confirm": true, "content_sha256": "0".repeat(64)}),
+        )
+        .await;
+    assert_eq!(code, 409, "confirmed, but for other text");
+    let (code, _) = s
+        .post(
+            &apply(2),
+            json!({"confirm": true, "content_sha256": sha, "agent": "--full"}),
+        )
+        .await;
+    assert_eq!(code, 400, "an agent that reads as a flag");
+    // None of the refusals recorded anything.
+    let after = director_core::advisor::load(&state, &t.id).expect("load");
+    assert!(after.handoffs[1].applied_at.is_none());
+    assert_eq!(s.post(&apply(9), json!({})).await.0, 404);
+}

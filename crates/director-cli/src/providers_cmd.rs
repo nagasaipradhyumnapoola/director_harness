@@ -133,24 +133,7 @@ fn edit(f: impl FnOnce(&mut Accounts) -> Result<()>) -> Result<()> {
 
 /// Where the key for `preset` would come from, never the key itself.
 fn key_source(p: &Preset, accounts: &Accounts, store: &dyn KeyStore) -> String {
-    if let Some((_, var)) = p.api_key() {
-        return format!("env {var}");
-    }
-    for a in accounts.of_preset(p.id).filter(|a| !a.paused) {
-        if store
-            .get(&entry_name(p.id, &a.name))
-            .ok()
-            .flatten()
-            .is_some()
-        {
-            return format!("keychain ({})", a.name);
-        }
-    }
-    if p.key_required {
-        format!("missing ({})", p.key_env.join(" or "))
-    } else {
-        "not needed".to_owned()
-    }
+    director_providers::accounts::key_source(p, accounts, store)
 }
 
 fn read_key(from_env: Option<&str>) -> Result<String> {

@@ -1,0 +1,31 @@
+[package]
+name = "director-server"
+description = "Director's local API: loopback HTTP and a WebSocket event stream for the desktop app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
+chrono = { version = "0.4.45", features = ["serde"] }
+director-agents = { version = "0.1.0", path = "../director-agents" }
+director-contracts = { version = "0.1.0", path = "../director-contracts" }
+director-core = { version = "0.1.0", path = "../director-core" }
+director-providers = { version = "0.1.0", path = "../director-providers", default-features = false }
+director-tools = { version = "0.1.0", path = "../director-tools" }
+getrandom = "0.4"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.157"
+tokio = { version = "1.54.1", features = ["fs", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
+tower-http = { version = "0.6", default-features = false, features = ["cors"] }
+
+[dev-dependencies]
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["json"] }
+tempfile = "3.27.0"
+tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "handshake"] }
+
+[lints]
+workspace = true
