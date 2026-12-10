@@ -29,7 +29,9 @@ use axum::{Json, Router};
 use director_core::Journal;
 use director_core::advisor::{self, AdvisorBudget, Applied, HandoffKind, Thread};
 use director_core::home::{Project, projects, record_repo};
-use serde::Deserialize;
+use director_providers::accounts::{Account, Accounts};
+use director_providers::keys::{self, KeyStore};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tower_http::cors::{AllowOrigin, CorsLayer};
@@ -48,13 +50,15 @@ const ORIGINS: &[&str] = &[
     "http://127.0.0.1:1420",
 ];
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Config {
     /// Director's home (`~/.director`).
     pub home: PathBuf,
     /// The `director` executable, for starting runs.
     pub exe: PathBuf,
     pub addr: SocketAddr,
+    /// Where API keys go; the OS keychain when `None`. Tests pass memory.
+    pub keys: Option<Arc<dyn KeyStore>>,
 }
 
 #[derive(Clone)]
@@ -65,7 +69,31 @@ struct Inner {
     exe: PathBuf,
     token: String,
     hosts: Vec<String>,
+    keys: Arc<dyn KeyStore>,
     journals: tokio::sync::Mutex<HashMap<PathBuf, Journal>>,
+    /// Held across a read-modify-write of accounts.toml.
+    accounts: tokio::sync::Mutex<()>,
+    /// Runs this server started, by id, for listing and cancelling.
+    runs: std::sync::Mutex<HashMap<String, RunEntry>>,
+}
+
+/// A `director run` started through the API.
+#[derive(Debug, Clone, Serialize)]
+struct RunInfo {
+    id: String,
+    project: String,
+    task: String,
+    pid: u32,
+    log: PathBuf,
+    started_at: chrono::DateTime<chrono::Utc>,
+    /// `running`, `exited` or `cancelled`.
+    status: &'static str,
+    exit_code: Option<i32>,
+}
+
+struct RunEntry {
+    info: RunInfo,
+    cancel: Option<tokio::sync::oneshot::Sender<()>>,
 }
 
 impl AppState {
@@ -141,7 +169,10 @@ pub async fn bind(cfg: Config) -> std::io::Result<(TcpListener, AppState)> {
         exe: cfg.exe,
         token,
         hosts,
+        keys: cfg.keys.unwrap_or_else(|| Arc::from(keys::default_store())),
         journals: tokio::sync::Mutex::default(),
+        accounts: tokio::sync::Mutex::default(),
+        runs: std::sync::Mutex::default(),
     }));
     Ok((listener, state))
 }
@@ -206,7 +237,8 @@ pub fn router(state: AppState) -> Router {
         .route("/projects/{id}/tasks", get(tasks))
         .route("/projects/{id}/tasks/{task}", get(task))
         .route("/projects/{id}/events", get(events))
-        .route("/projects/{id}/runs", post(start_run))
+        .route("/projects/{id}/runs", get(list_runs).post(start_run))
+        .route("/projects/{id}/runs/{run}/cancel", post(cancel_run))
         .route("/projects/{id}/advisor/threads", get(threads))
         .route("/projects/{id}/advisor/threads/{thread}", get(thread))
         .route("/projects/{id}/advisor/ask", post(ask))
@@ -215,6 +247,7 @@ pub fn router(state: AppState) -> Router {
             post(apply_handoff),
         )
         .route("/providers", get(providers))
+        .route("/providers/connect", post(connect_provider))
         .route("/agents", get(agents))
         .route("/sessions", get(sessions))
         .route("/sessions/{reference}", get(session))
@@ -414,7 +447,7 @@ fn target_arg(flag: &str, v: &str) -> Result<String, ApiError> {
 }
 
 /// Starts `director run` in `repo` as a child process, its output in
-/// `<state>/runs/<time>.log`. Returns its pid and the log path.
+/// `<state>/runs/<id>.log`, and tracks it until it exits.
 async fn spawn_run(
     s: &AppState,
     repo: &Path,
@@ -423,7 +456,7 @@ async fn spawn_run(
     model: Option<&str>,
     agent: Option<&str>,
     checks: &[String],
-) -> Result<(u32, PathBuf), ApiError> {
+) -> Result<RunInfo, ApiError> {
     if task.trim().is_empty() {
         return Err(ApiError::bad("the task is empty"));
     }
@@ -447,26 +480,101 @@ async fn spawn_run(
     }
     let logs = state_dir.join("runs");
     std::fs::create_dir_all(&logs).map_err(ApiError::internal)?;
-    let log = logs.join(format!(
-        "{}.log",
-        chrono::Utc::now().format("%Y%m%d-%H%M%S-%3f")
-    ));
+    let started_at = chrono::Utc::now();
+    let mut nonce = [0u8; 3];
+    getrandom::fill(&mut nonce).map_err(|e| ApiError::internal(e.to_string()))?;
+    let id = format!("{}-{}", started_at.format("%Y%m%d-%H%M%S-%3f"), hex(&nonce));
+    let log = logs.join(format!("{id}.log"));
     let out = std::fs::File::create(&log).map_err(ApiError::internal)?;
     let err = out.try_clone().map_err(ApiError::internal)?;
     let mut child = tokio::process::Command::new(&s.0.exe)
         .args(&args)
+        .env("DIRECTOR_HOME", &s.0.home)
         .current_dir(repo)
         .stdin(std::process::Stdio::null())
         .stdout(out)
         .stderr(err)
         .spawn()
         .map_err(|e| ApiError::internal(format!("starting {}: {e}", s.0.exe.display())))?;
-    let pid = child.id().unwrap_or(0);
-    // Reap it when it exits.
+    let info = RunInfo {
+        id: id.clone(),
+        project: state_dir
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        task: task.chars().take(200).collect(),
+        pid: child.id().unwrap_or(0),
+        log,
+        started_at,
+        status: "running",
+        exit_code: None,
+    };
+    let (cancel, cancelled) = tokio::sync::oneshot::channel::<()>();
+    if let Ok(mut runs) = s.0.runs.lock() {
+        runs.insert(
+            id.clone(),
+            RunEntry {
+                info: info.clone(),
+                cancel: Some(cancel),
+            },
+        );
+    }
+    // Reap it when it exits, or kill it when cancelled.
+    let state = s.clone();
     tokio::spawn(async move {
-        let _ = child.wait().await;
+        let (status, code) = tokio::select! {
+            r = child.wait() => ("exited", r.ok().and_then(|e| e.code())),
+            Ok(()) = cancelled => {
+                let _ = child.kill().await;
+                ("cancelled", None)
+            }
+        };
+        if let Ok(mut runs) = state.0.runs.lock()
+            && let Some(e) = runs.get_mut(&id)
+        {
+            e.info.status = status;
+            e.info.exit_code = code;
+            e.cancel = None;
+        }
     });
-    Ok((pid, log))
+    Ok(info)
+}
+
+async fn list_runs(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> ApiResult {
+    project(&s, &id)?;
+    let mut list: Vec<RunInfo> =
+        s.0.runs
+            .lock()
+            .map_err(ApiError::internal)?
+            .values()
+            .filter(|e| e.info.project == id)
+            .map(|e| e.info.clone())
+            .collect();
+    list.sort_by_key(|r| std::cmp::Reverse(r.started_at));
+    Ok(Json(
+        serde_json::to_value(list).map_err(ApiError::internal)?,
+    ))
+}
+
+/// Stops a run this server started. The process is killed: the task's
+/// record stays at the state it had reached.
+async fn cancel_run(
+    State(s): State<AppState>,
+    UrlPath((id, run)): UrlPath<(String, String)>,
+) -> ApiResult {
+    project(&s, &id)?;
+    let tx = {
+        let mut runs = s.0.runs.lock().map_err(ApiError::internal)?;
+        let e = runs
+            .get_mut(&run)
+            .filter(|e| e.info.project == id)
+            .ok_or_else(|| ApiError::missing(format!("no run `{run}`")))?;
+        e.cancel
+            .take()
+            .ok_or_else(|| ApiError(StatusCode::CONFLICT, "the run has already ended".into()))?
+    };
+    let _ = tx.send(());
+    Ok(Json(json!({"cancelled": run})))
 }
 
 #[derive(Deserialize)]
@@ -484,7 +592,7 @@ async fn start_run(
     Json(b): Json<StartRun>,
 ) -> ApiResult {
     let p = project(&s, &id)?;
-    let (pid, log) = spawn_run(
+    let run = spawn_run(
         &s,
         &p.repo,
         &p.state_dir,
@@ -494,7 +602,9 @@ async fn start_run(
         &b.checks,
     )
     .await?;
-    Ok(Json(json!({"started": true, "pid": pid, "log": log})))
+    Ok(Json(
+        json!({"started": true, "run": run.id, "pid": run.pid, "log": run.log}),
+    ))
 }
 
 async fn threads(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> ApiResult {
@@ -578,8 +688,15 @@ async fn ask(
     if t.attached.is_none() {
         t.attached = env.attached.as_ref().map(|a| a.reference.clone());
     }
-    let provider = director_providers::HttpProvider::from_ref(&t.model, b.base_url.as_deref())
-        .map_err(|e| ApiError::bad(e.to_string()))?;
+    let accounts = Accounts::load(&s.0.home).map_err(ApiError::internal)?;
+    let provider = director_providers::accounts::resolve(
+        &t.model,
+        b.base_url.as_deref(),
+        &accounts,
+        s.0.keys.as_ref(),
+    )
+    .and_then(director_providers::HttpProvider::from_resolved)
+    .map_err(|e| ApiError::bad(e.to_string()))?;
     let reply = advisor::converse(
         &provider,
         &mut t,
@@ -672,7 +789,7 @@ async fn apply_handoff(
             } else {
                 (p.repo.clone(), p.repo.display().to_string())
             };
-            let (pid, log) = spawn_run(
+            let run = spawn_run(
                 &s,
                 &dir,
                 &p.state_dir,
@@ -683,8 +800,8 @@ async fn apply_handoff(
             )
             .await?;
             let to = agent.or(model).unwrap_or_default();
-            advisor::mark_sent(&mut t, index, format!("{to}, {place}, pid {pid}"));
-            json!({"applied": "sent", "pid": pid, "log": log, "folder": dir})
+            advisor::mark_sent(&mut t, index, format!("{to}, {place}, run {}", run.id));
+            json!({"applied": "sent", "run": run.id, "pid": run.pid, "log": run.log, "folder": dir})
         }
     };
     advisor::save(&p.state_dir, &t).map_err(ApiError::internal)?;
@@ -692,9 +809,9 @@ async fn apply_handoff(
 }
 
 async fn providers(State(s): State<AppState>) -> ApiResult {
-    use director_providers::{PRESETS, accounts::Accounts, keys};
+    use director_providers::PRESETS;
     let accounts = Accounts::load(&s.0.home).map_err(ApiError::internal)?;
-    let store = keys::default_store();
+    let store = &s.0.keys;
     let presets: Vec<Value> = PRESETS
         .iter()
         .map(|p| {
@@ -715,6 +832,96 @@ async fn providers(State(s): State<AppState>) -> ApiResult {
     Ok(Json(
         json!({"presets": presets, "accounts": accounts, "keychain": store.describe()}),
     ))
+}
+
+/// An `http(s)://` URL with nothing that could break out of it.
+fn valid_base_url(u: &str) -> bool {
+    (u.starts_with("http://") || u.starts_with("https://"))
+        && u.len() <= 300
+        && !u.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+#[derive(Deserialize)]
+struct Connect {
+    preset: String,
+    #[serde(default = "default_account")]
+    account: String,
+    base_url: Option<String>,
+    default_model: Option<String>,
+    /// Stored in the keychain, never written to a file or returned.
+    key: Option<String>,
+}
+
+fn default_account() -> String {
+    "default".to_owned()
+}
+
+/// `POST /api/v1/providers/connect`: what a new user does to "connect a
+/// model" in the app. Creates or updates the account and, when given,
+/// stores its key in the keychain. The response names where the key now
+/// comes from, never the key.
+async fn connect_provider(State(s): State<AppState>, Json(b): Json<Connect>) -> ApiResult {
+    let preset = director_providers::presets::find(&b.preset)
+        .ok_or_else(|| ApiError::bad(format!("unknown preset `{}`", b.preset)))?;
+    if !director_providers::accounts::valid_name(&b.account) {
+        return Err(ApiError::bad(
+            "account names are letters, digits, `-` and `_`",
+        ));
+    }
+    let base_url = b
+        .base_url
+        .map(|u| u.trim().to_owned())
+        .filter(|u| !u.is_empty());
+    if base_url.as_deref().is_some_and(|u| !valid_base_url(u)) {
+        return Err(ApiError::bad("`base_url` must be an http(s) URL"));
+    }
+    let model = b
+        .default_model
+        .map(|m| m.trim().to_owned())
+        .filter(|m| !m.is_empty());
+    if model
+        .as_deref()
+        .is_some_and(|m| !advisor::valid_target(&format!("{}/{m}", preset.id)))
+    {
+        return Err(ApiError::bad(
+            "that model name has characters a model id does not",
+        ));
+    }
+    let key = b.key.map(|k| k.trim().to_owned()).filter(|k| !k.is_empty());
+    if key
+        .as_deref()
+        .is_some_and(|k| k.chars().any(char::is_control) || k.len() > 4096)
+    {
+        return Err(ApiError::bad("that does not look like an API key"));
+    }
+    let _held = s.0.accounts.lock().await;
+    let mut accounts = Accounts::load(&s.0.home).map_err(ApiError::internal)?;
+    let paused = accounts
+        .get(preset.id, &b.account)
+        .is_some_and(|a| a.paused);
+    accounts
+        .upsert(Account {
+            name: b.account.clone(),
+            preset: preset.id.to_owned(),
+            base_url,
+            default_model: model.clone(),
+            paused,
+        })
+        .map_err(ApiError::bad)?;
+    if let Some(k) = &key {
+        s.0.keys
+            .set(&keys::entry_name(preset.id, &b.account), k)
+            .map_err(ApiError::internal)?;
+    }
+    accounts.save(&s.0.home).map_err(ApiError::internal)?;
+    let model_ref = model.map(|m| format!("{}@{}/{m}", b.account, preset.id));
+    Ok(Json(json!({
+        "account": b.account,
+        "preset": preset.id,
+        "model_ref": model_ref,
+        "key": director_providers::accounts::key_source(preset, &accounts, s.0.keys.as_ref()),
+        "keychain": s.0.keys.describe(),
+    })))
 }
 
 async fn agents() -> ApiResult {
@@ -901,6 +1108,7 @@ mod tests {
             home: tmp.path().into(),
             exe: "director".into(),
             addr: "0.0.0.0:0".parse().expect("addr"),
+            keys: None,
         };
         assert!(bind(cfg).await.is_err());
     }

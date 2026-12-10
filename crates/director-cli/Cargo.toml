@@ -13,7 +13,7 @@ path = "src/main.rs"
 [features]
 default = ["keychain"]
 # OS keychain for API keys. The static benchmark binary is built without it.
-keychain = ["director-providers/keychain"]
+keychain = ["director-providers/keychain", "director-server/keychain"]
 
 [dependencies]
 anyhow = "1.0.105"
@@ -22,7 +22,7 @@ director-agents = { version = "0.1.0", path = "../director-agents" }
 director-contracts = { version = "0.1.0", path = "../director-contracts" }
 director-core = { version = "0.1.0", path = "../director-core" }
 director-providers = { version = "0.1.0", path = "../director-providers", default-features = false }
-director-server = { version = "0.1.0", path = "../director-server" }
+director-server = { version = "0.1.0", path = "../director-server", default-features = false }
 director-tools = { version = "0.1.0", path = "../director-tools" }
 rpassword = "7.5.5"
 serde = { version = "1.0.229", features = ["derive"] }
@@ -36,3 +36,7 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+reqwest = { version = "0.13.5", features = ["json"] }

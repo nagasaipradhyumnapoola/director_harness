@@ -409,6 +409,7 @@ async fn serve(host: std::net::IpAddr, port: u16) -> Result<()> {
         home: home.clone(),
         exe: std::env::current_exe()?,
         addr: std::net::SocketAddr::new(host, port),
+        keys: None,
     })
     .await?;
     let addr = listener.local_addr()?;

@@ -36,6 +36,9 @@ async fn start() -> Running {
         home: home.clone(),
         exe: "director-not-used".into(),
         addr: "127.0.0.1:0".parse().expect("addr"),
+        keys: Some(std::sync::Arc::new(
+            director_providers::keys::MemoryKeys::default(),
+        )),
     })
     .await
     .expect("bind");
@@ -335,4 +338,40 @@ async fn sending_a_handoff_needs_confirmation_of_the_exact_text() {
     let after = director_core::advisor::load(&state, &t.id).expect("load");
     assert!(after.handoffs[1].applied_at.is_none());
     assert_eq!(s.post(&apply(9), json!({})).await.0, 404);
+}
+
+#[tokio::test]
+async fn connecting_a_model_stores_the_key_and_never_returns_it() {
+    let s = start().await;
+    let (code, v) = s
+        .post(
+            "/providers/connect",
+            json!({"preset": "anthropic", "account": "work", "default_model": "claude-opus-5-5",
+                   "key": "sk-ant-SECRET-123"}),
+        )
+        .await;
+    assert_eq!(code, 200, "{v}");
+    assert_eq!(v["model_ref"], "work@anthropic/claude-opus-5-5");
+    assert_eq!(v["key"], "keychain (work)");
+    assert!(!v.to_string().contains("SECRET"));
+    let (_, p) = s.get("/providers").await;
+    assert!(!p.to_string().contains("SECRET"));
+    assert_eq!(p["accounts"][0]["name"], "work");
+    let accounts = std::fs::read_to_string(director_providers::accounts::Accounts::path(&s.home))
+        .unwrap_or_default();
+    assert!(!accounts.contains("SECRET"), "keys stay out of files");
+
+    for bad in [
+        json!({"preset": "nope"}),
+        json!({"preset": "openai", "account": "a b"}),
+        json!({"preset": "openai-compatible", "base_url": "file:///etc/passwd"}),
+        json!({"preset": "openai", "default_model": "--flag x"}),
+        json!({"preset": "openai", "key": "line\nbreak"}),
+    ] {
+        assert_eq!(
+            s.post("/providers/connect", bad.clone()).await.0,
+            400,
+            "{bad}"
+        );
+    }
 }
