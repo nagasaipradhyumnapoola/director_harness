@@ -30,6 +30,10 @@ pub enum JournalError {
     SchemaTooNew { found: i64, supported: i64 },
 }
 
+/// How far ahead of this machine's clock another device's timestamps may
+/// run before Catch Up treats them as now.
+pub const CLOCK_SKEW_MINUTES: i64 = 10;
+
 #[derive(Debug, Clone)]
 pub struct Journal {
     pool: SqlitePool,
@@ -131,16 +135,29 @@ impl Journal {
             .execute(&mut *tx)
             .await?
             .rows_affected();
+            // The other side's clock is not trusted: a task stamped in the
+            // future would win every later merge. Such a stamp counts as now.
+            let now = chrono::Utc::now().to_rfc3339();
+            let limit = (chrono::Utc::now() + chrono::Duration::minutes(CLOCK_SKEW_MINUTES))
+                .to_rfc3339();
             sqlx::query(
                 "INSERT OR IGNORE INTO tasks (id, objective, goal_json, state, created_at, updated_at) \
-                 SELECT id, objective, goal_json, state, created_at, updated_at FROM other.tasks",
+                 SELECT id, objective, goal_json, state, created_at, \
+                 CASE WHEN julianday(updated_at) > julianday(?1) THEN ?2 ELSE updated_at END \
+                 FROM other.tasks",
             )
+            .bind(&limit)
+            .bind(&now)
             .execute(&mut *tx)
             .await?;
             sqlx::query(
-                "UPDATE tasks SET state = o.state, updated_at = o.updated_at \
-                 FROM other.tasks o WHERE tasks.id = o.id AND o.updated_at > tasks.updated_at",
+                "UPDATE tasks SET state = o.state, updated_at = \
+                 CASE WHEN julianday(o.updated_at) > julianday(?1) THEN ?2 ELSE o.updated_at END \
+                 FROM other.tasks o WHERE tasks.id = o.id \
+                 AND julianday(o.updated_at) > julianday(tasks.updated_at)",
             )
+            .bind(&limit)
+            .bind(&now)
             .execute(&mut *tx)
             .await?;
             tx.commit().await?;
@@ -573,6 +590,41 @@ mod tests {
             at: Utc::now(),
             kind,
         }
+    }
+
+    #[tokio::test]
+    async fn a_task_stamped_in_the_future_counts_as_now() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let (task, run) = (TaskId::new(), RunId::new());
+        let theirs = dir.path().join("theirs.db");
+        let other = Journal::open(&theirs).await.expect("open");
+        other
+            .begin_run(run, task, "m", Utc::now())
+            .await
+            .expect("run");
+        let goal = GoalContract::from_objective("fix bug", vec![]);
+        other
+            .append(&event(task, run, 1, EventKind::TaskCreated { goal }))
+            .await
+            .expect("append");
+        sqlx::query("UPDATE tasks SET updated_at = '2999-01-01T00:00:00+00:00'")
+            .execute(&other.pool)
+            .await
+            .expect("stamp");
+        other.close().await;
+
+        let mine = Journal::open(&dir.path().join("mine.db"))
+            .await
+            .expect("open");
+        mine.absorb(&theirs).await.expect("absorb");
+        let at: String = sqlx::query_scalar("SELECT updated_at FROM tasks WHERE id = ?")
+            .bind(task.to_string())
+            .fetch_one(&mine.pool)
+            .await
+            .expect("task");
+        let at = chrono::DateTime::parse_from_rfc3339(&at).expect("time");
+        assert!(at <= Utc::now() + chrono::Duration::minutes(CLOCK_SKEW_MINUTES));
+        mine.close().await;
     }
 
     #[tokio::test]

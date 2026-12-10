@@ -458,8 +458,16 @@ impl MemoryStore {
                 .await?;
         theirs.pool.close().await;
         let mut changed = 0;
+        let now = chrono::Utc::now();
+        let limit = now + chrono::Duration::minutes(crate::journal::CLOCK_SKEW_MINUTES);
         for json in records {
-            let rec: MemoryRecord = serde_json::from_str(&json)?;
+            let mut rec: MemoryRecord = serde_json::from_str(&json)?;
+            // The other side's clock is not trusted: a statement stamped in
+            // the future would win every later merge. Such a stamp counts as
+            // now.
+            if rec.updated_at > limit {
+                rec.updated_at = now;
+            }
             let mine: Option<String> =
                 sqlx::query_scalar("SELECT updated_at FROM memories WHERE id = ?")
                     .bind(rec.id.to_string())
