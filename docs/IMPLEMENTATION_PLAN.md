@@ -132,6 +132,40 @@ Goal (§122, §17): use the least scaffolding that is enough for the task and th
 5. **Strategy evaluation.** `director profiles list|show|stats` reports results per profile version and task category from the journal: verified rate, escalations, tokens, cost and model calls. `director eval` runs a suite of fixture tasks under several profiles or element sets, each in a fresh copy of its repository, and tabulates which configuration verified which task at what cost.
 6. **Exit tests, docs, push.**
 
+## Phase 6 breakdown
+
+Goal (§123): one desktop surface over the same runtime, and every way of reaching a model. The user's UI brief (`docs/design/UI_STYLE_PROMPT.md`) decides the look; Orca is inspiration only (ADR-002). Features with their own later phases (orchestrator §45, bots, automations, remote hosts) get no UI yet.
+
+1. **Accounts, keys and local models (§56, §57).**
+   - Named accounts per provider preset in the Director home (no secrets in files), with order, a paused flag, a default model and a base URL.
+   - Keys go to the OS keychain; environment variables still win.
+   - Key validation and model discovery through each protocol's model list, and a health check.
+   - Local servers (Ollama, LM Studio, vLLM, llama.cpp) are probed. Their models are checked against this machine's RAM and GPU memory, so a model that cannot fit is flagged before it is chosen.
+   - Existing subscriptions: each agent CLI's own login status is shown, read by running the CLI's status command. Director never reads their tokens.
+2. **Session discovery, import and same-model continuation (§58, §142).**
+   - Claude Code and Codex sessions are found on disk and parsed: native id, model, harness, project folder, timestamps, messages and tool calls. They are listed, searched, previewed and imported into Director's own record without credentials.
+   - Resume prefers the original harness's own resume with the original model.
+   - When that is impossible (CLI missing, session gone, harness without resume), Director says why and keeps the original. It offers a continuation rebuilt from the transcript, labelled reconstructed, on a model the user picks. It never substitutes a model silently.
+3. **Advisor, side chats and side agents (§44, §58, §143).**
+   - The Advisor is a project-aware conversation with read-only tools: files, search, memory, the twin, runs, failures and requirements. It cannot write, run commands, or start or redirect work.
+   - Handoff is explicit: copy prompt, save draft, create proposal, or send to an agent.
+   - A side chat is an Advisor conversation attached to a session. A side agent runs a task in its own worktree, so the main session's files are untouched.
+4. **Local API and event stream (§10, §76).**
+   - `director serve`: Axum on loopback only, with a per-install token kept in the Director home.
+   - Projects, runs (start, status, cancel), providers, agents, sessions and the Advisor.
+   - Events over a WebSocket with sequence numbers, so a client that reconnects replays what it missed.
+5. **Desktop app (§81–§84, §161).** `apps/desktop`, built with Tauri 2, React, TypeScript, Tailwind and shadcn/ui, and styled to the brief.
+   - Sidebar: projects, their agents and chats, Advisor, Settings.
+   - Chat workspace: streaming tool events, permission requests, model and provider pickers, plan, ask and build modes.
+   - Right task panel: objective, criteria, verification evidence, diagnosis, files, tokens, cost and time.
+   - Bottom-right status: host, providers, active workers.
+   - Contextual provider management and session history.
+6. **Status island (ADR-009).** A second Tauri window that is frameless, transparent and always on top, driven by the event stream. Its states, in priority order: needs you, limit or error, done, working. It can be turned off or limited to "only when an agent needs me".
+7. **Exit tests, docs, push.**
+   - §142: import a Claude Code and a Codex session and resume each with its original model, and check that an unsupported exact continuation is flagged.
+   - §143: the Advisor changes no file or task before handoff.
+   - §161: a scripted first-run path through the API, from project to verified result.
+
 ## Blocked on user
 
 - Licence choice (ADR-011).
