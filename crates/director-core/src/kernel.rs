@@ -650,6 +650,25 @@ impl Kernel {
         .await
     }
 
+    /// A step up the profile ladder, with the evidence for it (spec §17).
+    pub async fn record_escalation(
+        &mut self,
+        from: &str,
+        to: &str,
+        version: u32,
+        elements: Vec<String>,
+        evidence: &str,
+    ) -> Result<(), KernelError> {
+        self.emit(EventKind::ProfileEscalated {
+            from: from.to_owned(),
+            to: to.to_owned(),
+            version,
+            elements,
+            evidence: evidence.to_owned(),
+        })
+        .await
+    }
+
     /// The profile a run uses, what it switched on and why (spec §17).
     pub async fn record_profile(
         &mut self,

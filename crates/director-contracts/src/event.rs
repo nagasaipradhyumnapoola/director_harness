@@ -97,6 +97,15 @@ pub enum EventKind {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         reasons: Vec<String>,
     },
+    /// The run moved up the profile ladder (spec §17) because verification
+    /// failed; `evidence` says what failed.
+    ProfileEscalated {
+        from: String,
+        to: String,
+        version: u32,
+        elements: Vec<String>,
+        evidence: String,
+    },
     /// An automated code review of the run's changes (ADR-013).
     ReviewCompleted {
         report: crate::ReviewReport,

@@ -742,6 +742,17 @@ async fn run(args: RunArgs) -> Result<ExitCode> {
             reasons: vec!["chosen with --profile".to_owned()],
         },
     };
+    // High assurance protects what already works (spec §17); say so when
+    // nothing does.
+    if selection.profile == Profile::HighAssurance
+        && !kernel.goal().acceptance_criteria.iter().any(|c| {
+            c.kind == director_contracts::CriterionKind::Regression && c.check_command.is_some()
+        })
+    {
+        eprintln!(
+            "warning: high-assurance run with no regression check; pass --regression <command>              for what must keep working (for example the existing test suite)"
+        );
+    }
     if selection.profile == Profile::Bare && args.model.is_none() {
         bail!("--profile bare is the native baseline; it needs --model");
     }
@@ -750,6 +761,7 @@ async fn run(args: RunArgs) -> Result<ExitCode> {
         profile: selection.profile,
         profile_reasons: selection.reasons,
         model_tier: tier,
+        escalate: matches!(args.profile, ProfileArg::Auto),
         without: args
             .without
             .iter()
@@ -904,6 +916,9 @@ async fn print_events(mut rx: mpsc::UnboundedReceiver<Event>, json: bool) {
                     eprintln!("  because {r}");
                 }
             }
+            EventKind::ProfileEscalated {
+                from, to, evidence, ..
+            } => eprintln!("profile {from} -> {to}: {evidence}"),
             EventKind::ToolRequested { call } => {
                 eprintln!("  > {} {}", call.name, short(&call.args.to_string(), 120))
             }

@@ -41,6 +41,10 @@ pub struct RunConfig {
     pub profile_reasons: Vec<String>,
     /// The native model's tier: a light model gets the strict tool set.
     pub model_tier: ModelTier,
+    /// Move up the profile ladder on evidence (at most [`MAX_ESCALATIONS`]
+    /// steps). On only when the profile was chosen by the selector: a
+    /// profile the user named is kept.
+    pub escalate: bool,
     /// Prices for the native model, so the cost budget can be enforced.
     /// Without it native runs report a cost of 0.
     pub pricing: Option<Pricing>,
@@ -72,6 +76,7 @@ impl Default for RunConfig {
             without: Elements::empty(),
             profile_reasons: Vec::new(),
             model_tier: ModelTier::Strong,
+            escalate: false,
             pricing: None,
             max_output_tokens: 8192,
             max_repairs: None,
@@ -89,7 +94,13 @@ impl RunConfig {
     /// What this run switches on: the profile's scaffold, less what the
     /// caller removed or capped.
     pub fn scaffold(&self) -> Scaffold {
-        let mut s = self.profile.scaffold();
+        self.scaffold_for(self.profile)
+    }
+
+    /// As [`Self::scaffold`], for `profile` instead of the configured one
+    /// (after an escalation).
+    pub fn scaffold_for(&self, profile: Profile) -> Scaffold {
+        let mut s = profile.scaffold();
         if let Some(n) = self.max_repairs.filter(|_| s.max_repairs > 0) {
             s.max_repairs = n;
         }
@@ -109,6 +120,9 @@ impl RunConfig {
         s
     }
 }
+
+/// At most this many steps up the profile ladder in one run.
+pub const MAX_ESCALATIONS: u32 = 2;
 
 pub enum Backend<'a> {
     Native(&'a dyn ModelProvider),
@@ -190,11 +204,13 @@ pub async fn run_task_with(
     cancel: &CancellationToken,
     ctx: &TaskContext,
 ) -> Result<RunResult, KernelError> {
-    let sc = cfg.scaffold();
+    let mut sc = cfg.scaffold();
+    let mut profile = cfg.profile;
+    let full_ctx = ctx;
     // How much is compiled in: everything, the pinned rules, or nothing.
     let bare = TaskContext::default();
     let pinned = ctx.pinned_only();
-    let ctx = match sc.context {
+    let mut ctx = match sc.context {
         ContextLevel::Full => ctx,
         ContextLevel::Pinned => &pinned,
         ContextLevel::None => &bare,
@@ -262,7 +278,10 @@ pub async fn run_task_with(
     let mut blocker = None;
     // Failure signatures seen at the end of each failed round (spec §26).
     let mut seen: Vec<String> = Vec::new();
-    let max_repairs = sc.max_repairs;
+    let mut max_repairs = sc.max_repairs;
+    let mut escalations = 0u32;
+    // Failed verifications under the current profile.
+    let mut failed_here = 0u32;
     // The review and the requirement evaluator compare against where the
     // run started. Outside git there is no diff: advisory mode skips the
     // review, blocking mode records that it could not run.
@@ -270,11 +289,12 @@ pub async fn run_task_with(
         Some(_) => base_commit(toolbox.workspace().root()).await,
         None => None,
     };
-    let reviewing = match sc.review {
+    let reviewing_for = |sc: &Scaffold| match sc.review {
         ReviewMode::Off => false,
         ReviewMode::Advisory => base.is_some(),
         ReviewMode::Blocking => true,
     };
+    let mut reviewing = reviewing_for(&sc);
     let settings = ReviewSettings {
         max_output_tokens: cfg.max_output_tokens,
         pricing: cfg.pricing,
@@ -285,7 +305,15 @@ pub async fn run_task_with(
         kernel.hold_for_verification(reserve);
         let end = match &backend {
             Backend::Native(p) => {
-                native_attempt(kernel, toolbox, *p, &mut conversation, cfg, ctx, cancel).await?
+                native_attempt(
+                    kernel,
+                    toolbox,
+                    *p,
+                    &mut conversation,
+                    Round { cfg, sc: &sc, ctx },
+                    cancel,
+                )
+                .await?
             }
             Backend::External {
                 spec,
@@ -347,7 +375,7 @@ pub async fn run_task_with(
                 break FinishReason::Error;
             }
         }
-        let out_of_rounds = attempts > max_repairs || work_spent;
+        let mut out_of_rounds = attempts > max_repairs || work_spent;
 
         if has_checks {
             kernel
@@ -382,8 +410,65 @@ pub async fn run_task_with(
                 .saturating_sub(unjudgeable)
                 > 0;
             if !gate.all_satisfied() && fixable {
+                failed_here += 1;
+                // Bounded escalation (spec §17): `direct` moves up after a
+                // failed verification, `standard` once a failure survives
+                // a repair round under it. The budget still bounds it all.
+                let next = profile.escalation().filter(|_| {
+                    cfg.escalate
+                        && escalations < MAX_ESCALATIONS
+                        && !work_spent
+                        && (profile == Profile::Direct || failed_here >= 2)
+                });
+                if let Some(next) = next {
+                    let evidence = format!(
+                        "{} of {} mandatory check(s) failing after {} round(s) under {}",
+                        gate.failed + gate.stale + gate.unproven + gate.tampered,
+                        gate.mandatory,
+                        failed_here,
+                        profile.as_str()
+                    );
+                    let before = sc;
+                    sc = cfg.scaffold_for(next);
+                    kernel
+                        .record_escalation(
+                            profile.as_str(),
+                            next.as_str(),
+                            next.version(),
+                            sc.elements()
+                                .iter()
+                                .map(|e| e.as_str().to_owned())
+                                .collect(),
+                            &evidence,
+                        )
+                        .await?;
+                    // What the new profile compiles in and the old did not.
+                    if before.context != ContextLevel::Full && sc.context == ContextLevel::Full {
+                        ctx = full_ctx;
+                        let full = context::compile(
+                            kernel.goal(),
+                            ctx,
+                            toolbox.workspace().root(),
+                            native,
+                        )
+                        .await;
+                        let task = prompt::task_prompt(kernel.goal());
+                        let extra = full.text.strip_prefix(&task).unwrap_or(&full.text);
+                        if !extra.trim().is_empty() {
+                            conversation.push(Message::user_text(format!(
+                                "More context for the repair:\n{extra}"
+                            )));
+                        }
+                    }
+                    profile = next;
+                    escalations += 1;
+                    failed_here = 1;
+                    max_repairs = sc.max_repairs;
+                    reviewing = reviewing_for(&sc);
+                    out_of_rounds = attempts > max_repairs || work_spent;
+                }
                 let record = if sc.diagnosis {
-                    diagnose_round(kernel, toolbox, cfg, attempts).await?
+                    diagnose_round(kernel, toolbox, cfg, &sc, attempts).await?
                 } else {
                     None
                 };
@@ -544,6 +629,7 @@ async fn diagnose_round(
     kernel: &mut Kernel,
     toolbox: &Toolbox,
     cfg: &RunConfig,
+    sc: &Scaffold,
     round: u32,
 ) -> Result<Option<FailureRecord>, KernelError> {
     let ids: Vec<_> =
@@ -554,7 +640,7 @@ async fn diagnose_round(
     if ids.is_empty() {
         return Ok(None);
     }
-    let reproduced = if cfg.scaffold().reproduce && kernel.budget().exhausted().is_none() {
+    let reproduced = if sc.reproduce && kernel.budget().exhausted().is_none() {
         kernel
             .reproduce(toolbox.workspace(), cfg.check_timeout, &ids)
             .await?
@@ -679,16 +765,24 @@ fn requirement_count(kernel: &Kernel) -> usize {
         .count()
 }
 
+/// What one native round runs under: the settings, the scaffold the run
+/// has reached (it changes on escalation) and the context it compiled.
+#[derive(Clone, Copy)]
+struct Round<'a> {
+    cfg: &'a RunConfig,
+    sc: &'a Scaffold,
+    ctx: &'a TaskContext,
+}
+
 async fn native_attempt(
     kernel: &mut Kernel,
     toolbox: &Toolbox,
     provider: &dyn ModelProvider,
     conversation: &mut Vec<Message>,
-    cfg: &RunConfig,
-    ctx: &TaskContext,
+    round: Round<'_>,
     cancel: &CancellationToken,
 ) -> Result<AttemptEnd, KernelError> {
-    let sc = cfg.scaffold();
+    let Round { cfg, sc, ctx } = round;
     let mut tools = Toolbox::specs();
     // `recall` searches memory beyond the first message; a profile that
     // compiles only the pinned rules does not offer it either.
