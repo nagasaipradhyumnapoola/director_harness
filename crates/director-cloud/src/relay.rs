@@ -698,7 +698,10 @@ mod tests {
             m
         };
         assert_eq!(condition(&h(&[])), Some(Put::Any));
-        assert_eq!(condition(&h(&[("if-none-match", b"*")])), Some(Put::IfAbsent));
+        assert_eq!(
+            condition(&h(&[("if-none-match", b"*")])),
+            Some(Put::IfAbsent)
+        );
         assert_eq!(
             condition(&h(&[("if-match", b"\"ab12\"")])),
             Some(Put::IfMatch(Etag("ab12".into())))

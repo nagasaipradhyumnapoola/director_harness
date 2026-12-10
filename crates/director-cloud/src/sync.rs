@@ -301,6 +301,21 @@ impl Cloud {
         allow_secrets: &[String],
         fence: Option<Fence<'_>>,
     ) -> Result<PushReport, CloudError> {
+        // A taker writes the job's lease before it fences the head, so the
+        // lease is checked as well: between the two writes the head alone
+        // would still let the previous holder in.
+        if let Some(f) = fence {
+            let lease: Option<(crate::jobs::Lease, Etag)> =
+                self.read(&format!("j/{}/lease", f.job)).await?;
+            let current = lease.map_or(0, |(l, _)| l.token);
+            if current != f.token {
+                return Err(CloudError::Fenced {
+                    job: f.job.to_owned(),
+                    token: f.token,
+                    current,
+                });
+            }
+        }
         let head = self.head().await?;
         if let (Some((h, _)), Some(f)) = (&head, fence) {
             let current = h.fences.get(f.job).copied().unwrap_or(0);
