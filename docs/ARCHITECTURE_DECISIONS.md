@@ -227,3 +227,15 @@ Format: context → decision → consequences. Status `accepted` unless noted. D
   - A copy of the store is useless without the key in `project.json`, which bundles carry; importing into another project is refused.
   - Status is a scan, not a watcher. The index keeps it to a stat per unchanged file.
 
+## ADR-026 The Orchestrator manages work through a board and never holds a write path
+- **Date:** 2026-12-10. **Context:** spec §45, §46, §51, §52, §125. An optional head agent should plan, delegate and supervise many workers. The project must change only through verified, integrated work, and polling agents through a model wastes tokens.
+- **Decision:**
+  - A new crate, `director-orchestrator`, with an SQLite board in the project's private state. Scheduling, leases, retries, dependency blocking, deadlock and crash recovery are deterministic code. The Orchestrator's model is called only for events that need judgement, with a token and invocation budget.
+  - The Orchestrator's tools read the project and manage the board. It has no write, edit or shell tool; any other tool name is refused and logged.
+  - The checks of work it plans are an allowlist set by the user, matched word for word. A token filter cannot keep a shell command inside a folder, so nothing the Orchestrator writes is ever run as a command. Path guards on objectives and on checks of delegated work stay as an extra layer.
+  - Each worker is a native run in a copy of the project materialised from a native version (ADR-025), with the message bus and delegation as host tools of its run.
+  - Integration is two-phase. The merge is planned three ways and its result is checked in a staging copy. It is then applied as a merge version, and refused if the project moved since the plan.
+- **Consequences:**
+  - The project only ever changes by merge versions created by a worker, or by the user.
+  - Worker copies isolate changes, not processes. Commands a worker runs have the user's permissions, as `director run` does. An OS sandbox is later work.
+  - Users must allow the checks an Orchestrator may use (`director orchestrate set --allow-check`). Integration checks count as allowed.

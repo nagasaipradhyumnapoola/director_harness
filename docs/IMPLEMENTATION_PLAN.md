@@ -12,7 +12,7 @@ Each phase ships a working increment and is pushed to GitHub when its exit evide
 | **5** Adaptive profiles | §122 | first full headline benchmark run |
 | **6** Interface & interoperability | §123 | desktop app per UI brief, status island, BYOK/local/subscriptions, external adapters, Advisor — **done** (§142, §143, §161) |
 | **7** Native version control | §124 | §148 without Git — **done** |
-| **8** Orchestration | §125 | §144, §156 |
+| **8** Orchestration | §125 | §144, §156 — **done** |
 | **9** Remote runtime & BYOC | §126 | §149–155, laptop-off continuation |
 | **10** Remaining app features | §127 (minus Orca parity) | terminal, editor, browser, Design Mode, Git, bots, automations, MCP, plugins |
 | **11** RSI & harness evolution | §128 | §145–147 |
@@ -197,6 +197,55 @@ Status as of 2026-12-10: built and tested (ADR-025).
   - Chunk-level deduplication of large files. Files are stored whole.
   - Live file-system watchers. Status reconciles by scanning, which the index keeps fast.
   - Bisect, and cloud synchronisation state (Phase 9: the Time Machine shows `local only`).
+
+## Phase 8 breakdown
+
+Goal (§125, §45, §46, §51, §52): an optional Orchestrator that plans, delegates, supervises and integrates, but can never change production code itself; deterministic software does the scheduling. Exit tests §144 and §156.
+
+Status as of 2026-12-10: built and tested (ADR-026).
+
+1. **Durable board (§52).** A new crate, `director-orchestrator`, keeps an SQLite board in the project's private state. It holds work items (title, objective, checks, dependencies, attempts, status, depth, parent), workers with leases, messages, and an orchestration event log with a cursor.
+   - A plan is added atomically. Unknown dependencies and cycles refuse the whole batch.
+   - An item behind a dependency that will not be integrated is blocked, transitively. A board with work left but nothing runnable reports a deadlock.
+   - Dispatch is a conditional update, so an item is never dispatched twice.
+2. **Isolated workers (§52, §156).** Each item runs as a native Director run in its own copy of the project, materialised from a native version, so no Git is needed. Workers run in-process as tasks of the supervisor.
+   - A worker past its lease is stopped. One that does not wind down within a grace period is aborted, and a crash is recorded.
+   - A failed attempt gets a new worker, up to the attempt limit. The previous attempt's outcome and any direction from the Orchestrator go into the new attempt.
+   - A restarted supervisor marks its predecessor's workers lost and requeues their items.
+3. **Controlled integration (§156).** Verified work is first planned three ways: its base, the project's current version, and the worker's copy. The merged result is materialised in a staging copy, and the item's checks and the user's integration checks run there.
+   - Only then is it applied to the project as a merge version by `agent:<worker>`. Applying is refused if the project moved since the plan.
+   - Overlapping changes are a conflict: nothing reaches the project.
+   - A failing check on the merged result is a rejection: nothing reaches the project.
+   - Changes the project had that no version held are kept in a recovery version first, and reported as an `outside_change` event.
+4. **Message bus (§51).** Workers get host tools in their run: `send_message`, `read_messages` and `delegate`. Messages are structured (question, answer, status, handoff, artifact, report, direction, escalation).
+   - They go only to the Orchestrator or to items of the same plan.
+   - Each worker has a message cap against loops.
+5. **Subagents (§52).** A worker can delegate a child item within the depth and item limits. The child's completion report is sent to its parent.
+6. **The Orchestrator (§45, §46).** A model loop whose tools only read the project or manage work: read, list, search, board, plan work, inspect a worker's changes, message, retry or redirect, cancel, escalate to the user, finish.
+   - It has no write, edit or shell tool. Any other tool name is refused and logged as a policy violation.
+   - Checks of work it plans must be, word for word, commands the user allowed. Objectives may not name the project's folder or Director's state, so nothing it writes runs as a command or targets production files.
+   - It is invoked only on events that need judgement: the goal, failures, conflicts, rejections, questions to it, the user's messages, deadlock, timeout and idle. Its invocations and tokens are budgeted.
+7. **Surfaces.**
+   - `director orchestrate` covers enable, disable, set, pause, resume, run, plan, status, messages, say, approve, cancel and retry.
+   - The local API: `GET /projects/{id}/orchestrator`, `POST .../orchestrator/control`, `.../say` and `.../items/{item}/{approve|cancel}`.
+   - The desktop app's Orchestrator view.
+8. **Exit tests.**
+   - `crates/director-orchestrator/tests/phase8_exit.rs` drives the Orchestrator and every worker with one scripted model (§144, §156):
+     - direct and indirect writes are refused and logged;
+     - parallel items, a dependency, a subagent and a question answered on the bus;
+     - a replaced worker, and a failure diagnosed and redirected;
+     - two writers on the same line: one integrated, one conflict;
+     - a change verified in its copy and rejected by the integration check;
+     - only merge versions by the workers reach the project.
+   - The same file restarts a supervisor and checks that its lost work is recovered.
+   - `crates/director-cli/tests/phase8_orchestrate_cli.rs` runs the real binary through approval-gated integration.
+   - `crates/director-server/tests/api.rs` covers the API.
+
+- **Not built in this phase.**
+  - External agents (Claude Code, Codex) as workers. Workers are native runs with any configured model.
+  - An OS sandbox for workers. A worker's copy isolates its changes for integration; its commands still run with the user's permissions, as in `director run`.
+  - Per-worker reasoning effort, cost budgets in money, and allowed network hosts.
+  - Starting an orchestration from the desktop app. It shows and steers one started with `director orchestrate run`.
 
 ## Blocked on user
 

@@ -164,6 +164,25 @@ director versions restore <version> --path src/app.rs
 
 The desktop app's **Time Machine** shows the same history: every branch, who made each version on which device, what changed, and whether it is verified. It can save a version or restore one.
 
+### The Orchestrator
+
+An optional project head that plans work, gives it to workers, supervises them and integrates what they verify. It never changes the project itself.
+
+- **It has no way to write.** Its tools read the project and manage work: plan, inspect, message, retry, cancel, escalate, finish. A request for any other tool is refused and logged as a policy violation. Checks of the work it plans must be commands you allowed, word for word.
+- **Workers work in copies.** Each work item runs as a Director run in its own copy of the project, taken from a version. Workers can message the Orchestrator and other items, and delegate a sub-item to a subagent, within limits on depth, items and messages.
+- **Deterministic software schedules.** Dependencies, leases, replacing a failed or stalled worker, blocking work behind a failure, and recovering after a crash need no model. The Orchestrator's model is called only when judgement is needed: the goal, a failure, a conflict, a rejected merge, a question, your message.
+- **Nothing unverified reaches the project.** Verified work is merged with what the project became meanwhile, and its checks plus your integration checks run on the merged result first. Overlapping changes are a conflict and a failing check is a rejection; neither touches the project. Integrated work is a merge version by its worker. Integration can also wait for your approval.
+
+```powershell
+director orchestrate enable --model anthropic/claude-sonnet-4-5 --check "cargo test" --allow-check "cargo test -p api" --max-workers 3
+director orchestrate run --goal "Add rate limiting to the API"
+director orchestrate status
+director orchestrate approve t2
+director orchestrate say "Prefer the existing middleware"
+```
+
+The desktop app's **Orchestrator** view shows the plan as a tree of items and workers, the messages between agents and the events. From it you can pause, approve, cancel, and message the Orchestrator.
+
 ### Desktop app and local API
 
 - **`director serve`** is a loopback-only HTTP API with a WebSocket event stream, used by the desktop app.
@@ -177,6 +196,7 @@ The desktop app's **Time Machine** shows the same history: every branch, who mad
   - session history;
   - providers: connect a model, the key goes to the keychain;
   - the Time Machine: the project's versions, saved and restored over the API.
+  - the Orchestrator: the board of work items and workers, steered over the API.
 - **The status island** is a separate always-on-top window, pinned to the top of the screen. It shows what needs you first, then problems, finished tasks and work in progress. It can be on, limited to "when needed", or off.
 
 ```powershell
