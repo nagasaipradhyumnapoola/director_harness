@@ -254,8 +254,8 @@ fn condition(h: &HeaderMap) -> Option<Put> {
         (Some(v), None) => (v.to_str().ok()?.trim() == "*").then_some(Put::IfAbsent),
         (None, Some(v)) => {
             let t = unquote(v.to_str().ok()?);
-            (!t.is_empty() && t.bytes().all(|b| b.is_ascii_alphanumeric()))
-                .then(|| Put::IfMatch(Etag(t)))
+            let ok = !t.is_empty() && t.bytes().all(|b| b.is_ascii_alphanumeric());
+            ok.then_some(Put::IfMatch(Etag(t)))
         }
         (Some(_), Some(_)) => None,
     }
