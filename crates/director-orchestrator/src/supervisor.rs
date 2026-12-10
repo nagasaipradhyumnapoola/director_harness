@@ -248,6 +248,7 @@ impl Supervisor {
             .find(|w| &w.id == worker)
             .and_then(|w| w.task_id);
         cp.tasks = task.into_iter().collect();
+        let mut outside = None;
         let r = integrate::integrate(
             vcs,
             &self.repo,
@@ -258,14 +259,28 @@ impl Supervisor {
             Duration::from_secs(settings.check_seconds),
             cp,
             &item.id,
+            &mut outside,
         )
         .await;
+        if let Some(rec) = outside {
+            // The project changed while no integration was writing it: the
+            // user, or a process outside Director's control. Kept, and
+            // reported, so it can be told apart from integrated work.
+            self.board
+                .event(
+                    "outside_change",
+                    Some(&item.id),
+                    json!({"recovery_version": short(&rec)}),
+                )
+                .await?;
+        }
         let from = [Status::Running, Status::Approved];
         match r {
             Ok(Integration::Integrated {
                 version,
                 changed,
                 auto_merged,
+                ..
             }) => {
                 self.board
                     .update(&item.id, None, Some(&short(&version)))
@@ -467,10 +482,19 @@ impl Supervisor {
         Ok(())
     }
 
-    fn digest(goal: Option<&str>, events: &[Event], inbox: &[crate::board::Message]) -> String {
+    fn digest(
+        goal: Option<&str>,
+        settings: &Settings,
+        events: &[Event],
+        inbox: &[crate::board::Message],
+    ) -> String {
         let mut out = String::new();
         if let Some(g) = goal {
-            out.push_str(&format!("Goal: {g}\n\n"));
+            out.push_str(&format!("Goal: {g}\n"));
+            out.push_str(&format!(
+                "Checks you may give work items: {}\n\n",
+                agent::allowed_list(settings)
+            ));
         }
         out.push_str("Since you were last called:\n");
         for e in events {
@@ -607,7 +631,7 @@ impl Supervisor {
                 }
                 let inbox = self.board.take_inbox("orchestrator").await?;
                 let goal = self.board.goal().await?;
-                let prompt = Self::digest(goal.as_deref(), &events, &inbox);
+                let prompt = Self::digest(goal.as_deref(), &settings, &events, &inbox);
                 if let Some(last) = events.last() {
                     self.board.set_cursor(last.seq).await?;
                 }

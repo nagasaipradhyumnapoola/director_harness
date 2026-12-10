@@ -40,12 +40,24 @@ pub fn check_refused(check: &str) -> Option<String> {
             )
     });
     for t in tokens.filter(|t| !t.is_empty()) {
-        // `\x` and `/a/b` are rooted paths. A single `/x` is how Windows
-        // commands spell switches (`findstr /C:x`, `dir /b`); a rooted
-        // single-segment path such as a project at `/app` is caught by
-        // [`text_refused`], which checks are given as well.
+        // Changing directory is how a command leaves the copy without
+        // naming a path this check could see (`cd..`, `pushd`).
+        let lower = t.to_ascii_lowercase();
+        if ["cd", "chdir", "pushd", "popd", "set-location", "sl"].contains(&lower.as_str())
+            || lower.starts_with("cd.")
+            || lower.starts_with("cd\\")
+            || lower.starts_with("cd/")
+        {
+            return Some(format!(
+                "`{t}`: checks may not change directory; they run where the worker's copy is"
+            ));
+        }
+        // `\x` is rooted everywhere, and so is `/x` outside Windows. On
+        // Windows a single `/x` is how commands spell switches (`findstr
+        // /C:x`, `dir /b`), so there only `/a/b` counts.
         let rooted = t.starts_with('\\')
-            || (t.starts_with('/') && (t.len() == 1 || t[1..].contains(['/', '\\'])));
+            || (t.starts_with('/')
+                && (!cfg!(windows) || t.len() == 1 || t[1..].contains(['/', '\\'])));
         if rooted {
             return Some(format!(
                 "`{t}` is an absolute path; checks run in the worker's copy and may only use \
@@ -65,9 +77,17 @@ pub fn check_refused(check: &str) -> Option<String> {
     None
 }
 
-/// Folded for comparison: lower case, one kind of slash, no trailing one.
+/// Folded for comparison: lower case, one kind of slash, no repeated
+/// slashes, no `.` segments, no trailing slash.
 fn fold(s: &str) -> String {
-    let s = s.replace('\\', "/").to_lowercase();
+    let mut s = s.replace('\\', "/").to_lowercase();
+    loop {
+        let next = s.replace("//", "/").replace("/./", "/");
+        if next == s {
+            break;
+        }
+        s = next;
+    }
     s.trim_end_matches('/').to_owned()
 }
 
@@ -111,8 +131,6 @@ mod tests {
             "node check.js",
             "grep -q ready status.txt",
             "test -f src/lib.rs",
-            "findstr /C:\"ready\" status.txt",
-            "dir /b src",
         ] {
             assert!(check_refused(ok).is_none(), "{ok}");
         }
@@ -129,8 +147,19 @@ mod tests {
             "touch \"/abs/path\"",
             "x=/abs/p; echo",
             "cat /",
+            "cd.. && type x",
+            "cd ..",
+            "pushd src",
+            "cd/ && ls",
         ] {
             assert!(check_refused(bad).is_some(), "{bad}");
+        }
+        if cfg!(windows) {
+            for ok in ["findstr /C:\"ready\" status.txt", "dir /b src"] {
+                assert!(check_refused(ok).is_none(), "{ok}");
+            }
+        } else {
+            assert!(check_refused("cat /etc").is_some());
         }
     }
 

@@ -158,6 +158,9 @@ pub struct IntegrationPlan {
     pub auto_merged: Vec<String>,
     /// What the work changed relative to its base.
     pub changed: Changes,
+    /// The recovery version that kept changes the project had that no
+    /// version held yet: something changed it outside integration.
+    pub recovery: Option<ObjectId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -966,7 +969,8 @@ impl Vcs {
         if self.merge_state()?.is_some() {
             return Err(VcsError::MergeInProgress);
         }
-        self.protect_working_tree(ws, &format!("Before integrating {label}"), None)?;
+        let recovery =
+            self.protect_working_tree(ws, &format!("Before integrating {label}"), None)?;
         let head = self
             .head()?
             .ok_or_else(|| VcsError::Invalid("nothing to integrate into: no version yet".into()))?;
@@ -980,6 +984,7 @@ impl Vcs {
             conflicts: tw.conflicts,
             auto_merged: tw.auto_merged,
             changed: tree::changes(&b, theirs),
+            recovery,
         })
     }
 

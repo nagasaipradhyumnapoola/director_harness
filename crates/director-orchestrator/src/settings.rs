@@ -44,6 +44,10 @@ pub struct Settings {
     /// the project, on top of the item's own checks (spec §156). Set by
     /// the user only: the Orchestrator cannot change them.
     pub integration_checks: Vec<String>,
+    /// The only commands the Orchestrator may give work items as checks,
+    /// on top of the integration checks. Set by the user only: nothing the
+    /// Orchestrator writes is ever run as a command (spec §45).
+    pub allowed_checks: Vec<String>,
     /// Seconds each check may run.
     pub check_seconds: u64,
     /// Verified work waits for the user's approval before integration.
@@ -70,6 +74,7 @@ impl Default for Settings {
             max_invocations: 30,
             max_messages_per_worker: 20,
             integration_checks: Vec::new(),
+            allowed_checks: Vec::new(),
             check_seconds: 600,
             require_approval: false,
         }
@@ -102,11 +107,22 @@ impl Settings {
         if self
             .integration_checks
             .iter()
+            .chain(&self.allowed_checks)
             .any(|c| c.trim().is_empty() || c.contains(['\n', '\r', '\0']))
         {
-            return Err("an integration check must be one non-empty line".into());
+            return Err("a check must be one non-empty line".into());
         }
         Ok(())
+    }
+
+    /// Whether `check` may be given to a work item by the Orchestrator:
+    /// exactly one of the commands the user allowed.
+    pub fn check_allowed(&self, check: &str) -> bool {
+        let c = check.trim();
+        self.allowed_checks
+            .iter()
+            .chain(&self.integration_checks)
+            .any(|a| a.trim() == c)
     }
 
     /// The workers' model.

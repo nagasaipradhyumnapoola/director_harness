@@ -16,6 +16,9 @@ pub enum Integration {
         version: ObjectId,
         changed: Vec<String>,
         auto_merged: Vec<String>,
+        /// Set when the project had changes no version held: they were
+        /// kept in this recovery version first.
+        outside: Option<ObjectId>,
     },
     /// The work changed nothing.
     Empty,
@@ -39,6 +42,7 @@ pub async fn integrate(
     check_timeout: Duration,
     cp: Checkpoint,
     label: &str,
+    outside: &mut Option<ObjectId>,
 ) -> Result<Integration, String> {
     let ws = Workspace::new(repo).map_err(|e| e.to_string())?;
     let worker_ws = Workspace::new(worker_dir).map_err(|e| e.to_string())?;
@@ -46,6 +50,7 @@ pub async fn integrate(
     let plan = vcs
         .plan_integration(&ws, base, &theirs, label)
         .map_err(|e| e.to_string())?;
+    *outside = plan.recovery;
     if plan.changed.is_empty() {
         return Ok(Integration::Empty);
     }
@@ -99,5 +104,6 @@ pub async fn integrate(
         version,
         changed,
         auto_merged: plan.auto_merged,
+        outside: plan.recovery,
     })
 }

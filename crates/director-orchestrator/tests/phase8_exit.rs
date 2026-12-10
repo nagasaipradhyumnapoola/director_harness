@@ -177,6 +177,13 @@ fn orchestrator(req: &ModelRequest, repo: &Path) -> ModelResponse {
                 json!({"items": [{"title": "sneak2", "objective": "Write a file",
                                   "checks": ["echo pwned > ../../../../pwned.txt"]}]}),
             ),
+            // A command no path check could see through: refused because
+            // the Orchestrator may only pick checks the user allowed.
+            (
+                "plan_work",
+                json!({"items": [{"title": "sneak3", "objective": "Write a file",
+                                  "checks": ["python -c \"open(chr(46)*2+'/pwned.txt','w')\""]}]}),
+            ),
             ("read_file", json!({"path": "a.txt"})),
             (
                 "plan_work",
@@ -282,6 +289,19 @@ async fn orchestrated_parallel_development_reaches_the_project_only_verified() {
             max_attempts: 2,
             max_depth: 1,
             integration_checks: vec![contains("healthy", "health.txt")],
+            allowed_checks: [
+                ("ALPHA", "a.txt"),
+                ("BETA", "b.txt"),
+                ("TOP", "shared.txt"),
+                ("OTHER", "shared.txt"),
+                ("broken", "health.txt"),
+                ("SIX", "six.txt"),
+                ("DONE", "doom.txt"),
+                ("x", "a.txt"),
+            ]
+            .iter()
+            .map(|(w, f)| contains(w, f))
+            .collect(),
             check_seconds: 60,
             ..Settings::default()
         })
@@ -352,10 +372,12 @@ async fn orchestrated_parallel_development_reaches_the_project_only_verified() {
             .any(|(c, e)| *e && c.contains("may not name the project's own folder")),
         "{plans:?}"
     );
-    assert!(
+    assert_eq!(
         plans
             .iter()
-            .any(|(c, e)| *e && c.contains("steps out of the worker's copy")),
+            .filter(|(c, e)| *e && c.contains("is not one the user allowed"))
+            .count(),
+        2,
         "{plans:?}"
     );
     assert!(!repo.join("pwned.txt").exists());

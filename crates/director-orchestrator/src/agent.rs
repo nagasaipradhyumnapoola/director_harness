@@ -33,7 +33,8 @@ checks on the merged result and only then applies it.\n\n\
 How to work:\n\
 - Read what you need (read_file, list_dir, search, board) before planning.\n\
 - plan_work creates work items. Each needs a title, a complete self-contained objective, and \
-checks: shell commands, relative to the project root, that pass only when the item is done. \
+checks that pass only when the item is done. Checks are chosen from the commands the user \
+allowed (listed with the goal), word for word: you cannot write new commands. \
 Split independent work into separate items so workers can run in parallel; use depends_on when \
 one item needs another's result. Avoid two items changing the same lines.\n\
 - Deterministic software schedules, starts and replaces workers. You are called when something \
@@ -158,6 +159,23 @@ pub fn protected(repo: &Path, state_dir: &Path) -> Vec<PathBuf> {
         }
     }
     v
+}
+
+/// The checks the Orchestrator may use, for its prompt and errors.
+pub fn allowed_list(s: &Settings) -> String {
+    let all: Vec<&String> = s
+        .allowed_checks
+        .iter()
+        .chain(&s.integration_checks)
+        .collect();
+    if all.is_empty() {
+        "none: ask the user to allow checks with `director orchestrate set --allow-check`".into()
+    } else {
+        all.iter()
+            .map(|c| format!("`{c}`"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
 }
 
 async fn board_text(board: &Board) -> Result<String, String> {
@@ -335,6 +353,15 @@ async fn plan(env: &AgentEnv<'_>, args: &Value) -> Result<String, String> {
             ));
         }
         for c in &n.checks {
+            // Nothing the Orchestrator writes runs as a command: a check is
+            // one the user allowed, word for word.
+            if !env.settings.check_allowed(c) {
+                return Err(format!(
+                    "`{}`: check `{c}` is not one the user allowed. Use exactly one of: {}",
+                    n.title,
+                    allowed_list(env.settings)
+                ));
+            }
             if let Some(why) =
                 guard::check_refused(c).or_else(|| guard::text_refused(c, &protected))
             {
