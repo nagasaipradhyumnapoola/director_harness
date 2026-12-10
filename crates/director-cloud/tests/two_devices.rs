@@ -542,3 +542,40 @@ async fn an_old_head_served_again_is_noticed() {
         Err(CloudError::Rollback { .. })
     ));
 }
+
+#[tokio::test]
+async fn a_different_head_at_the_same_position_is_noticed() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let store: Arc<dyn ObjectStore> =
+        Arc::new(FolderStore::new(tmp.path().join("bucket")).expect("store"));
+    let fork: Arc<dyn ObjectStore> =
+        Arc::new(FolderStore::new(tmp.path().join("fork")).expect("fork"));
+    let a = device(tmp.path(), "a", &store, None);
+    let (id, key) = a.vcs.identity().expect("identity");
+    let cloud = Cloud::new(Arc::clone(&store), &a.vcs, "a")
+        .expect("cloud")
+        .remembering(a.state.join("cloud/seen"));
+    std::fs::write(a.repo.join("x.txt"), "1").expect("write");
+    let v1 = a.save("one").await;
+    cloud.push(&a.vcs, &v1, &[], None).await.expect("push");
+
+    // Storage keeps a second history for the same project and shows it
+    // to this device at the same position.
+    let b = device(tmp.path(), "b", &fork, Some((&id, &key)));
+    std::fs::write(b.repo.join("y.txt"), "other").expect("write");
+    let vb = b.save("other").await;
+    b.cloud
+        .push(&b.vcs, &vb, &[], None)
+        .await
+        .expect("push fork");
+    let head_key = format!("p/{id}/head");
+    let (forged, _) = fork.get(&head_key).await.expect("get").expect("head");
+    store
+        .put(&head_key, forged, director_cloud::Put::Any)
+        .await
+        .expect("swap");
+    assert!(matches!(
+        cloud.head().await,
+        Err(CloudError::Rollback { served: 1, seen: 1 })
+    ));
+}

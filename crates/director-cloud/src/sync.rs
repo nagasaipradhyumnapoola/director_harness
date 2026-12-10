@@ -66,6 +66,18 @@ pub enum CloudError {
     Invalid(String),
 }
 
+/// What a head says, for telling two heads at one position apart.
+fn digest(h: &Head) -> String {
+    let fences: Vec<String> = h.fences.iter().map(|(k, v)| format!("{k}={v}")).collect();
+    let text = format!(
+        "{}|{}|{}",
+        h.seq,
+        h.version.as_deref().unwrap_or(""),
+        fences.join(",")
+    );
+    blake3::hash(text.as_bytes()).to_hex()[..32].to_owned()
+}
+
 /// The cloud's current version, as paired devices see it.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Head {
@@ -214,39 +226,54 @@ impl Cloud {
         self
     }
 
-    fn seen_seq(&self) -> u64 {
+    /// The newest head this device saw: its sequence and a digest of what
+    /// it said.
+    fn seen(&self) -> (u64, String) {
         self.seen
             .as_ref()
             .and_then(|p| std::fs::read_to_string(p).ok())
-            .and_then(|s| s.trim().parse().ok())
-            .unwrap_or(0)
+            .and_then(|s| {
+                let (seq, digest) = s.trim().split_once(' ').unwrap_or((s.trim(), ""));
+                Some((seq.parse().ok()?, digest.to_owned()))
+            })
+            .unwrap_or((0, String::new()))
     }
 
-    fn saw(&self, seq: u64) {
-        if let Some(p) = &self.seen
-            && seq > self.seen_seq()
-        {
-            if let Some(d) = p.parent() {
-                let _ = std::fs::create_dir_all(d);
-            }
-            let tmp = p.with_extension("tmp");
-            if std::fs::write(&tmp, seq.to_string()).is_ok() {
-                let _ = std::fs::rename(&tmp, p);
-            }
+    fn saw(&self, h: &Head) {
+        let Some(p) = &self.seen else { return };
+        if h.seq <= self.seen().0 {
+            return;
+        }
+        if let Some(d) = p.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        let tmp = p.with_extension("tmp");
+        if std::fs::write(&tmp, format!("{} {}", h.seq, digest(h))).is_ok() {
+            let _ = std::fs::rename(&tmp, p);
         }
     }
 
     pub async fn head(&self) -> Result<Option<(Head, Etag)>, CloudError> {
         let head: Option<(Head, Etag)> = self.read("head").await?;
-        let seen = self.seen_seq();
+        let (seen, seen_digest) = self.seen();
         match &head {
             Some((h, _)) if h.seq < seen => Err(CloudError::Rollback {
                 served: h.seq,
                 seen,
             }),
+            // The same position with other content: storage is showing
+            // this device a different history than the one it saw.
+            Some((h, _))
+                if h.seq == seen && !seen_digest.is_empty() && digest(h) != seen_digest =>
+            {
+                Err(CloudError::Rollback {
+                    served: h.seq,
+                    seen,
+                })
+            }
             None if seen > 0 => Err(CloudError::Rollback { served: 0, seen }),
             Some((h, _)) => {
-                self.saw(h.seq);
+                self.saw(h);
                 Ok(head)
             }
             None => Ok(head),
@@ -435,7 +462,7 @@ impl Cloud {
             *e = (*e).max(f.token);
         }
         match self.write("head", &next, cond).await {
-            Ok(_) => self.saw(next.seq),
+            Ok(_) => self.saw(&next),
             Err(CloudError::Store(StoreError::Conflict)) => return Err(CloudError::Raced),
             Err(e) => return Err(e),
         }
@@ -483,7 +510,7 @@ impl Cloud {
             next.at = Utc::now();
             match self.write("head", &next, cond).await {
                 Ok(_) => {
-                    self.saw(next.seq);
+                    self.saw(&next);
                     return Ok(());
                 }
                 Err(CloudError::Store(StoreError::Conflict)) => continue,
