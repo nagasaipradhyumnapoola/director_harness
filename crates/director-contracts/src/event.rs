@@ -85,6 +85,15 @@ pub enum EventKind {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         skill_versions: Vec<String>,
     },
+    /// The execution profile the run used (spec §17): its name and version,
+    /// the scaffolding elements that were on, and why it was chosen.
+    ProfileSelected {
+        profile: String,
+        version: u32,
+        elements: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        reasons: Vec<String>,
+    },
     /// An automated code review of the run's changes (ADR-013).
     ReviewCompleted {
         report: crate::ReviewReport,

@@ -353,6 +353,7 @@ const fn kind_name(k: &EventKind) -> &'static str {
         EventKind::FailureDiagnosed { .. } => "failure_diagnosed",
         EventKind::FailureResolved { .. } => "failure_resolved",
         EventKind::ContextCompiled { .. } => "context_compiled",
+        EventKind::ProfileSelected { .. } => "profile_selected",
         EventKind::RunFinished { .. } => "run_finished",
     }
 }

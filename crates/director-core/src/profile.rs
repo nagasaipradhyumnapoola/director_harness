@@ -1,0 +1,539 @@
+//! Execution profiles (spec §17, §122): how much of Director's scaffolding a
+//! run uses. Each profile is data, a version and a list of elements, so a
+//! run records exactly what it used, each element can be removed to measure
+//! what it is worth, and the selector can start with the least that is
+//! enough.
+
+use serde::Serialize;
+
+use crate::review::ReviewMode;
+
+/// A named profile. `Bare` is the ablation baseline (Config A).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Profile {
+    /// Small, well-checked changes: the task and its checks, nothing more.
+    Direct,
+    /// Ordinary development: compiled context, baseline, diagnosis.
+    #[default]
+    Standard,
+    /// Hard bugs: reproduction, diagnosis and more repair rounds.
+    Diagnostic,
+    /// Sensitive work: everything, a blocking review, regression protection.
+    HighAssurance,
+    /// The benchmark baseline: one shell tool, no repair rounds.
+    Bare,
+}
+
+/// One piece of scaffolding that can be switched off (`--without`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Element {
+    /// Project memory, skills and the project description in the first message.
+    Context,
+    /// Running every check once before any work.
+    Baseline,
+    /// Running failed checks again before diagnosing them.
+    Reproduce,
+    /// Root-cause diagnosis of failures before a repair round.
+    Diagnosis,
+    /// Repair rounds after a failed verification.
+    Repairs,
+    /// Code review of the diff after the checks pass.
+    Review,
+    /// Masking old tool output in long conversations.
+    Masking,
+}
+
+impl Element {
+    pub const ALL: [Self; 7] = [
+        Self::Context,
+        Self::Baseline,
+        Self::Reproduce,
+        Self::Diagnosis,
+        Self::Repairs,
+        Self::Review,
+        Self::Masking,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Context => "context",
+            Self::Baseline => "baseline",
+            Self::Reproduce => "reproduce",
+            Self::Diagnosis => "diagnosis",
+            Self::Repairs => "repairs",
+            Self::Review => "review",
+            Self::Masking => "masking",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|e| e.as_str() == s)
+    }
+}
+
+/// A set of elements, small enough to keep run settings `Copy`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Elements(u8);
+
+impl Elements {
+    pub const fn empty() -> Self {
+        Self(0)
+    }
+
+    #[must_use]
+    pub const fn with(self, e: Element) -> Self {
+        Self(self.0 | (1 << e as u8))
+    }
+
+    pub const fn contains(self, e: Element) -> bool {
+        self.0 & (1 << e as u8) != 0
+    }
+
+    pub fn iter(self) -> impl Iterator<Item = Element> {
+        Element::ALL.into_iter().filter(move |e| self.contains(*e))
+    }
+}
+
+impl FromIterator<Element> for Elements {
+    fn from_iter<I: IntoIterator<Item = Element>>(it: I) -> Self {
+        it.into_iter().fold(Self::empty(), Self::with)
+    }
+}
+
+/// How much compiled context the first message carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ContextLevel {
+    /// The task alone: the ablation baseline.
+    None,
+    /// The task and the user's pinned rules, which only the baseline drops.
+    Pinned,
+    /// Memory, skills, the project description and places to look.
+    Full,
+}
+
+/// Which tools the agent gets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Tools {
+    /// Director's file, search and command tools.
+    Full,
+    /// `run_command` only (the baseline).
+    ShellOnly,
+}
+
+/// What a profile switches on. The runner reads only this.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Scaffold {
+    pub context: ContextLevel,
+    pub baseline: bool,
+    pub reproduce: bool,
+    pub diagnosis: bool,
+    pub max_repairs: u32,
+    /// `Off`, or the strongest review the profile asks for.
+    pub review: ReviewMode,
+    pub masking: bool,
+    pub tools: Tools,
+}
+
+impl Scaffold {
+    /// The elements that are on.
+    pub fn elements(&self) -> Vec<Element> {
+        Element::ALL
+            .into_iter()
+            .filter(|e| match e {
+                Element::Context => self.context == ContextLevel::Full,
+                Element::Baseline => self.baseline,
+                Element::Reproduce => self.reproduce,
+                Element::Diagnosis => self.diagnosis,
+                Element::Repairs => self.max_repairs > 0,
+                Element::Review => self.review != ReviewMode::Off,
+                Element::Masking => self.masking,
+            })
+            .collect()
+    }
+
+    /// This scaffold with `e` switched off.
+    #[must_use]
+    pub fn without(mut self, e: Element) -> Self {
+        match e {
+            // Removing the context keeps the user's pinned rules.
+            Element::Context => {
+                if self.context == ContextLevel::Full {
+                    self.context = ContextLevel::Pinned;
+                }
+            }
+            Element::Baseline => self.baseline = false,
+            Element::Reproduce => self.reproduce = false,
+            Element::Diagnosis => self.diagnosis = false,
+            Element::Repairs => self.max_repairs = 0,
+            Element::Review => self.review = ReviewMode::Off,
+            Element::Masking => self.masking = false,
+        }
+        self
+    }
+}
+
+impl Profile {
+    pub const ALL: [Self; 5] = [
+        Self::Direct,
+        Self::Standard,
+        Self::Diagnostic,
+        Self::HighAssurance,
+        Self::Bare,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Direct => "direct",
+            Self::Standard => "standard",
+            Self::Diagnostic => "diagnostic",
+            Self::HighAssurance => "high-assurance",
+            Self::Bare => "bare",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            // The Phase 1-4 name for what is now `standard`.
+            "full" => Some(Self::Standard),
+            _ => Self::ALL.into_iter().find(|p| p.as_str() == s),
+        }
+    }
+
+    /// Bumped whenever the profile's scaffold changes, so results measured
+    /// under one version are never mixed with another's (spec §122:
+    /// versioned strategies).
+    pub const fn version(self) -> u32 {
+        1
+    }
+
+    pub const fn describe(self) -> &'static str {
+        match self {
+            Self::Direct => {
+                "the task, its checks and your pinned rules; one repair round; no memory search, skills, baseline, diagnosis or review"
+            }
+            Self::Standard => {
+                "compiled context, baseline, reproduction, diagnosis, two repair rounds, advisory review"
+            }
+            Self::Diagnostic => {
+                "standard plus a third repair round; for failures that need reproducing and localizing"
+            }
+            Self::HighAssurance => {
+                "diagnostic plus a blocking review; warns when no regression check protects the change"
+            }
+            Self::Bare => {
+                "benchmark baseline: run_command only, no masking, no repair rounds, checks only score"
+            }
+        }
+    }
+
+    pub const fn scaffold(self) -> Scaffold {
+        let standard = Scaffold {
+            context: ContextLevel::Full,
+            baseline: true,
+            reproduce: true,
+            diagnosis: true,
+            max_repairs: 2,
+            review: ReviewMode::Advisory,
+            masking: true,
+            tools: Tools::Full,
+        };
+        match self {
+            Self::Direct => Scaffold {
+                context: ContextLevel::Pinned,
+                baseline: false,
+                reproduce: false,
+                diagnosis: false,
+                max_repairs: 1,
+                review: ReviewMode::Off,
+                ..standard
+            },
+            Self::Standard => standard,
+            Self::Diagnostic => Scaffold {
+                max_repairs: 3,
+                ..standard
+            },
+            Self::HighAssurance => Scaffold {
+                max_repairs: 3,
+                review: ReviewMode::Blocking,
+                ..standard
+            },
+            Self::Bare => Scaffold {
+                context: ContextLevel::None,
+                baseline: false,
+                reproduce: false,
+                diagnosis: false,
+                max_repairs: 0,
+                review: ReviewMode::Off,
+                masking: false,
+                tools: Tools::ShellOnly,
+            },
+        }
+    }
+
+    /// The next profile up, for bounded escalation: only along the ladder a
+    /// run can climb on evidence (`direct`, `standard`, `diagnostic`).
+    pub const fn escalation(self) -> Option<Self> {
+        match self {
+            Self::Direct => Some(Self::Standard),
+            Self::Standard => Some(Self::Diagnostic),
+            Self::Diagnostic | Self::HighAssurance | Self::Bare => None,
+        }
+    }
+}
+
+/// What the selector knows before a run starts: facts from the Goal
+/// Contract, never a guess about the model.
+#[derive(Debug, Clone, Copy)]
+pub struct Signals<'a> {
+    pub objective: &'a str,
+    /// Acceptance criteria in all.
+    pub criteria: usize,
+    /// Of them, the ones with a command Director can run.
+    pub checks: usize,
+    /// Paths the goal or the project's policies protect.
+    pub protected: usize,
+}
+
+/// The chosen profile and the reasons, journaled with the run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Selection {
+    pub profile: Profile,
+    pub reasons: Vec<String>,
+}
+
+/// Words that mark consequential work: a mistake here costs more than the
+/// extra verification does.
+const SENSITIVE: &[&str] = &[
+    "auth",
+    "authentication",
+    "authorization",
+    "login",
+    "password",
+    "passwords",
+    "credential",
+    "credentials",
+    "secret",
+    "secrets",
+    "permission",
+    "permissions",
+    "encrypt",
+    "encryption",
+    "crypto",
+    "payment",
+    "payments",
+    "billing",
+    "security",
+    "vulnerability",
+    "cve",
+    "injection",
+    "privacy",
+    "pii",
+    "production",
+    "migration",
+    "migrations",
+];
+
+/// Words that describe something going wrong: the work starts by finding out
+/// why, so reproduction and diagnosis pay for themselves.
+const FAILURE: &[&str] = &[
+    "bug",
+    "bugs",
+    "crash",
+    "crashes",
+    "crashing",
+    "regression",
+    "traceback",
+    "exception",
+    "panic",
+    "panics",
+    "fails",
+    "failing",
+    "failure",
+    "failed",
+    "broken",
+    "flaky",
+    "error",
+    "errors",
+    "incorrect",
+    "wrong",
+    "hang",
+    "hangs",
+    "deadlock",
+    "leak",
+];
+
+/// A task this short, with a check to prove it, needs no more than `direct`.
+const DIRECT_MAX_WORDS: usize = 25;
+
+fn words(s: &str) -> Vec<String> {
+    s.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect()
+}
+
+fn found<'w>(words: &'w [String], list: &[&str]) -> Vec<&'w str> {
+    let mut out: Vec<&str> = words
+        .iter()
+        .map(String::as_str)
+        .filter(|w| list.contains(w))
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// The simplest sufficient profile for a task (spec §17). Deterministic:
+/// the same signals always give the same profile and the same reasons.
+pub fn select(s: &Signals<'_>) -> Selection {
+    let w = words(s.objective);
+    let sensitive = found(&w, SENSITIVE);
+    if !sensitive.is_empty() {
+        return Selection {
+            profile: Profile::HighAssurance,
+            reasons: vec![format!(
+                "the task touches consequential ground ({})",
+                sensitive.join(", ")
+            )],
+        };
+    }
+    let failure = found(&w, FAILURE);
+    if !failure.is_empty() {
+        return Selection {
+            profile: Profile::Diagnostic,
+            reasons: vec![format!(
+                "the task describes a failure ({}), so it starts by reproducing and localizing it",
+                failure.join(", ")
+            )],
+        };
+    }
+    let mut why_not_direct = Vec::new();
+    if s.checks == 0 {
+        why_not_direct.push("no runnable check proves the result".to_owned());
+    }
+    if w.len() > DIRECT_MAX_WORDS {
+        why_not_direct.push(format!(
+            "the task is {} words, more than {DIRECT_MAX_WORDS}",
+            w.len()
+        ));
+    }
+    if s.criteria > 2 {
+        why_not_direct.push(format!("{} acceptance criteria", s.criteria));
+    }
+    if s.protected > 0 {
+        why_not_direct.push(format!("{} protected path(s)", s.protected));
+    }
+    if why_not_direct.is_empty() {
+        return Selection {
+            profile: Profile::Direct,
+            reasons: vec![format!(
+                "a short task ({} words) with {} runnable check(s) and nothing that marks it as hard",
+                w.len(),
+                s.checks
+            )],
+        };
+    }
+    Selection {
+        profile: Profile::Standard,
+        reasons: vec![format!(
+            "ordinary development: {}",
+            why_not_direct.join("; ")
+        )],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn profiles_order_their_scaffolding() {
+        let n = |p: Profile| p.scaffold().elements().len();
+        assert!(n(Profile::Bare) < n(Profile::Direct));
+        assert!(n(Profile::Direct) < n(Profile::Standard));
+        assert_eq!(Profile::Standard.scaffold().elements(), Element::ALL);
+        assert!(
+            Profile::Diagnostic.scaffold().max_repairs > Profile::Standard.scaffold().max_repairs
+        );
+        assert_eq!(
+            Profile::HighAssurance.scaffold().review,
+            ReviewMode::Blocking
+        );
+        assert_eq!(Profile::parse("full"), Some(Profile::Standard));
+        assert_eq!(
+            Profile::parse("high-assurance"),
+            Some(Profile::HighAssurance)
+        );
+        for p in Profile::ALL {
+            assert_eq!(Profile::parse(p.as_str()), Some(p));
+        }
+    }
+
+    #[test]
+    fn elements_come_off_one_at_a_time() {
+        let s = Profile::Standard.scaffold();
+        for e in Element::ALL {
+            let less = s.without(e);
+            assert!(!less.elements().contains(&e), "{e:?}");
+            assert_eq!(less.elements().len(), s.elements().len() - 1, "{e:?}");
+        }
+        assert_eq!(Element::parse("review"), Some(Element::Review));
+    }
+
+    #[test]
+    fn the_selector_picks_the_simplest_sufficient_profile() {
+        let pick = |objective: &str, checks: usize, protected: usize| {
+            select(&Signals {
+                objective,
+                criteria: checks,
+                checks,
+                protected,
+            })
+            .profile
+        };
+        assert_eq!(
+            pick("Rename the helper `fmt_row` to `format_row`", 1, 0),
+            Profile::Direct
+        );
+        assert_eq!(
+            pick("Rename the helper `fmt_row` to `format_row`", 0, 0),
+            Profile::Standard
+        );
+        assert_eq!(pick("Rename the helper", 1, 2), Profile::Standard);
+        assert_eq!(
+            pick("The parser crashes on empty input with a traceback", 1, 0),
+            Profile::Diagnostic
+        );
+        assert_eq!(
+            pick("Add rate limiting to the login endpoint", 1, 0),
+            Profile::HighAssurance
+        );
+        // Word match, not substring: "authority" or "tokenizer" are not "auth".
+        assert_eq!(pick("Document the authority field", 1, 0), Profile::Direct);
+        let long = "word ".repeat(40);
+        assert_eq!(pick(&long, 1, 0), Profile::Standard);
+        let s = select(&Signals {
+            objective: "Fix the broken link",
+            criteria: 1,
+            checks: 1,
+            protected: 0,
+        });
+        assert_eq!(s.profile, Profile::Diagnostic);
+        assert!(s.reasons[0].contains("broken"), "{:?}", s.reasons);
+    }
+
+    #[test]
+    fn escalation_is_bounded() {
+        let mut p = Profile::Direct;
+        let mut steps = 0;
+        while let Some(next) = p.escalation() {
+            p = next;
+            steps += 1;
+        }
+        assert_eq!((p, steps), (Profile::Diagnostic, 2));
+    }
+}

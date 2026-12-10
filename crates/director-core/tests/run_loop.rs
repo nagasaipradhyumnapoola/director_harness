@@ -100,7 +100,7 @@ async fn a_false_claim_of_done_is_never_verified() {
         )
     }));
     let cfg = RunConfig {
-        max_repairs: 2,
+        max_repairs: Some(2),
         ..RunConfig::default()
     };
     let r = run_task(
@@ -136,7 +136,7 @@ async fn bare_profile_offers_only_the_shell_and_never_repairs() {
     ]);
     let cfg = RunConfig {
         profile: Profile::Bare,
-        max_repairs: 2,
+        max_repairs: Some(2),
         ..RunConfig::default()
     };
     let r = run_task(
@@ -267,7 +267,7 @@ async fn unresolved_blocking_findings_cap_the_state_only_in_blocking_mode() {
         let reviewer =
             ScriptedProvider::new([review(major("Data loss")), review(major("Data loss"))]);
         let cfg = RunConfig {
-            max_repairs: 1,
+            max_repairs: Some(1),
             review: mode,
             ..RunConfig::default()
         };
@@ -395,7 +395,7 @@ async fn an_agent_cli_can_review_without_an_api_key() {
     let model = agent_rounds(1);
     let cfg = RunConfig {
         review: ReviewMode::Blocking,
-        max_repairs: 0,
+        max_repairs: Some(0),
         ..RunConfig::default()
     };
     let r = run_task(
@@ -427,7 +427,7 @@ async fn an_agent_reviewer_that_edits_the_workspace_is_not_trusted() {
     let model = agent_rounds(1);
     let cfg = RunConfig {
         review: ReviewMode::Blocking,
-        max_repairs: 0,
+        max_repairs: Some(0),
         ..RunConfig::default()
     };
     let r = run_task(

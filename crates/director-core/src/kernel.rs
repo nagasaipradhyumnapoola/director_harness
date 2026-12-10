@@ -650,6 +650,23 @@ impl Kernel {
         .await
     }
 
+    /// The profile a run uses, what it switched on and why (spec §17).
+    pub async fn record_profile(
+        &mut self,
+        profile: &str,
+        version: u32,
+        elements: Vec<String>,
+        reasons: Vec<String>,
+    ) -> Result<(), KernelError> {
+        self.emit(EventKind::ProfileSelected {
+            profile: profile.to_owned(),
+            version,
+            elements,
+            reasons,
+        })
+        .await
+    }
+
     pub async fn record_failure(&mut self, record: FailureRecord) -> Result<(), KernelError> {
         let files = self
             .digest

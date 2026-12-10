@@ -61,13 +61,14 @@ def test_configs_differ_only_in_profile() -> None:
     a = ri.director_args(cfg(config="A"), "t", "r")
     c = ri.director_args(cfg(config="C"), "t", "r")
     diff = [(x, y) for x, y in zip(a, c) if x != y]
-    assert diff == [("bare", "full")]
+    assert diff == [("bare", "standard")]
 
 
 def test_agent_backend_args() -> None:
     args = ri.director_args(cfg(model=None, agent="claude", agent_model="sonnet"), "t", "r")
     assert args[args.index("--agent") + 1] == "claude"
-    assert "--profile" not in args and "--price-in" not in args
+    assert args[args.index("--profile") + 1] == "standard"
+    assert "--price-in" not in args
 
 
 def test_image_name_matches_swebench_convention() -> None:

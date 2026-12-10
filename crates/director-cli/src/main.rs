@@ -16,8 +16,8 @@ use director_contracts::{
     AcceptanceCriterion, BudgetLimits, Event, EventKind, GoalContract, Pricing, TaskState,
 };
 use director_core::{
-    AgentReviewer, Backend, Journal, Kernel, Profile, ReviewMode, Reviewer, RunConfig, RunResult,
-    context::TaskContext, policy::Policies, run_task_with,
+    AgentReviewer, Backend, Element, Journal, Kernel, Profile, ReviewMode, Reviewer, RunConfig,
+    RunResult, context::TaskContext, policy::Policies, run_task_with,
 };
 use director_providers::{HttpProvider, PRESETS};
 use director_tools::{ToolLimits, Toolbox, Workspace};
@@ -123,10 +123,33 @@ enum TransportArg {
 
 #[derive(Clone, Copy, ValueEnum)]
 enum ProfileArg {
-    /// All of Director: full tool set, observation masking, verify and repair.
-    Full,
+    /// The simplest sufficient profile for this task, chosen from its
+    /// wording, checks and protected paths; the reasons are journaled.
+    Auto,
+    /// The task and its checks, one repair round; no compiled context,
+    /// baseline or diagnosis.
+    Direct,
+    /// Compiled context, baseline, reproduction, diagnosis, two repair
+    /// rounds, advisory review.
+    #[value(alias = "full")]
+    Standard,
+    /// Standard plus a third repair round, for hard failures.
+    Diagnostic,
+    /// Diagnostic plus a blocking review, for sensitive changes.
+    HighAssurance,
     /// Benchmark baseline: shell tool only, no masking, no repair rounds.
     Bare,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum ElementArg {
+    Context,
+    Baseline,
+    Reproduce,
+    Diagnosis,
+    Repairs,
+    Review,
+    Masking,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -223,9 +246,10 @@ struct RunArgs {
     price_cached: Option<f64>,
     #[arg(long, default_value_t = 30)]
     max_minutes: u64,
-    /// Execute-verify rounds after the first failed verification.
-    #[arg(long, default_value_t = 2)]
-    max_repairs: u32,
+    /// Execute-verify rounds after the first failed verification, in place
+    /// of the profile's own number (the bare baseline always has none).
+    #[arg(long)]
+    max_repairs: Option<u32>,
     /// Code review of the change after the checks pass, like a review bot on
     /// a pull request. Needs a reviewer model: --review-model, or the --model
     /// of a native run. Off in the bare profile.
@@ -243,9 +267,14 @@ struct RunArgs {
     /// Model for --review-agent, passed to the agent's own model flag.
     #[arg(long, requires = "review_agent")]
     review_agent_model: Option<String>,
-    /// Native loop profile. `bare` is the ablation baseline.
-    #[arg(long, value_enum, default_value = "full", requires = "model")]
+    /// How much scaffolding the run uses (spec §17). `bare` is the ablation
+    /// baseline and needs --model.
+    #[arg(long, value_enum, default_value = "auto")]
     profile: ProfileArg,
+    /// Switch single elements of the profile off, to measure what each is
+    /// worth. Comma-separated.
+    #[arg(long, value_enum, value_delimiter = ',')]
+    without: Vec<ElementArg>,
     /// Where Director's private state lives (journal, memory, project
     /// description). Defaults to a folder for this repository under the
     /// Director home (`DIRECTOR_HOME`, else `~/.director/projects/`).
@@ -663,12 +692,49 @@ async fn run(args: RunArgs) -> Result<ExitCode> {
         },
         (None, None) => bail!("pass --model or --agent"),
     };
+    let selection = match args.profile {
+        ProfileArg::Auto => director_core::profile::select(&director_core::profile::Signals {
+            objective: &kernel.goal().user_objective,
+            criteria: kernel.goal().acceptance_criteria.len(),
+            checks: kernel
+                .goal()
+                .acceptance_criteria
+                .iter()
+                .filter(|c| c.check_command.is_some())
+                .count(),
+            protected: kernel.goal().protected_paths.len(),
+        }),
+        p => director_core::profile::Selection {
+            profile: match p {
+                ProfileArg::Auto | ProfileArg::Standard => Profile::Standard,
+                ProfileArg::Direct => Profile::Direct,
+                ProfileArg::Diagnostic => Profile::Diagnostic,
+                ProfileArg::HighAssurance => Profile::HighAssurance,
+                ProfileArg::Bare => Profile::Bare,
+            },
+            reasons: vec!["chosen with --profile".to_owned()],
+        },
+    };
+    if selection.profile == Profile::Bare && args.model.is_none() {
+        bail!("--profile bare is the native baseline; it needs --model");
+    }
     let cfg = RunConfig {
         pricing,
-        profile: match args.profile {
-            ProfileArg::Full => Profile::Full,
-            ProfileArg::Bare => Profile::Bare,
-        },
+        profile: selection.profile,
+        profile_reasons: selection.reasons,
+        without: args
+            .without
+            .iter()
+            .map(|e| match e {
+                ElementArg::Context => Element::Context,
+                ElementArg::Baseline => Element::Baseline,
+                ElementArg::Reproduce => Element::Reproduce,
+                ElementArg::Diagnosis => Element::Diagnosis,
+                ElementArg::Repairs => Element::Repairs,
+                ElementArg::Review => Element::Review,
+                ElementArg::Masking => Element::Masking,
+            })
+            .collect(),
         max_repairs: args.max_repairs,
         review: match args.review {
             ReviewArg::Off => ReviewMode::Off,
@@ -790,6 +856,17 @@ async fn print_events(mut rx: mpsc::UnboundedReceiver<Event>, json: bool) {
         }
         match &e.kind {
             EventKind::StateChanged { to, reason, .. } => eprintln!("[{to}] {reason}"),
+            EventKind::ProfileSelected {
+                profile,
+                version,
+                elements,
+                reasons,
+            } => {
+                eprintln!("profile {profile} v{version}: {}", elements.join(", "));
+                for r in reasons {
+                    eprintln!("  because {r}");
+                }
+            }
             EventKind::ToolRequested { call } => {
                 eprintln!("  > {} {}", call.name, short(&call.args.to_string(), 120))
             }

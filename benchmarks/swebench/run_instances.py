@@ -49,7 +49,9 @@ DATASETS = {
 
 # Ablation configurations (docs/IMPLEMENTATION_PLAN.md). A and C use the same
 # native model; only Director's machinery differs.
-PROFILES = {"A": "bare", "C": "full"}
+# Fixed, never `auto`: a benchmark compares configurations under the same
+# scaffolding on every instance.
+PROFILES = {"A": "bare", "C": "standard"}
 
 # Fields of an instance the adapter may read. Anything else (notably the
 # hidden tests) is dropped on load, so no later code can touch it by mistake.
@@ -198,7 +200,7 @@ def director_args(cfg: RunConfig, task_file: str, repo: str) -> list[str]:
             if value is not None:
                 args += [flag, str(value)]
     else:
-        args += ["--agent", str(cfg.agent), "--agent-permissions", "full"]
+        args += ["--agent", str(cfg.agent), "--agent-permissions", "full", "--profile", "standard"]
         if cfg.agent_model:
             args += ["--agent-model", cfg.agent_model]
     args += ["--max-calls", str(cfg.max_calls), "--max-minutes", str(cfg.max_minutes)]

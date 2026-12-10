@@ -13,6 +13,7 @@ pub mod kernel;
 pub mod mask;
 pub mod memory;
 pub mod policy;
+pub mod profile;
 pub mod prompt;
 pub mod requirements;
 pub mod review;
@@ -28,4 +29,6 @@ pub use gate::{FinishReason, GateReport, Snapshot};
 pub use journal::{Journal, JournalError};
 pub use kernel::{Kernel, KernelError};
 pub use review::{AgentReviewer, ReviewMode, ReviewSettings, Reviewer};
-pub use runner::{Backend, Profile, RunConfig, RunResult, run_task, run_task_with};
+pub use runner::{
+    Backend, Element, Elements, Profile, RunConfig, RunResult, Scaffold, run_task, run_task_with,
+};

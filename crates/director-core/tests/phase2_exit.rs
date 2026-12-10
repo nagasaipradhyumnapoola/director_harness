@@ -187,7 +187,7 @@ async fn run(
 ) -> RunResult {
     let _ = dir;
     let cfg = RunConfig {
-        max_repairs,
+        max_repairs: Some(max_repairs),
         review: ReviewMode::Off,
         ..RunConfig::default()
     };
@@ -465,7 +465,7 @@ async fn run_judged(
     max_repairs: u32,
 ) -> RunResult {
     let cfg = RunConfig {
-        max_repairs,
+        max_repairs: Some(max_repairs),
         review: ReviewMode::Off,
         ..RunConfig::default()
     };

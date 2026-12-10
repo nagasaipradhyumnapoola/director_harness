@@ -27,28 +27,26 @@ use crate::{
     review::{self, ReviewMode, ReviewSettings, Reviewer},
 };
 
-/// How much of Director's machinery a native run uses.
-///
-/// `Bare` is the benchmark baseline (Config A): one shell tool, no masking,
-/// no repair rounds. Acceptance checks still run once at the end, but only to
-/// score the run; their output is never shown to the model.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Profile {
-    #[default]
-    Full,
-    Bare,
-}
+pub use crate::profile::{ContextLevel, Element, Elements, Profile, Scaffold, Tools};
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct RunConfig {
+    /// How much scaffolding the run uses (spec §17). The fields below cap it:
+    /// a profile can turn an element on only where the caller allows it.
     pub profile: Profile,
+    /// Elements switched off on top of the profile, to measure each one.
+    pub without: Elements,
+    /// Why this profile: the selector's reasons, or that the user chose it.
+    /// Journaled with the run so results can be traced to the choice.
+    pub profile_reasons: Vec<String>,
     /// Prices for the native model, so the cost budget can be enforced.
     /// Without it native runs report a cost of 0.
     pub pricing: Option<Pricing>,
     pub max_output_tokens: u32,
     /// Extra execute/verify rounds after the first failed verification.
-    pub max_repairs: u32,
+    /// Repair rounds, replacing the profile's own number. Ignored by a
+    /// profile without repair rounds (the bare baseline stays fixed).
+    pub max_repairs: Option<u32>,
     pub mask: MaskPolicy,
     pub check_timeout: Duration,
     /// Used for external agents when no wall-time budget is set.
@@ -68,10 +66,12 @@ pub struct RunConfig {
 impl Default for RunConfig {
     fn default() -> Self {
         Self {
-            profile: Profile::Full,
+            profile: Profile::Standard,
+            without: Elements::empty(),
+            profile_reasons: Vec::new(),
             pricing: None,
             max_output_tokens: 8192,
-            max_repairs: 2,
+            max_repairs: None,
             mask: MaskPolicy::default(),
             check_timeout: Duration::from_secs(900),
             default_agent_timeout: Duration::from_secs(1800),
@@ -79,6 +79,28 @@ impl Default for RunConfig {
             baseline: true,
             reproduce: true,
         }
+    }
+}
+
+impl RunConfig {
+    /// What this run switches on: the profile's scaffold, less what the
+    /// caller removed or capped.
+    pub fn scaffold(&self) -> Scaffold {
+        let mut s = self.profile.scaffold();
+        if let Some(n) = self.max_repairs.filter(|_| s.max_repairs > 0) {
+            s.max_repairs = n;
+        }
+        for e in self.without.iter() {
+            s = s.without(e);
+        }
+        s.baseline &= self.baseline;
+        s.reproduce &= self.reproduce;
+        s.review = match (s.review, self.review) {
+            (ReviewMode::Off, _) | (_, ReviewMode::Off) => ReviewMode::Off,
+            (ReviewMode::Blocking, _) | (_, ReviewMode::Blocking) => ReviewMode::Blocking,
+            _ => ReviewMode::Advisory,
+        };
+        s
     }
 }
 
@@ -162,12 +184,14 @@ pub async fn run_task_with(
     cancel: &CancellationToken,
     ctx: &TaskContext,
 ) -> Result<RunResult, KernelError> {
-    // The bare profile is the ablation baseline: nothing compiled in.
+    let sc = cfg.scaffold();
+    // How much is compiled in: everything, the pinned rules, or nothing.
     let bare = TaskContext::default();
-    let ctx = if cfg.profile == Profile::Bare {
-        &bare
-    } else {
-        ctx
+    let pinned = ctx.pinned_only();
+    let ctx = match sc.context {
+        ContextLevel::Full => ctx,
+        ContextLevel::Pinned => &pinned,
+        ContextLevel::None => &bare,
     };
     // Protected files are refused by the edit tools and watched by the kernel.
     let protected_toolbox = toolbox.clone().protecting(&kernel.goal().protected_paths);
@@ -177,6 +201,17 @@ pub async fn run_task_with(
         .transition(TaskState::Ready, "goal contract recorded")
         .await?;
     kernel.transition(TaskState::Executing, "starting").await?;
+    kernel
+        .record_profile(
+            cfg.profile.as_str(),
+            cfg.profile.version(),
+            sc.elements()
+                .iter()
+                .map(|e| e.as_str().to_owned())
+                .collect(),
+            cfg.profile_reasons.clone(),
+        )
+        .await?;
 
     let has_commands = kernel
         .goal()
@@ -189,7 +224,7 @@ pub async fn run_task_with(
         .iter()
         .any(requirements::is_requirement);
     let has_checks = has_commands || has_requirements;
-    if has_commands && cfg.baseline && cfg.profile == Profile::Full {
+    if has_commands && sc.baseline {
         kernel
             .baseline(toolbox.workspace(), cfg.check_timeout)
             .await?;
@@ -212,10 +247,7 @@ pub async fn run_task_with(
     let mut blocker = None;
     // Failure signatures seen at the end of each failed round (spec §26).
     let mut seen: Vec<String> = Vec::new();
-    let max_repairs = match cfg.profile {
-        Profile::Full => cfg.max_repairs,
-        Profile::Bare => 0,
-    };
+    let max_repairs = sc.max_repairs;
     // The review and the requirement evaluator compare against where the
     // run started. Outside git there is no diff: advisory mode skips the
     // review, blocking mode records that it could not run.
@@ -223,12 +255,11 @@ pub async fn run_task_with(
         Some(_) => base_commit(toolbox.workspace().root()).await,
         None => None,
     };
-    let reviewing = cfg.profile == Profile::Full
-        && match cfg.review {
-            ReviewMode::Off => false,
-            ReviewMode::Advisory => base.is_some(),
-            ReviewMode::Blocking => true,
-        };
+    let reviewing = match sc.review {
+        ReviewMode::Off => false,
+        ReviewMode::Advisory => base.is_some(),
+        ReviewMode::Blocking => true,
+    };
     let settings = ReviewSettings {
         max_output_tokens: cfg.max_output_tokens,
         pricing: cfg.pricing,
@@ -336,7 +367,7 @@ pub async fn run_task_with(
                 .saturating_sub(unjudgeable)
                 > 0;
             if !gate.all_satisfied() && fixable {
-                let record = if cfg.profile == Profile::Full {
+                let record = if sc.diagnosis {
                     diagnose_round(kernel, toolbox, cfg, attempts).await?
                 } else {
                     None
@@ -403,7 +434,7 @@ pub async fn run_task_with(
         let wants_repair = report.error.is_none() && report.blocking_count() > 0;
         let text = review::repair_prompt(&report);
         kernel
-            .record_review(report, cfg.review == ReviewMode::Blocking)
+            .record_review(report, sc.review == ReviewMode::Blocking)
             .await?;
         if !wants_repair || out_of_rounds || cancel.is_cancelled() {
             break FinishReason::ModelDone;
@@ -508,7 +539,7 @@ async fn diagnose_round(
     if ids.is_empty() {
         return Ok(None);
     }
-    let reproduced = if cfg.reproduce && kernel.budget().exhausted().is_none() {
+    let reproduced = if cfg.scaffold().reproduce && kernel.budget().exhausted().is_none() {
         kernel
             .reproduce(toolbox.workspace(), cfg.check_timeout, &ids)
             .await?
@@ -649,9 +680,10 @@ async fn native_attempt(
     if !ctx.skills.is_empty() {
         tools.push(crate::skills::read_skill_file_tool());
     }
-    let system = match cfg.profile {
-        Profile::Full => prompt::SYSTEM_PROMPT,
-        Profile::Bare => {
+    let sc = cfg.scaffold();
+    let system = match sc.tools {
+        Tools::Full => prompt::SYSTEM_PROMPT,
+        Tools::ShellOnly => {
             tools.retain(|t| t.name == "run_command");
             prompt::BARE_SYSTEM_PROMPT
         }
@@ -669,9 +701,10 @@ async fn native_attempt(
         }
         let req = ModelRequest {
             system: system.to_owned(),
-            messages: match cfg.profile {
-                Profile::Full => mask(conversation, cfg.mask),
-                Profile::Bare => conversation.clone(),
+            messages: if sc.masking {
+                mask(conversation, cfg.mask)
+            } else {
+                conversation.clone()
             },
             tools: tools.clone(),
             max_output_tokens: cfg.max_output_tokens,

@@ -62,6 +62,26 @@ pub struct TaskContext {
     pub budget: ContextBudget,
 }
 
+impl TaskContext {
+    /// The least a run is given (spec §17, direct): the task and the user's
+    /// pinned rules, which no profile may drop. No search, skills or project
+    /// description.
+    #[must_use]
+    pub fn pinned_only(&self) -> Self {
+        Self {
+            memory: self.memory.clone(),
+            twin: None,
+            skills: Vec::new(),
+            budget: ContextBudget {
+                memory_tokens: 0,
+                skills_tokens: 0,
+                project_tokens: 0,
+                ..self.budget
+            },
+        }
+    }
+}
+
 /// The compiled first message and what it is made of.
 #[derive(Debug, Clone)]
 pub struct Compiled {
@@ -157,13 +177,18 @@ pub async fn compile(
             text.push_str(&s);
         }
         let shown: BTreeSet<String> = pinned.iter().map(|r| r.statement.clone()).collect();
-        let matches: Vec<MemoryRecord> = store
-            .search(&goal.user_objective, 30)
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|r| !r.pinned && !shown.contains(&r.statement))
-            .collect();
+        // No memory budget: pinned records only, not even a pointer to more.
+        let matches: Vec<MemoryRecord> = if b.memory_tokens == 0 {
+            Vec::new()
+        } else {
+            store
+                .search(&goal.user_objective, 30)
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|r| !r.pinned && !shown.contains(&r.statement))
+                .collect()
+        };
         let mut s = String::new();
         let mut used = 0;
         for r in &matches {
