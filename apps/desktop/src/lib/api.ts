@@ -192,6 +192,80 @@ export type Timeline = {
   versions: TimelineRow[];
 };
 
+/** The Orchestrator's board (spec §50). */
+export type WorkStatus =
+  | "pending"
+  | "running"
+  | "awaiting_approval"
+  | "approved"
+  | "integrated"
+  | "failed"
+  | "conflict"
+  | "rejected"
+  | "cancelled"
+  | "blocked";
+export type WorkItem = {
+  id: string;
+  parent: string | null;
+  created_by: string;
+  title: string;
+  objective: string;
+  checks: string[];
+  depends_on: string[];
+  status: WorkStatus;
+  attempts: number;
+  depth: number;
+  worker: string | null;
+  base_version: string | null;
+  version: string | null;
+  note: string | null;
+  guidance: string | null;
+  created_at: string;
+  updated_at: string;
+};
+export type WorkerRow = {
+  id: string;
+  item: string;
+  status: string;
+  started_at: string;
+  ended_at: string | null;
+  lease_until: string;
+  summary: string | null;
+  task_id: string | null;
+};
+export type BoardEvent = { seq: number; at: string; kind: string; item: string | null; detail: Record<string, unknown> };
+export type BoardMessage = {
+  id: number;
+  at: string;
+  from: string;
+  to: string;
+  kind: string;
+  body: string;
+  item: string | null;
+  read: boolean;
+};
+export type OrchestratorSettings = {
+  enabled: boolean;
+  paused: boolean;
+  model: string | null;
+  worker_model: string | null;
+  max_workers: number;
+  max_attempts: number;
+  max_depth: number;
+  integration_checks: string[];
+  allowed_checks: string[];
+  require_approval: boolean;
+};
+export type OrchestratorBoard = {
+  settings: OrchestratorSettings;
+  goal: string | null;
+  finished: string | null;
+  items: WorkItem[];
+  workers: WorkerRow[];
+  events: BoardEvent[];
+  messages: BoardMessage[];
+};
+
 export class ApiError extends Error {
   constructor(
     readonly status: number,
@@ -257,6 +331,17 @@ export class Client {
       "POST",
       `/projects/${project}/versions/${version}/restore`,
       { paths },
+    );
+  orchestrator = (project: string) => this.call<OrchestratorBoard>("GET", `/projects/${project}/orchestrator`);
+  orchestratorControl = (project: string, action: "enable" | "disable" | "pause" | "resume") =>
+    this.call<{ settings: OrchestratorSettings }>("POST", `/projects/${project}/orchestrator/control`, { action });
+  orchestratorSay = (project: string, message: string) =>
+    this.call<{ sent: boolean }>("POST", `/projects/${project}/orchestrator/say`, { message });
+  workItem = (project: string, item: string, action: "approve" | "cancel") =>
+    this.call<{ item: string; status: WorkStatus }>(
+      "POST",
+      `/projects/${project}/orchestrator/items/${encodeURIComponent(item)}/${action}`,
+      {},
     );
   threads = (project: string) => this.call<ThreadSummary[]>("GET", `/projects/${project}/advisor/threads`);
   thread = (project: string, id: string) => this.call<Thread>("GET", `/projects/${project}/advisor/threads/${id}`);

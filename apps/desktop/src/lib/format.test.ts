@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { nextCursor } from "./api";
-import { ago, eventLine, islandLines, stateLook, verificationLook } from "./format";
+import { ago, eventLine, islandLines, stateLook, verificationLook, workLook, workTree } from "./format";
 
 describe("stateLook", () => {
   it("maps waiting states to the warning tone", () => {
@@ -87,5 +87,25 @@ describe("verificationLook", () => {
     expect(verificationLook("verified").tone).toBe("success");
     expect(verificationLook("stale").label).toBe("evidence stale");
     expect(verificationLook("something new").tone).toBe("idle");
+  });
+});
+
+describe("workTree", () => {
+  const it_ = (id: string, parent: string | null = null) => ({ id, parent });
+  it("puts delegated work under its parent", () => {
+    const t = workTree([it_("t1"), it_("t2"), it_("t3", "t1"), it_("t4", "t3")]);
+    expect(t.map((r) => `${r.item.id}:${r.depth}`)).toEqual(["t1:0", "t3:1", "t4:2", "t2:0"]);
+  });
+  it("keeps orphans and cycles visible", () => {
+    const t = workTree([it_("a", "gone"), it_("b", "c"), it_("c", "b")]);
+    expect(t.map((r) => r.item.id).sort()).toEqual(["a", "b", "c"]);
+  });
+});
+
+describe("workLook", () => {
+  it("flags what needs the user", () => {
+    expect(workLook("awaiting_approval").tone).toBe("warning");
+    expect(workLook("rejected").tone).toBe("danger");
+    expect(workLook("something_new").label).toBe("something new");
   });
 });

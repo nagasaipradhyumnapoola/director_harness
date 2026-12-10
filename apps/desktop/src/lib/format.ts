@@ -171,3 +171,57 @@ export function verificationLook(state: string): { tone: Tone; label: string } {
       return { tone: "idle", label: "not verified" };
   }
 }
+
+/** How a work item of the Orchestrator's board reads. */
+export function workLook(status: string): { tone: Tone; label: string } {
+  switch (status) {
+    case "running":
+      return { tone: "creating", label: "working" };
+    case "pending":
+      return { tone: "idle", label: "queued" };
+    case "awaiting_approval":
+      return { tone: "warning", label: "needs your approval" };
+    case "approved":
+      return { tone: "shipping", label: "integrating" };
+    case "integrated":
+      return { tone: "success", label: "integrated" };
+    case "conflict":
+      return { tone: "warning", label: "conflict" };
+    case "blocked":
+      return { tone: "warning", label: "blocked" };
+    case "failed":
+    case "rejected":
+      return { tone: "danger", label: status };
+    case "cancelled":
+      return { tone: "idle", label: "cancelled" };
+    default:
+      return { tone: "idle", label: status.replaceAll("_", " ") };
+  }
+}
+
+/** Work items as a tree: each delegated item right after its parent, in
+ *  board order otherwise, with its depth for indentation. An item whose
+ *  parent is missing stays at the top level. */
+export function workTree<T extends { id: string; parent: string | null }>(items: T[]): { item: T; depth: number }[] {
+  const ids = new Set(items.map((i) => i.id));
+  const children = new Map<string, T[]>();
+  for (const i of items) {
+    if (i.parent && ids.has(i.parent)) {
+      const list = children.get(i.parent) ?? [];
+      list.push(i);
+      children.set(i.parent, list);
+    }
+  }
+  const out: { item: T; depth: number }[] = [];
+  const seen = new Set<string>();
+  const visit = (i: T, depth: number) => {
+    if (seen.has(i.id)) return;
+    seen.add(i.id);
+    out.push({ item: i, depth });
+    for (const c of children.get(i.id) ?? []) visit(c, depth + 1);
+  };
+  for (const i of items) if (!i.parent || !ids.has(i.parent)) visit(i, 0);
+  // A cycle of parents (never written by Director) still shows every item.
+  for (const i of items) visit(i, 0);
+  return out;
+}
