@@ -323,10 +323,13 @@ pub fn flatten(store: &Store, id: &ObjectId) -> Result<Flat, VcsError> {
 ///
 /// Nor may a tree name `.git` or `.director` at any depth: snapshots never
 /// contain them, and a version that did could plant git hooks or Director
-/// settings that run on the next command. Windows reaches the same folder
+/// settings that run on the next command. Filesystems reach the same folder
 /// through other spellings, so the check ignores case, trailing dots and
-/// spaces, and the 8.3 short name `git~1`; and on Windows a `:` would name an
-/// alternate data stream of some other file, so it is refused there too.
+/// spaces, the code points macOS drops from names, and the plain 8.3 short
+/// names (`git~1`); on Windows a `:` would name an alternate data stream of
+/// some other file, so it is refused there too. Hashed short names cannot be
+/// listed here: [`write_file`] catches those by asking the filesystem where a
+/// path really lands.
 fn safe_name(n: &str) -> bool {
     if n.is_empty() || n == "." || n == ".." || n.contains(['/', '\\', '\0']) {
         return false;
@@ -334,20 +337,53 @@ fn safe_name(n: &str) -> bool {
     if cfg!(windows) && n.contains(':') {
         return false;
     }
-    let plain = n.trim_end_matches(['.', ' ']).to_ascii_lowercase();
-    !matches!(plain.as_str(), ".git" | "git~1" | ".director" | "direct~1")
+    let plain: String = n
+        .chars()
+        .filter(|c| !ignorable(*c))
+        .collect::<String>()
+        .trim_end_matches(['.', ' '])
+        .to_ascii_lowercase();
+    if plain == ".git" || plain == ".director" {
+        return false;
+    }
+    let short = |stem: &str| {
+        plain
+            .strip_prefix(stem)
+            .and_then(|r| r.strip_prefix('~'))
+            .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
+    };
+    !(short("git") || short("direct"))
+}
+
+/// Code points HFS+ leaves out when it compares names, as git lists them.
+fn ignorable(c: char) -> bool {
+    matches!(c,
+        '\u{200C}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{206A}'..='\u{206F}' | '\u{FEFF}')
 }
 
 /// Whether a link at `rel` pointing to `target` stays inside the workspace.
-/// Judged by the path's words alone, since the target may not exist yet: an
-/// absolute target, or one whose `..` climb above the root, does not.
+/// Judged by the path's words, since the target may not exist yet: an
+/// absolute target, one whose `..` climb above the root, and one naming a
+/// folder no tree may name (see [`safe_name`]) do not. `..` may only lead:
+/// after a name it would climb out of wherever that name resolves, which
+/// may itself be a link, and the words alone could not say where that is.
+/// Leading `..` climbs real folders, since [`write_file`] never places a
+/// link under another link.
 fn link_stays_inside(rel: &str, target: &Path) -> bool {
     use std::path::Component;
     let mut depth = rel.split('/').count().saturating_sub(1);
+    let mut descended = false;
     for c in target.components() {
         match c {
-            Component::Normal(_) => depth += 1,
+            Component::Normal(n) => {
+                if !safe_name(&n.to_string_lossy()) {
+                    return false;
+                }
+                descended = true;
+                depth += 1;
+            }
             Component::CurDir => {}
+            Component::ParentDir if descended => return false,
             Component::ParentDir => match depth.checked_sub(1) {
                 Some(d) => depth = d,
                 None => return false,
@@ -356,6 +392,41 @@ fn link_stays_inside(rel: &str, target: &Path) -> bool {
         }
     }
     true
+}
+
+/// Refuses a write at `rel` that the filesystem would carry somewhere the
+/// words do not say: through a link in one of its folders, or into `.git`
+/// or `.director` under a spelling [`safe_name`] cannot list (a hashed 8.3
+/// short name, say). Asks the filesystem itself, so it holds whatever the
+/// name tricks. Call after the parent folders exist.
+fn guard(ws: &Workspace, rel: &str, path: &Path) -> Result<(), VcsError> {
+    let refuse = |why: &str| Err(VcsError::Path(format!("{rel}: {why}")));
+    let parts: Vec<&str> = rel.split('/').collect();
+    let mut at = ws.root().to_path_buf();
+    for c in &parts[..parts.len().saturating_sub(1)] {
+        at.push(c);
+        if std::fs::symlink_metadata(&at).is_ok_and(|m| m.file_type().is_symlink()) {
+            return refuse("its folder is a link");
+        }
+    }
+    // The leaf itself counts when it exists and is not a link (a link there
+    // is replaced, not followed).
+    let leaf_is_link = std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink());
+    let probe = match path.parent() {
+        Some(parent) if leaf_is_link || !path.exists() => parent,
+        _ => path,
+    };
+    let real = std::fs::canonicalize(probe)?;
+    let root = std::fs::canonicalize(ws.root())?;
+    let Ok(inside) = real.strip_prefix(&root) else {
+        return refuse("lands outside the workspace");
+    };
+    for c in inside.components() {
+        if !safe_name(&c.as_os_str().to_string_lossy()) {
+            return refuse("lands in a folder no version may write");
+        }
+    }
+    Ok(())
 }
 
 /// How the working tree differs from a version (or one version from
@@ -396,13 +467,15 @@ pub fn changes(old: &Flat, new: &Flat) -> Changes {
 
 /// Writes one file of a version into the workspace. Never writes through a
 /// symlink: an existing link at the path is replaced, and a path whose
-/// parent leaves the workspace is refused.
+/// folders are links, or that really lands outside the workspace or in
+/// `.git` or `.director`, is refused.
 pub fn write_file(ws: &Workspace, store: &Store, rel: &str, f: &FileState) -> Result<(), VcsError> {
     let path = ws.resolve(rel).map_err(|e| VcsError::Path(e.to_string()))?;
     let body = store.get_kind(&f.id, Kind::Blob)?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
+    guard(ws, rel, &path)?;
     if let Ok(m) = std::fs::symlink_metadata(&path) {
         if m.is_dir() {
             std::fs::remove_dir_all(&path)?;
@@ -539,5 +612,37 @@ mod tests {
         };
         assert!(!link_stays_inside("link", Path::new(abs)));
         assert!(!link_stays_inside("link", Path::new("/rooted")));
+        // `..` after a name could climb out of wherever that name links to.
+        assert!(!link_stays_inside("t", Path::new("sub/up/..")));
+        assert!(link_stays_inside("a/b/t", Path::new("../../sub/x")));
+        // A link may not lead into a folder no tree may name.
+        assert!(!link_stays_inside("x", Path::new(".git/hooks")));
+        assert!(!link_stays_inside("a/x", Path::new("../GIT~1")));
+    }
+
+    #[test]
+    fn ignorable_code_points_and_short_names_do_not_hide_git() {
+        assert!(!safe_name(".g\u{200C}it"));
+        assert!(!safe_name("\u{FEFF}.git"));
+        assert!(!safe_name("git~12"));
+        assert!(!safe_name("DIRECT~3"));
+        assert!(safe_name("git~"));
+        assert!(safe_name("git~x"));
+    }
+
+    #[test]
+    fn writes_never_land_in_git_through_a_link() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let ws = Workspace::new(dir.path()).expect("ws");
+        std::fs::create_dir_all(dir.path().join(".git/hooks")).expect("mkdir");
+        std::fs::create_dir_all(dir.path().join("plain")).expect("mkdir");
+        let path = ws.resolve("plain/f").expect("resolve");
+        assert!(guard(&ws, "plain/f", &path).is_ok());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(".git/hooks", dir.path().join("x")).expect("link");
+            let path = ws.resolve("x/pre-commit").expect("resolve");
+            assert!(guard(&ws, "x/pre-commit", &path).is_err());
+        }
     }
 }
