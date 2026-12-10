@@ -139,6 +139,31 @@ How much of Director's scaffolding a run uses is a versioned profile, not a fixe
 - `--attach <session ref | task:<id>>` makes it a side chat about that conversation.
 - **It hands work over only when you apply a handoff:** `director advisor apply <thread> <n>`. Prompts are copied, and drafts and proposals are saved. A task for an agent is shown in full and runs only after you confirm, optionally in its own worktree.
 
+### Native version control
+
+A project does not need Git to have history. `director versions` keeps it in Director's private state for the project, never in the repository.
+
+- **Versions are immutable and content-addressed.** Each file is stored once, compressed with zstd, under a keyed BLAKE3 id. The key is random per project, so an id does not reveal the content.
+- **A version records who made it and where:** the kind (baseline, user, pre-risk, verified, milestone, merge, restore and more), the author (`user`, `director` or `agent:<name>`), the device, the execution host, the tasks it belongs to, and the files changed.
+- **`director run` checkpoints by itself.** Unsaved work is kept in a pre-risk version before a run starts. A verified run ends in a `verified` version that names its task.
+- **Verification belongs to content.** A version is verified only when a run that ended VERIFIED left exactly its files, by the workspace digest. A child of a verified version shows `stale`, not `verified`.
+- **Director's own state is captured consistently.** The journal and other databases are copied with SQLite's `VACUUM INTO`, so a checkpoint never holds a half-written database.
+- **Nothing is lost.** Restore, switch and merge first keep any unsaved work in a recovery version. A restore makes a new version rather than moving history back. `deleted` lists files that existed in earlier versions, with the version to restore them from.
+- **Branches and merges.** Merging is line by line with three-way conflict markers. `merge --continue` refuses while markers remain, and `merge --abort` puts back your side.
+- **Upkeep.** `verify` rehashes every object. `gc` keeps everything a branch, label, pin or recent date reaches. `export` and `import` move a history between machines as one bundle.
+
+```powershell
+director versions init
+director versions checkpoint -m "Before the refactor"
+director versions log
+director versions diff HEAD~1 HEAD --file src/app.rs
+director versions branch experiment; director versions switch experiment
+director versions merge experiment
+director versions restore <version> --path src/app.rs
+```
+
+The desktop app's **Time Machine** shows the same history: every branch, who made each version on which device, what changed, and whether it is verified. It can save a version or restore one.
+
 ### Desktop app and local API
 
 - **`director serve`** is a loopback-only HTTP API with a WebSocket event stream, used by the desktop app.
@@ -150,7 +175,8 @@ How much of Director's scaffolding a run uses is a versioned profile, not a fixe
   - the Advisor workspace;
   - a task panel: start or stop a task, live activity;
   - session history;
-  - providers: connect a model, the key goes to the keychain.
+  - providers: connect a model, the key goes to the keychain;
+  - the Time Machine: the project's versions, saved and restored over the API.
 - **The status island** is a separate always-on-top window, pinned to the top of the screen. It shows what needs you first, then problems, finished tasks and work in progress. It can be on, limited to "when needed", or off.
 
 ```powershell

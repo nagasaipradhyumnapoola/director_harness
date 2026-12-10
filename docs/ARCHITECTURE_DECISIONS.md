@@ -212,3 +212,18 @@ Format: context → decision → consequences. Status `accepted` unless noted. D
   - Pure UI logic (tones, event lines, the island's shape) is unit-tested in TypeScript. The windows themselves are checked by hand.
   - Permission prompts inside the chat, and plan, ask and build modes, wait for the runtime to expose approvals over the API.
 
+## ADR-025 Native version control lives in Director's state, keyed and content-bound
+- **Date:** 2026-12-10. **Context:** spec Part IX and §124. Many projects have no Git, and agents, terminals, editors and the user all change files. Restores must never lose work, and "verified" must mean these exact bytes.
+- **Decision:**
+  - A new crate, `director-vcs`, with no dependency on Git. Objects (blob, tree, version) are named by BLAKE3 keyed with a random per-project key, compressed with zstd, written by temp file and rename, and rehashed on every read.
+  - The store is in `<home>/projects/<id>/vcs/`, next to the journal (ADR-018), not in the repository. Nothing is written into the project except the user's own files.
+  - A version records `content_digest`, the same SHA-256 workspace digest that run evidence uses. `RunFinished` records the digest the run ended on. A version's verification state is looked up by digest and never inherited from a parent.
+  - Director's databases are captured with `VACUUM INTO` on a read-only connection, so a checkpoint is consistent while a run is writing. Sidecar files (`-wal`, `-shm`, `-journal`) are skipped.
+  - Restore, switch and merge take a recovery checkpoint of unsaved work first. A restore creates a new version that names the one it came from, so history only grows.
+  - Merge is line-level three-way, with Git-style markers so editors highlight them. Touching changes count as conflicts rather than being guessed at.
+  - Refs are one JSON file written atomically under a lock file with a stale-lock timeout. An append-only `versions.log` keeps every version findable even when no branch reaches it.
+- **Consequences:**
+  - A project can use Git and Director versions side by side; they do not see each other.
+  - A copy of the store is useless without the key in `project.json`, which bundles carry; importing into another project is refused.
+  - Status is a scan, not a watcher. The index keeps it to a stat per unchanged file.
+

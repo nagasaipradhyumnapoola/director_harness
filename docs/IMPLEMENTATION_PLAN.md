@@ -11,7 +11,7 @@ Each phase ships a working increment and is pushed to GitHub when its exit evide
 | **4** Context, memory, skills | §121 | §136–140 |
 | **5** Adaptive profiles | §122 | first full headline benchmark run |
 | **6** Interface & interoperability | §123 | desktop app per UI brief, status island, BYOK/local/subscriptions, external adapters, Advisor — **done** (§142, §143, §161) |
-| **7** Native version control | §124 | §148 without Git |
+| **7** Native version control | §124 | §148 without Git — **done** |
 | **8** Orchestration | §125 | §144, §156 |
 | **9** Remote runtime & BYOC | §126 | §149–155, laptop-off continuation |
 | **10** Remaining app features | §127 (minus Orca parity) | terminal, editor, browser, Design Mode, Git, bots, automations, MCP, plugins |
@@ -176,6 +176,27 @@ Goal (§123): one desktop surface over the same runtime, and every way of reachi
    - §142: import a Claude Code and a Codex session and resume each with its original model, and check that an unsupported exact continuation is flagged.
    - §143: the Advisor changes no file or task before handoff.
    - §161: a scripted first-run path through the API, from project to verified result.
+
+## Phase 7 breakdown
+
+Goal (§124, Part IX §59-65): version history for any project, with or without Git, that keeps work safe across agents, terminals, editors and the user, and ties verification to exact content.
+
+Status as of 2026-12-10: built and tested (ADR-025).
+
+1. **Content-addressed store (§60).** `director-vcs`: blobs, trees and versions as objects named by keyed BLAKE3 over their bytes, compressed with zstd when that saves space, written atomically, and checked on every read. The store lives in the project's private state, not in the repository.
+2. **Scanning and status (§61).** The same file walk and ignore rules as the workspace digest, so a version's `content_digest` equals the digest that run evidence is bound to. A per-file index with racy-timestamp protection avoids rehashing unchanged files. Symlinks are stored as links and never followed on restore.
+3. **Checkpoints (§62, §63).** Kinds: baseline, user, recovery, pre-risk, milestone, verified, experiment, merge, catch-up and restore. `director run` takes a pre-risk checkpoint before it changes anything and a verified or milestone checkpoint after. Director's state databases are captured with `VACUUM INTO`, with the journal cursor recorded.
+4. **History, branches, merge (§64).** Log over every branch, diffs of versions and of single files, deleted-file listing, labels and pins, branches, switch, and a line-level three-way merge with conflict markers, `--continue` and `--abort`, and ours or theirs strategies. Restore, switch and merge keep unsaved work in a recovery version first.
+5. **Verification-aware history (§65).** The verification state of a version is computed from the journal by its content digest: verified, partially verified, failed, stale, or unverified. `RunFinished` now records the digest the run ended on.
+6. **Upkeep and transport.** `verify`, `gc` with reachability and an age window, and `export`/`import` bundles that refuse a history from another project.
+7. **Surfaces.** `director versions ...`; the local API (`GET`/`POST /projects/{id}/versions`, `GET .../versions/{v}`, `POST .../versions/{v}/restore`, refused while a run is working); the desktop Time Machine view.
+8. **Exit test (§148).** `crates/director-cli/tests/phase7_native_versions.rs` runs the real binary on a project without Git and with no Git on PATH (on Unix a stand-in `git` records any call). An agent run, a shell command, an editor's save-by-rename and the user change files. The test then checks checkpoints, evidence binding, branching, comparison, a conflicting merge resolved by hand, restoring one file and the whole project, and that the recovery version kept unsaved work.
+
+- **Not built in this phase.**
+  - Encryption of the store at rest. The store sits in the user's private state directory.
+  - Chunk-level deduplication of large files. Files are stored whole.
+  - Live file-system watchers. Status reconciles by scanning, which the index keeps fast.
+  - Bisect, and cloud synchronisation state (Phase 9: the Time Machine shows `local only`).
 
 ## Blocked on user
 
