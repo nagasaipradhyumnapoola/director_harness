@@ -7,6 +7,7 @@ mod profiles_cmd;
 mod providers_cmd;
 mod sessions_cmd;
 mod skills_cmd;
+mod versions_cmd;
 
 use std::{
     path::{Path, PathBuf},
@@ -98,6 +99,9 @@ enum Command {
     Profiles(profiles_cmd::ProfilesArgs),
     /// Run a suite of fixture tasks under several profiles and compare.
     Eval(eval_cmd::EvalArgs),
+    /// Native version control without Git: checkpoints, Time Machine,
+    /// branches, compare, restore and merge.
+    Versions(versions_cmd::VersionsArgs),
     /// Describe the project: languages, packages and dependencies, entry
     /// points, test commands, known failures (the digital twin).
     Twin {
@@ -348,6 +352,7 @@ async fn main() -> ExitCode {
         Command::Advisor(args) => advisor_cmd::run(args).await,
         Command::Profiles(args) => profiles_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
         Command::Eval(args) => eval_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
+        Command::Versions(args) => versions_cmd::run(args).await,
         Command::Twin {
             repo,
             state_dir,
@@ -870,6 +875,10 @@ async fn run(args: RunArgs) -> Result<ExitCode> {
     // The agent's context: project memory and the digital twin (spec §29).
     let memory = memory_cmd::open(&repo, args.state_dir.clone()).await?;
     let state = state_dir(&repo, args.state_dir.clone())?;
+    let objective = kernel.goal().user_objective.clone();
+    // A project that keeps versions gets a checkpoint of any unsaved work
+    // first, so the run's changes can be told apart and undone.
+    versions_cmd::before_run(&repo, &state, &objective).await;
     let ctx = if args.no_context {
         TaskContext::default()
     } else {
@@ -937,6 +946,22 @@ async fn run(args: RunArgs) -> Result<ExitCode> {
     memory
         .learn_from_run(kernel.failures(), kernel.resolutions(), version)
         .await?;
+    let by = match &args.agent {
+        Some(a) => format!("agent:{a}"),
+        None => "director".to_owned(),
+    };
+    if let Some(v) = versions_cmd::after_run(
+        &repo,
+        &state,
+        &objective,
+        &result.task_id,
+        result.state == TaskState::Verified,
+        by,
+    )
+    .await
+    {
+        eprintln!("version {}", v.short());
+    }
     drop(kernel); // closes the event channel
     let _ = printer.await;
     print_result(&result, args.json)?;

@@ -117,5 +117,10 @@ pub enum EventKind {
         state: TaskState,
         summary: String,
         usage: Usage,
+        /// The workspace digest the gate judged at the end, which binds the
+        /// outcome to that exact content (spec §65: a project version with
+        /// the same digest carries this verification, any other does not).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        content_digest: Option<String>,
     },
 }

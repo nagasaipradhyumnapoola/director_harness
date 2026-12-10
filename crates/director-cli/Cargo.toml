@@ -24,6 +24,8 @@ director-core = { version = "0.1.0", path = "../director-core" }
 director-providers = { version = "0.1.0", path = "../director-providers", default-features = false }
 director-server = { version = "0.1.0", path = "../director-server", default-features = false }
 director-tools = { version = "0.1.0", path = "../director-tools" }
+director-vcs = { version = "0.1.0", path = "../director-vcs" }
+chrono = "0.4.45"
 rpassword = "7.5.5"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.157"

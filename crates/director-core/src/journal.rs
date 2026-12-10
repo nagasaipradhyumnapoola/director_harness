@@ -250,6 +250,59 @@ impl Journal {
         Ok(out)
     }
 
+    /// Runs whose end the gate judged at workspace digest `digest`, as
+    /// `(task id, final state)`, oldest first. Binds verification results
+    /// to project versions with that digest (spec §65).
+    pub async fn runs_at_digest(
+        &self,
+        digest: &str,
+    ) -> Result<Vec<(String, String)>, JournalError> {
+        Ok(sqlx::query_as(
+            "SELECT task_id, json_extract(payload, '$.data.state') FROM events
+             WHERE kind = 'run_finished' AND json_extract(payload, '$.data.content_digest') = ?
+             ORDER BY at, seq",
+        )
+        .bind(digest)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// Evidence recorded while the workspace had digest `digest` (baseline
+    /// runs included; callers filter).
+    pub async fn evidence_at_digest(
+        &self,
+        digest: &str,
+    ) -> Result<Vec<EvidenceRecord>, JournalError> {
+        let rows: Vec<String> = sqlx::query_scalar(
+            "SELECT payload FROM events WHERE kind = 'evidence_recorded'
+             AND json_extract(payload, '$.data.evidence.content_digest') = ? ORDER BY at, seq",
+        )
+        .bind(digest)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut out = Vec::with_capacity(rows.len());
+        for p in rows {
+            if let EventKind::EvidenceRecorded { evidence } = serde_json::from_str(&p)? {
+                out.push(evidence);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Closes every connection now (Windows will not replace or delete a
+    /// database file while a connection is open).
+    pub async fn close(&self) {
+        self.pool.close().await;
+    }
+
+    /// The journal's newest event position (the execution event cursor a
+    /// project version records).
+    pub async fn cursor(&self) -> Result<Option<i64>, JournalError> {
+        Ok(sqlx::query_scalar("SELECT MAX(rowid) FROM events")
+            .fetch_one(&self.pool)
+            .await?)
+    }
+
     /// Diagnosed failures with their outcome, newest first: one task's, or
     /// the whole project's (the experience later runs can learn from).
     pub async fn failures(

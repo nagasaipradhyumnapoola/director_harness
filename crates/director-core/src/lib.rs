@@ -25,6 +25,7 @@ pub mod state_machine;
 pub mod status;
 pub mod trace;
 pub mod twin;
+pub mod versions;
 
 pub use budget::{BudgetGovernor, Exhausted};
 pub use gate::{FinishReason, GateReport, Snapshot};

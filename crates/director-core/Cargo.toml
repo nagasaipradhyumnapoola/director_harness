@@ -12,6 +12,8 @@ director-agents = { version = "0.1.0", path = "../director-agents" }
 director-contracts = { version = "0.1.0", path = "../director-contracts" }
 director-providers = { version = "0.1.0", path = "../director-providers", default-features = false }
 director-tools = { version = "0.1.0", path = "../director-tools" }
+director-vcs = { version = "0.1.0", path = "../director-vcs" }
+getrandom = "0.4"
 ignore = "0.4.30"
 regex = "1.13.2"
 serde = { version = "1.0.229", features = ["derive"] }

@@ -823,10 +823,12 @@ impl Kernel {
         }
         self.transition(target, format!("{reason:?}")).await?;
         let usage = self.budget.used();
+        let content_digest = self.snapshot().digest.map(str::to_owned);
         self.emit(EventKind::RunFinished {
             state: target,
             summary: summary.to_owned(),
             usage,
+            content_digest,
         })
         .await?;
         Ok(target)
