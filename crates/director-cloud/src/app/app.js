@@ -16,11 +16,24 @@ function readPairing() {
       const b64 = m[1].replace(/-/g, "+").replace(/_/g, "/");
       const json = atob(b64 + "===".slice((b64.length + 3) % 4));
       const p = JSON.parse(json);
-      if (p.token && p.project && p.key) {
+      // A pairing is accepted only for the relay that served this page,
+      // and never replaces an existing one without the user saying so: a
+      // link someone else sent must not quietly move this phone's tasks
+      // into their project.
+      let current = null;
+      try { current = JSON.parse(localStorage.getItem(STORE) || "null"); } catch {}
+      const sameRelay = typeof p.relay === "string" && new URL(p.relay).origin === location.origin;
+      const fresh = !current || current.project !== p.project || current.token !== p.token;
+      const ok =
+        p.token && p.project && p.key && sameRelay &&
+        (!current || !fresh ||
+          confirm(`Replace this phone's pairing?\n\nNew project: ${String(p.project).slice(0, 12)}\nNew device name: ${String(p.device || "")}\n\nOnly continue if you just opened this link from your own computer.`));
+      history.replaceState(null, "", location.pathname);
+      if (ok) {
         try { localStorage.setItem(STORE, JSON.stringify(p)); } catch {}
-        history.replaceState(null, "", location.pathname);
         return p;
       }
+      return current;
     } catch {}
     history.replaceState(null, "", location.pathname);
   }
