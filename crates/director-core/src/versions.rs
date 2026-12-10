@@ -31,7 +31,11 @@ use crate::Journal;
 /// Top-level entries of the state folder a checkpoint leaves out: the
 /// version store itself, run logs, scratch space and run worktrees (copies
 /// of the project, which the file tree already holds).
-const NOT_STATE: [&str; 4] = ["vcs", "runs", "tmp", "worktrees"];
+/// Top-level entries of the state folder that are not history: the version
+/// store itself, run logs, scratch space, worktrees, and the file naming
+/// the project's folder (its identity, see `home`). Never captured, never
+/// restored.
+const NOT_STATE: [&str; 5] = ["vcs", "runs", "tmp", "worktrees", "repo.txt"];
 /// State files larger than this are left out and reported.
 const MAX_STATE_FILE: u64 = 256 * 1024 * 1024;
 
@@ -232,12 +236,29 @@ pub fn restore_state(
     state_dir: &Path,
 ) -> Result<usize, VersionsError> {
     let files = vcs.state_files(state)?;
+    let mut written = 0;
     for (rel, bytes) in &files {
-        if rel
-            .split('/')
-            .any(|c| c.is_empty() || c == "." || c == "..")
+        let parts: Vec<&str> = rel.split('/').collect();
+        if parts
+            .iter()
+            .any(|c| c.is_empty() || *c == "." || *c == ".." || c.contains(['\\', ':', '\0']))
         {
             return Err(VersionsError::Task(format!("bad state path {rel}")));
+        }
+        // What capture leaves out, restore leaves alone: a state tree from
+        // an imported bundle cannot write into the store or the identity.
+        if NOT_STATE.contains(&parts[0]) {
+            continue;
+        }
+        // Never write through a link inside the state folder.
+        let mut at = state_dir.to_path_buf();
+        for c in &parts[..parts.len() - 1] {
+            at.push(c);
+            if std::fs::symlink_metadata(&at).is_ok_and(|m| m.file_type().is_symlink()) {
+                return Err(VersionsError::Task(format!(
+                    "state path {rel} crosses a link"
+                )));
+            }
         }
         let path = state_dir.join(rel);
         if let Some(parent) = path.parent() {
@@ -251,8 +272,9 @@ pub fn restore_state(
         let tmp = path.with_extension("restore-tmp");
         std::fs::write(&tmp, bytes)?;
         std::fs::rename(&tmp, &path)?;
+        written += 1;
     }
-    Ok(files.len())
+    Ok(written)
 }
 
 /// How a version stands with respect to verification.
@@ -453,5 +475,27 @@ mod tests {
         Journal::open(&state.join("director.db"))
             .await
             .expect("restored journal opens");
+
+        // A state tree from elsewhere cannot write into the version store,
+        // the project's identity, or outside a plain path.
+        let crafted = vcs
+            .put_state(&BTreeMap::from([
+                ("vcs/refs.json".to_owned(), b"{}".to_vec()),
+                ("repo.txt".to_owned(), b"/elsewhere\n".to_vec()),
+                ("memory/note.md".to_owned(), b"kept".to_vec()),
+            ]))
+            .expect("crafted");
+        let refs_before = std::fs::read(state.join("vcs/refs.json")).ok();
+        assert_eq!(restore_state(&vcs, &crafted, &state).expect("restore"), 1);
+        assert_eq!(std::fs::read(state.join("vcs/refs.json")).ok(), refs_before);
+        assert!(!state.join("repo.txt").exists());
+        assert_eq!(
+            std::fs::read_to_string(state.join("memory/note.md")).expect("read"),
+            "kept"
+        );
+        let bad = vcs
+            .put_state(&BTreeMap::from([("a\\..\\b".to_owned(), b"x".to_vec())]))
+            .expect("bad");
+        assert!(restore_state(&vcs, &bad, &state).is_err());
     }
 }
