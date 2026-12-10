@@ -9,7 +9,7 @@
 
 use std::{
     path::{Path, PathBuf},
-    time::{Duration, SystemTime},
+    time::Duration,
 };
 
 use async_trait::async_trait;
@@ -40,48 +40,40 @@ fn etag_of(bytes: &[u8]) -> Etag {
     Etag(blake3::hash(bytes).to_hex()[..32].to_owned())
 }
 
-/// A lock held by creating a file nobody else can create at the same time.
-/// A lock older than [`STALE`] belonged to a process that died holding it.
-struct Lock(PathBuf);
+/// An exclusive OS lock on `<root>/lock`, held while a conditional write
+/// checks and writes. The operating system releases it when the holder
+/// exits or dies, so no process ever has to guess that a lock is stale and
+/// take it over (which could let two writers in at once).
+struct Lock {
+    _file: std::fs::File,
+}
 
-const STALE: Duration = Duration::from_secs(30);
+/// How long a writer waits for the lock before giving up.
+const WAIT: Duration = Duration::from_secs(60);
 
 impl Lock {
     async fn take(path: PathBuf) -> Result<Self, StoreError> {
-        let started = SystemTime::now();
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)?;
+        let started = std::time::Instant::now();
         loop {
-            match std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&path)
-            {
-                Ok(_) => return Ok(Self(path)),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    let old = std::fs::metadata(&path)
-                        .and_then(|m| m.modified())
-                        .ok()
-                        .and_then(|m| m.elapsed().ok());
-                    if old.is_some_and(|age| age > STALE) {
-                        let _ = std::fs::remove_file(&path);
-                        continue;
-                    }
-                    if started.elapsed().unwrap_or_default() > STALE * 2 {
+            match file.try_lock() {
+                Ok(()) => return Ok(Self { _file: file }),
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    if started.elapsed() > WAIT {
                         return Err(StoreError::Io(format!(
                             "{} stayed locked; another process holds it",
                             path.display()
                         )));
                     }
-                    tokio::time::sleep(Duration::from_millis(5)).await;
+                    tokio::time::sleep(Duration::from_millis(2)).await;
                 }
-                Err(e) => return Err(e.into()),
+                Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
             }
         }
-    }
-}
-
-impl Drop for Lock {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
     }
 }
 
