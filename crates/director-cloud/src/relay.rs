@@ -227,6 +227,24 @@ fn unquote(v: &str) -> String {
     v.trim().trim_matches('"').to_owned()
 }
 
+/// The write's condition. A condition header that is present but cannot
+/// be read refuses the write rather than turning it into an unconditional
+/// one.
+fn condition(h: &HeaderMap) -> Option<Put> {
+    let none = h.get(header::IF_NONE_MATCH);
+    let tag = h.get(header::IF_MATCH);
+    match (none, tag) {
+        (None, None) => Some(Put::Any),
+        (Some(v), None) => (v.to_str().ok()?.trim() == "*").then_some(Put::IfAbsent),
+        (None, Some(v)) => {
+            let t = unquote(v.to_str().ok()?);
+            (!t.is_empty() && t.bytes().all(|b| b.is_ascii_alphanumeric()))
+                .then(|| Put::IfMatch(Etag(t)))
+        }
+        (Some(_), Some(_)) => None,
+    }
+}
+
 type Shared = State<Arc<Relay>>;
 
 async fn get_value(State(r): Shared, UrlPath(key): UrlPath<String>, h: HeaderMap) -> Response {
@@ -259,12 +277,8 @@ async fn put_value(
     if check_key(&key).is_err() || !may_touch(&who, &key) {
         return error(StatusCode::FORBIDDEN, "not this token's project");
     }
-    let cond = if h.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()) == Some("*") {
-        Put::IfAbsent
-    } else if let Some(t) = h.get(header::IF_MATCH).and_then(|v| v.to_str().ok()) {
-        Put::IfMatch(Etag(unquote(t)))
-    } else {
-        Put::Any
+    let Some(cond) = condition(&h) else {
+        return error(StatusCode::BAD_REQUEST, "unreadable condition header");
     };
     match r.store.put(&key, body.to_vec(), cond).await {
         Ok(tag) => {
@@ -628,6 +642,36 @@ pub fn names(devices: &[DeviceToken]) -> BTreeMap<String, Option<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unreadable_conditions_refuse_the_write() {
+        let h = |pairs: &[(&str, &[u8])]| {
+            let mut m = HeaderMap::new();
+            for (k, v) in pairs {
+                m.insert(
+                    axum::http::HeaderName::from_bytes(k.as_bytes()).expect("name"),
+                    HeaderValue::from_bytes(v).expect("value"),
+                );
+            }
+            m
+        };
+        assert_eq!(condition(&h(&[])), Some(Put::Any));
+        assert_eq!(condition(&h(&[("if-none-match", b"*")])), Some(Put::IfAbsent));
+        assert_eq!(
+            condition(&h(&[("if-match", b"\"ab12\"")])),
+            Some(Put::IfMatch(Etag("ab12".into())))
+        );
+        for bad in [
+            h(&[("if-none-match", b"\"*\"")]),
+            h(&[("if-none-match", b"abc")]),
+            h(&[("if-match", b"\xff\xfe")]),
+            h(&[("if-match", b"\"\"")]),
+            h(&[("if-match", b"a,b")]),
+            h(&[("if-match", b"ab"), ("if-none-match", b"*")]),
+        ] {
+            assert_eq!(condition(&bad), None, "{bad:?}");
+        }
+    }
 
     #[test]
     fn pairing_links_round_trip() {
