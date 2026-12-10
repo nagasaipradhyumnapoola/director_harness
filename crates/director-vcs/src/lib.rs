@@ -1234,6 +1234,7 @@ impl Vcs {
         let _lock = vcs.lock()?;
         let mut count = 0;
         let mut fresh_objects = Vec::new();
+        let mut carried = Vec::new();
         loop {
             let mut id = [0u8; 32];
             match f.read_exact(&mut id) {
@@ -1247,33 +1248,47 @@ impl Vcs {
                 fresh_objects.push(id);
             }
             vcs.store.put_raw(&id, &raw)?;
+            carried.push(id);
             count += 1;
         }
         // A bundle's versions say which content they hold; check that
         // before anything refers to them, so an imported version cannot
         // claim the digest of locally verified work.
-        // Every version object the bundle brought is checked, whether or
-        // not its header lists it.
+        // Every version object the bundle carries is checked, whether or
+        // not its header lists it and whether or not an earlier import left
+        // it in the store. A failed check removes what this import added.
+        let known: HashSet<ObjectId> = vcs.all_versions()?.into_iter().collect();
         let mut unconfirmed = vcs.unconfirmed()?;
         let mut added = Vec::new();
-        for id in fresh_objects {
-            let (kind, body) = vcs.store.get(&id)?;
-            if kind != store::Kind::Version {
-                continue;
-            }
-            let v: ProjectVersion = serde_json::from_slice(&body)?;
-            match vcs.confirm_digest(&v)? {
-                Some(true) => {}
-                Some(false) => {
-                    return Err(VcsError::Corrupt(format!(
-                        "version {id}: its content digest does not match its files"
-                    )));
+        let checked = (|| -> Result<(), VcsError> {
+            for id in &carried {
+                let (kind, body) = vcs.store.get(id)?;
+                if kind != store::Kind::Version {
+                    continue;
                 }
-                None => {
-                    unconfirmed.insert(id);
+                let v: ProjectVersion = serde_json::from_slice(&body)?;
+                match vcs.confirm_digest(&v)? {
+                    Some(true) => {}
+                    Some(false) => {
+                        return Err(VcsError::Corrupt(format!(
+                            "version {id}: its content digest does not match its files"
+                        )));
+                    }
+                    None => {
+                        unconfirmed.insert(*id);
+                    }
+                }
+                if !known.contains(id) {
+                    added.push((*id, v.created_at));
                 }
             }
-            added.push((id, v.created_at));
+            Ok(())
+        })();
+        if let Err(e) = checked {
+            for id in &fresh_objects {
+                let _ = vcs.store.remove(id);
+            }
+            return Err(e);
         }
         let theirs: Refs = serde_json::from_value(header["refs"].clone())?;
         let fresh = !vcs.refs_path().is_file();

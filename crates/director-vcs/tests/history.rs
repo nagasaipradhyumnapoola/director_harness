@@ -364,11 +364,12 @@ fn labels_pins_gc_verify_and_bundles() {
         .expect("branch");
     let forged_bundle = f.root.parent().expect("p").join("forged.dvb");
     f.vcs.export(&forged_bundle).expect("export");
-    let err = Vcs::import(
-        &f.root.parent().expect("p").join("third/vcs"),
-        &forged_bundle,
-    );
+    let third = f.root.parent().expect("p").join("third/vcs");
+    let err = Vcs::import(&third, &forged_bundle);
     assert!(matches!(err, Err(VcsError::Corrupt(_))), "{err:?}");
+    // Trying again does not slip it through on the objects left behind.
+    let again = Vcs::import(&third, &forged_bundle);
+    assert!(matches!(again, Err(VcsError::Corrupt(_))), "{again:?}");
     f.vcs.delete_branch("forged").expect("delete");
 
     // Tampering is detected.
