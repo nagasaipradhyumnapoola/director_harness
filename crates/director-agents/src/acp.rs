@@ -472,10 +472,10 @@ impl<'a> Driver<'a> {
             Some("usage_update") => {
                 // `cost` is the session's running total.
                 let cost = &u["cost"];
-                if cost["currency"] == "USD" {
-                    if let Some(amount) = cost["amount"].as_f64() {
-                        self.usage.cost_usd_estimate = amount;
-                    }
+                if cost["currency"] == "USD"
+                    && let Some(amount) = cost["amount"].as_f64()
+                {
+                    self.usage.cost_usd_estimate = amount;
                 }
             }
             _ => {}

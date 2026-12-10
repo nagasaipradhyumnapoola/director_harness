@@ -1395,8 +1395,8 @@ async fn pump(mut socket: WebSocket, s: AppState, journal: Option<Journal>, mut 
                     }
                 }
                 // The island is cheaper to recompute less often.
-                if n % 5 == 0 {
-                    if let Ok(i) = island(&s).await {
+                if n.is_multiple_of(5)
+                    && let Ok(i) = island(&s).await {
                         let v = serde_json::to_value(&i).unwrap_or(Value::Null);
                         if last_status.as_ref() != Some(&v) {
                             let m = json!({"type": "status", "status": v});
@@ -1406,7 +1406,6 @@ async fn pump(mut socket: WebSocket, s: AppState, journal: Option<Journal>, mut 
                             last_status = Some(v);
                         }
                     }
-                }
                 n += 1;
             }
         }

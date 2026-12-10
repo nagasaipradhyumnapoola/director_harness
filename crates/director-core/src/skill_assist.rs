@@ -545,13 +545,13 @@ fn create(env: &AssistEnv, c: &Change) -> Result<String, String> {
     skills::import(&dir.to_string_lossy(), &dest, None)?;
     // Say where it really came from.
     let src = dest.join(name).join(skills::SOURCE_FILE);
-    if let Ok(text) = std::fs::read_to_string(&src) {
-        if let Ok(mut p) = serde_json::from_str::<skills::Provenance>(&text) {
-            p.source = "created by the Skill Assistant".into();
-            p.revision = None;
-            if let Ok(t) = serde_json::to_string_pretty(&p) {
-                let _ = std::fs::write(&src, t + "\n");
-            }
+    if let Ok(text) = std::fs::read_to_string(&src)
+        && let Ok(mut p) = serde_json::from_str::<skills::Provenance>(&text)
+    {
+        p.source = "created by the Skill Assistant".into();
+        p.revision = None;
+        if let Ok(t) = serde_json::to_string_pretty(&p) {
+            let _ = std::fs::write(&src, t + "\n");
         }
     }
     Ok(format!("created {} in {}", name, dest.join(name).display()))

@@ -309,10 +309,10 @@ fn pytest(lines: &[&str], paths: &mut PathCache) -> Vec<TraceFailure> {
     let mut out = Vec::new();
     let mut current: Option<TraceFailure> = None;
     let flush = |cur: &mut Option<TraceFailure>, out: &mut Vec<TraceFailure>| {
-        if let Some(f) = cur.take() {
-            if !f.frames.is_empty() || !f.symptom.is_empty() {
-                out.push(f);
-            }
+        if let Some(f) = cur.take()
+            && (!f.frames.is_empty() || !f.symptom.is_empty())
+        {
+            out.push(f);
         }
     };
     for l in lines {
@@ -345,14 +345,14 @@ fn pytest(lines: &[&str], paths: &mut PathCache) -> Vec<TraceFailure> {
                 }
             }
             f.frames.push(frame);
-        } else if let Some(c) = PYTEST_E.captures(l) {
-            if f.symptom.is_empty() {
-                c["msg"].trim().clone_into(&mut f.symptom);
-                if f.error_type.is_none() {
-                    f.error_type = PY_ERROR
-                        .captures(c["msg"].trim())
-                        .map(|m| m["type"].to_owned());
-                }
+        } else if let Some(c) = PYTEST_E.captures(l)
+            && f.symptom.is_empty()
+        {
+            c["msg"].trim().clone_into(&mut f.symptom);
+            if f.error_type.is_none() {
+                f.error_type = PY_ERROR
+                    .captures(c["msg"].trim())
+                    .map(|m| m["type"].to_owned());
             }
         }
     }

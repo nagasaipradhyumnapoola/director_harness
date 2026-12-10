@@ -735,10 +735,10 @@ const STOP: &[&str] = &[
 
 fn stem(w: &str) -> String {
     for suffix in ["ing", "ed", "es", "s"] {
-        if w.len() > suffix.len() + 3 {
-            if let Some(stem) = w.strip_suffix(suffix) {
-                return stem.to_owned();
-            }
+        if w.len() > suffix.len() + 3
+            && let Some(stem) = w.strip_suffix(suffix)
+        {
+            return stem.to_owned();
         }
     }
     w.to_owned()

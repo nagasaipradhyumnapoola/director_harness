@@ -424,14 +424,12 @@ pub fn parse_manifest(path: &str, text: &str, hash: String) -> Manifest {
                 } else if in_block && line == ")" {
                     in_block = false;
                 } else if let Some(dep) = line.strip_prefix("require ").or(in_block.then_some(line))
-                {
-                    if let Some(name) = dep
+                    && let Some(name) = dep
                         .split_whitespace()
                         .next()
                         .filter(|n| !n.starts_with("//"))
-                    {
-                        m.dependencies.push(name.to_owned());
-                    }
+                {
+                    m.dependencies.push(name.to_owned());
                 }
             }
             m.test_command = Some("go test ./...".into());
