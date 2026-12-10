@@ -825,6 +825,7 @@ dependencies = [
  "director-agents",
  "director-contracts",
  "director-core",
+ "director-orchestrator",
  "director-providers",
  "director-tools",
  "director-vcs",

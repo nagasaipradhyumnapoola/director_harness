@@ -433,3 +433,91 @@ async fn the_time_machine_checkpoints_lists_and_restores() {
         .await;
     assert_eq!(code, 404);
 }
+
+#[tokio::test]
+async fn the_orchestrator_board_is_read_and_steered_without_writing_code() {
+    let s = start().await;
+    let repo = s._tmp.path().join("svc");
+    std::fs::create_dir_all(&repo).expect("mkdir");
+    let id = s.add_project(&repo).await;
+    let base = format!("/projects/{id}/orchestrator");
+
+    // A project that never used the Orchestrator: defaults, nothing made.
+    let (code, empty) = s.get(&base).await;
+    assert_eq!(code, 200, "{empty}");
+    assert_eq!(empty["settings"]["enabled"], false);
+    assert_eq!(empty["items"], json!([]));
+    assert!(
+        !director_orchestrator::dir(&s.state_dir(&repo))
+            .join("board.db")
+            .exists()
+    );
+
+    let (code, on) = s
+        .post(&format!("{base}/control"), json!({"action": "enable"}))
+        .await;
+    assert_eq!((code, &on["settings"]["enabled"]), (200, &json!(true)));
+    let (code, _) = s
+        .post(&format!("{base}/control"), json!({"action": "pause"}))
+        .await;
+    assert_eq!(code, 200);
+    let (code, bad) = s
+        .post(&format!("{base}/control"), json!({"action": "rm -rf"}))
+        .await;
+    assert_eq!(code, 400, "{bad}");
+
+    // An item planned by the user, then cancelled from the app.
+    let board = director_orchestrator::Board::open(&s.state_dir(&repo))
+        .await
+        .expect("board");
+    let made = board
+        .add_items(
+            &[director_orchestrator::NewItem {
+                title: "docs".into(),
+                objective: "Write the docs".into(),
+                checks: vec!["echo ok".into()],
+                ..Default::default()
+            }],
+            "user",
+            None,
+            0,
+            10,
+        )
+        .await
+        .expect("plan");
+    let item = &made[0].id;
+    let (code, nope) = s
+        .post(&format!("{base}/items/{item}/approve"), json!({}))
+        .await;
+    assert_eq!(code, 409, "not waiting for approval: {nope}");
+    let (code, done) = s
+        .post(&format!("{base}/items/{item}/cancel"), json!({}))
+        .await;
+    assert_eq!((code, &done["status"]), (200, &json!("cancelled")));
+    let (code, _) = s
+        .post(&format!("{base}/items/{item}/delete"), json!({}))
+        .await;
+    assert_eq!(code, 400);
+
+    let (code, _) = s
+        .post(&format!("{base}/say"), json!({"message": "Keep it small"}))
+        .await;
+    assert_eq!(code, 200);
+    let (_, view) = s.get(&base).await;
+    assert_eq!(view["settings"]["paused"], true);
+    assert_eq!(view["items"][0]["status"], "cancelled");
+    assert!(
+        view["messages"]
+            .as_array()
+            .expect("messages")
+            .iter()
+            .any(|m| m["from"] == "user" && m["body"] == "Keep it small")
+    );
+    let kinds: Vec<&str> = view["events"]
+        .as_array()
+        .expect("events")
+        .iter()
+        .filter_map(|e| e["kind"].as_str())
+        .collect();
+    assert!(kinds.contains(&"user_intervention") && kinds.contains(&"user_message"));
+}

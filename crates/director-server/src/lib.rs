@@ -256,6 +256,16 @@ pub fn router(state: AppState) -> Router {
             "/projects/{id}/advisor/threads/{thread}/handoffs/{n}/apply",
             post(apply_handoff),
         )
+        .route("/projects/{id}/orchestrator", get(orchestrator))
+        .route(
+            "/projects/{id}/orchestrator/control",
+            post(orchestrator_control),
+        )
+        .route("/projects/{id}/orchestrator/say", post(orchestrator_say))
+        .route(
+            "/projects/{id}/orchestrator/items/{item}/{action}",
+            post(orchestrator_item),
+        )
         .route("/providers", get(providers))
         .route("/providers/connect", post(connect_provider))
         .route("/agents", get(agents))
@@ -734,6 +744,152 @@ async fn list_runs(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> A
 
 /// Stops a run this server started. The process is killed: the task's
 /// record stays at the state it had reached.
+/// The project's orchestration board, if it has one; opening creates it,
+/// so reads of a project that never used the Orchestrator create nothing.
+async fn board_of(
+    p: &Project,
+    create: bool,
+) -> Result<Option<director_orchestrator::Board>, ApiError> {
+    let exists = director_orchestrator::dir(&p.state_dir)
+        .join("board.db")
+        .exists();
+    if !exists && !create {
+        return Ok(None);
+    }
+    director_orchestrator::Board::open(&p.state_dir)
+        .await
+        .map(Some)
+        .map_err(ApiError::internal)
+}
+
+/// The Orchestrator's board: settings, work items, workers, recent events
+/// and messages (spec §50, the Orchestrator panel).
+async fn orchestrator(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> ApiResult {
+    let p = project(&s, &id)?;
+    let Some(b) = board_of(&p, false).await? else {
+        return Ok(Json(json!({
+            "settings": director_orchestrator::Settings::default(),
+            "goal": null, "finished": null,
+            "items": [], "workers": [], "events": [], "messages": []
+        })));
+    };
+    let e = ApiError::internal;
+    Ok(Json(json!({
+        "settings": b.settings().await.map_err(e)?,
+        "goal": b.goal().await.map_err(e)?,
+        "finished": b.finished().await.map_err(e)?,
+        "items": b.items().await.map_err(e)?,
+        "workers": b.workers().await.map_err(e)?,
+        "events": b.recent_events(100).await.map_err(e)?,
+        "messages": b.messages(100).await.map_err(e)?,
+    })))
+}
+
+#[derive(Deserialize)]
+struct OrchestratorControl {
+    action: String,
+}
+
+/// Turn the Orchestrator on or off, or pause and resume it. Its models,
+/// limits and the commands it may run are set with `director orchestrate`.
+async fn orchestrator_control(
+    State(s): State<AppState>,
+    UrlPath(id): UrlPath<String>,
+    Json(body): Json<OrchestratorControl>,
+) -> ApiResult {
+    let p = project(&s, &id)?;
+    let b = board_of(&p, true)
+        .await?
+        .ok_or_else(|| ApiError::internal("no board"))?;
+    let mut st = b.settings().await.map_err(ApiError::internal)?;
+    match body.action.as_str() {
+        "enable" => st.enabled = true,
+        "disable" => st.enabled = false,
+        "pause" => st.paused = true,
+        "resume" => st.paused = false,
+        other => return Err(ApiError::bad(format!("unknown action `{other}`"))),
+    }
+    b.save_settings(&st).await.map_err(ApiError::internal)?;
+    b.event(
+        "user_intervention",
+        None,
+        json!({"action": body.action, "via": "app"}),
+    )
+    .await
+    .map_err(ApiError::internal)?;
+    Ok(Json(json!({"settings": st})))
+}
+
+#[derive(Deserialize)]
+struct OrchestratorSay {
+    message: String,
+}
+
+async fn orchestrator_say(
+    State(s): State<AppState>,
+    UrlPath(id): UrlPath<String>,
+    Json(body): Json<OrchestratorSay>,
+) -> ApiResult {
+    let p = project(&s, &id)?;
+    let m = body.message.trim();
+    if m.is_empty() || m.len() > 8000 {
+        return Err(ApiError::bad("a message is 1 to 8000 characters"));
+    }
+    let b = board_of(&p, true)
+        .await?
+        .ok_or_else(|| ApiError::internal("no board"))?;
+    b.send("user", "orchestrator", "direction", m, None)
+        .await
+        .map_err(ApiError::internal)?;
+    b.event("user_message", None, json!({"body": m}))
+        .await
+        .map_err(ApiError::internal)?;
+    Ok(Json(json!({"sent": true})))
+}
+
+/// Approve or cancel one work item.
+async fn orchestrator_item(
+    State(s): State<AppState>,
+    UrlPath((id, item, action)): UrlPath<(String, String, String)>,
+) -> ApiResult {
+    use director_orchestrator::Status;
+    let p = project(&s, &id)?;
+    let b = board_of(&p, false)
+        .await?
+        .ok_or_else(|| ApiError::missing("this project has no orchestration"))?;
+    let (from, to, note): (&[Status], Status, &str) = match action.as_str() {
+        "approve" => (
+            &[Status::AwaitingApproval],
+            Status::Approved,
+            "approved by the user",
+        ),
+        "cancel" => (
+            &[Status::Pending, Status::Running, Status::AwaitingApproval],
+            Status::Cancelled,
+            "cancelled by the user",
+        ),
+        other => return Err(ApiError::bad(format!("unknown action `{other}`"))),
+    };
+    let changed = b
+        .transition(&item, from, to, Some(note))
+        .await
+        .map_err(ApiError::internal)?;
+    if !changed {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            format!("`{item}` cannot be {action}d now"),
+        ));
+    }
+    b.event(
+        "user_intervention",
+        Some(&item),
+        json!({"action": action, "via": "app"}),
+    )
+    .await
+    .map_err(ApiError::internal)?;
+    Ok(Json(json!({"item": item, "status": to})))
+}
+
 async fn cancel_run(
     State(s): State<AppState>,
     UrlPath((id, run)): UrlPath<(String, String)>,
