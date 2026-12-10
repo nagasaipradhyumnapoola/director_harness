@@ -267,9 +267,11 @@ struct RunArgs {
     max_repairs: Option<u32>,
     /// Code review of the change after the checks pass, like a review bot on
     /// a pull request. Needs a reviewer model: --review-model, or the --model
-    /// of a native run. Off in the bare profile.
-    #[arg(long, value_enum, default_value = "advisory")]
-    review: ReviewArg,
+    /// of a native run. Unset, the profile decides (advisory in standard,
+    /// blocking in high-assurance, off in direct). Set, it is a floor the
+    /// profile cannot lower. Off in the bare profile.
+    #[arg(long, value_enum)]
+    review: Option<ReviewArg>,
     /// Reviewer model, `preset/model`. Defaults to --model. Also judges
     /// --require.
     #[arg(long, conflicts_with = "review_agent")]
@@ -591,7 +593,7 @@ async fn run(args: RunArgs) -> Result<ExitCode> {
         );
     }
     // A judge is needed for the review or for --require.
-    let judging = !matches!(args.review, ReviewArg::Off) || !args.requirements.is_empty();
+    let judging = !matches!(args.review, Some(ReviewArg::Off)) || !args.requirements.is_empty();
     let limits = BudgetLimits {
         max_model_calls: Some(args.max_calls),
         max_tokens: args.max_tokens,
@@ -673,7 +675,7 @@ async fn run(args: RunArgs) -> Result<ExitCode> {
         }
         _ => None,
     };
-    if matches!(args.review, ReviewArg::Blocking)
+    if matches!(args.review, Some(ReviewArg::Blocking))
         && review_agent.is_none()
         && review_provider.is_none()
         && provider.is_none()
@@ -789,11 +791,11 @@ async fn run(args: RunArgs) -> Result<ExitCode> {
             })
             .collect(),
         max_repairs: args.max_repairs,
-        review: match args.review {
+        review: args.review.map(|r| match r {
             ReviewArg::Off => ReviewMode::Off,
             ReviewArg::Advisory => ReviewMode::Advisory,
             ReviewArg::Blocking => ReviewMode::Blocking,
-        },
+        }),
         ..RunConfig::default()
     };
     let reviewer = if !judging {

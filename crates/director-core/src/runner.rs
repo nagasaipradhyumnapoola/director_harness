@@ -59,9 +59,11 @@ pub struct RunConfig {
     pub check_timeout: Duration,
     /// Used for external agents when no wall-time budget is set.
     pub default_agent_timeout: Duration,
-    /// Code review after the checks pass. Needs a reviewer model; never runs
-    /// in the bare profile.
-    pub review: ReviewMode,
+    /// Code review after the checks pass, as the user asked for it; `None`
+    /// leaves it to the profile. An explicit choice is a floor the profile
+    /// cannot lower: `Blocking` always blocks, `Advisory` reviews even in
+    /// `direct`. Needs a reviewer model; never runs in the bare profile.
+    pub review: Option<ReviewMode>,
     /// Run every check once before any work (spec §21), so the gate knows
     /// which checks already passed and which failures are regressions. Off in
     /// the bare profile.
@@ -86,7 +88,7 @@ impl Default for RunConfig {
             mask: MaskPolicy::default(),
             check_timeout: Duration::from_secs(900),
             default_agent_timeout: Duration::from_secs(1800),
-            review: ReviewMode::Advisory,
+            review: None,
             baseline: true,
             reproduce: true,
         }
@@ -110,16 +112,23 @@ impl RunConfig {
         if self.model_tier == ModelTier::Light && s.tools == Tools::Full {
             s.tools = Tools::Strict;
         }
+        // The user's review choice before the profile's: a profile the
+        // selector picked must never quietly drop a review the user asked
+        // for. The bare baseline stays fixed.
+        if profile != Profile::Bare {
+            s.review = match (self.review, s.review) {
+                (None, own) => own,
+                (Some(ReviewMode::Off), _) => ReviewMode::Off,
+                (Some(ReviewMode::Blocking), _) | (_, ReviewMode::Blocking) => ReviewMode::Blocking,
+                (Some(ReviewMode::Advisory), _) => ReviewMode::Advisory,
+            };
+        }
+        // Switching an element off is explicit too, and applied last.
         for e in self.without.iter() {
             s = s.without(e);
         }
         s.baseline &= self.baseline;
         s.reproduce &= self.reproduce;
-        s.review = match (s.review, self.review) {
-            (ReviewMode::Off, _) | (_, ReviewMode::Off) => ReviewMode::Off,
-            (ReviewMode::Blocking, _) | (_, ReviewMode::Blocking) => ReviewMode::Blocking,
-            _ => ReviewMode::Advisory,
-        };
         s
     }
 }
@@ -995,5 +1004,77 @@ async fn external_attempt(
             code.map_or_else(|| "a signal".to_owned(), |c| c.to_string()),
             outcome.stderr_tail.trim()
         ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn review_under(profile: Profile, asked: Option<ReviewMode>) -> ReviewMode {
+        RunConfig {
+            review: asked,
+            ..RunConfig::default()
+        }
+        .scaffold_for(profile)
+        .review
+    }
+
+    #[test]
+    fn an_explicit_review_is_a_floor_the_profile_cannot_lower() {
+        // Unset: the profile decides.
+        assert_eq!(review_under(Profile::Direct, None), ReviewMode::Off);
+        assert_eq!(review_under(Profile::Standard, None), ReviewMode::Advisory);
+        assert_eq!(
+            review_under(Profile::HighAssurance, None),
+            ReviewMode::Blocking
+        );
+        // Asked for: an auto-picked lean profile keeps it.
+        let blocking = Some(ReviewMode::Blocking);
+        assert_eq!(
+            review_under(Profile::Direct, blocking),
+            ReviewMode::Blocking
+        );
+        assert_eq!(
+            review_under(Profile::Standard, blocking),
+            ReviewMode::Blocking
+        );
+        let advisory = Some(ReviewMode::Advisory);
+        assert_eq!(
+            review_under(Profile::Direct, advisory),
+            ReviewMode::Advisory
+        );
+        // Advisory never weakens a profile that blocks.
+        assert_eq!(
+            review_under(Profile::HighAssurance, advisory),
+            ReviewMode::Blocking
+        );
+        // Off is explicit, and so is --without review.
+        let off = Some(ReviewMode::Off);
+        assert_eq!(review_under(Profile::HighAssurance, off), ReviewMode::Off);
+        let without = RunConfig {
+            review: blocking,
+            without: Elements::empty().with(Element::Review),
+            ..RunConfig::default()
+        };
+        assert_eq!(
+            without.scaffold_for(Profile::Standard).review,
+            ReviewMode::Off
+        );
+        // The benchmark baseline stays fixed.
+        assert_eq!(review_under(Profile::Bare, blocking), ReviewMode::Off);
+    }
+
+    #[test]
+    fn the_review_floor_survives_an_escalation() {
+        let cfg = RunConfig {
+            review: Some(ReviewMode::Blocking),
+            ..RunConfig::default()
+        };
+        let mut p = Profile::Direct;
+        while let Some(next) = p.escalation() {
+            p = next;
+            assert_eq!(cfg.scaffold_for(p).review, ReviewMode::Blocking, "{p:?}");
+        }
     }
 }

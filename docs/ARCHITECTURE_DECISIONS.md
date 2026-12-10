@@ -154,6 +154,7 @@ Format: context → decision → consequences. Status `accepted` unless noted. D
   - **Escalation.** An auto-selected run climbs on failed verification only: `direct` to `standard`, then `standard` to `diagnostic` once a failure survives a repair round. At most two steps, never after the work budget is spent, each journaled as `ProfileEscalated` with its evidence. The new scaffold takes effect at once, and a climb from pinned-only context sends the missing context. The baseline is not re-run. A profile the user named is never changed.
   - **Model tiers.** The tier comes from a table of model families. Small variants are matched first, and unknown models count as light. Light models never start at `direct` and get the strict tool set, where `write_file` only creates files.
   - **Pinned rules.** `direct` and `--without context` keep the user's pinned memory. Only the benchmark baseline drops it.
+  - **Explicit review is a floor.** `--review advisory|blocking` is never lowered by the profile, so an auto-selected `direct` still reviews when asked and `blocking` always blocks. Only `--review off` or `--without review` removes the review. Unset, the profile decides. `bare` stays fixed.
   - **`--max-repairs`** replaces the profile's count, except in `bare`.
   - **Evaluation.** `director eval` runs each case as a real `director run` in a fresh fixture copy with its own state. Benchmarks pin their profiles and never use `auto`.
 - **Consequences:**

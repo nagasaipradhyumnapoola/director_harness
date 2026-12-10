@@ -118,7 +118,7 @@ async fn run<F: Fn(&ModelRequest) -> ModelResponse + Send + Sync>(
 ) -> RunResult {
     let cfg = RunConfig {
         max_repairs: Some(1),
-        review: ReviewMode::Off,
+        review: Some(ReviewMode::Off),
         check_timeout: Duration::from_secs(60),
         ..RunConfig::default()
     };
@@ -328,7 +328,7 @@ async fn a_lesson_from_one_run_reaches_the_next() {
     let mut k = kernel(root, goal, 10).await;
     let cfg = RunConfig {
         max_repairs: Some(0),
-        review: ReviewMode::Off,
+        review: Some(ReviewMode::Off),
         check_timeout: Duration::from_secs(60),
         ..RunConfig::default()
     };
@@ -449,7 +449,7 @@ async fn the_right_skill_is_routed_and_its_files_read_on_demand() {
     let mut k = kernel(&root, goal, 10).await;
     let cfg = RunConfig {
         max_repairs: Some(0),
-        review: ReviewMode::Off,
+        review: Some(ReviewMode::Off),
         check_timeout: Duration::from_secs(60),
         ..RunConfig::default()
     };

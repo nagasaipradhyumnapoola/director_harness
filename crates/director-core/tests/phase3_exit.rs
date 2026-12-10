@@ -106,7 +106,7 @@ async fn run<F: Fn(&ModelRequest) -> ModelResponse + Send + Sync>(
 ) -> RunResult {
     let cfg = RunConfig {
         max_repairs: Some(max_repairs),
-        review: ReviewMode::Off,
+        review: Some(ReviewMode::Off),
         check_timeout: Duration::from_secs(60),
         ..RunConfig::default()
     };

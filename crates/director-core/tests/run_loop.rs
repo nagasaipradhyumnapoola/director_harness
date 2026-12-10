@@ -268,7 +268,7 @@ async fn unresolved_blocking_findings_cap_the_state_only_in_blocking_mode() {
             ScriptedProvider::new([review(major("Data loss")), review(major("Data loss"))]);
         let cfg = RunConfig {
             max_repairs: Some(1),
-            review: mode,
+            review: Some(mode),
             ..RunConfig::default()
         };
         let r = run_task(
@@ -322,7 +322,7 @@ async fn blocking_mode_fails_closed_when_the_review_cannot_run() {
             let model = agent_rounds(1);
             let reviewer = ScriptedProvider::new([]);
             let cfg = RunConfig {
-                review: mode,
+                review: Some(mode),
                 ..RunConfig::default()
             };
             let r = run_task(
@@ -394,7 +394,7 @@ async fn an_agent_cli_can_review_without_an_api_key() {
     let reviewer = printing(answers.path(), &answer, "");
     let model = agent_rounds(1);
     let cfg = RunConfig {
-        review: ReviewMode::Blocking,
+        review: Some(ReviewMode::Blocking),
         max_repairs: Some(0),
         ..RunConfig::default()
     };
@@ -426,7 +426,7 @@ async fn an_agent_reviewer_that_edits_the_workspace_is_not_trusted() {
     let reviewer = printing(answers.path(), &clean, "echo sneaky> extra.txt && ");
     let model = agent_rounds(1);
     let cfg = RunConfig {
-        review: ReviewMode::Blocking,
+        review: Some(ReviewMode::Blocking),
         max_repairs: Some(0),
         ..RunConfig::default()
     };
