@@ -20,6 +20,35 @@ use serde_json::{Value, json};
 use crate::prompt::clip;
 use crate::skill_assist::printable;
 
+/// Characters that do not show in a terminal but reach the agent: controls
+/// other than newline and tab, and the format, line and paragraph
+/// separators (Unicode Cc, Cf, Zl, Zp, including the tag block). A task
+/// holding any of them could read differently from what the user approved.
+pub fn hidden_chars(s: &str) -> Vec<char> {
+    let hidden = |c: char| {
+        (c.is_control() && c != '\n' && c != '\t')
+            || matches!(c,
+                '\u{00AD}' | '\u{0600}'..='\u{0605}' | '\u{061C}' | '\u{06DD}' | '\u{070F}'
+                | '\u{0890}'..='\u{0891}' | '\u{08E2}' | '\u{180E}' | '\u{200B}'..='\u{200F}'
+                | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206F}'
+                | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}' | '\u{110BD}' | '\u{110CD}'
+                | '\u{13430}'..='\u{1343F}' | '\u{1BCA0}'..='\u{1BCA3}'
+                | '\u{1D173}'..='\u{1D17A}' | '\u{E0001}' | '\u{E0020}'..='\u{E007F}')
+    };
+    let mut out: Vec<char> = s.chars().filter(|c| hidden(*c)).collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+fn describe_hidden(cs: &[char]) -> String {
+    cs.iter()
+        .take(8)
+        .map(|c| format!("U+{:04X}", u32::from(*c)))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// A suggested agent id or `[account@]preset/model`: it becomes a command
 /// argument, so nothing that could read as a flag or carry terminal
 /// control characters gets through.
@@ -348,6 +377,14 @@ fn handoff_from(args: &Value) -> Result<Handoff, String> {
     if title.is_empty() || content.is_empty() {
         return Err("a handoff needs a title and its full content".into());
     }
+    let hidden = hidden_chars(content);
+    if !hidden.is_empty() {
+        return Err(format!(
+            "the content holds characters that do not show on screen ({}); write it as plain \
+             text so the user sees exactly what it says",
+            describe_hidden(&hidden)
+        ));
+    }
     let target = match args["target"]
         .as_str()
         .map(str::trim)
@@ -561,6 +598,16 @@ pub fn apply(state_dir: &Path, thread: &mut Thread, index: usize) -> std::io::Re
         .get(index)
         .cloned()
         .ok_or_else(|| std::io::Error::other(format!("no handoff {index}")))?;
+    // Checked again here: the thread file is on disk, and what the user is
+    // shown must be exactly what is used.
+    let hidden = hidden_chars(&h.content);
+    if !hidden.is_empty() {
+        return Err(std::io::Error::other(format!(
+            "handoff {} holds characters that do not show on screen ({}); not applied",
+            index + 1,
+            describe_hidden(&hidden)
+        )));
+    }
     let applied = match h.kind {
         HandoffKind::CopyPrompt => Applied::Prompt(h.content.clone()),
         HandoffKind::SaveDraft | HandoffKind::Proposal => {
@@ -660,6 +707,32 @@ mod tests {
             "{:?}",
             h.title
         );
+    }
+
+    #[test]
+    fn content_with_invisible_characters_is_never_shown_or_sent() {
+        for hidden in [
+            "a\u{200B}b",
+            "rm\u{E0072}",
+            "x\u{202E}y",
+            "a\u{2028}b",
+            "a\rb",
+            "\u{FEFF}go",
+        ] {
+            let r =
+                handoff_from(&json!({"kind": "send_to_agent", "title": "x", "content": hidden}));
+            assert!(r.is_err(), "{hidden:?}");
+        }
+        assert!(hidden_chars("line one\n\tindented, café, 日本").is_empty());
+        // A thread edited on disk is caught when applied.
+        let tmp = tempfile::tempdir().expect("tmp");
+        let mut t = Thread::new("mock/x", None);
+        let mut h = handoff_from(&json!({"kind": "copy_prompt", "title": "x", "content": "ok"}))
+            .expect("valid");
+        h.content = "ok\u{200B}".into();
+        t.handoffs.push(h);
+        assert!(apply(tmp.path(), &mut t, 0).is_err());
+        assert!(t.handoffs[0].applied_at.is_none());
     }
 
     #[test]
