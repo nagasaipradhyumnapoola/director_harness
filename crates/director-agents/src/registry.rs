@@ -72,6 +72,38 @@ pub struct Tui {
     pub prompt: PromptInput,
 }
 
+impl Tui {
+    /// How to start this interface with `prompt`: the arguments that follow
+    /// the executable, and the text to paste once the interface is up when
+    /// the prompt cannot go on the command line. A prompt that starts with
+    /// `-` goes on the command line only after `--`; where the agent takes no
+    /// `--`, it is pasted instead, so it can never be read as a flag.
+    pub fn start(&self, prompt: &str) -> (Vec<String>, Option<String>) {
+        let mut args: Vec<String> = self.args.iter().map(|a| (*a).to_owned()).collect();
+        let flag_like = prompt.trim_start().starts_with('-');
+        match self.prompt {
+            PromptInput::Argv { separated: true } => {
+                args.push("--".to_owned());
+                args.push(prompt.to_owned());
+                (args, None)
+            }
+            PromptInput::Argv { separated: false } | PromptInput::Flag(_) if flag_like => {
+                (args, Some(prompt.to_owned()))
+            }
+            PromptInput::Argv { separated: false } => {
+                args.push(prompt.to_owned());
+                (args, None)
+            }
+            PromptInput::Flag(f) => {
+                args.push(f.to_owned());
+                args.push(prompt.to_owned());
+                (args, None)
+            }
+            PromptInput::Paste => (args, Some(prompt.to_owned())),
+        }
+    }
+}
+
 const fn tui(args: &'static [&'static str], prompt: PromptInput) -> Option<Tui> {
     Some(Tui {
         binary: None,
@@ -458,7 +490,9 @@ pub const AGENTS: &[AgentSpec] = &[
         "Meta",
         "https://dev.meta.ai/docs/muse-code",
         &["muse"],
-        tui(&["--trust-workspace"], PASTE),
+        // No `--trust-workspace`: whether this folder may be trusted is the
+        // user's answer to the agent's own question, not Director's.
+        tui(NONE, PASTE),
     ),
     tui_only(
         "grok",
@@ -563,7 +597,8 @@ pub const AGENTS: &[AgentSpec] = &[
         "Command Code",
         "https://commandcode.ai/docs/quickstart",
         &["command-code", "commandcode"],
-        tui(&["--trust"], ARGV),
+        // No `--trust`, for the same reason as Muse's.
+        tui(NONE, ARGV),
     ),
     tui_only(
         "reasonix",
@@ -800,6 +835,40 @@ mod tests {
     }
 
     #[test]
+    fn a_prompt_like_a_flag_is_never_read_as_one() {
+        let plain = Tui {
+            binary: None,
+            args: &["chat"],
+            prompt: ARGV,
+        };
+        assert_eq!(
+            plain.start("fix it"),
+            (vec!["chat".into(), "fix it".into()], None)
+        );
+        assert_eq!(
+            plain.start("--dangerously-skip"),
+            (vec!["chat".into()], Some("--dangerously-skip".into()))
+        );
+        let sep = Tui {
+            prompt: ARGV_SEP,
+            ..plain
+        };
+        assert_eq!(
+            sep.start("-rf"),
+            (vec!["chat".into(), "--".into(), "-rf".into()], None)
+        );
+        let flag = Tui {
+            prompt: PromptInput::Flag("-i"),
+            ..plain
+        };
+        assert_eq!(flag.start("-x").1, Some("-x".into()));
+        assert_eq!(
+            flag.start("go").0,
+            vec!["chat".to_owned(), "-i".into(), "go".into()]
+        );
+    }
+
+    #[test]
     fn every_agent_can_be_started_some_way() {
         for a in AGENTS.iter().filter(|a| a.id != "echo") {
             assert!(
@@ -815,6 +884,15 @@ mod tests {
             }
         }
         assert_eq!(find("trae").map(AgentSpec::tier), Some("tui"));
+        for a in AGENTS {
+            if let Some(t) = a.tui {
+                assert!(
+                    t.args.iter().all(|x| !x.starts_with("--trust")),
+                    "{}: Director never answers a workspace trust question",
+                    a.id
+                );
+            }
+        }
         assert_eq!(find("claude").map(AgentSpec::tier), Some("headless"));
     }
 }
