@@ -136,14 +136,16 @@ impl Journal {
             .await?
             .rows_affected();
             // The other side's clock is not trusted: a task stamped in the
-            // future would win every later merge. Such a stamp counts as now.
+            // future would win every later merge, and one stamped with text
+            // that is no time would never be updated again. Either counts as
+            // now; a stamp here that is no time counts as the oldest.
             let now = chrono::Utc::now().to_rfc3339();
             let limit = (chrono::Utc::now() + chrono::Duration::minutes(CLOCK_SKEW_MINUTES))
                 .to_rfc3339();
             sqlx::query(
                 "INSERT OR IGNORE INTO tasks (id, objective, goal_json, state, created_at, updated_at) \
                  SELECT id, objective, goal_json, state, created_at, \
-                 CASE WHEN julianday(updated_at) > julianday(?1) THEN ?2 ELSE updated_at END \
+                 CASE WHEN julianday(updated_at) IS NULL OR julianday(updated_at) > julianday(?1) THEN ?2 ELSE updated_at END \
                  FROM other.tasks",
             )
             .bind(&limit)
@@ -152,9 +154,11 @@ impl Journal {
             .await?;
             sqlx::query(
                 "UPDATE tasks SET state = o.state, updated_at = \
-                 CASE WHEN julianday(o.updated_at) > julianday(?1) THEN ?2 ELSE o.updated_at END \
+                 CASE WHEN julianday(o.updated_at) IS NULL OR julianday(o.updated_at) > julianday(?1) THEN ?2 ELSE o.updated_at END \
                  FROM other.tasks o WHERE tasks.id = o.id \
-                 AND julianday(o.updated_at) > julianday(tasks.updated_at)",
+                 AND CASE WHEN julianday(o.updated_at) IS NULL OR julianday(o.updated_at) > julianday(?1) \
+                 THEN julianday(?2) ELSE julianday(o.updated_at) END \
+                 > COALESCE(julianday(tasks.updated_at), 0)",
             )
             .bind(&limit)
             .bind(&now)
@@ -624,6 +628,27 @@ mod tests {
             .expect("task");
         let at = chrono::DateTime::parse_from_rfc3339(&at).expect("time");
         assert!(at <= Utc::now() + chrono::Duration::minutes(CLOCK_SKEW_MINUTES));
+
+        // A stamp that is no time is treated as now too, not kept as text.
+        let other = Journal::open(&theirs).await.expect("open");
+        sqlx::query("UPDATE tasks SET updated_at = 'not a time', state = 'ready'")
+            .execute(&other.pool)
+            .await
+            .expect("stamp");
+        other.close().await;
+        sqlx::query("UPDATE tasks SET updated_at = 'garbage'")
+            .execute(&mine.pool)
+            .await
+            .expect("stamp");
+        mine.absorb(&theirs).await.expect("absorb");
+        let (at, state): (String, String) =
+            sqlx::query_as("SELECT updated_at, state FROM tasks WHERE id = ?")
+                .bind(task.to_string())
+                .fetch_one(&mine.pool)
+                .await
+                .expect("task");
+        assert!(chrono::DateTime::parse_from_rfc3339(&at).is_ok(), "{at}");
+        assert_eq!(state, "ready");
         mine.close().await;
     }
 
