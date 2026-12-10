@@ -1232,8 +1232,30 @@ impl Vcs {
             Self::create(dir, &project_id, &key)?
         };
         let _lock = vcs.lock()?;
+        // Whatever goes wrong, the objects this import added are taken out
+        // again, so a failed import leaves nothing to be trusted later.
+        let mut fresh = Vec::new();
+        match vcs.import_locked(&mut f, &header, &mut fresh) {
+            Ok(count) => {
+                drop(_lock);
+                Ok((vcs, count))
+            }
+            Err(e) => {
+                for id in &fresh {
+                    let _ = vcs.store.remove(id);
+                }
+                Err(e)
+            }
+        }
+    }
+
+    fn import_locked(
+        &self,
+        f: &mut impl std::io::Read,
+        header: &serde_json::Value,
+        fresh_objects: &mut Vec<ObjectId>,
+    ) -> Result<usize, VcsError> {
         let mut count = 0;
-        let mut fresh_objects = Vec::new();
         let mut carried = Vec::new();
         loop {
             let mut id = [0u8; 32];
@@ -1243,63 +1265,65 @@ impl Vcs {
                 Err(e) => return Err(e.into()),
             }
             let id: ObjectId = hex(&id).parse()?;
-            let raw = read_chunk(&mut f, 1 << 34)?;
-            if !vcs.store.contains(&id) {
+            let raw = read_chunk(f, 1 << 34)?;
+            if !self.store.contains(&id) {
                 fresh_objects.push(id);
             }
-            vcs.store.put_raw(&id, &raw)?;
+            self.store.put_raw(&id, &raw)?;
             carried.push(id);
             count += 1;
         }
-        // A bundle's versions say which content they hold; check that
-        // before anything refers to them, so an imported version cannot
-        // claim the digest of locally verified work.
-        // Every version object the bundle carries is checked, whether or
-        // not its header lists it and whether or not an earlier import left
-        // it in the store. A failed check removes what this import added.
-        let known: HashSet<ObjectId> = vcs.all_versions()?.into_iter().collect();
-        let mut unconfirmed = vcs.unconfirmed()?;
+        // Every version object the bundle carries is checked, listed in its
+        // header or not, new or already stored: a version cannot claim the
+        // digest of other content and so borrow its verification. Only
+        // versions new to this store can be marked unconfirmed.
+        let known: HashSet<ObjectId> = self.all_versions()?.into_iter().collect();
+        let mut unconfirmed = self.unconfirmed()?;
+        let mut confirmed: HashSet<ObjectId> = HashSet::new();
         let mut added = Vec::new();
-        let checked = (|| -> Result<(), VcsError> {
-            for id in &carried {
-                let (kind, body) = vcs.store.get(id)?;
-                if kind != store::Kind::Version {
-                    continue;
-                }
-                let v: ProjectVersion = serde_json::from_slice(&body)?;
-                match vcs.confirm_digest(&v)? {
-                    Some(true) => {}
-                    Some(false) => {
-                        return Err(VcsError::Corrupt(format!(
-                            "version {id}: its content digest does not match its files"
-                        )));
-                    }
-                    None => {
-                        unconfirmed.insert(*id);
-                    }
-                }
-                if !known.contains(id) {
-                    added.push((*id, v.created_at));
-                }
+        for id in &carried {
+            let (kind, body) = self.store.get(id)?;
+            if kind != store::Kind::Version {
+                continue;
             }
-            Ok(())
-        })();
-        if let Err(e) = checked {
-            for id in &fresh_objects {
-                let _ = vcs.store.remove(id);
+            let v: ProjectVersion = serde_json::from_slice(&body)?;
+            match self.confirm_digest(&v)? {
+                Some(true) => {}
+                Some(false) => {
+                    return Err(VcsError::Corrupt(format!(
+                        "version {id}: its content digest does not match its files"
+                    )));
+                }
+                None if !known.contains(id) => {
+                    unconfirmed.insert(*id);
+                }
+                None => {}
             }
-            return Err(e);
+            confirmed.insert(*id);
+            if !known.contains(id) {
+                added.push((*id, v.created_at));
+            }
         }
+        // A ref may point only at a version this store already had or one
+        // this import carried and checked.
+        let allowed = |id: &ObjectId| known.contains(id) || confirmed.contains(id);
         let theirs: Refs = serde_json::from_value(header["refs"].clone())?;
-        let fresh = !vcs.refs_path().is_file();
-        let mut refs = vcs.refs()?;
+        let refuse = |id: &ObjectId| {
+            VcsError::Invalid(format!(
+                "the bundle refers to version {id}, which it does not carry"
+            ))
+        };
+        let fresh_refs = !self.refs_path().is_file();
+        let mut refs = self.refs()?;
         for (name, id) in &theirs.branches {
             // Names are shown on terminals and used in commands: a bundle
             // cannot bring in one Director would refuse to create.
             if !refs::valid_branch(name) || !refs::valid_branch(&format!("imported/{name}")) {
                 continue;
             }
-            vcs.version(id)?;
+            if !allowed(id) {
+                return Err(refuse(id));
+            }
             match refs.branches.get(name) {
                 Some(mine) if mine == id => {}
                 Some(_) => {
@@ -1314,21 +1338,34 @@ impl Vcs {
             if l.is_empty() || l.chars().count() > 100 || l.chars().any(char::is_control) {
                 continue;
             }
+            if !allowed(&id) {
+                return Err(refuse(&id));
+            }
             if !refs.labels.values().any(|x| *x == l) {
                 refs.labels.entry(id).or_insert(l);
             }
         }
-        refs.pins.extend(theirs.pins);
-        if fresh {
-            refs.head = theirs.head;
+        for id in theirs.pins {
+            if !allowed(&id) {
+                return Err(refuse(&id));
+            }
+            refs.pins.insert(id);
         }
-        store::write_atomic(&vcs.unconfirmed_path(), &serde_json::to_vec(&unconfirmed)?)?;
+        if fresh_refs {
+            match &theirs.head {
+                Head::Detached(id) if !allowed(id) => return Err(refuse(id)),
+                Head::Branch(b) if !refs.branches.contains_key(b) => {
+                    refs.head = Head::Branch("main".into());
+                }
+                h => refs.head = h.clone(),
+            }
+        }
+        store::write_atomic(&self.unconfirmed_path(), &serde_json::to_vec(&unconfirmed)?)?;
         for (id, at) in added {
-            vcs.append_log(id, at)?;
+            self.append_log(id, at)?;
         }
-        refs.save(&vcs.refs_path())?;
-        drop(_lock);
-        Ok((vcs, count))
+        refs.save(&self.refs_path())?;
+        Ok(count)
     }
 }
 
