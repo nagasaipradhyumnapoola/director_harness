@@ -1,0 +1,160 @@
+# Orca parity matrix
+
+Spec §5 and §162. Orca is the functional reference; its interface is not copied (Director keeps its own UI brief, `docs/design/UI_STYLE_PROMPT.md`). ADR-027 reinstates this audit, superseding ADR-002.
+
+**Source.** Orca v1.4.304 (released 2026-12-10), MIT licence, https://github.com/stablyai/orca. Every page under `docs/site/content/docs/` (72 pages) was read for this matrix; the "Orca source" column names the page. Orca's code is not copied; if any is reused, its MIT notice goes with it.
+
+**Status values.**
+- **Implemented**: built and covered by a test in this repository.
+- **Partial**: some of it is built; the gap says what is missing.
+- **Missing**: not built yet; the phase says when.
+- **Exceeds**: Director goes beyond Orca here.
+- **Equivalent**: Orca depends on its own hosted service or another product; Director provides an independent equivalent the user owns.
+- **Blocked**: needs something outside this repository (an app-store account, a paid service); the blocker is named.
+
+**Columns.** Platforms are Windows, macOS and Linux unless stated. "Phase" is the Director phase that builds the gap (`docs/IMPLEMENTATION_PLAN.md`). Verification evidence is the named test once the row is Implemented; it is filled in as rows close, and §162's final pass checks every row.
+
+Last verified: 2026-12-10.
+
+## A. Agents
+
+| ID | Orca feature (source) | Director today | Gap and plan | Phase | Acceptance test |
+|---|---|---|---|---|---|
+| O-A01 | Preconfigured catalogue of 42 agent CLIs with auto-setup (agents/supported) | Partial: 15 in `director-agents` registry (Claude Code, Codex, Gemini, OpenCode, Cursor, Copilot, Qwen, Goose, Aider, Amp, Droid, Crush, Auggie, DeepSeek Harness, echo) | Add the other 27 (Grok, Muse Code, Pi, OMP, Prime Agent, Antigravity, Ante, Kilocode, Kiro, Autohand, Cline, CodeBuddy, Codebuff, Freebuff, Command Code, Reasonix, ZCode, Continue, Devin, Kimi, Mistral Vibe, MiniMax, Qoder, Rovo Dev, Hermes, OpenClaw, Trae) with detection and headless or ACP invocation | 9 | `director agents` lists all 42; detection test per entry |
+| O-A02 | Claude Agent Teams launch with native panes (agents/supported) | Missing | Launch Claude Code team mode in split terminal panes once the terminal exists | 10 | team launch opens one pane per member |
+| O-A03 | Permissions default per agent, autonomous launch defaults (agents/supported, model/agents-sessions) | Partial: Director's own runs have permission policies; external agents run headless with their own flags | Per-agent permission default in settings, passed as the CLI's own flag | 10 | launching each agent uses the chosen mode |
+| O-A04 | Claude Code: auto `~/.claude` setup, usage, subagent transcript navigation (agents/claude-code) | Partial: sessions import and resume with the original model; subagent transcripts read | Usage panel and subagent navigation in the app | 10 | subagent transcript opens from its parent |
+| O-A05 | Account hot-swap for Claude Code and Codex without re-login (agents/codex-hot-swap) | Missing | One config folder per account (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`) chosen at launch; Director never reads the CLI's tokens | 10 | two accounts run side by side; switching needs no login |
+| O-A06 | Antigravity accounts, per-account usage (agents/antigravity-accounts) | Missing | Same account-folder model as O-A05 | 10 | switch account changes the next launch only |
+| O-A07 | Codex: per-tab server, nested Task subagents, restart chip, WSL (agents/codex) | Partial: Codex runs headless and its sessions resume | Per-terminal server and restart chip arrive with the terminal; WSL with O-I05 | 9 / 10 | Codex launches inside a WSL host |
+| O-A08 | Cursor CLI model selection and plan usage (agents/cursor-cli) | Partial: runs headless | Model picker and usage | 10 | chosen model is passed to the CLI |
+| O-A09 | GLM and other model backends through agent harnesses (agents/glm-agent) | Exceeds: Director's own runtime reaches any OpenAI-compatible, Anthropic, local or subscription model directly | Document per-agent backend settings | 10 | GLM run through Director's runtime |
+| O-A10 | Hermes agent, gateway, permission modes (agents/hermes) | Missing | Registry entry plus ACP chat | 9 | Hermes listed and launchable |
+| O-A11 | Hibernation of idle agent terminals with auto-resume (agents/hibernation) | Missing | Idle window per workspace; pause the process tree, resume the same session on return | 10 | idle agent sleeps and resumes its session |
+| O-A12 | Per-repo hooks, worktree setup hooks, CLAUDE.md / AGENTS.md, restart-safe status hooks (agents/hooks-memory) | Partial: project memory, policies and skills of Director's own; other harnesses' sessions read | Read CLAUDE.md / AGENTS.md into context; setup hooks per copy; status hooks for external agents | 10 | AGENTS.md rules appear in the run's context |
+| O-A13 | MCP servers: one list per host, sign in once, shared by every agent (agents/mcp-servers) | Missing | Host-level MCP registry, passed to ACP sessions and written to each agent's config on launch; OAuth tokens in the OS keychain | 10 | one server added once is visible to two agents |
+| O-A14 | Structured Chat UI for agents: inline visuals, slash skills, queued follow-ups, fork, plan mode, questions, chat/terminal handoff (agents/native-chat) | Partial: Director's chat view drives its own runtime; ACP client exists | ACP-backed chat for external agents with queue, fork, plan mode and terminal handoff | 10 | queued follow-up runs after the current turn |
+| O-A15 | Session history across agents and computers, search, resume (agents/session-history) | Partial: Claude Code and Codex find, search, import, resume | Other agents' transcripts; search across paired hosts | 9 / 10 | resume a Gemini session; search a remote host |
+| O-A16 | Usage tracking: rate limits, reset timers, credits, multi-account, estimated cost (agents/usage-tracking) | Partial: Director's own runs record tokens and estimated cost; status island warns on limits | Rate-limit and reset polling for external agents where the vendor exposes it | 10 | reset timer shown for a limited account |
+| O-A17 | Agent status indicators and dashboard with filters (model/agents-sessions) | Partial: tasks view, orchestrator board, status island | Dashboard over every running agent, local and remote | 10 | dashboard lists agents on two hosts |
+| O-A18 | Hand off a conversation to another agent (agents/codex) | Partial: sessions import into Director runs | Handoff action between agents | 10 | Codex session continued in Claude Code |
+
+## B. Workspace model
+
+| ID | Orca feature (source) | Director today | Gap and plan | Phase | Acceptance test |
+|---|---|---|---|---|---|
+| O-B01 | One git worktree per task, background creation, start-from picker, branch naming, cleanup (model/worktrees) | Partial: isolated copies from the native version store for workers (Phase 8); no git worktrees | Git worktree workspaces alongside native copies; cleanup and preserved branches | 10 | three tasks in three worktrees, cleaned after merge |
+| O-B02 | Shared directories and copied gitignored files, `.worktreeinclude` (model/worktrees, model/orca-yaml) | Missing | Project file listing shared and copied paths for new workspaces | 10 | `.env.example` copied, `node_modules` shared |
+| O-B03 | `orca.yaml`: setup, archive, terminal defaults, issue commands (model/orca-yaml) | Partial: `.director/policies/*.toml` | `.director/workspace.toml` with setup and archive scripts and terminal defaults | 10 | setup script runs on workspace creation |
+| O-B04 | Multi-repo projects and task folders with aligned worktrees, unified source control (model/multi-repo-projects) | Missing | Project groups over several repositories with one coordinated workspace | 10 | change across two repos in one task |
+| O-B05 | Quick Open (Cmd-P), omnibox, worktree jump palette (model/quick-open) | Missing | Command palette in the app | 10 | Cmd-P opens a file in two keystrokes |
+| O-B06 | Environment variables and secrets from OS keychain, AWS Secrets Manager, 1Password (model/secrets-and-environment) | Partial: model keys in the OS keychain only | Project env vars and secret references resolved at launch; values never written to disk | 9 | secret reaches the process, not the project folder |
+| O-B07 | Session restore: worktrees, splits, scrollback, focused tab (model/session-restore) | Missing | Persist the app layout and terminal scrollback | 10 | reopen restores layout |
+| O-B08 | Tabs, panes, splits, pinned boundaries, tab groups (model/tabs-panes-splits) | Missing | Pane layout in the app | 10 | split a terminal and an editor |
+| O-B09 | Workspace status comments and card statuses from agents (cli/worktree-checkpoints) | Partial: orchestrator messages and events | `director` command for agents to post status to their task card | 10 | agent status shows on the card |
+
+## C. Terminal
+
+| ID | Orca feature (source) | Director today | Gap and plan | Phase | Acceptance test |
+|---|---|---|---|---|---|
+| O-C01 | xterm.js terminal with panes, tabs, search, link actions, copy context, reset (terminal) | Missing | PTY in the runtime (ConPTY on Windows), streamed over the local API, xterm.js in the app | 9 (remote) / 10 (app) | type, resize, scroll back |
+| O-C02 | Agent launch commands, Quick Commands (terminal) | Missing | Saved commands per project | 10 | Quick Command runs in the workspace |
+| O-C03 | OSC 52 clipboard, inline images, kitty keyboard protocol (terminal) | Missing | xterm.js addons | 10 | TUI copy reaches the clipboard |
+| O-C04 | Drop files and screenshots into the terminal (terminal) | Missing | Paste path or upload to remote host | 10 | dropped image path appears |
+| O-C05 | Themes, Ghostty and Warp theme import, contrast (terminal) | Missing | Theme import into the dark style | 10 | Ghostty theme imports |
+| O-C06 | Shell choice, Windows admin mode, native key bindings, floating terminal (terminal) | Missing | Shell settings; floating terminal window | 10 | PowerShell and WSL shells selectable |
+| O-C07 | Resource Manager terminals, memory limits (terminal, remote-servers) | Missing | List and stop runtime processes; per-terminal memory cap on Linux servers | 9 | stop a runaway terminal |
+
+## D. Editing
+
+| ID | Orca feature (source) | Director today | Gap and plan | Phase | Acceptance test |
+|---|---|---|---|---|---|
+| O-D01 | File explorer with live tracking, git status colours, drag-drop upload, remote download, folder search (editing/file-explorer) | Partial: version view lists files per version | Live file tree over local and remote workspaces | 9 (remote API) / 10 (UI) | upload and download a remote file |
+| O-D02 | Monaco editor: autosave, conflict detection, format on save, line endings, blame, changes view (editing/monaco) | Missing | Monaco in the app with conflict detection against on-disk changes | 10 | external change during edit is flagged |
+| O-D03 | Markdown WYSIWYG with slash menu, callouts, wiki links, review annotations (editing/markdown) | Missing | Markdown editor | 10 | slash menu inserts a table |
+| O-D04 | Viewers: HTML, Mermaid, PDF, images, audio, video, CSV/TSV editing, Jupyter (editing/viewers) | Missing | Viewer per file type | 10 | CSV edited and saved |
+
+## E. Browser
+
+| ID | Orca feature (source) | Director today | Gap and plan | Phase | Acceptance test |
+|---|---|---|---|---|---|
+| O-E01 | Built-in Chromium per workspace: scoped tabs, devtools, downloads, viewport emulation, link routing (browser/overview) | Missing | Tauri webview tabs per workspace; previews of remote ports through the runtime | 10 | preview of a dev server on a remote host |
+| O-E02 | Browser automation for agents (browser/overview, cli/reference) | Missing | Browser tool through the runtime (CDP) | 10 | agent clicks and reads a page |
+| O-E03 | Profiles, cookie import, identity, passkeys, password manager, extensions (browser/profiles) | Missing | Isolated profiles; cookie import from installed browsers with consent | 10 | two profiles keep separate cookies |
+| O-E04 | Design Mode: click or annotate an element, send DOM, CSS, screenshot and notes to the agent (browser/design-mode) | Missing | Element picker feeding the chat | 10 | picked element's CSS in the prompt |
+| O-E05 | Memory Saver, share page as artifact (browser/overview) | Missing | Tab sleep; export snapshot | 10 | sleeping tab restores |
+
+## F. Review, Git and issue trackers
+
+| ID | Orca feature (source) | Director today | Gap and plan | Phase | Acceptance test |
+|---|---|---|---|---|---|
+| O-F01 | Diff viewer: combined diffs, image comparison, HTML preview, whitespace, file tree (review/diff-viewer) | Partial: version compare and file diff in CLI and app | Image and HTML diffs, file tree | 10 | image diff side by side |
+| O-F02 | Annotate hunks and send one batched prompt to the agent (review/annotate-ai-diff) | Missing | Line-anchored comments batched into a run | 10 | two comments become one prompt |
+| O-F03 | Line-level AI vs human attribution (review/attribution) | Partial: every native version records `created_by` (`user`, `agent:<name>`) | Line-level blame over native versions | 10 | blame shows agent lines |
+| O-F04 | Stage, commit, force-push with lease, AI commit and PR text, Git Graph, conflict resolution (review/commit-push) | Partial: native versions, merges and conflict handling without Git | Git source-control panel for Git projects | 10 | commit and push from the app |
+| O-F05 | GitHub and GitLab PRs, stacked PRs, CI checks, issues, Projects, auto-merge (review/github) | Missing | `gh` / `glab` backed review panel | 10 | CI status of the workspace's PR |
+| O-F06 | Jira Cloud and Server (review/jira) | Missing | Jira connector | 10 | issue linked to a workspace |
+| O-F07 | Linear issues, boards, agent CLI (review/linear) | Missing | Linear connector and CLI | 10 | Linear issue linked to a workspace |
+| O-F08 | GitHub CLI error triage and API budget (github-errors) | Missing | Arrives with O-F05 | 10 | rate limit explained |
+| O-F09 | AI code review | Exceeds: built-in CodeRabbit-style review (`director review`) | none | — | Phase 2 review tests |
+
+## G. CLI and automation
+
+| ID | Orca feature (source) | Director today | Gap and plan | Phase | Acceptance test |
+|---|---|---|---|---|---|
+| O-G01 | CLI: runtime, repos, worktrees, terminals, files, agents, chats, ports (cli/overview, cli/reference) | Partial: `director` CLI for runs, sessions, versions, orchestrate, providers, skills | `director runtime`, `director files`, `director terminal`, `director ports` against local or remote hosts with `--host` | 9 | same command against local and remote host |
+| O-G02 | Orchestration: runs, tasks, supervised workers, messages, decision gates, recovery (cli/orchestration) | Exceeds: Phase 8 Orchestrator plans, delegates, supervises, integrates only verified work, recovers lost workers, checks from an allowlist | Federated workers on other hosts | 9 | worker runs on a remote runtime |
+| O-G03 | Scheduled automations: cron and RRULE, prechecks, missed-run grace, session reuse (cli/automations) | Missing | `director automations` with cron, precheck and grace, run by the headless runtime | 10 | scheduled run fires once after a missed window |
+| O-G04 | Desktop computer use via accessibility trees and screenshots (cli/computer-use) | Missing | Computer-use tool on Windows (UI Automation), macOS (AX), Linux (AT-SPI) | 10 | agent reads an app's tree |
+| O-G05 | Mobile emulator control (cli/overview) | Missing | Android emulator via `adb`; iOS simulator via `simctl` on macOS | 10 | screenshot from an emulator |
+| O-G06 | Installable agent skills (cli/skills) | Exceeds: skill library with import, pin, trust, routing | Install-from-registry command | 10 | skill installed by name |
+| O-G07 | Session search CLI (cli/reference) | Implemented: `director sessions search` | none | — | sessions tests |
+
+## H. Bots and connectors
+
+| ID | Orca feature (source) | Director today | Gap and plan | Phase | Acceptance test |
+|---|---|---|---|---|---|
+| O-H01 | Bots: create, give a job, schedule, groups, step in (bots/index) | Missing | Bots on top of runs and automations | 10 | bot runs a scheduled job |
+| O-H02 | Connectors: Slack, GitHub, Linear, Google, webhooks (bots/connectors) | Missing | Connectors through the user's own relay or runtime, never a Director-hosted service | 10 | webhook starts a run |
+| O-H03 | Import bots from other apps (bots/import) | Missing | Importer for persona, memory and schedules | 10 | imported schedule runs |
+| O-H04 | Bot security: who can ask, untrusted content, secrets, revocation (bots/security) | Partial: Director's policy, permission and untrusted-content model | Per-bot allowlist of requesters | 10 | unlisted requester refused |
+| O-H05 | Bot use-case templates (bots/use-cases) | Missing | Templates for the eight jobs | 10 | each template runs on a fixture |
+
+## I. Remote, cloud and mobile
+
+| ID | Orca feature (source) | Director today | Gap and plan | Phase | Acceptance test |
+|---|---|---|---|---|---|
+| O-I01 | Four ways to run: local, SSH, Remote Server, per-workspace Cloud VM (ways-to-run) | Partial: local only | SSH and WSL hosts, self-hosted runtime, user-owned cloud VMs | 9 | §149, §155 |
+| O-I02 | SSH targets: host-key check, passphrases, MFA, Kerberos, FIDO2, port forwarding, managed server, Windows hosts (ssh) | Missing | SSH via the system `ssh` so the user's keys, agents, MFA and Kerberos work; host keys checked; runtime installed on the host | 9 | §155 SSH |
+| O-I03 | Sessions survive app close; reconnect and restart (ssh, remote-servers) | Missing | Runtime owns sessions; clients reconnect with event replay | 9 | §154 |
+| O-I04 | Remote Orca Server, `orca serve`, as a service, GPU, machine images (remote-servers) | Missing | `director runtime serve` headless, systemd / service install | 9 | §149 |
+| O-I05 | WSL hosts on Windows (wsl-hosts) | Missing | WSL distro as a host through `wsl.exe` | 9 | §155 WSL |
+| O-I06 | Device pairing with access links, trust, revoke a lost phone (mobile, remote-servers) | Missing | One-time pairing code, per-device token, revocation | 9 | revoked device refused |
+| O-I07 | iOS and Android apps: chat, files, diffs, source control, terminal, browser view, account switcher (mobile, android-apk) | Missing | Mobile web client served by the runtime (works on any phone browser); store apps | 9 (web client) | §150 from a phone-sized client |
+| O-I08 | Store distribution of mobile apps | Blocked: needs Apple and Google developer accounts | Web client meanwhile | 12 | — |
+| O-I09 | Orca Relay for firewalled hosts (mobile) | Equivalent: self-hostable `director relay serve`; no Director-hosted relay | Build the relay | 9 | §154 through the relay |
+| O-I10 | Per-workspace Cloud VMs on Orca Cloud (ways-to-run) | Equivalent: BYOC on the user's own providers with the cost governor | Build BYOC | 9 | §149 |
+| O-I11 | Mobile push notifications (notifications) | Missing | Push through the user's relay or Web Push | 10 | finished agent pings the phone |
+
+## J. Application
+
+| ID | Orca feature (source) | Director today | Gap and plan | Phase | Acceptance test |
+|---|---|---|---|---|---|
+| O-J01 | Activity inbox of completions, blocking states and previews (activity) | Partial: status island warnings and the event stream | Inbox view with read state | 10 | blocked agent appears in the inbox |
+| O-J02 | Notifications: pings, dock badge, sounds, per-workspace mute (notifications) | Partial: status island | OS notifications with mute rules | 10 | muted workspace stays silent |
+| O-J03 | Settings panes: general, appearance, chat, git, terminal, agents, MCP, accounts, browser, voice, SSH, servers, shortcuts, plugins, experimental (settings) | Partial: providers view | Settings arranged by task, per the UI brief | 10 | every setting reachable |
+| O-J04 | Voice dictation (settings) | Missing | Local Whisper-class dictation into the composer | 10 | dictated prompt sent |
+| O-J05 | Plugins (settings, cli/skills) | Missing | Plugin API for views and commands | 10 | sample plugin adds a view |
+| O-J06 | Floating workspace (settings) | Missing | Detachable workspace window | 10 | workspace in its own window |
+| O-J07 | Install, auto-update, RC channel, Homebrew (install) | Missing | Installers and signed updates | 12 | update applies |
+| O-J08 | Managed configuration via OS policies (managed-configuration) | Missing | Policy file per OS read at start, locking settings | 12 | locked setting cannot change |
+| O-J09 | Telemetry with opt-out (telemetry) | Exceeds: Director sends no product telemetry | none | — | no outbound telemetry in tests |
+| O-J10 | Logs and troubleshooting (troubleshooting) | Partial: `director doctor` | Log bundle export | 12 | bundle omits secrets |
+| O-J11 | Migrate from Conductor (migrate-from-conductor) | Equivalent: import sessions from other harnesses (Claude Code, Codex) | Conductor worktree and script import | 10 | Conductor workspace opens |
+| O-J12 | First session: three agents racing on one task, pick a winner (first-session, recipes/parallel-agents) | Partial: Orchestrator can run several workers on one item | Race mode across different agent CLIs with side-by-side diffs | 10 | three agents, one merged |
+| O-J13 | Localization (settings, mobile) | Missing | UI strings catalogue | 12 | second language renders |
+| O-J14 | Status island warnings across tabs: usage limits, permissions (user request) | Implemented (Phase 6) | none | — | desktop tests |
+
+## Totals
+
+Rows: 89. Implemented 2, Exceeds 5, Equivalent 3, Partial 27, Missing 51, Blocked 1. Phase 9 closes the remote, cloud, mobile-web, SSH, WSL, relay and agent-catalogue rows; Phase 10 the rest except installers, managed configuration and localization (Phase 12).

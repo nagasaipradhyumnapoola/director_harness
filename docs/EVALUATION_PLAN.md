@@ -76,4 +76,4 @@ Report: repeated trials (≥3 seeds where budget allows), mean ± spread, full c
 | 10 | §157 bots and automation |
 | 11 | §145–147 RSI |
 | 12 | §159 security (full) |
-| — | §162 Orca parity: out of scope (ADR-002) |
+| 12 | §162 Orca parity: every row of `docs/ORCA_PARITY_MATRIX.md` verified (ADR-027) |

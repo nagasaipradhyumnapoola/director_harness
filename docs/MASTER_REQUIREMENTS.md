@@ -14,7 +14,7 @@ North-star goal (user): Director should top SWE-agent benchmarks (SWE-bench fami
 | ID | Requirement | Spec | Phase | Acceptance test | Status |
 |---|---|---|---|---|---|
 | R-001 | Product name is Director; no AURA or prior names | §1 | 0 | review | implemented |
-| R-002 | Supplied UI direction is preserved. Orca is UI/interaction inspiration only — no Orca feature-parity obligation (user override of §2 and §5, 2026-12-08; see ADR-002) | §2, §5 | 6 | §161, visual review | planned |
+| R-002 | Supplied UI direction is preserved. Orca is the functional reference, not the visual one (ADR-027 supersedes ADR-002) | §2, §5 | 6 | §161, visual review | planned |
 | R-003 | Default experience is a clean conversational workspace; advanced features by progressive disclosure | §2, §81–85 | 6 | §161 | planned |
 | R-004 | Status island: always-on-top mini window surfacing permissions, limits, errors, completions across all apps | UI brief | 6 | island state fixtures | planned |
 | R-005 | No ASCII art or ASCII effects in UI | UI brief | 6 | visual review | planned |
@@ -125,5 +125,5 @@ North-star goal (user): Director should top SWE-agent benchmarks (SWE-bench fami
 | R-092 | Complexity admission policy enforced for every intelligence mechanism | §116 | 2+ | ablation report | planned |
 | R-093 | Required implementation records kept current | §163 | all | review | in-progress |
 | R-094 | Product documentation and installers | §164 | 12 | release checklist | planned |
-| R-096 | Orca parity audit and ORCA_PARITY_MATRIX.md (§5, §162) — **dropped** by user decision; Orca used for UI only | §5, §162 | — | — | unsupported |
+| R-096 | Orca parity audit and ORCA_PARITY_MATRIX.md (§5, §162), reinstated by ADR-027 | §5, §162 | 9–12 | §162 | in progress |
 | R-095 | Non-negotiable rules (§165) enforced in review | §165 | all | review | in-progress |

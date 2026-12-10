@@ -7,7 +7,7 @@ Format: context → decision → consequences. Status `accepted` unless noted. D
 - **Decision:** Rust (Tokio, Axum, SQLx/SQLite, Serde) for runtime and CLI; Tauri 2 for desktop; React + TypeScript + Tailwind + shadcn/ui for UI.
 - **Consequences:** one binary for runtime + CLI; webview is the OS system webview (WebView2 on Windows), so the built-in browser feature needs separate evaluation (Chromium via CDP) in its phase.
 
-## ADR-002 Orca is UI inspiration only (overrides spec §2, §5, §162)
+## ADR-002 Orca is UI inspiration only (overrides spec §2, §5, §162) — superseded by ADR-027
 - **Context:** spec asks for full Orca functional parity and forbids copying its interface. User decided: "Orca is only for UI."
 - **Decision:** no Orca parity audit or matrix. Orca's layout and interaction conventions guide the UI (`docs/design/ORCA_UI_REFERENCE.md`); Director's visual style stays its own. Director's feature set is the spec's own §§ list.
 - **Consequences:** R-096 dropped; acceptance test §162 removed from scope. Any Orca code reuse must keep MIT notices.
@@ -239,3 +239,12 @@ Format: context → decision → consequences. Status `accepted` unless noted. D
   - The project only ever changes by merge versions created by a worker, or by the user.
   - Worker copies isolate changes, not processes. Commands a worker runs have the user's permissions, as `director run` does. An OS sandbox is later work.
   - Users must allow the checks an Orchestrator may use (`director orchestrate set --allow-check`). Integration checks count as allowed.
+
+## ADR-027 Full Orca functional parity (supersedes ADR-002)
+- **Context:** on 2026-12-10 the user asked for every Orca feature to be present in Director, reversing the 2026-12-08 decision that Orca was UI inspiration only. Spec §5 and §162 apply again.
+- **Decision:**
+  - `docs/ORCA_PARITY_MATRIX.md` accounts for every page of Orca's public documentation (v1.4.304): what Director has, what is missing, the phase that builds it and its acceptance test.
+  - Orca stays the functional reference, not the visual one. Director keeps its own UI brief and does not copy Orca's interface, names or code; any reused code keeps its MIT notice.
+  - Where Orca relies on its own hosted services (Orca Cloud VMs, Orca Relay, push), Director builds an equivalent the user runs or owns: BYOC compute, a self-hostable relay, push through the user's relay.
+  - Rows are assigned to phases: remote, cloud, SSH, WSL, pairing, relay, the mobile web client and the agent catalogue in Phase 9; terminal, editor, browser, Design Mode, Git, worktrees, bots, connectors, automations, MCP and plugins in Phase 10; installers, managed configuration and localization in Phase 12.
+- **Consequences:** R-096 and §162 are back in scope. The matrix is updated as rows close, and §162's final pass verifies every row.
