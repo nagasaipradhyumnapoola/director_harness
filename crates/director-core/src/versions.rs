@@ -124,7 +124,12 @@ pub async fn snapshot_state(state_dir: &Path) -> Result<StateSnapshot, VersionsE
             } else {
                 format!("{prefix}/{name}")
             };
-            if prefix.is_empty() && NOT_STATE.contains(&name.as_str()) {
+            if prefix.is_empty() && NOT_STATE.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
+                continue;
+            }
+            if !plain_component(&name) {
+                // Restore accepts only plain names; keep the two in step.
+                snap.skipped.push(rel);
                 continue;
             }
             let Ok(meta) = std::fs::symlink_metadata(e.path()) else {
@@ -275,10 +280,11 @@ pub fn restore_state(
     Ok(written)
 }
 
-/// A path component that names exactly one file on every platform: not
-/// empty, `.` or `..`; no separators, drive colons, NUL or short-name
-/// tildes; no trailing dot or space (Windows drops them); not a Windows
-/// device name.
+/// A path component that names exactly one file on every platform and
+/// compares the same everywhere: ASCII letters, digits, `.`, `_` and `-`
+/// only (no Unicode a filesystem might fold or normalise), not `.` or
+/// `..`, no trailing dot, and not a Windows device name. Director's own
+/// state files all fit; capture leaves out anything else.
 fn plain_component(c: &str) -> bool {
     const DEVICES: [&str; 22] = [
         "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",
@@ -288,11 +294,10 @@ fn plain_component(c: &str) -> bool {
     !c.is_empty()
         && c != "."
         && c != ".."
-        && !c.contains(['\\', ':', '\0', '~'])
-        && !c.ends_with(['.', ' '])
-        && !DEVICES
-            .iter()
-            .any(|d| d.eq_ignore_ascii_case(stem.trim_end()))
+        && c.chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
+        && !c.ends_with('.')
+        && !DEVICES.iter().any(|d| d.eq_ignore_ascii_case(stem))
 }
 
 /// How a version stands with respect to verification.
@@ -518,6 +523,8 @@ mod tests {
             "Repo.TXT",
             "nul.db",
             "a~1/x",
+            "\u{FF56}cs/refs.json",
+            "v\u{0301}cs/x",
         ] {
             let t = vcs
                 .put_state(&BTreeMap::from([(odd.to_owned(), b"x".to_vec())]))
