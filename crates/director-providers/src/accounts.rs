@@ -204,13 +204,18 @@ pub fn resolve(
     let preset =
         presets::find(r.preset).ok_or_else(|| ProviderError::UnknownPreset(r.preset.to_owned()))?;
     let keychain = |name: &str| -> Result<Option<(String, KeySource)>, ProviderError> {
-        store
-            .get(&entry_name(preset.id, name))
-            .map_err(ProviderError::Keychain)
-            .map(|k| {
-                k.filter(|k| !k.trim().is_empty())
-                    .map(|k| (k, KeySource::Keychain(name.to_owned())))
-            })
+        let found = match store.get(&entry_name(preset.id, name)) {
+            Ok(k) => k,
+            // A server that needs no key (Ollama, a local OpenAI-compatible
+            // endpoint) must still work where no keychain service runs,
+            // such as a headless Linux box or a container.
+            Err(_) if !preset.key_required => None,
+            Err(e) => return Err(ProviderError::Keychain(e)),
+        };
+        Ok(found).map(|k: Option<String>| {
+            k.filter(|k| !k.trim().is_empty())
+                .map(|k| (k, KeySource::Keychain(name.to_owned())))
+        })
     };
     let (account, key) = if let Some(name) = r.account {
         let acct = accounts
@@ -387,5 +392,36 @@ mod tests {
         // A local preset needs no key, and its first account still applies.
         let r = resolve("ollama/qwen", None, &a, &keys).expect("resolve");
         assert_eq!(r.account.as_deref(), Some("box"));
+    }
+
+    /// A keychain that cannot be reached, as on a Linux box without the
+    /// Secret Service.
+    struct Unreachable;
+    impl KeyStore for Unreachable {
+        fn get(&self, _: &str) -> Result<Option<String>, String> {
+            Err("no secret service".into())
+        }
+        fn set(&self, _: &str, _: &str) -> Result<(), String> {
+            Err("no secret service".into())
+        }
+        fn delete(&self, _: &str) -> Result<(), String> {
+            Err("no secret service".into())
+        }
+        fn describe(&self) -> &'static str {
+            "unreachable"
+        }
+    }
+
+    #[test]
+    fn an_unreachable_keychain_blocks_only_presets_that_need_a_key() {
+        let mut a = Accounts::default();
+        a.upsert(acct("box", "ollama")).expect("add");
+        a.upsert(acct("work", "anthropic")).expect("add");
+        let r = resolve("box@ollama/qwen", None, &a, &Unreachable).expect("keyless");
+        assert!(r.key.is_none());
+        assert!(matches!(
+            resolve("work@anthropic/claude-opus-5-5", None, &a, &Unreachable),
+            Err(ProviderError::Keychain(_))
+        ));
     }
 }
