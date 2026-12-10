@@ -195,9 +195,14 @@ async fn journal(p: &Project) -> Result<Option<Journal>> {
     })
 }
 
-async fn binding(j: Option<&Journal>, vcs: &Vcs, v: &ProjectVersion) -> Result<Option<Binding>> {
+async fn binding(
+    j: Option<&Journal>,
+    vcs: &Vcs,
+    id: &ObjectId,
+    v: &ProjectVersion,
+) -> Result<Option<Binding>> {
     Ok(match j {
-        Some(j) => Some(versions::binding(j, vcs, v).await?),
+        Some(j) => Some(versions::binding(j, vcs, id, v).await?),
         None => None,
     })
 }
@@ -337,7 +342,7 @@ pub async fn run(args: VersionsArgs) -> Result<std::process::ExitCode> {
             let id = vcs.resolve(&version)?;
             let v = vcs.version(&id)?;
             let j = journal(&p).await?;
-            let b = binding(j.as_ref(), &vcs, &v).await?;
+            let b = binding(j.as_ref(), &vcs, &id, &v).await?;
             let c = changed_from_parent(&vcs, &v)?;
             if json {
                 say!(

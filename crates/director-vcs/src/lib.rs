@@ -419,6 +419,45 @@ impl Vcs {
         })
     }
 
+    /// Recomputes a version's content digest from its stored files.
+    /// `None` when it cannot be confirmed because some files were left out
+    /// of the version (unreadable or too large); their hashes are not kept.
+    pub fn confirm_digest(&self, v: &ProjectVersion) -> Result<Option<bool>, VcsError> {
+        if !v.unreadable.is_empty() {
+            return Ok(None);
+        }
+        let mut digest_files = std::collections::BTreeMap::new();
+        for (rel, f) in tree::flatten(&self.store, &v.tree)? {
+            let body = self.store.get_kind(&f.id, store::Kind::Blob)?;
+            let sha = if f.kind == tree::EntryKind::Symlink {
+                director_tools::symlink_hash(Path::new(&*String::from_utf8_lossy(&body)))
+            } else {
+                director_tools::sha256_bytes(&body)
+            };
+            if sha != f.sha256 {
+                return Ok(Some(false));
+            }
+            digest_files.insert(rel, sha);
+        }
+        Ok(Some(
+            director_tools::digest_root(&digest_files) == v.content_digest,
+        ))
+    }
+
+    fn unconfirmed_path(&self) -> PathBuf {
+        self.dir.join("unconfirmed.json")
+    }
+
+    /// Imported versions whose content digest could not be recomputed.
+    /// They are never shown as verified.
+    pub fn unconfirmed(&self) -> Result<BTreeSet<ObjectId>, VcsError> {
+        match std::fs::read(self.unconfirmed_path()) {
+            Ok(b) => Ok(serde_json::from_slice(&b)?),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeSet::new()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
     fn append_log(&self, id: ObjectId, at: chrono::DateTime<Utc>) -> Result<(), VcsError> {
         let mut f = std::fs::OpenOptions::new()
             .create(true)
@@ -1194,6 +1233,7 @@ impl Vcs {
         };
         let _lock = vcs.lock()?;
         let mut count = 0;
+        let mut fresh_objects = Vec::new();
         loop {
             let mut id = [0u8; 32];
             match f.read_exact(&mut id) {
@@ -1203,8 +1243,37 @@ impl Vcs {
             }
             let id: ObjectId = hex(&id).parse()?;
             let raw = read_chunk(&mut f, 1 << 34)?;
+            if !vcs.store.contains(&id) {
+                fresh_objects.push(id);
+            }
             vcs.store.put_raw(&id, &raw)?;
             count += 1;
+        }
+        // A bundle's versions say which content they hold; check that
+        // before anything refers to them, so an imported version cannot
+        // claim the digest of locally verified work.
+        // Every version object the bundle brought is checked, whether or
+        // not its header lists it.
+        let mut unconfirmed = vcs.unconfirmed()?;
+        let mut added = Vec::new();
+        for id in fresh_objects {
+            let (kind, body) = vcs.store.get(&id)?;
+            if kind != store::Kind::Version {
+                continue;
+            }
+            let v: ProjectVersion = serde_json::from_slice(&body)?;
+            match vcs.confirm_digest(&v)? {
+                Some(true) => {}
+                Some(false) => {
+                    return Err(VcsError::Corrupt(format!(
+                        "version {id}: its content digest does not match its files"
+                    )));
+                }
+                None => {
+                    unconfirmed.insert(id);
+                }
+            }
+            added.push((id, v.created_at));
         }
         let theirs: Refs = serde_json::from_value(header["refs"].clone())?;
         let fresh = !vcs.refs_path().is_file();
@@ -1238,16 +1307,11 @@ impl Vcs {
         if fresh {
             refs.head = theirs.head;
         }
-        refs.save(&vcs.refs_path())?;
-        let known: HashSet<ObjectId> = vcs.all_versions()?.into_iter().collect();
-        let listed: Vec<ObjectId> = serde_json::from_value(header["versions"].clone())?;
-        for id in listed {
-            if !known.contains(&id)
-                && let Ok(v) = vcs.version(&id)
-            {
-                vcs.append_log(id, v.created_at)?;
-            }
+        store::write_atomic(&vcs.unconfirmed_path(), &serde_json::to_vec(&unconfirmed)?)?;
+        for (id, at) in added {
+            vcs.append_log(id, at)?;
         }
+        refs.save(&vcs.refs_path())?;
         drop(_lock);
         Ok((vcs, count))
     }

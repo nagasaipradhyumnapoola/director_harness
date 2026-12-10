@@ -496,7 +496,7 @@ async fn show_version(
         .map_err(|e| ApiError::missing(e.to_string()))?;
     let v = vcs.version(&vid).map_err(ApiError::internal)?;
     let j = s.journal(&p.state_dir).await?;
-    let b = versions::binding(&j, &vcs, &v)
+    let b = versions::binding(&j, &vcs, &vid, &v)
         .await
         .map_err(ApiError::internal)?;
     let files: Vec<String> = vcs

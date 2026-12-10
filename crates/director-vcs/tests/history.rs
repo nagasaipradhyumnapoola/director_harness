@@ -347,6 +347,30 @@ fn labels_pins_gc_verify_and_bundles() {
         Err(VcsError::KeyMismatch)
     ));
 
+    // A version that claims another content's digest is refused on
+    // import, so it can never borrow that content's verification.
+    let mut forged = f.vcs.version(&idea).expect("idea");
+    forged.content_digest = f.vcs.version(&base).expect("base").content_digest;
+    let fake = f
+        .vcs
+        .store()
+        .put(
+            director_vcs::store::Kind::Version,
+            &serde_json::to_vec(&forged).expect("json"),
+        )
+        .expect("put");
+    f.vcs
+        .create_branch("forged", Some(&fake.to_hex()))
+        .expect("branch");
+    let forged_bundle = f.root.parent().expect("p").join("forged.dvb");
+    f.vcs.export(&forged_bundle).expect("export");
+    let err = Vcs::import(
+        &f.root.parent().expect("p").join("third/vcs"),
+        &forged_bundle,
+    );
+    assert!(matches!(err, Err(VcsError::Corrupt(_))), "{err:?}");
+    f.vcs.delete_branch("forged").expect("delete");
+
     // Tampering is detected.
     let (victim, _) = f.vcs.store().list().expect("list")[0];
     let path = f

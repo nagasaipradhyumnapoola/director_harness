@@ -293,9 +293,15 @@ async fn own_state(
 pub async fn binding(
     journal: &Journal,
     vcs: &Vcs,
+    id: &ObjectId,
     v: &ProjectVersion,
 ) -> Result<Binding, VersionsError> {
     let (mut state, runs) = own_state(journal, &v.content_digest).await?;
+    // An imported version whose digest could not be recomputed proves
+    // nothing about its content.
+    if vcs.unconfirmed()?.contains(id) {
+        state = "unverified";
+    }
     if state == "unverified"
         && let Some(p) = v.parents.first()
         && let Ok(pv) = vcs.version(p)
@@ -370,7 +376,7 @@ pub async fn timeline(
             None => director_vcs::Flat::new(),
         };
         let verification = match journal {
-            Some(j) => Some(binding(j, vcs, &v).await?),
+            Some(j) => Some(binding(j, vcs, &id, &v).await?),
             None => None,
         };
         rows.push(TimelineRow {
