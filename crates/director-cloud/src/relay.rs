@@ -16,6 +16,10 @@
 //! trusts, reached over https (plain http only on this machine), and
 //! [`Pairing::link`] refuses to make a link for anything else. Rust devices
 //! never run code from the relay and are not exposed this way.
+//!
+//! The relay caps each value at [`MAX_VALUE`] but keeps no quota per
+//! device: a paired device can fill the relay's disk. Pair only devices you
+//! own, and give the relay its own volume when the disk is shared.
 
 use std::{
     collections::BTreeMap,
