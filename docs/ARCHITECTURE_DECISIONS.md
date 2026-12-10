@@ -142,3 +142,21 @@ Format: context → decision → consequences. Status `accepted` unless noted. D
   - A planted `<repo>/.director/memory.db` or `twin.json` is never read. State from before this change, under `<repo>/.director/`, is left where it was and not migrated.
   - The agent's edit tools are confined to the workspace, so they cannot reach the home folder. `run_command` is a guardrail, not a sandbox (ADR-016), so full protection still needs the agent sandbox (spec §107).
   - Team-shared memory goes through `memory export` and `memory import`, where it arrives unconfirmed.
+
+## ADR-019 Execution profiles are versioned data, chosen deterministically and escalated on evidence
+- **Date:** 2026-12-10. **Context:** spec §17 and §122 ask for the simplest sufficient scaffolding per task and model, more only when evidence shows it helps, and measurement of which configuration helps which task. Phases 1-4 had a single switch, `full` or `bare`.
+- **Decision:**
+  - **Profiles as data.** A profile (`direct`, `standard`, `diagnostic`, `high-assurance`, `bare`) is a version and a `Scaffold`. The scaffold is a context level (none, pinned, full), a tool set (full, strict, shell-only) and seven removable elements: context, baseline, reproduce, diagnosis, repairs, review and masking. The runner reads only the scaffold.
+  - **Versions.** A scaffold change bumps the version, and stats never merge versions.
+  - **Not built yet.** `visual`, `research`, `experimental` and `architectural` wait for the tools they need.
+  - **Selection.** The selector is a fixed rule over facts known before the run: whole words of the objective, runnable checks, protected paths, the twin's open failures and the model's tier. In order: sensitive words give `high-assurance`, failure words `diagnostic`, a short checked task with nothing else against it `direct`, and anything else `standard`. It journals its reasons and the task's category (`ProfileSelected`), and it runs even when the user names the profile, so every run has a category.
+  - **No model chooses the profile.** A model-chosen profile could not be reproduced or tested, and would cost a call before any work started.
+  - **Escalation.** An auto-selected run climbs on failed verification only: `direct` to `standard`, then `standard` to `diagnostic` once a failure survives a repair round. At most two steps, never after the work budget is spent, each journaled as `ProfileEscalated` with its evidence. The new scaffold takes effect at once, and a climb from pinned-only context sends the missing context. The baseline is not re-run. A profile the user named is never changed.
+  - **Model tiers.** The tier comes from a table of model families. Small variants are matched first, and unknown models count as light. Light models never start at `direct` and get the strict tool set, where `write_file` only creates files.
+  - **Pinned rules.** `direct` and `--without context` keep the user's pinned memory. Only the benchmark baseline drops it.
+  - **`--max-repairs`** replaces the profile's count, except in `bare`.
+  - **Evaluation.** `director eval` runs each case as a real `director run` in a fresh fixture copy with its own state. Benchmarks pin their profiles and never use `auto`.
+- **Consequences:**
+  - The default changes from `full` to `auto`, so small checked tasks now run leaner: no memory search, skills, baseline or review.
+  - The word lists are blunt. A false "sensitive" costs extra verification, and a missed one is caught by escalation only if verification fails. The lists are meant to be tuned from `director profiles stats` and `director eval` results, not guessed.
+  - The selector's 16/16 agreement checks it against cases written with its rules. Evidence that the rules help needs model runs, which are blocked on keys.

@@ -103,6 +103,21 @@ Agent Skills-compatible packages (a folder with `SKILL.md` plus scripts, referen
 - **`director skills stats`** shows how finished tasks went with and without each skill: verified rate, diagnosed failures, token cost, and results per version. It is measured from the journal, never from a model's opinion of a skill.
 - **`director skills assist "<request>" --model preset/model`** runs the Skill Assistant, a conversation of its own with its own turn and token budget. It can list, read, compare and measure skills, and inspect a folder or URL you named without installing it, flagging risky script patterns. Every change it proposes (import, create, remove, pin...) asks you at the terminal first. It has no web search, so give it the URL.
 
+### Execution profiles
+
+How much of Director's scaffolding a run uses is a versioned profile, not a fixed pipeline (spec §17, §122):
+
+- **`direct`**: the task, its checks and your pinned rules, with one repair round. No memory search, skills, baseline, diagnosis or review.
+- **`standard`**: the compiled context, a baseline, reproduction, diagnosis, two repair rounds and an advisory review. `full` is another name for it.
+- **`diagnostic`**: standard plus a third repair round.
+- **`high-assurance`**: diagnostic plus a blocking review, with a warning when no `--regression` check protects the change.
+- **`bare`**: the benchmark baseline, with only a shell and no repair rounds.
+- **`--profile auto`** (the default) picks the simplest sufficient profile from the task's words, its runnable checks, protected paths, open failures and the model's tier, and journals why. Sensitive work (auth, credentials, payments, migrations) goes to `high-assurance` and a described failure to `diagnostic`. A short, checked task with nothing marking it as hard goes to `direct`, and everything else to `standard`. On 16 fixed tasks the selector agrees with the intended profile on all 16. Those cases were written with the rules, so they keep the rules from drifting; only `director eval` with a real model shows whether the rules are right.
+- **Escalation on evidence.** An auto-selected run climbs `direct` to `standard` after a failed verification, then to `diagnostic` once a failure survives a repair round, at most two steps. Each step is journaled with what failed. A profile you name is kept.
+- **Model tiers.** A model's family decides its tier, and an unknown model counts as light (override with `--model-tier`). A light model never starts at `direct`, and its `write_file` only creates files: existing files change through `edit_file`, because a whole-file rewrite is where weaker models drop code.
+- **`--without review,baseline,...`** switches single elements off, to measure what each is worth. Removing `context` still keeps your pinned rules.
+- **`director profiles list|show|stats`** reports the verified rate, escalations, calls, tokens and cost per profile version and kind of task. **`director eval evals/smoke/suite.toml --model ... --config auto,direct,standard,bare`** runs a suite of fixture tasks under each configuration, each in a fresh copy, and tabulates which configuration verified which task at what cost.
+
 Other commands: `director agents`, `director providers`, `director status <task>`, `director failures [task]`, `director doctor`. Add `--json` to `run` for machine-readable events and results. SWE-bench tooling lives in [benchmarks/](benchmarks/README.md).
 
 ## Goals

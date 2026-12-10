@@ -111,6 +111,13 @@ Status as of 2026-12-10: steps 1 to 7 are built and tested (ADR-016, ADR-017). E
 
 ## Phase 5 breakdown
 
+Status as of 2026-12-10: steps 1 to 6 are built and tested (ADR-019).
+- **Exit tests.** `crates/director-core/tests/phase5_profiles.rs` covers the two-step climb with diagnosis, a named profile kept, `direct` keeping the pinned rules but nothing else, and a light model's overwrite refused while its edit lands.
+- **Measurements** (`phase5_measure.rs`):
+  - The selector agrees on 16 of 16 fixed tasks.
+  - `direct`'s first message is about 10% of the full compiled context on a fixture, and both pinned rules survive.
+- **Still missing.** The exit evidence, a full headline benchmark run, needs Docker and API keys (see "Blocked on user"). `evals/smoke` is ready for `director eval` once a model key is set.
+
 Goal (§122, §17): use the least scaffolding that is enough for the task and the model, add more only when evidence shows it helps, and measure which configuration helps which kind of task. The exit evidence in the table, a full headline benchmark run, needs the benchmark containers and API keys (see "Blocked on user"). Everything else is built and measured locally.
 
 1. **Versioned profiles as data (§17).** Today's `full`/`bare` switch becomes named profiles, each a list of scaffolding elements with a version: what context is compiled, the baseline run, reproduction, diagnosis, repair rounds, review, and what regression protection is required.
