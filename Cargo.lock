@@ -781,6 +781,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "director-orchestrator"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "director-contracts",
+ "director-core",
+ "director-providers",
+ "director-tools",
+ "director-vcs",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
 name = "director-providers"
 version = "0.1.0"
 dependencies = [
