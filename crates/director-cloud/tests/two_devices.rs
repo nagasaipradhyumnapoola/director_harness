@@ -501,3 +501,44 @@ async fn jobs_run_once_and_stale_workers_are_fenced() {
             .is_none()
     );
 }
+
+#[tokio::test]
+async fn an_old_head_served_again_is_noticed() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let store: Arc<dyn ObjectStore> =
+        Arc::new(FolderStore::new(tmp.path().join("bucket")).expect("store"));
+    let a = device(tmp.path(), "a", &store, None);
+    let cloud = Cloud::new(Arc::clone(&store), &a.vcs, "a")
+        .expect("cloud")
+        .remembering(a.state.join("cloud/seen"));
+    std::fs::write(a.repo.join("x.txt"), "1").expect("write");
+    let v1 = a.save("one").await;
+    cloud.push(&a.vcs, &v1, &[], None).await.expect("push 1");
+    let head_key = format!("p/{}/head", cloud.project());
+    let (old, _) = store.get(&head_key).await.expect("get").expect("head");
+    std::fs::write(a.repo.join("x.txt"), "2").expect("write");
+    let v2 = a.save("two").await;
+    cloud.push(&a.vcs, &v2, &[], None).await.expect("push 2");
+
+    // Storage puts back the head it had before.
+    store
+        .put(&head_key, old, director_cloud::Put::Any)
+        .await
+        .expect("roll back");
+    assert!(matches!(
+        cloud.head().await,
+        Err(CloudError::Rollback { served: 1, seen: 2 })
+    ));
+    std::fs::write(a.repo.join("x.txt"), "3").expect("write");
+    let v3 = a.save("three").await;
+    assert!(matches!(
+        cloud.push(&a.vcs, &v3, &[], None).await,
+        Err(CloudError::Rollback { .. })
+    ));
+    // A head that vanished altogether is noticed too.
+    store.delete(&head_key).await.expect("delete");
+    assert!(matches!(
+        cloud.head().await,
+        Err(CloudError::Rollback { .. })
+    ));
+}

@@ -55,6 +55,11 @@ pub enum CloudError {
         token: u64,
         current: u64,
     },
+    #[error(
+        "storage served cloud head #{served}, older than #{seen} this device already saw; \
+         it may be restoring an old copy, so nothing was changed"
+    )]
+    Rollback { served: u64, seen: u64 },
     #[error("the cloud copy is missing object {0}")]
     MissingRemote(String),
     #[error("{0}")]
@@ -123,6 +128,8 @@ pub struct Cloud {
     sealer: Sealer,
     project: String,
     device: String,
+    /// Where this device remembers the newest head it has seen.
+    seen: Option<std::path::PathBuf>,
 }
 
 impl Cloud {
@@ -139,6 +146,7 @@ impl Cloud {
             sealer: Sealer::new(&key)?,
             project,
             device: device.into(),
+            seen: None,
         })
     }
 
@@ -197,8 +205,52 @@ impl Cloud {
             .collect())
     }
 
+    /// Remembers the newest cloud head this device saw in `path`, and from
+    /// then on refuses a head older than it. Storage cannot forge a head,
+    /// but it could serve an old one it kept; that would undo fences and
+    /// hide work, so a device notices instead of going back.
+    pub fn remembering(mut self, path: impl Into<std::path::PathBuf>) -> Self {
+        self.seen = Some(path.into());
+        self
+    }
+
+    fn seen_seq(&self) -> u64 {
+        self.seen
+            .as_ref()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|s| s.trim().parse().ok())
+            .unwrap_or(0)
+    }
+
+    fn saw(&self, seq: u64) {
+        if let Some(p) = &self.seen
+            && seq > self.seen_seq()
+        {
+            if let Some(d) = p.parent() {
+                let _ = std::fs::create_dir_all(d);
+            }
+            let tmp = p.with_extension("tmp");
+            if std::fs::write(&tmp, seq.to_string()).is_ok() {
+                let _ = std::fs::rename(&tmp, p);
+            }
+        }
+    }
+
     pub async fn head(&self) -> Result<Option<(Head, Etag)>, CloudError> {
-        self.read("head").await
+        let head: Option<(Head, Etag)> = self.read("head").await?;
+        let seen = self.seen_seq();
+        match &head {
+            Some((h, _)) if h.seq < seen => Err(CloudError::Rollback {
+                served: h.seq,
+                seen,
+            }),
+            None if seen > 0 => Err(CloudError::Rollback { served: 0, seen }),
+            Some((h, _)) => {
+                self.saw(h.seq);
+                Ok(head)
+            }
+            None => Ok(head),
+        }
     }
 
     async fn remote_objects(&self) -> Result<HashSet<String>, CloudError> {
@@ -368,7 +420,7 @@ impl Cloud {
             *e = (*e).max(f.token);
         }
         match self.write("head", &next, cond).await {
-            Ok(_) => {}
+            Ok(_) => self.saw(next.seq),
             Err(CloudError::Store(StoreError::Conflict)) => return Err(CloudError::Raced),
             Err(e) => return Err(e),
         }
@@ -412,9 +464,13 @@ impl Cloud {
                 return Ok(());
             }
             next.fences.insert(job.to_owned(), token);
+            next.seq += 1;
             next.at = Utc::now();
             match self.write("head", &next, cond).await {
-                Ok(_) => return Ok(()),
+                Ok(_) => {
+                    self.saw(next.seq);
+                    return Ok(());
+                }
                 Err(CloudError::Store(StoreError::Conflict)) => continue,
                 Err(e) => return Err(e),
             }
