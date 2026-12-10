@@ -7,8 +7,7 @@ use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand};
-use director_core::advisor::{self, AdvisorBudget, AdvisorEnv, Applied, Attached, Thread};
-use director_core::memory::{Filter, MemoryStore};
+use director_core::advisor::{self, AdvisorBudget, Applied, Thread};
 use director_core::skill_assist::printable;
 
 /// Model-written text for one line of the terminal.
@@ -74,58 +73,6 @@ pub enum AdvisorCommand {
         #[arg(long = "check")]
         checks: Vec<String>,
     },
-}
-
-async fn gather(repo: &Path, state: &Path, attach: Option<&str>) -> Result<AdvisorEnv> {
-    let memory = match MemoryStore::open(&state.join("memory.db")).await {
-        Ok(m) => m
-            .list(&Filter::default())
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .map(|r| format!("[{:?}] {}", r.category, r.statement))
-            .collect(),
-        Err(_) => Vec::new(),
-    };
-    let db = state.join("director.db");
-    let journal = director_core::Journal::open(&db).await?;
-    let tasks = journal.recent_tasks(50).await.unwrap_or_default();
-    let attached = match attach {
-        None => None,
-        Some(r) if r.starts_with("task:") => {
-            let id = r.trim_start_matches("task:");
-            let tid: director_contracts::TaskId = id
-                .parse()
-                .map_err(|_| anyhow::anyhow!("bad task id `{id}`"))?;
-            let goal = journal
-                .task_goal(tid)
-                .await?
-                .with_context(|| format!("no task {id}"))?;
-            let state = journal.task_state(tid).await?.unwrap_or_default();
-            let evidence = journal.task_evidence(tid).await.unwrap_or_default();
-            Some(Attached {
-                reference: r.to_owned(),
-                text: format!(
-                    "Task {id} [{state}]\nGoal:\n{}\nEvidence:\n{}",
-                    serde_json::to_string_pretty(&goal)?,
-                    serde_json::to_string_pretty(&evidence)?
-                ),
-            })
-        }
-        Some(r) => {
-            let s = crate::sessions_cmd::find(r)?;
-            Some(Attached {
-                reference: s.summary.reference(),
-                text: director_agents::sessions::to_markdown(&s),
-            })
-        }
-    };
-    Ok(AdvisorEnv {
-        repo: repo.to_owned(),
-        memory,
-        tasks,
-        attached,
-    })
 }
 
 fn print_handoffs(t: &Thread, only: Option<&[usize]>) {
@@ -214,7 +161,14 @@ pub async fn run(args: AdvisorArgs) -> Result<ExitCode> {
                 t.model.clone_from(m);
             }
             let attach = attach.or_else(|| t.attached.clone());
-            let env = gather(&repo, &state, attach.as_deref()).await?;
+            let env = advisor::gather(
+                &repo,
+                &state,
+                attach.as_deref(),
+                director_core::home::director_home().as_deref(),
+            )
+            .await
+            .map_err(|e| anyhow::anyhow!(e))?;
             if t.attached.is_none() {
                 t.attached = env.attached.as_ref().map(|a| a.reference.clone());
             }

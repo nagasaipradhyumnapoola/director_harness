@@ -518,6 +518,73 @@ pub async fn converse(
     out
 }
 
+/// Gathers what the Advisor may read for the project at `repo`, whose state
+/// is in `state_dir`. `attach` makes a side chat: `task:<id>` for a
+/// Director task, else a session reference (`claude:<id>`, `codex:<id>`),
+/// looked up with Director's imported copies under `home`.
+pub async fn gather(
+    repo: &Path,
+    state_dir: &Path,
+    attach: Option<&str>,
+    home: Option<&Path>,
+) -> Result<AdvisorEnv, String> {
+    let memory = match crate::memory::MemoryStore::open(&state_dir.join("memory.db")).await {
+        Ok(m) => m
+            .list(&crate::memory::Filter::default())
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|r| format!("[{:?}] {}", r.category, r.statement))
+            .collect(),
+        Err(_) => Vec::new(),
+    };
+    let journal = crate::Journal::open(&state_dir.join("director.db"))
+        .await
+        .map_err(|e| e.to_string())?;
+    let tasks = journal.recent_tasks(50).await.unwrap_or_default();
+    let attached = match attach {
+        None => None,
+        Some(r) if r.starts_with("task:") => {
+            let id = r.trim_start_matches("task:");
+            let tid: director_contracts::TaskId =
+                id.parse().map_err(|_| format!("bad task id `{id}`"))?;
+            let goal = journal
+                .task_goal(tid)
+                .await
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| format!("no task {id}"))?;
+            let state = journal
+                .task_state(tid)
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            let evidence = journal.task_evidence(tid).await.unwrap_or_default();
+            Some(Attached {
+                reference: r.to_owned(),
+                text: format!(
+                    "Task {id} [{state}]\nGoal:\n{}\nEvidence:\n{}",
+                    serde_json::to_string_pretty(&goal).unwrap_or_default(),
+                    serde_json::to_string_pretty(&evidence).unwrap_or_default()
+                ),
+            })
+        }
+        Some(r) => {
+            let s = director_agents::sessions::find(r, home)?;
+            Some(Attached {
+                reference: s.summary.reference(),
+                text: director_agents::sessions::to_markdown(&s),
+            })
+        }
+    };
+    Ok(AdvisorEnv {
+        repo: repo.to_owned(),
+        memory,
+        tasks,
+        attached,
+    })
+}
+
 /// `<state>/advisor`.
 pub fn root(state_dir: &Path) -> PathBuf {
     state_dir.join("advisor")
