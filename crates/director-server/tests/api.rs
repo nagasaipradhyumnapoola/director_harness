@@ -375,3 +375,61 @@ async fn connecting_a_model_stores_the_key_and_never_returns_it() {
         );
     }
 }
+
+#[tokio::test]
+async fn the_time_machine_checkpoints_lists_and_restores() {
+    let s = start().await;
+    let repo = s._tmp.path().join("site");
+    std::fs::create_dir_all(&repo).expect("mkdir");
+    std::fs::write(repo.join("index.html"), "<h1>v1</h1>\n").expect("write");
+    let id = s.add_project(&repo).await;
+
+    let (code, empty) = s.get(&format!("/projects/{id}/versions")).await;
+    assert_eq!((code, &empty["initialized"]), (200, &json!(false)));
+
+    // The first checkpoint starts the history.
+    let (code, first) = s
+        .post(
+            &format!("/projects/{id}/versions"),
+            json!({"message": "first"}),
+        )
+        .await;
+    assert_eq!(code, 200, "{first}");
+    let v1 = first["version"].as_str().expect("id").to_owned();
+
+    std::fs::write(repo.join("index.html"), "<h1>v2</h1>\n").expect("write");
+    let (_, list) = s.get(&format!("/projects/{id}/versions")).await;
+    assert_eq!(list["unsaved"]["modified"], json!(["index.html"]));
+    assert_eq!(list["versions"][0]["version"]["kind"], "baseline");
+    assert_eq!(list["versions"][0]["verification"]["state"], "unverified");
+    s.post(
+        &format!("/projects/{id}/versions"),
+        json!({"message": "second"}),
+    )
+    .await;
+    let (_, list) = s.get(&format!("/projects/{id}/versions")).await;
+    assert_eq!(list["versions"].as_array().map(Vec::len), Some(2));
+    assert_eq!(list["versions"][0]["head"], true);
+
+    let (code, shown) = s
+        .get(&format!("/projects/{id}/versions/{}", &v1[..12]))
+        .await;
+    assert_eq!((code, &shown["files"]), (200, &json!(["index.html"])));
+    assert_eq!(s.get(&format!("/projects/{id}/versions/zzzz")).await.0, 404);
+
+    let (code, r) = s
+        .post(&format!("/projects/{id}/versions/{v1}/restore"), json!({}))
+        .await;
+    assert_eq!(code, 200, "{r}");
+    assert_eq!(
+        std::fs::read_to_string(repo.join("index.html")).expect("read"),
+        "<h1>v1</h1>\n"
+    );
+    let (code, _) = s
+        .post(
+            &format!("/projects/{id}/versions/{v1}/restore"),
+            json!({"paths": ["missing.txt"]}),
+        )
+        .await;
+    assert_eq!(code, 404);
+}

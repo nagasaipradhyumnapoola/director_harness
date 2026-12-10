@@ -1,4 +1,4 @@
-import { FolderPlus, History, MessageSquare, PlugZap } from "lucide-react";
+import { Clock, FolderPlus, History, MessageSquare, PlugZap } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { LiveDot, PixelGlyph } from "@/components/glyph";
 import { Button } from "@/components/ui/button";
@@ -10,8 +10,9 @@ import { ChatView } from "@/views/chat";
 import { ProvidersView } from "@/views/providers";
 import { SessionsView } from "@/views/sessions";
 import { TaskPanel } from "@/views/tasks";
+import { VersionsView } from "@/views/versions";
 
-type View = "chat" | "sessions" | "providers";
+type View = "chat" | "versions" | "sessions" | "providers";
 const PROJECT_KEY = "director.project";
 
 export function App() {
@@ -94,6 +95,7 @@ function Shell({ conn }: { conn: Connection }) {
 
   const nav: { id: View; label: string; icon: typeof MessageSquare }[] = [
     { id: "chat", label: "Advisor", icon: MessageSquare },
+    { id: "versions", label: "Time Machine", icon: Clock },
     { id: "sessions", label: "Sessions", icon: History },
     { id: "providers", label: "Providers", icon: PlugZap },
   ];
@@ -170,6 +172,8 @@ function Shell({ conn }: { conn: Connection }) {
           />
         ) : view === "providers" ? (
           <ProvidersView client={client} />
+        ) : view === "versions" && project ? (
+          <VersionsView client={client} project={project} />
         ) : project ? (
           <ChatView client={client} project={project} attach={attach} onAttachUsed={() => setAttach(null)} />
         ) : (

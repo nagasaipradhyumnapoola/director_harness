@@ -149,6 +149,49 @@ export interface Connection {
   token: string;
 }
 
+
+/** Native version control (Time Machine). */
+export type Changes = { added: string[]; modified: string[]; removed: string[] };
+export type VersionVerification = {
+  state: "verified" | "partially_verified" | "failed" | "stale" | "unverified";
+  runs: [string, string][];
+  evidence: number;
+  passing: number;
+};
+export type ProjectVersion = {
+  parents: string[];
+  kind: string;
+  files: number;
+  bytes: number;
+  created_at: string;
+  created_by: string;
+  device: string;
+  execution_host: string;
+  description: string;
+  tasks?: string[];
+  restored_from?: string;
+  state?: string;
+};
+export type TimelineRow = {
+  id: string;
+  version: ProjectVersion;
+  changes: Changes;
+  branches: string[];
+  label: string | null;
+  pinned: boolean;
+  head: boolean;
+  unreachable: boolean;
+  verification: VersionVerification | null;
+  cloud: string;
+};
+export type Timeline = {
+  initialized: boolean;
+  branch?: string | null;
+  unsaved?: Changes;
+  merging?: { theirs_name: string; conflicts: string[] } | null;
+  versions: TimelineRow[];
+};
+
 export class ApiError extends Error {
   constructor(
     readonly status: number,
@@ -203,6 +246,18 @@ export class Client {
   runs = (project: string) => this.call<RunInfo[]>("GET", `/projects/${project}/runs`);
   cancelRun = (project: string, run: string) =>
     this.call<{ cancelled: string }>("POST", `/projects/${project}/runs/${run}/cancel`, {});
+  versions = (project: string, all = false) =>
+    this.call<Timeline>("GET", `/projects/${project}/versions${all ? "?all=true" : ""}`);
+  checkpoint = (project: string, message: string) =>
+    this.call<{ version: string; created: boolean; changes: Changes }>("POST", `/projects/${project}/versions`, {
+      message,
+    });
+  restoreVersion = (project: string, version: string, paths: string[] = []) =>
+    this.call<{ recovery: string | null; version: string; changes: Changes }>(
+      "POST",
+      `/projects/${project}/versions/${version}/restore`,
+      { paths },
+    );
   threads = (project: string) => this.call<ThreadSummary[]>("GET", `/projects/${project}/advisor/threads`);
   thread = (project: string, id: string) => this.call<Thread>("GET", `/projects/${project}/advisor/threads/${id}`);
   ask = (project: string, body: { message: string; model?: string; thread?: string; attach?: string }) =>

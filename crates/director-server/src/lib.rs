@@ -29,6 +29,7 @@ use axum::{Json, Router};
 use director_core::Journal;
 use director_core::advisor::{self, AdvisorBudget, Applied, HandoffKind, Thread};
 use director_core::home::{Project, projects, record_repo};
+use director_core::versions;
 use director_providers::accounts::{Account, Accounts};
 use director_providers::keys::{self, KeyStore};
 use serde::{Deserialize, Serialize};
@@ -239,6 +240,15 @@ pub fn router(state: AppState) -> Router {
         .route("/projects/{id}/events", get(events))
         .route("/projects/{id}/runs", get(list_runs).post(start_run))
         .route("/projects/{id}/runs/{run}/cancel", post(cancel_run))
+        .route(
+            "/projects/{id}/versions",
+            get(list_versions).post(checkpoint_version),
+        )
+        .route("/projects/{id}/versions/{version}", get(show_version))
+        .route(
+            "/projects/{id}/versions/{version}/restore",
+            post(restore_version),
+        )
         .route("/projects/{id}/advisor/threads", get(threads))
         .route("/projects/{id}/advisor/threads/{thread}", get(thread))
         .route("/projects/{id}/advisor/ask", post(ask))
@@ -387,6 +397,172 @@ async fn tasks(
         .await
         .map_err(ApiError::internal)?;
     Ok(Json(task_rows(rows)))
+}
+
+#[derive(Deserialize)]
+struct VersionsQuery {
+    limit: Option<usize>,
+    #[serde(default)]
+    all: bool,
+}
+
+/// The Time Machine of a project (spec §64), newest first.
+async fn list_versions(
+    State(s): State<AppState>,
+    UrlPath(id): UrlPath<String>,
+    Query(q): Query<VersionsQuery>,
+) -> ApiResult {
+    let p = project(&s, &id)?;
+    let Some(vcs) = versions::open(&p.state_dir).map_err(ApiError::internal)? else {
+        return Ok(Json(json!({"initialized": false, "versions": []})));
+    };
+    let j = s.journal(&p.state_dir).await?;
+    let rows = versions::timeline(&vcs, Some(&j), q.limit.unwrap_or(50).min(500), q.all)
+        .await
+        .map_err(ApiError::internal)?;
+    let refs = vcs.refs().map_err(ApiError::internal)?;
+    let changes = tokio::task::spawn_blocking({
+        let vcs = vcs.clone();
+        let repo = p.repo.clone();
+        move || {
+            director_tools::Workspace::new(&repo)
+                .map_err(|e| e.to_string())
+                .and_then(|ws| vcs.status(&ws).map_err(|e| e.to_string()))
+        }
+    })
+    .await
+    .map_err(ApiError::internal)?
+    .map_err(ApiError::internal)?;
+    Ok(Json(json!({
+        "initialized": true,
+        "branch": refs.branch(),
+        "unsaved": changes,
+        "merging": vcs.merge_state().map_err(ApiError::internal)?,
+        "versions": rows,
+    })))
+}
+
+#[derive(Deserialize)]
+struct NewCheckpoint {
+    #[serde(default)]
+    message: String,
+}
+
+/// Records the project now (starting its history if it has none).
+async fn checkpoint_version(
+    State(s): State<AppState>,
+    UrlPath(id): UrlPath<String>,
+    Json(b): Json<NewCheckpoint>,
+) -> ApiResult {
+    let p = project(&s, &id)?;
+    let existing = versions::open(&p.state_dir).map_err(ApiError::internal)?;
+    let vcs = match existing {
+        Some(v) => v,
+        None => {
+            director_vcs::Vcs::init(&versions::vcs_dir(&p.state_dir)).map_err(ApiError::internal)?
+        }
+    };
+    let first = vcs.head().map_err(ApiError::internal)?.is_none();
+    let message = if b.message.trim().is_empty() {
+        "Checkpoint".to_owned()
+    } else {
+        b.message.trim().chars().take(200).collect()
+    };
+    let mut o = versions::Options::new(director_vcs::CheckpointKind::User, message);
+    o.allow_empty = first;
+    let r = versions::checkpoint(&vcs, &p.repo, &p.state_dir, o)
+        .await
+        .map_err(|e| match e {
+            versions::VersionsError::Vcs(director_vcs::VcsError::MergeInProgress) => {
+                ApiError(StatusCode::CONFLICT, e.to_string())
+            }
+            e => ApiError::internal(e),
+        })?;
+    Ok(Json(
+        json!({"version": r.id, "created": r.created, "changes": r.changes}),
+    ))
+}
+
+async fn show_version(
+    State(s): State<AppState>,
+    UrlPath((id, version)): UrlPath<(String, String)>,
+) -> ApiResult {
+    let p = project(&s, &id)?;
+    let vcs = versions::open(&p.state_dir)
+        .map_err(ApiError::internal)?
+        .ok_or_else(|| ApiError::missing("no version history"))?;
+    let vid = vcs
+        .resolve(&version)
+        .map_err(|e| ApiError::missing(e.to_string()))?;
+    let v = vcs.version(&vid).map_err(ApiError::internal)?;
+    let j = s.journal(&p.state_dir).await?;
+    let b = versions::binding(&j, &vcs, &v)
+        .await
+        .map_err(ApiError::internal)?;
+    let files: Vec<String> = vcs
+        .files(&vid)
+        .map_err(ApiError::internal)?
+        .into_keys()
+        .collect();
+    Ok(Json(
+        json!({"id": vid, "version": v, "verification": b, "files": files}),
+    ))
+}
+
+#[derive(Deserialize)]
+struct RestoreBody {
+    #[serde(default)]
+    paths: Vec<String>,
+}
+
+/// Restores a version's files (all, or some). Refused while a run is
+/// working on the project, which would race the restore.
+async fn restore_version(
+    State(s): State<AppState>,
+    UrlPath((id, version)): UrlPath<(String, String)>,
+    Json(b): Json<RestoreBody>,
+) -> ApiResult {
+    let p = project(&s, &id)?;
+    let busy =
+        s.0.runs
+            .lock()
+            .map_err(ApiError::internal)?
+            .values()
+            .any(|r| r.info.project == id && r.info.status == "running");
+    if busy {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "a run is working on this project; wait for it or stop it first".into(),
+        ));
+    }
+    let vcs = versions::open(&p.state_dir)
+        .map_err(ApiError::internal)?
+        .ok_or_else(|| ApiError::missing("no version history"))?;
+    let (tree, _) = versions::state_tree(&vcs, &p.state_dir)
+        .await
+        .map_err(ApiError::internal)?;
+    let repo = p.repo.clone();
+    let out = tokio::task::spawn_blocking(move || {
+        let ws = director_tools::Workspace::new(&repo).map_err(ApiError::internal)?;
+        vcs.restore(&ws, &version, &b.paths, Some(tree))
+            .map_err(|e| match e {
+                director_vcs::VcsError::Unknown(_) | director_vcs::VcsError::Ambiguous(_) => {
+                    ApiError::missing(e.to_string())
+                }
+                director_vcs::VcsError::MergeInProgress => {
+                    ApiError(StatusCode::CONFLICT, e.to_string())
+                }
+                e => ApiError::internal(e),
+            })
+    })
+    .await
+    .map_err(ApiError::internal)??;
+    let (recovery, published) = out;
+    Ok(Json(json!({
+        "recovery": recovery,
+        "version": published.id,
+        "changes": published.changes,
+    })))
 }
 
 async fn task(

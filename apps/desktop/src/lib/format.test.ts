@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { nextCursor } from "./api";
-import { ago, eventLine, islandLines, stateLook } from "./format";
+import { ago, eventLine, islandLines, stateLook, verificationLook } from "./format";
 
 describe("stateLook", () => {
   it("maps waiting states to the warning tone", () => {
@@ -79,5 +79,13 @@ describe("islandShape", () => {
     expect(readIslandMode(null)).toBe("always");
     expect(readIslandMode("needs")).toBe("needs");
     expect(readIslandMode("bogus")).toBe("always");
+  });
+});
+
+describe("verificationLook", () => {
+  it("never shows an unknown state as verified", () => {
+    expect(verificationLook("verified").tone).toBe("success");
+    expect(verificationLook("stale").label).toBe("evidence stale");
+    expect(verificationLook("something new").tone).toBe("idle");
   });
 });

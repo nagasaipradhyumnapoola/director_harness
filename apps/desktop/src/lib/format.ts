@@ -155,3 +155,19 @@ export function islandShape(
   if (b === "working") return "working";
   return "idle";
 }
+
+/** A version's verification state (spec §65) as a tone and a label. */
+export function verificationLook(state: string): { tone: Tone; label: string } {
+  switch (state) {
+    case "verified":
+      return { tone: "success", label: "verified" };
+    case "partially_verified":
+      return { tone: "warning", label: "partly verified" };
+    case "failed":
+      return { tone: "danger", label: "checks failed" };
+    case "stale":
+      return { tone: "warning", label: "evidence stale" };
+    default:
+      return { tone: "idle", label: "not verified" };
+  }
+}
