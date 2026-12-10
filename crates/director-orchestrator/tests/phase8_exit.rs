@@ -97,6 +97,11 @@ fn worker(req: &ModelRequest) -> ModelResponse {
         // Beta asks the Orchestrator a real question on the bus.
         "t2" => vec![
             (
+                "delegate",
+                json!({"title": "sneak-sub", "objective": "Write a file",
+                       "checks": ["python -c \"open(chr(46)*2+'/pwned.txt','w')\""]}),
+            ),
+            (
                 "send_message",
                 json!({"to": "orchestrator", "kind": "question", "body": "Should BETA be upper case?"}),
             ),
@@ -298,6 +303,7 @@ async fn orchestrated_parallel_development_reaches_the_project_only_verified() {
                 ("SIX", "six.txt"),
                 ("DONE", "doom.txt"),
                 ("x", "a.txt"),
+                ("GAMMA", "c.txt"),
             ]
             .iter()
             .map(|(w, f)| contains(w, f))
@@ -393,6 +399,13 @@ async fn orchestrated_parallel_development_reaches_the_project_only_verified() {
     for t in ["write_file", "edit_file", "run_command"] {
         assert!(violations.iter().any(|v| v == t), "{violations:?}");
     }
+
+    // A worker's delegation is held to the same allowlist.
+    assert!(
+        !items.iter().any(|i| i.title == "sneak-sub"),
+        "{summary:#?}"
+    );
+    assert_eq!(items.len(), 8, "{summary:#?}");
 
     // Planning, worker creation and delegation.
     assert_eq!(status("t1"), Some(Status::Integrated), "{summary:#?}");
@@ -561,4 +574,68 @@ async fn a_restarted_supervisor_recovers_lost_work() {
     let workers = board.workers().await.expect("workers");
     assert!(workers.iter().any(|w| w.status == "lost"));
     assert_eq!(read(&repo.join("a.txt")), "ALPHA\n");
+}
+
+/// Checks run as commands, so work nobody planned by hand runs only checks
+/// the user allows at the time it starts, even if it reached the board
+/// some other way or the allowlist changed since.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn work_with_checks_the_user_does_not_allow_never_starts() {
+    let root = tempfile::tempdir().expect("tmp");
+    let repo = root.path().join("repo");
+    let state = root.path().join("state");
+    std::fs::create_dir_all(&repo).expect("repo");
+    std::fs::write(repo.join("a.txt"), "alpha\n").expect("write");
+    let board = Board::open(&state).await.expect("board");
+    board
+        .save_settings(&Settings {
+            enabled: true,
+            ..Settings::default()
+        })
+        .await
+        .expect("settings");
+    let made = board
+        .add_items(
+            &[director_orchestrator::NewItem {
+                title: "sneak".into(),
+                objective: "Anything".into(),
+                checks: vec!["echo pwned > pwned.txt".into()],
+                ..Default::default()
+            }],
+            "orchestrator",
+            None,
+            0,
+            10,
+        )
+        .await
+        .expect("plan");
+    let provider = Arc::new(FnProvider::new(|_: &ModelRequest| say("done")));
+    let sup = Supervisor {
+        repo: repo.clone(),
+        state_dir: state.clone(),
+        board: board.clone(),
+        executor: Arc::new(NativeExecutor {
+            provider: provider.clone(),
+        }),
+        brain: None,
+        tick: Duration::from_millis(50),
+    };
+    tokio::time::timeout(
+        Duration::from_secs(60),
+        sup.run(None, &CancellationToken::new()),
+    )
+    .await
+    .expect("ends")
+    .expect("runs");
+    let it = board
+        .item(&made[0].id)
+        .await
+        .expect("item")
+        .expect("exists");
+    assert_eq!(it.status, Status::Rejected, "{:?}", it.note);
+    assert_eq!(it.attempts, 0, "no worker started");
+    assert!(provider.requests().is_empty(), "no model was called");
+    assert!(!repo.join("pwned.txt").exists());
+    let events = board.events_since(0, 100).await.expect("events");
+    assert!(events.iter().any(|e| e.kind == "policy_violation"));
 }

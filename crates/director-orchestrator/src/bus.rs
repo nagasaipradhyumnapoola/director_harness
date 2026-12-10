@@ -130,7 +130,18 @@ impl WorkerBus {
                 return Err(why);
             }
         }
+        if new.checks.is_empty() {
+            return Err("give the delegated item checks that pass only when it is done".into());
+        }
         for c in &new.checks {
+            // A worker's text is a model's text: as for the Orchestrator,
+            // a check is one the user allowed, word for word.
+            if !self.settings.check_allowed(c) {
+                return Err(format!(
+                    "check `{c}` is not one the user allowed. Use exactly one of: {}",
+                    crate::agent::allowed_list(&self.settings)
+                ));
+            }
             if let Some(why) =
                 guard::check_refused(c).or_else(|| guard::text_refused(c, &protected))
             {

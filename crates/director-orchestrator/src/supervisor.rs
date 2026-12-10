@@ -161,12 +161,39 @@ impl Supervisor {
             .ok_or_else(|| OrchestratorError::Invalid("the project has no version".into()))?;
         let deny = worker::deny_commands(&self.repo);
         let protected = agent::protected(&self.repo, &self.state_dir);
-        for item in self.board.ready().await?.into_iter().take(free) {
+        let mut started = 0;
+        for item in self.board.ready().await? {
+            if started == free {
+                break;
+            }
+            // Checks run as commands. Work the user did not plan by hand
+            // runs only checks the user allows now, whoever planned it and
+            // however the settings changed since.
+            if item.created_by != "user"
+                && let Some(c) = item.checks.iter().find(|c| !settings.check_allowed(c))
+            {
+                let note = format!("check `{c}` is not one the user allows");
+                if self
+                    .board
+                    .transition(&item.id, &[Status::Pending], Status::Rejected, Some(&note))
+                    .await?
+                {
+                    self.board
+                        .event(
+                            "policy_violation",
+                            Some(&item.id),
+                            json!({"check": c, "created_by": item.created_by}),
+                        )
+                        .await?;
+                }
+                continue;
+            }
             let lease =
                 chrono::Duration::minutes(i64::try_from(settings.worker_minutes).unwrap_or(30));
             let Some(worker) = self.board.claim(&item.id, &short(&head), lease).await? else {
                 continue;
             };
+            started += 1;
             let dir = self.work_dir(&worker);
             if dir.exists() {
                 std::fs::remove_dir_all(&dir)?;
