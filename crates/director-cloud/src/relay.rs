@@ -207,6 +207,22 @@ fn may_touch(who: &TokenEntry, key: &str) -> bool {
             .is_some_and(|p| key.starts_with(&format!("p/{p}/")) || key == format!("p/{p}/"))
 }
 
+/// What a device may write, by the shape of the key inside its project.
+/// Values other devices rely on are created once (objects, jobs, messages,
+/// results) or moved only from the version the writer read (the head, a
+/// lease); only a runtime's own status line may be overwritten freely.
+fn device_may_write(key: &str, cond: &Put) -> bool {
+    let rest: Vec<&str> = key.splitn(3, '/').nth(2).unwrap_or("").split('/').collect();
+    let create_only = matches!(cond, Put::IfAbsent);
+    let cas = matches!(cond, Put::IfAbsent | Put::IfMatch(_));
+    match rest.as_slice() {
+        ["o", _] | ["j", _, "job" | "result"] | ["j", _, "m", _] => create_only,
+        ["head"] | ["j", _, "lease"] => cas,
+        ["rt", _] => true,
+        _ => false,
+    }
+}
+
 fn error(status: StatusCode, msg: &str) -> Response {
     (status, Json(serde_json::json!({ "error": msg }))).into_response()
 }
@@ -280,6 +296,12 @@ async fn put_value(
     let Some(cond) = condition(&h) else {
         return error(StatusCode::BAD_REQUEST, "unreadable condition header");
     };
+    if !who.admin && !device_may_write(&key, &cond) {
+        return error(
+            StatusCode::FORBIDDEN,
+            "devices may only create this value or move it from the version they read",
+        );
+    }
     match r.store.put(&key, body.to_vec(), cond).await {
         Ok(tag) => {
             let mut resp = StatusCode::OK.into_response();
@@ -294,6 +316,9 @@ async fn delete_value(State(r): Shared, UrlPath(key): UrlPath<String>, h: Header
     let Some(who) = r.caller(&h).await else {
         return error(StatusCode::UNAUTHORIZED, "unknown token");
     };
+    if !who.admin {
+        return error(StatusCode::FORBIDDEN, "only the admin token deletes");
+    }
     if check_key(&key).is_err() || !may_touch(&who, &key) {
         return error(StatusCode::FORBIDDEN, "not this token's project");
     }
@@ -642,6 +667,23 @@ pub fn names(devices: &[DeviceToken]) -> BTreeMap<String, Option<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn devices_write_only_the_way_their_role_needs() {
+        let tag = || Put::IfMatch(Etag("ab".into()));
+        assert!(device_may_write("p/x/o/abcd", &Put::IfAbsent));
+        assert!(!device_may_write("p/x/o/abcd", &Put::Any));
+        assert!(!device_may_write("p/x/o/abcd", &tag()));
+        assert!(device_may_write("p/x/head", &tag()));
+        assert!(device_may_write("p/x/head", &Put::IfAbsent));
+        assert!(!device_may_write("p/x/head", &Put::Any));
+        assert!(device_may_write("p/x/j/1/lease", &tag()));
+        assert!(!device_may_write("p/x/j/1/result", &tag()));
+        assert!(device_may_write("p/x/j/1/m/2", &Put::IfAbsent));
+        assert!(device_may_write("p/x/rt/vps", &Put::Any));
+        assert!(!device_may_write("p/x/other", &Put::IfAbsent));
+        assert!(!device_may_write("p/x/j/1/job/extra", &Put::IfAbsent));
+    }
 
     #[test]
     fn unreadable_conditions_refuse_the_write() {

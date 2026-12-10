@@ -128,6 +128,15 @@ async fn devices_share_a_project_through_the_relay() {
         other.put(&head, b"x".to_vec(), Put::IfAbsent).await,
         Err(StoreError::Conflict)
     ));
+    // Devices cannot overwrite or delete what others rely on.
+    assert!(matches!(
+        other.put(&head, b"x".to_vec(), Put::Any).await,
+        Err(StoreError::Unauthorized(_))
+    ));
+    assert!(matches!(
+        other.delete(&head).await,
+        Err(StoreError::Unauthorized(_))
+    ));
     assert!(relay.revoke("phone").await.expect("revoke"));
     assert!(matches!(
         other.get(&head).await,
