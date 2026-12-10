@@ -10,7 +10,7 @@ Each phase ships a working increment and is pushed to GitHub when its exit evide
 | **3** Root-cause intelligence | §120 | §132; DistDebug subset |
 | **4** Context, memory, skills | §121 | §136–140 |
 | **5** Adaptive profiles | §122 | first full headline benchmark run |
-| **6** Interface & interoperability | §123 | desktop app per UI brief, status island, BYOK/local/subscriptions, external adapters, Advisor |
+| **6** Interface & interoperability | §123 | desktop app per UI brief, status island, BYOK/local/subscriptions, external adapters, Advisor — **done** (§142, §143, §161) |
 | **7** Native version control | §124 | §148 without Git |
 | **8** Orchestration | §125 | §144, §156 |
 | **9** Remote runtime & BYOC | §126 | §149–155, laptop-off continuation |
@@ -133,6 +133,17 @@ Goal (§122, §17): use the least scaffolding that is enough for the task and th
 6. **Exit tests, docs, push.**
 
 ## Phase 6 breakdown
+
+Status as of 2026-12-10: steps 1 to 7 are built and tested (ADR-020 to ADR-024).
+- **Exit tests.**
+  - §142: `crates/director-agents/tests/phase6_sessions.rs` resumes a Claude Code and a Codex session through stand-in CLIs, with their original models, and checks every reason an exact continuation is refused.
+  - §143: `crates/director-core/tests/phase6_advisor.rs` runs an Advisor conversation that tries to edit, write and run. The files, the README and the journal are unchanged, and handoffs act only when applied.
+  - §161: `crates/director-cli/tests/phase6_first_run.rs` starts from a clean install and uses only the API. It creates a project, connects a model, talks to the Advisor, then runs a real task with the real binary to VERIFIED with evidence, and sees it on the island. It also cancels a run.
+  - The API itself is covered by `crates/director-server/tests/api.rs`: token, Host check, cursor replay over HTTP and WebSocket, handoff confirmation by hash, and keys never returned. The UI logic is covered by vitest.
+- **Not built in this phase.**
+  - Permission requests in the chat, plan, ask and build modes, and token and cost readouts in the task panel. They wait for the runtime to expose approvals and usage over the API.
+  - The island's "limit hit" reason. Usage limits are not journaled yet.
+  - A Linux and macOS build of the shell in CI.
 
 Goal (§123): one desktop surface over the same runtime, and every way of reaching a model. The user's UI brief (`docs/design/UI_STYLE_PROMPT.md`) decides the look; Orca is inspiration only (ADR-002). Features with their own later phases (orchestrator §45, bots, automations, remote hosts) get no UI yet.
 

@@ -119,6 +119,44 @@ How much of Director's scaffolding a run uses is a versioned profile, not a fixe
 - **`--without review,baseline,...`** switches single elements off, to measure what each is worth. Removing `context` still keeps your pinned rules.
 - **`director profiles list|show|stats`** reports the verified rate, escalations, calls, tokens and cost per profile version and kind of task. **`director eval evals/smoke/suite.toml --model ... --config auto,direct,standard,bare`** runs a suite of fixture tasks under each configuration, each in a fresh copy, and tabulates which configuration verified which task at what cost.
 
+### Models, accounts and agent CLIs
+
+- **Any provider.** Presets cover Anthropic, OpenAI, Gemini, OpenRouter, Groq, DeepSeek, xAI, Mistral and others, plus local servers (Ollama, LM Studio, vLLM, llama.cpp) and any OpenAI-compatible endpoint. A model is named `[account@]preset/model`.
+- **Several accounts per provider**, each with a default model, a base URL, an order and a paused flag. They are kept in the Director home with no secrets in the file. Keys go to the OS keychain, and environment variables still win.
+- `director providers list|add|key set|test|models|local`. Key checks and model discovery use each provider's own model list. Local servers are probed, and their models are checked against this machine's RAM and GPU memory before you pick one.
+- **Subscriptions.** Agent CLIs you are already signed in to (Claude Code, Codex, Gemini CLI and others) run with `director run --agent <id>`. Director shows their login status by running the CLI's own status command and never reads their tokens.
+
+### Sessions from other harnesses
+
+- `director sessions list|search|show|import|export` reads Claude Code and Codex history from disk. It covers titles, folders, branches, models, messages, tool calls and the files touched. Hidden reasoning and credentials are skipped.
+- **`director sessions resume <ref>`** continues a session exactly, through its own CLI and with its original model. When that cannot happen (the CLI is missing, the file is gone, the folder was moved), it says why and stops.
+- **`director sessions continue <ref> --model ...`** starts a new task from a reconstructed transcript. The task is labelled `[RECONSTRUCTED CONTINUATION]` and says what is missing. Director never swaps the model silently.
+
+### The Advisor
+
+- `director advisor ask "..." --model preset/model` starts a project-aware conversation for brainstorming, planning, reviewing a plan or writing a prompt.
+- **It is read-only.** It can read files and search, and it can see project memory and recent tasks. It cannot write, run commands or start work, and a refused tool is recorded.
+- `--attach <session ref | task:<id>>` makes it a side chat about that conversation.
+- **It hands work over only when you apply a handoff:** `director advisor apply <thread> <n>`. Prompts are copied, and drafts and proposals are saved. A task for an agent is shown in full and runs only after you confirm, optionally in its own worktree.
+
+### Desktop app and local API
+
+- **`director serve`** is a loopback-only HTTP API with a WebSocket event stream, used by the desktop app.
+  - Every call needs the per-install token in `<Director home>/server/token`. A request whose `Host` is not the loopback address is refused, which stops DNS-rebinding pages.
+  - Events carry a cursor, so a client that reconnects resumes where it stopped.
+  - Starting an Advisor handoff over the API needs `confirm` and the SHA-256 of the exact text the user saw.
+- **The desktop app** (`apps/desktop`, Tauri 2) starts that API itself. It has:
+  - projects;
+  - the Advisor workspace;
+  - a task panel: start or stop a task, live activity;
+  - session history;
+  - providers: connect a model, the key goes to the keychain.
+- **The status island** is a separate always-on-top window, pinned to the top of the screen. It shows what needs you first, then problems, finished tasks and work in progress. It can be on, limited to "when needed", or off.
+
+```powershell
+cd apps/desktop; npm ci; npm run tauri dev
+```
+
 Other commands: `director agents`, `director providers`, `director status <task>`, `director failures [task]`, `director doctor`. Add `--json` to `run` for machine-readable events and results. SWE-bench tooling lives in [benchmarks/](benchmarks/README.md).
 
 ## Goals
@@ -138,12 +176,12 @@ Rust + Tokio, SQLite (SQLx, FTS5), Axum local API, Tauri 2 + React + TypeScript 
 |---|---|
 | [MASTER_REQUIREMENTS](docs/MASTER_REQUIREMENTS.md) | Requirements R-001…R-096 with phase and acceptance test |
 | [ARCHITECTURE](docs/ARCHITECTURE.md) | Process model, layers, storage |
-| [ARCHITECTURE_DECISIONS](docs/ARCHITECTURE_DECISIONS.md) | ADR-001…ADR-013 |
+| [ARCHITECTURE_DECISIONS](docs/ARCHITECTURE_DECISIONS.md) | ADR-001…ADR-024 |
 | [RUNTIME_CONTRACTS](docs/RUNTIME_CONTRACTS.md) | Records, state machine, local API draft |
 | [SECURITY_MODEL](docs/SECURITY_MODEL.md) | Trust boundaries, threats, defaults |
 | [HARNESS_RESEARCH](docs/HARNESS_RESEARCH.md) | Benchmarks and harness research with sources |
 | [EVALUATION_PLAN](docs/EVALUATION_PLAN.md) | Benchmarks, ablations, metrics, phase gates |
-| [IMPLEMENTATION_PLAN](docs/IMPLEMENTATION_PLAN.md) | Phases 0–12 and the breakdowns of Phases 1 to 3 |
+| [IMPLEMENTATION_PLAN](docs/IMPLEMENTATION_PLAN.md) | Phases 0–12 and the breakdowns of Phases 1 to 6 |
 | [UI_STYLE_PROMPT](docs/design/UI_STYLE_PROMPT.md) | Visual style, tokens, status island |
 | [ORCA_UI_REFERENCE](docs/design/ORCA_UI_REFERENCE.md) | UI and interaction inspiration |
 

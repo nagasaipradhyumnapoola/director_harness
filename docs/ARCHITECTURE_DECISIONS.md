@@ -161,3 +161,54 @@ Format: context → decision → consequences. Status `accepted` unless noted. D
   - The default changes from `full` to `auto`, so small checked tasks now run leaner: no memory search, skills, baseline or review.
   - The word lists are blunt. A false "sensitive" costs extra verification, and a missed one is caught by escalation only if verification fails. The lists are meant to be tuned from `director profiles stats` and `director eval` results, not guessed.
   - The selector's 16/16 agreement checks it against cases written with its rules. Evidence that the rules help needs model runs, which are blocked on keys.
+
+## ADR-020 Accounts are files without secrets; keys live in the keychain
+- **Date:** 2026-12-10. **Context:** spec §123 asks for several accounts per provider, local models and existing subscriptions. Keys in project files, or in any file, leak through backups, sync folders and repositories.
+- **Decision:**
+  - An account (`name@preset`) records its default model, base URL, order and paused flag in `<Director home>/providers.toml`.
+  - Its key goes to the OS keychain under `preset:name`. Environment variables still win, so CI and containers need no keychain. The static benchmark binary is built without the keychain.
+  - Agent CLIs are reached through their own logins. Director runs a CLI's status command and never reads its token files.
+  - Local models are checked against this machine's memory before they are offered.
+- **Consequences:** a key typed in the desktop app travels once over the loopback API, which needs the token (ADR-023), into the keychain, and is never returned. Tests inject an in-memory key store and never touch the real keychain.
+
+## ADR-021 Exact continuation or an honest reconstruction, never a silent model swap
+- **Date:** 2026-12-10. **Context:** spec §58 and §142. Users want to pick up Claude Code and Codex sessions in Director. Replaying a transcript into another model is not the same session, and pretending it is would mislead.
+- **Decision:**
+  - Sessions are parsed from the harnesses' own files, read-only. Hidden reasoning, encrypted content and credentials are skipped.
+  - Exact continuation uses the original CLI's resume with the original model and folder.
+  - When any of those is missing, the plan becomes `Reconstructed` with the reason. A reconstructed prompt starts with `[RECONSTRUCTED CONTINUATION]`, keeps the newest turns within a budget, counts what it left out, and runs on a model the user names.
+- **Consequences:** the session formats are private and undocumented, so the parsers are pinned by fixture tests and tolerate unknown record kinds.
+
+## ADR-022 The Advisor is read-only and hands work over only by explicit action
+- **Date:** 2026-12-10. **Context:** spec §44 and §143. A conversation that can quietly start or redirect work blurs who decided what, and its text is model output that may carry injected instructions.
+- **Decision:**
+  - The Advisor's tools only read: files, search, memory, recent tasks and an attached conversation. Secrets are hidden. Any other tool is refused and recorded.
+  - Its output becomes action only through a handoff the user applies: copy a prompt, save a draft, save a proposal, or send a task to an agent. Sending shows the whole text first.
+  - Handoff text with invisible characters is refused, using an allowlist of Unicode categories. The terminal display is sanitized.
+  - Over the API, sending also needs `confirm` and the SHA-256 of the exact text shown, so a client cannot run text it did not display.
+  - A side agent runs in its own worktree on a `director/side-*` branch.
+- **Consequences:** proposals sit as files until the user acts on them. The §143 test checks that the repository, the files and the journal are unchanged after an Advisor conversation that tried to write.
+
+## ADR-023 The local API: loopback, a per-install token, a Host check, cursors
+- **Date:** 2026-12-10. **Context:** the desktop app and the island need a live view of runs. A local HTTP server is reachable by any web page the user opens, through DNS rebinding or plain cross-origin requests.
+- **Decision:**
+  - `bind` refuses any non-loopback address.
+  - Every route but `health` needs a 256-bit token from `<home>/server/token`, readable only by the user on Unix and compared in constant time. Browsers cannot set headers on a WebSocket, so the stream takes the token as a subprotocol, `director-token.<token>`, next to `director.v1`.
+  - The `Host` header must be the loopback address and port; anything else gets 421.
+  - CORS allows only the Tauri origins and the app's dev server. `server.json` names the port and pid, never the token.
+  - Events are streamed from the append-only journal, with its rowid as the cursor. A client resumes by sending its last cursor back.
+  - Runs started through the API are child `director run` processes with logs in the project's state. They can be listed and cancelled. Cancelling kills the process, and the journal keeps the state the run had reached.
+- **Consequences:** any process running as the user can read the token, which is the same trust as the user's own files. The stream polls the journal every 400 ms rather than subscribing, so runs in other processes, such as the CLI, show up too.
+
+## ADR-024 The desktop app embeds the API; the island is its own window
+- **Date:** 2026-12-10. **Context:** spec §81-84 and ADR-009. The app must not depend on a separately started server, and the island must float above other apps.
+- **Decision:**
+  - The Tauri shell starts the API in-process on a free loopback port and gives the UI its address and token through one command. The UI talks only to the API, and Tauri capabilities stay at the core defaults.
+  - The CSP allows connections only to self, IPC and loopback.
+  - The island is a second window: frameless, transparent, always on top, outside the taskbar and never focused. It sizes and centres itself through one command.
+  - The island setting (always, when needed, off) is shared between the windows through localStorage.
+  - The Tauri crate is its own Cargo workspace, so the CLI and benchmark builds need no webview toolchain. CI builds it on Windows, where WebView2 is present.
+- **Consequences:**
+  - Pure UI logic (tones, event lines, the island's shape) is unit-tested in TypeScript. The windows themselves are checked by hand.
+  - Permission prompts inside the chat, and plan, ask and build modes, wait for the runtime to expose approvals over the API.
+
