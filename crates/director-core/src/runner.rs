@@ -27,7 +27,7 @@ use crate::{
     review::{self, ReviewMode, ReviewSettings, Reviewer},
 };
 
-pub use crate::profile::{ContextLevel, Element, Elements, Profile, Scaffold, Tools};
+pub use crate::profile::{ContextLevel, Element, Elements, ModelTier, Profile, Scaffold, Tools};
 
 #[derive(Debug, Clone)]
 pub struct RunConfig {
@@ -39,6 +39,8 @@ pub struct RunConfig {
     /// Why this profile: the selector's reasons, or that the user chose it.
     /// Journaled with the run so results can be traced to the choice.
     pub profile_reasons: Vec<String>,
+    /// The native model's tier: a light model gets the strict tool set.
+    pub model_tier: ModelTier,
     /// Prices for the native model, so the cost budget can be enforced.
     /// Without it native runs report a cost of 0.
     pub pricing: Option<Pricing>,
@@ -69,6 +71,7 @@ impl Default for RunConfig {
             profile: Profile::Standard,
             without: Elements::empty(),
             profile_reasons: Vec::new(),
+            model_tier: ModelTier::Strong,
             pricing: None,
             max_output_tokens: 8192,
             max_repairs: None,
@@ -89,6 +92,9 @@ impl RunConfig {
         let mut s = self.profile.scaffold();
         if let Some(n) = self.max_repairs.filter(|_| s.max_repairs > 0) {
             s.max_repairs = n;
+        }
+        if self.model_tier == ModelTier::Light && s.tools == Tools::Full {
+            s.tools = Tools::Strict;
         }
         for e in self.without.iter() {
             s = s.without(e);
@@ -194,7 +200,10 @@ pub async fn run_task_with(
         ContextLevel::None => &bare,
     };
     // Protected files are refused by the edit tools and watched by the kernel.
-    let protected_toolbox = toolbox.clone().protecting(&kernel.goal().protected_paths);
+    let mut protected_toolbox = toolbox.clone().protecting(&kernel.goal().protected_paths);
+    if sc.tools == Tools::Strict {
+        protected_toolbox = protected_toolbox.creating_only();
+    }
     let toolbox = &protected_toolbox;
     kernel.bind_workspace(toolbox.workspace()).await?;
     kernel
@@ -205,6 +214,12 @@ pub async fn run_task_with(
         .record_profile(
             cfg.profile.as_str(),
             cfg.profile.version(),
+            // Tools are the agent's own when it is an external CLI.
+            if matches!(backend, Backend::Native(_)) {
+                cfg.model_tier.as_str()
+            } else {
+                ""
+            },
             sc.elements()
                 .iter()
                 .map(|e| e.as_str().to_owned())
@@ -673,16 +688,26 @@ async fn native_attempt(
     ctx: &TaskContext,
     cancel: &CancellationToken,
 ) -> Result<AttemptEnd, KernelError> {
+    let sc = cfg.scaffold();
     let mut tools = Toolbox::specs();
-    if ctx.memory.is_some() {
+    // `recall` searches memory beyond the first message; a profile that
+    // compiles only the pinned rules does not offer it either.
+    if ctx.memory.is_some() && sc.context == ContextLevel::Full {
         tools.push(context::recall_tool());
     }
     if !ctx.skills.is_empty() {
         tools.push(crate::skills::read_skill_file_tool());
     }
-    let sc = cfg.scaffold();
     let system = match sc.tools {
         Tools::Full => prompt::SYSTEM_PROMPT,
+        Tools::Strict => {
+            for t in &mut tools {
+                if t.name == "write_file" {
+                    t.description = "Create a new file with the given content. Existing files are changed with edit_file only.".into();
+                }
+            }
+            prompt::SYSTEM_PROMPT
+        }
         Tools::ShellOnly => {
             tools.retain(|t| t.name == "run_command");
             prompt::BARE_SYSTEM_PROMPT

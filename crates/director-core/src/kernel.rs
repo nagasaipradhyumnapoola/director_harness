@@ -655,12 +655,14 @@ impl Kernel {
         &mut self,
         profile: &str,
         version: u32,
+        model_tier: &str,
         elements: Vec<String>,
         reasons: Vec<String>,
     ) -> Result<(), KernelError> {
         self.emit(EventKind::ProfileSelected {
             profile: profile.to_owned(),
             version,
+            model_tier: model_tier.to_owned(),
             elements,
             reasons,
         })

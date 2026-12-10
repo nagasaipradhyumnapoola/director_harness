@@ -92,6 +92,9 @@ pub struct Toolbox {
     protected: Vec<String>,
     /// Command patterns `run_command` refuses (project policy).
     denied: Vec<String>,
+    /// `write_file` only creates files; existing ones change through
+    /// `edit_file` (the strict tool set for light models).
+    create_only: bool,
 }
 
 impl Toolbox {
@@ -102,7 +105,24 @@ impl Toolbox {
             hide_secrets: false,
             protected: Vec::new(),
             denied: Vec::new(),
+            create_only: false,
         }
+    }
+
+    /// The same toolbox, with `write_file` refusing to overwrite a file
+    /// that exists. A whole-file rewrite is where weaker models silently
+    /// drop code; `edit_file` changes only what it names.
+    #[must_use]
+    pub const fn creating_only(mut self) -> Self {
+        self.create_only = true;
+        self
+    }
+
+    fn overwrites(&self, args: &Value) -> bool {
+        args["path"]
+            .as_str()
+            .and_then(|p| self.ws.resolve(p).ok())
+            .is_some_and(|p| p.exists())
     }
 
     /// The same toolbox, refusing commands that match `patterns` (see
@@ -220,6 +240,12 @@ impl Toolbox {
                 ))
             }
             "edit_file" => fs::edit_file(&self.ws, &call.args),
+            "write_file" if self.create_only && self.overwrites(&call.args) => {
+                Err(ToolError::Args(
+                    "this file exists; change it with edit_file, which keeps everything                      you do not name. write_file only creates new files here"
+                        .into(),
+                ))
+            }
             "write_file" => fs::write_file(&self.ws, &call.args),
             "run_command" => match call.args["command"]
                 .as_str()
@@ -339,6 +365,33 @@ mod secret_view_tests {
         // The agent's own toolbox is unchanged.
         let obs = run(&tb, "read_file", json!({"path": ".env"})).await;
         assert!(obs.summary.contains("sk-live"));
+    }
+
+    #[tokio::test]
+    async fn the_strict_set_creates_files_but_never_overwrites_them() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let d = dir.path();
+        std::fs::write(d.join("lib.py"), "def a(): pass\ndef b(): pass\n").expect("write");
+        let tb =
+            Toolbox::new(Workspace::new(d).expect("ws"), ToolLimits::default()).creating_only();
+        for path in ["lib.py", "./lib.py", "sub/../lib.py"] {
+            let obs = run(&tb, "write_file", json!({"path": path, "content": "x"})).await;
+            assert_ne!(obs.status, ToolStatus::Ok, "{path}");
+        }
+        assert!(
+            std::fs::read_to_string(d.join("lib.py"))
+                .expect("read")
+                .contains("def b")
+        );
+        let obs = run(&tb, "write_file", json!({"path": "new.py", "content": "x"})).await;
+        assert_eq!(obs.status, ToolStatus::Ok);
+        let obs = run(
+            &tb,
+            "edit_file",
+            json!({"path": "lib.py", "old_text": "def a(): pass", "new_text": "def a(): return 1"}),
+        )
+        .await;
+        assert_eq!(obs.status, ToolStatus::Ok, "{}", obs.summary);
     }
 
     #[cfg(unix)]

@@ -120,8 +120,89 @@ pub enum ContextLevel {
 pub enum Tools {
     /// Director's file, search and command tools.
     Full,
+    /// As `Full`, but `write_file` only creates files: existing files change
+    /// through `edit_file`. For light models (see [`ModelTier`]).
+    Strict,
     /// `run_command` only (the baseline).
     ShellOnly,
+}
+
+/// How much help a model needs, from a table of known families (spec
+/// §122: model-aware scaffolding).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ModelTier {
+    /// A frontier-class coding model: the profile as chosen.
+    #[default]
+    Strong,
+    /// A small or unknown model: never `direct`, and the strict tool set.
+    Light,
+}
+
+impl ModelTier {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Strong => "strong",
+            Self::Light => "light",
+        }
+    }
+}
+
+/// Small variants, checked first: `gpt-5-mini` is light although `gpt-5`
+/// is strong.
+const LIGHT_MODELS: &[&str] = &[
+    "mini",
+    "nano",
+    "haiku",
+    "flash-lite",
+    "lite",
+    "small",
+    "tiny",
+    "gemma",
+    "phi-",
+    "1b",
+    "3b",
+    "7b",
+    "8b",
+    "13b",
+    "14b",
+];
+
+const STRONG_MODELS: &[&str] = &[
+    "opus",
+    "sonnet",
+    "fable",
+    "gpt-5",
+    "gpt-4.1",
+    "o3",
+    "o4",
+    "gemini-2.5-pro",
+    "gemini-3",
+    "qwen3-coder",
+    "deepseek",
+    "kimi-k2",
+    "glm-4.5",
+    "glm-4.6",
+    "glm-5",
+    "grok-4",
+    "devstral",
+    "codestral",
+];
+
+/// The tier of a model id such as `anthropic/claude-sonnet-5-5` or
+/// `openrouter/qwen/qwen3-coder`. An unknown model is `Light`: assuming it
+/// needs help costs a little scaffolding; assuming it does not can cost
+/// the task.
+pub fn model_tier(model: &str) -> ModelTier {
+    let name = model.rsplit('/').next().unwrap_or(model).to_lowercase();
+    let has = |pat: &str| name.contains(pat);
+    if LIGHT_MODELS.iter().any(|p| has(p)) {
+        ModelTier::Light
+    } else if STRONG_MODELS.iter().any(|p| has(p)) {
+        ModelTier::Strong
+    } else {
+        ModelTier::Light
+    }
 }
 
 /// What a profile switches on. The runner reads only this.
@@ -296,6 +377,9 @@ pub struct Signals<'a> {
     pub checks: usize,
     /// Paths the goal or the project's policies protect.
     pub protected: usize,
+    /// Failures Director diagnosed in this project and has not seen fixed.
+    pub open_failures: usize,
+    pub tier: ModelTier,
 }
 
 /// The chosen profile and the reasons, journaled with the run.
@@ -427,6 +511,15 @@ pub fn select(s: &Signals<'_>) -> Selection {
     if s.protected > 0 {
         why_not_direct.push(format!("{} protected path(s)", s.protected));
     }
+    if s.open_failures > 0 {
+        why_not_direct.push(format!(
+            "{} failure(s) in this project are still open",
+            s.open_failures
+        ));
+    }
+    if s.tier == ModelTier::Light {
+        why_not_direct.push("a light model starts with the full context".to_owned());
+    }
     if why_not_direct.is_empty() {
         return Selection {
             profile: Profile::Direct,
@@ -492,6 +585,8 @@ mod tests {
                 criteria: checks,
                 checks,
                 protected,
+                open_failures: 0,
+                tier: ModelTier::Strong,
             })
             .profile
         };
@@ -516,14 +611,40 @@ mod tests {
         assert_eq!(pick("Document the authority field", 1, 0), Profile::Direct);
         let long = "word ".repeat(40);
         assert_eq!(pick(&long, 1, 0), Profile::Standard);
+        let light = select(&Signals {
+            objective: "Rename the helper",
+            criteria: 1,
+            checks: 1,
+            protected: 0,
+            open_failures: 0,
+            tier: ModelTier::Light,
+        });
+        assert_eq!(light.profile, Profile::Standard, "{:?}", light.reasons);
         let s = select(&Signals {
             objective: "Fix the broken link",
             criteria: 1,
             checks: 1,
             protected: 0,
+            open_failures: 0,
+            tier: ModelTier::Strong,
         });
         assert_eq!(s.profile, Profile::Diagnostic);
         assert!(s.reasons[0].contains("broken"), "{:?}", s.reasons);
+    }
+
+    #[test]
+    fn model_tiers_come_from_the_family_and_unknown_is_light() {
+        for (m, t) in [
+            ("anthropic/claude-sonnet-5-5", ModelTier::Strong),
+            ("anthropic/claude-haiku-5-5", ModelTier::Light),
+            ("openai/gpt-5", ModelTier::Strong),
+            ("openai/gpt-5-mini", ModelTier::Light),
+            ("openrouter/qwen/qwen3-coder", ModelTier::Strong),
+            ("ollama/qwen2.5-coder:7b", ModelTier::Light),
+            ("local/some-new-model", ModelTier::Light),
+        ] {
+            assert_eq!(model_tier(m), t, "{m}");
+        }
     }
 
     #[test]

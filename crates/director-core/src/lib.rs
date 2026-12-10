@@ -30,5 +30,6 @@ pub use journal::{Journal, JournalError};
 pub use kernel::{Kernel, KernelError};
 pub use review::{AgentReviewer, ReviewMode, ReviewSettings, Reviewer};
 pub use runner::{
-    Backend, Element, Elements, Profile, RunConfig, RunResult, Scaffold, run_task, run_task_with,
+    Backend, Element, Elements, ModelTier, Profile, RunConfig, RunResult, Scaffold, run_task,
+    run_task_with,
 };

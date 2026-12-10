@@ -16,8 +16,8 @@ use director_contracts::{
     AcceptanceCriterion, BudgetLimits, Event, EventKind, GoalContract, Pricing, TaskState,
 };
 use director_core::{
-    AgentReviewer, Backend, Element, Journal, Kernel, Profile, ReviewMode, Reviewer, RunConfig,
-    RunResult, context::TaskContext, policy::Policies, run_task_with,
+    AgentReviewer, Backend, Element, Journal, Kernel, ModelTier, Profile, ReviewMode, Reviewer,
+    RunConfig, RunResult, context::TaskContext, policy::Policies, run_task_with,
 };
 use director_providers::{HttpProvider, PRESETS};
 use director_tools::{ToolLimits, Toolbox, Workspace};
@@ -139,6 +139,15 @@ enum ProfileArg {
     HighAssurance,
     /// Benchmark baseline: shell tool only, no masking, no repair rounds.
     Bare,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum TierArg {
+    /// From the model's family; an unknown model counts as light.
+    Auto,
+    Strong,
+    /// Never starts at `direct`; `write_file` only creates files.
+    Light,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -275,6 +284,9 @@ struct RunArgs {
     /// worth. Comma-separated.
     #[arg(long, value_enum, value_delimiter = ',')]
     without: Vec<ElementArg>,
+    /// How much help the native model needs (spec §122).
+    #[arg(long, value_enum, default_value = "auto")]
+    model_tier: TierArg,
     /// Where Director's private state lives (journal, memory, project
     /// description). Defaults to a folder for this repository under the
     /// Director home (`DIRECTOR_HOME`, else `~/.director/projects/`).
@@ -692,6 +704,19 @@ async fn run(args: RunArgs) -> Result<ExitCode> {
         },
         (None, None) => bail!("pass --model or --agent"),
     };
+    let tier = match (args.model_tier, args.model.as_deref()) {
+        (TierArg::Strong, _) => ModelTier::Strong,
+        (TierArg::Light, _) => ModelTier::Light,
+        (TierArg::Auto, Some(m)) => director_core::profile::model_tier(m),
+        // An external agent brings its own tools and prompts.
+        (TierArg::Auto, None) => ModelTier::Strong,
+    };
+    // Read from the description the last run left, before this one
+    // refreshes it.
+    let open_failures = state_path(&repo, args.state_dir.clone())
+        .ok()
+        .and_then(|d| director_core::twin::load(&d))
+        .map_or(0, |t| t.known_failures.len());
     let selection = match args.profile {
         ProfileArg::Auto => director_core::profile::select(&director_core::profile::Signals {
             objective: &kernel.goal().user_objective,
@@ -703,6 +728,8 @@ async fn run(args: RunArgs) -> Result<ExitCode> {
                 .filter(|c| c.check_command.is_some())
                 .count(),
             protected: kernel.goal().protected_paths.len(),
+            open_failures,
+            tier,
         }),
         p => director_core::profile::Selection {
             profile: match p {
@@ -722,6 +749,7 @@ async fn run(args: RunArgs) -> Result<ExitCode> {
         pricing,
         profile: selection.profile,
         profile_reasons: selection.reasons,
+        model_tier: tier,
         without: args
             .without
             .iter()
@@ -859,10 +887,19 @@ async fn print_events(mut rx: mpsc::UnboundedReceiver<Event>, json: bool) {
             EventKind::ProfileSelected {
                 profile,
                 version,
+                model_tier,
                 elements,
                 reasons,
             } => {
-                eprintln!("profile {profile} v{version}: {}", elements.join(", "));
+                let tier = if model_tier.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({model_tier} model)")
+                };
+                eprintln!(
+                    "profile {profile} v{version}{tier}: {}",
+                    elements.join(", ")
+                );
                 for r in reasons {
                     eprintln!("  because {r}");
                 }

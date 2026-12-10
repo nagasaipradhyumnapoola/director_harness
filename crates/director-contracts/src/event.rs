@@ -90,6 +90,9 @@ pub enum EventKind {
     ProfileSelected {
         profile: String,
         version: u32,
+        /// `strong` or `light` (native runs); empty for an external agent.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        model_tier: String,
         elements: Vec<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         reasons: Vec<String>,
