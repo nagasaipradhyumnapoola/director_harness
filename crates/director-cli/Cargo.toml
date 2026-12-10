@@ -21,6 +21,7 @@ clap = { version = "4.6.10", features = ["derive", "env"] }
 director-agents = { version = "0.1.0", path = "../director-agents" }
 director-contracts = { version = "0.1.0", path = "../director-contracts" }
 director-core = { version = "0.1.0", path = "../director-core" }
+director-orchestrator = { version = "0.1.0", path = "../director-orchestrator" }
 director-providers = { version = "0.1.0", path = "../director-providers", default-features = false }
 director-server = { version = "0.1.0", path = "../director-server", default-features = false }
 director-tools = { version = "0.1.0", path = "../director-tools" }

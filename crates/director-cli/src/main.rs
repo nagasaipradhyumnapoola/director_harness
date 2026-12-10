@@ -3,6 +3,7 @@
 mod advisor_cmd;
 mod eval_cmd;
 mod memory_cmd;
+mod orchestrate_cmd;
 mod profiles_cmd;
 mod providers_cmd;
 mod sessions_cmd;
@@ -102,6 +103,10 @@ enum Command {
     /// Native version control without Git: checkpoints, Time Machine,
     /// branches, compare, restore and merge.
     Versions(versions_cmd::VersionsArgs),
+    /// The Orchestrator: plans work, delegates it to workers in isolated
+    /// copies, supervises them and integrates what they verify. It never
+    /// writes production code itself.
+    Orchestrate(orchestrate_cmd::OrchestrateArgs),
     /// Describe the project: languages, packages and dependencies, entry
     /// points, test commands, known failures (the digital twin).
     Twin {
@@ -353,6 +358,7 @@ async fn main() -> ExitCode {
         Command::Profiles(args) => profiles_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
         Command::Eval(args) => eval_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
         Command::Versions(args) => versions_cmd::run(args).await,
+        Command::Orchestrate(args) => orchestrate_cmd::run(args).await,
         Command::Twin {
             repo,
             state_dir,
