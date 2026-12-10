@@ -1,0 +1,447 @@
+//! Directory trees, the working-tree scan and restoring files (spec §61–62).
+//!
+//! A tree object lists one directory: name, kind, object id, size and the
+//! file's SHA-256 as the evidence digest computes it. Unchanged directories
+//! keep their tree id, so a new version stores only what changed.
+//!
+//! Scanning reads only files whose size or modification time moved since
+//! the last scan (the index). An entry hashed within two seconds of its own
+//! modification time is not trusted next time ("racy" timestamps: a write in
+//! the same tick would not move the time), so it is read again.
+
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use director_tools::Workspace;
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    VcsError,
+    store::{Kind, ObjectId, Store},
+};
+
+/// What a path is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EntryKind {
+    File,
+    /// A file with an executable bit (Unix).
+    Exec,
+    /// The blob holds the link's target path.
+    Symlink,
+    Tree,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TreeEntry {
+    pub name: String,
+    pub kind: EntryKind,
+    pub id: ObjectId,
+    #[serde(default)]
+    pub size: u64,
+    /// Per-file hash as `director_tools::digest` computes it (empty for trees).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tree {
+    pub entries: Vec<TreeEntry>,
+}
+
+/// One file of a flattened tree or of the working tree.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileState {
+    pub kind: EntryKind,
+    pub id: ObjectId,
+    pub size: u64,
+    pub sha256: String,
+}
+
+/// Path (relative, `/`) to file state.
+pub type Flat = BTreeMap<String, FileState>;
+
+/// The scan's memory of files already hashed.
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct Index {
+    #[serde(default)]
+    entries: BTreeMap<String, IndexEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct IndexEntry {
+    size: u64,
+    mtime_ns: u128,
+    hashed_ns: u128,
+    state: FileState,
+}
+
+const RACY_NS: u128 = 2_000_000_000;
+
+impl Index {
+    pub fn load(path: &Path) -> Self {
+        std::fs::read(path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self, path: &Path) -> Result<(), VcsError> {
+        crate::store::write_atomic(path, &serde_json::to_vec(self)?)
+    }
+}
+
+fn nanos(t: SystemTime) -> u128 {
+    t.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos())
+}
+
+/// The result of scanning the working tree.
+#[derive(Debug, Default)]
+pub struct Scan {
+    pub files: Flat,
+    /// Files in scope that could not be read (they stay out of the version
+    /// and are reported).
+    pub unreadable: Vec<String>,
+    /// SHA-256 per file in the digest's scope, unreadable ones included, so
+    /// the root equals the evidence digest of the same files.
+    pub digest_files: BTreeMap<String, String>,
+}
+
+impl Scan {
+    pub fn content_digest(&self) -> String {
+        director_tools::digest_root(&self.digest_files)
+    }
+}
+
+#[cfg(unix)]
+fn is_exec(meta: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::PermissionsExt as _;
+    meta.permissions().mode() & 0o111 != 0
+}
+
+#[cfg(not(unix))]
+fn is_exec(_: &std::fs::Metadata) -> bool {
+    false
+}
+
+/// Reads the working tree. With `store`, new blobs are written (a
+/// checkpoint); without, ids are only computed (status, diff).
+pub fn scan(
+    ws: &Workspace,
+    hasher: &Store,
+    store: Option<&Store>,
+    index: &mut Index,
+) -> Result<Scan, VcsError> {
+    let mut out = Scan::default();
+    let mut fresh = BTreeMap::new();
+    for f in director_tools::scoped_files(ws) {
+        let meta = match std::fs::symlink_metadata(&f.path) {
+            Ok(m) => m,
+            Err(e) => {
+                out.digest_files
+                    .insert(f.rel.clone(), director_tools::unreadable_hash(e.kind()));
+                out.unreadable.push(f.rel);
+                continue;
+            }
+        };
+        let mtime_ns = meta.modified().map(nanos).unwrap_or(0);
+        let size = meta.len();
+        let kind = if f.is_symlink {
+            EntryKind::Symlink
+        } else if is_exec(&meta) {
+            EntryKind::Exec
+        } else {
+            EntryKind::File
+        };
+        if let Some(e) = index.entries.get(&f.rel)
+            && e.size == size
+            && e.mtime_ns == mtime_ns
+            && e.state.kind == kind
+            && e.hashed_ns.saturating_sub(e.mtime_ns) > RACY_NS
+            && store.is_none_or(|s| s.contains(&e.state.id))
+        {
+            out.digest_files
+                .insert(f.rel.clone(), e.state.sha256.clone());
+            out.files.insert(f.rel.clone(), e.state.clone());
+            fresh.insert(f.rel, e.clone());
+            continue;
+        }
+        let hashed_ns = nanos(SystemTime::now());
+        let (bytes, sha) = if f.is_symlink {
+            match std::fs::read_link(&f.path) {
+                Ok(t) => (
+                    t.to_string_lossy().into_owned().into_bytes(),
+                    director_tools::symlink_hash(&t),
+                ),
+                Err(e) => {
+                    out.digest_files
+                        .insert(f.rel.clone(), director_tools::unreadable_hash(e.kind()));
+                    out.unreadable.push(f.rel);
+                    continue;
+                }
+            }
+        } else {
+            match std::fs::read(&f.path) {
+                Ok(b) => {
+                    let sha = director_tools::sha256_bytes(&b);
+                    (b, sha)
+                }
+                Err(e) => {
+                    out.digest_files
+                        .insert(f.rel.clone(), director_tools::unreadable_hash(e.kind()));
+                    out.unreadable.push(f.rel);
+                    continue;
+                }
+            }
+        };
+        let id = match store {
+            Some(s) => s.put(Kind::Blob, &bytes)?,
+            None => hasher.id_of(Kind::Blob, &bytes),
+        };
+        let state = FileState {
+            kind,
+            id,
+            size: bytes.len() as u64,
+            sha256: sha,
+        };
+        out.digest_files.insert(f.rel.clone(), state.sha256.clone());
+        out.files.insert(f.rel.clone(), state.clone());
+        fresh.insert(
+            f.rel,
+            IndexEntry {
+                size,
+                mtime_ns,
+                hashed_ns,
+                state,
+            },
+        );
+    }
+    index.entries = fresh;
+    Ok(out)
+}
+
+/// Writes the trees for `files` and returns the root tree id.
+pub fn write_tree(store: &Store, files: &Flat) -> Result<ObjectId, VcsError> {
+    #[derive(Default)]
+    struct Dir {
+        files: BTreeMap<String, FileState>,
+        dirs: BTreeMap<String, Dir>,
+    }
+    fn put(store: &Store, dir: &Dir) -> Result<(ObjectId, u64), VcsError> {
+        let mut entries = Vec::new();
+        let mut total = 0;
+        for (name, sub) in &dir.dirs {
+            let (id, size) = put(store, sub)?;
+            total += size;
+            entries.push(TreeEntry {
+                name: name.clone(),
+                kind: EntryKind::Tree,
+                id,
+                size,
+                sha256: String::new(),
+            });
+        }
+        for (name, f) in &dir.files {
+            total += f.size;
+            entries.push(TreeEntry {
+                name: name.clone(),
+                kind: f.kind,
+                id: f.id,
+                size: f.size,
+                sha256: f.sha256.clone(),
+            });
+        }
+        entries.sort_by(|a, b| a.name.cmp(&b.name));
+        let id = store.put(Kind::Tree, &serde_json::to_vec(&Tree { entries })?)?;
+        Ok((id, total))
+    }
+    let mut root = Dir::default();
+    for (path, f) in files {
+        let mut parts: Vec<&str> = path.split('/').collect();
+        let name = parts.pop().unwrap_or_default();
+        let mut d = &mut root;
+        for p in parts {
+            d = d.dirs.entry(p.to_owned()).or_default();
+        }
+        d.files.insert(name.to_owned(), f.clone());
+    }
+    Ok(put(store, &root)?.0)
+}
+
+pub fn read_tree(store: &Store, id: &ObjectId) -> Result<Tree, VcsError> {
+    Ok(serde_json::from_slice(&store.get_kind(id, Kind::Tree)?)?)
+}
+
+/// Every file under a tree, by path.
+pub fn flatten(store: &Store, id: &ObjectId) -> Result<Flat, VcsError> {
+    fn walk(store: &Store, id: &ObjectId, prefix: &str, out: &mut Flat) -> Result<(), VcsError> {
+        for e in read_tree(store, id)?.entries {
+            if !safe_name(&e.name) {
+                return Err(VcsError::Corrupt(format!(
+                    "tree {id}: bad name {:?}",
+                    e.name
+                )));
+            }
+            let path = if prefix.is_empty() {
+                e.name.clone()
+            } else {
+                format!("{prefix}/{}", e.name)
+            };
+            if e.kind == EntryKind::Tree {
+                walk(store, &e.id, &path, out)?;
+            } else {
+                out.insert(
+                    path,
+                    FileState {
+                        kind: e.kind,
+                        id: e.id,
+                        size: e.size,
+                        sha256: e.sha256,
+                    },
+                );
+            }
+        }
+        Ok(())
+    }
+    let mut out = Flat::new();
+    walk(store, id, "", &mut out)?;
+    Ok(out)
+}
+
+/// A name a tree may hold: one path component, never `.` or `..`. Trees
+/// from a bundle are untrusted input and must not write outside the root.
+fn safe_name(n: &str) -> bool {
+    !n.is_empty() && n != "." && n != ".." && !n.contains(['/', '\\', '\0'])
+}
+
+/// How the working tree differs from a version (or one version from
+/// another), by path.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Changes {
+    pub added: Vec<String>,
+    pub modified: Vec<String>,
+    pub removed: Vec<String>,
+}
+
+impl Changes {
+    pub fn is_empty(&self) -> bool {
+        self.added.is_empty() && self.modified.is_empty() && self.removed.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.added.len() + self.modified.len() + self.removed.len()
+    }
+}
+
+pub fn changes(old: &Flat, new: &Flat) -> Changes {
+    let mut c = Changes::default();
+    for (p, f) in new {
+        match old.get(p) {
+            None => c.added.push(p.clone()),
+            Some(o) if o.id != f.id || o.kind != f.kind => c.modified.push(p.clone()),
+            Some(_) => {}
+        }
+    }
+    c.removed = old
+        .keys()
+        .filter(|p| !new.contains_key(*p))
+        .cloned()
+        .collect();
+    c
+}
+
+/// Writes one file of a version into the workspace. Never writes through a
+/// symlink: an existing link at the path is replaced, and a path whose
+/// parent leaves the workspace is refused.
+pub fn write_file(ws: &Workspace, store: &Store, rel: &str, f: &FileState) -> Result<(), VcsError> {
+    let path = ws.resolve(rel).map_err(|e| VcsError::Path(e.to_string()))?;
+    let body = store.get_kind(&f.id, Kind::Blob)?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    if let Ok(m) = std::fs::symlink_metadata(&path) {
+        if m.is_dir() {
+            std::fs::remove_dir_all(&path)?;
+        } else {
+            std::fs::remove_file(&path)?;
+        }
+    }
+    match f.kind {
+        EntryKind::Symlink => {
+            let target = PathBuf::from(String::from_utf8_lossy(&body).into_owned());
+            make_symlink(&target, &path)?;
+        }
+        EntryKind::File | EntryKind::Exec => {
+            std::fs::write(&path, &body)?;
+            set_exec(&path, f.kind == EntryKind::Exec)?;
+        }
+        EntryKind::Tree => return Err(VcsError::Corrupt(format!("{rel} is a tree"))),
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn make_symlink(target: &Path, link: &Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(target, link)
+}
+
+#[cfg(windows)]
+fn make_symlink(target: &Path, link: &Path) -> std::io::Result<()> {
+    // Creating links needs a privilege Windows rarely grants; keep the
+    // target as a plain file then, rather than failing the restore.
+    std::os::windows::fs::symlink_file(target, link)
+        .or_else(|_| std::fs::write(link, target.to_string_lossy().as_bytes()))
+}
+
+#[cfg(unix)]
+fn set_exec(path: &Path, exec: bool) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mut p = std::fs::metadata(path)?.permissions();
+    let mode = p.mode();
+    p.set_mode(if exec { mode | 0o755 } else { mode & !0o111 });
+    std::fs::set_permissions(path, p)
+}
+
+#[cfg(not(unix))]
+fn set_exec(_: &Path, _: bool) -> std::io::Result<()> {
+    Ok(())
+}
+
+/// Removes a file of the working tree, and the directories it leaves empty.
+pub fn remove_file(ws: &Workspace, rel: &str) -> Result<(), VcsError> {
+    let path = ws.resolve(rel).map_err(|e| VcsError::Path(e.to_string()))?;
+    match std::fs::remove_file(&path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.into()),
+    }
+    let mut dir = path.parent();
+    while let Some(d) = dir {
+        if d == ws.root() || std::fs::remove_dir(d).is_err() {
+            break;
+        }
+        dir = d.parent();
+    }
+    Ok(())
+}
+
+/// Makes the working tree's files equal `target` (within the version's
+/// scope: ignored files are never touched). `current` is a fresh scan.
+pub fn apply(
+    ws: &Workspace,
+    store: &Store,
+    current: &Flat,
+    target: &Flat,
+) -> Result<Changes, VcsError> {
+    let c = changes(current, target);
+    for p in &c.removed {
+        remove_file(ws, p)?;
+    }
+    for p in c.added.iter().chain(&c.modified) {
+        write_file(ws, store, p, &target[p])?;
+    }
+    Ok(c)
+}
