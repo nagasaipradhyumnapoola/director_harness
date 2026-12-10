@@ -99,6 +99,60 @@ impl Journal {
         Ok(())
     }
 
+    /// Adds what another copy of this journal recorded and this one lacks
+    /// (Catch Up, spec §75): runs and events by identity, so nothing is
+    /// counted twice and nothing either side recorded is lost. A task takes
+    /// the other side's state only where that side changed it later.
+    /// Returns the number of events added.
+    pub async fn absorb(&self, other: &Path) -> Result<u64, JournalError> {
+        let mut conn = self.pool.acquire().await?;
+        sqlx::query("ATTACH DATABASE ? AS other")
+            .bind(other.to_string_lossy().into_owned())
+            .execute(&mut *conn)
+            .await?;
+        let result = async {
+            let mut tx = sqlx::Connection::begin(&mut *conn).await?;
+            sqlx::query(
+                "INSERT OR IGNORE INTO runs (id, task_id, model, started_at, ended_at, state, usage_json) \
+                 SELECT id, task_id, model, started_at, ended_at, state, usage_json FROM other.runs",
+            )
+            .execute(&mut *tx)
+            .await?;
+            sqlx::query(
+                "UPDATE runs SET ended_at = o.ended_at, state = o.state, usage_json = o.usage_json \
+                 FROM other.runs o WHERE runs.id = o.id AND runs.ended_at IS NULL AND o.ended_at IS NOT NULL",
+            )
+            .execute(&mut *tx)
+            .await?;
+            let added = sqlx::query(
+                "INSERT OR IGNORE INTO events (id, task_id, run_id, seq, kind, payload, at, idempotency_key) \
+                 SELECT id, task_id, run_id, seq, kind, payload, at, idempotency_key FROM other.events",
+            )
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+            sqlx::query(
+                "INSERT OR IGNORE INTO tasks (id, objective, goal_json, state, created_at, updated_at) \
+                 SELECT id, objective, goal_json, state, created_at, updated_at FROM other.tasks",
+            )
+            .execute(&mut *tx)
+            .await?;
+            sqlx::query(
+                "UPDATE tasks SET state = o.state, updated_at = o.updated_at \
+                 FROM other.tasks o WHERE tasks.id = o.id AND o.updated_at > tasks.updated_at",
+            )
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            Ok::<u64, JournalError>(added)
+        }
+        .await;
+        let _ = sqlx::query("DETACH DATABASE other")
+            .execute(&mut *conn)
+            .await;
+        result
+    }
+
     /// Appends one event and updates derived rows atomically.
     /// Returns `false` if an event with the same idempotency key already exists.
     pub async fn append(&self, e: &Event) -> Result<bool, JournalError> {

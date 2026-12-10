@@ -746,6 +746,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "director-cloud"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "blake3",
+ "chrono",
+ "director-contracts",
+ "director-core",
+ "director-tools",
+ "director-vcs",
+ "getrandom 0.4.4",
+ "hmac",
+ "reqwest",
+ "ring",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "director-contracts"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="referrer" content="no-referrer">
+<title>Director</title>
+<link rel="stylesheet" href="/app.css">
+<script type="module" src="/app.js"></script>
+</head>
+<body>
+<header class="island" id="island" aria-live="polite">
+  <span class="glyph" id="glyph" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>
+  <div>
+    <div class="meta mono" id="island-meta">Director</div>
+    <div class="verb" id="island-verb">Connecting</div>
+  </div>
+</header>
+
+<main id="unpaired" hidden>
+  <section class="card">
+    <h1>Pair this phone</h1>
+    <p class="muted">On the computer run <code class="mono">director cloud pair phone</code> and open the link it shows here. The link carries this project's key; it stays on this phone and is never sent to the relay.</p>
+  </section>
+</main>
+
+<main id="paired" hidden>
+  <section class="card head">
+    <div class="row">
+      <span class="chip" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M17.5 19a4.5 4.5 0 1 0-1.4-8.8A6 6 0 0 0 4 12a4 4 0 0 0 1 7.9"/></svg></span>
+      <div class="grow">
+        <div class="label">Cloud version</div>
+        <div class="big mono" id="head-version">none yet</div>
+      </div>
+      <span class="pill" id="head-seq"></span>
+    </div>
+    <div class="meta mono" id="head-meta"></div>
+  </section>
+
+  <section class="card">
+    <form id="new-job" autocomplete="off">
+      <label class="label" for="objective">New task for remote compute</label>
+      <textarea id="objective" rows="3" maxlength="4000" required placeholder="Describe what to do"></textarea>
+      <input id="checks" class="mono" maxlength="400" placeholder="Checks, e.g. cargo test (optional)">
+      <button type="submit" class="primary">Queue</button>
+    </form>
+  </section>
+
+  <h2 class="section">Tasks</h2>
+  <ul id="jobs" class="list"></ul>
+  <p id="no-jobs" class="muted center" hidden>No tasks yet.</p>
+
+  <dialog id="job-dialog">
+    <form method="dialog" class="dialog-head"><h3 id="job-title"></h3><button class="ghost" aria-label="Close">Close</button></form>
+    <div id="job-body"></div>
+    <ul id="messages" class="list small"></ul>
+    <form id="send-message" autocomplete="off">
+      <input id="message" maxlength="2000" placeholder="Message for this task" required>
+      <button type="submit" class="primary">Send</button>
+    </form>
+  </dialog>
+
+  <footer><button id="forget" class="ghost danger">Unpair this phone</button></footer>
+</main>
+</body>
+</html>

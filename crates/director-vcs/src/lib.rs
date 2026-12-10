@@ -285,6 +285,150 @@ impl Vcs {
         &self.project_id
     }
 
+    /// The project's identity as another device needs it to share this
+    /// history: the id and the hashing key, in hex. Whoever holds the key
+    /// can read every version, as they could read the project itself.
+    pub fn identity(&self) -> Result<(String, String), VcsError> {
+        let pf: ProjectFile =
+            serde_json::from_slice(&std::fs::read(self.dir.join("project.json"))?)?;
+        Ok((pf.project_id, pf.key))
+    }
+
+    /// Opens the store at `dir` for the project `project_id`, creating an
+    /// empty one with that identity if there is none. A store that already
+    /// belongs to another project, or has another key, is refused.
+    pub fn join(dir: &Path, project_id: &str, key: &str) -> Result<Self, VcsError> {
+        parse_key(key)?;
+        if !Self::exists(dir) {
+            return Self::create(dir, project_id, key);
+        }
+        let vcs = Self::open(dir)?;
+        let (id, k) = vcs.identity()?;
+        if id != project_id || k != key {
+            return Err(VcsError::KeyMismatch);
+        }
+        Ok(vcs)
+    }
+
+    /// Whether `id` is a version this store has published or adopted.
+    pub fn knows_version(&self, id: &ObjectId) -> Result<bool, VcsError> {
+        Ok(self.all_versions()?.contains(id))
+    }
+
+    /// The objects a stored object refers to directly: a version's parents,
+    /// files and state; a tree's entries. Blobs refer to nothing.
+    pub fn children(&self, id: &ObjectId) -> Result<Vec<ObjectId>, VcsError> {
+        let (kind, body) = self.store.get(id)?;
+        Ok(match kind {
+            Kind::Version => {
+                let v: ProjectVersion = serde_json::from_slice(&body)?;
+                let mut out = v.parents.clone();
+                out.push(v.tree);
+                out.extend(v.state);
+                out
+            }
+            Kind::Tree => {
+                let t: tree::Tree = serde_json::from_slice(&body)?;
+                t.entries.into_iter().map(|e| e.id).collect()
+            }
+            _ => Vec::new(),
+        })
+    }
+
+    /// What the versions reachable from `roots` need: their files and state
+    /// (`objects`, sorted) and the versions themselves (`versions`, oldest
+    /// first). Uploaded objects first, a version arrives only after what it
+    /// needs.
+    pub fn closure(&self, roots: &[ObjectId]) -> Result<Closure, VcsError> {
+        let mut marked = HashSet::new();
+        let mut dated = Vec::new();
+        for id in self.reachable_versions(roots)? {
+            let v = self.version(&id)?;
+            self.mark_tree(v.tree, &mut marked)?;
+            if let Some(s) = v.state {
+                self.mark_tree(s, &mut marked)?;
+            }
+            dated.push((v.created_at, id));
+        }
+        let mut objects: Vec<ObjectId> = marked.into_iter().collect();
+        objects.sort();
+        dated.sort();
+        Ok(Closure {
+            objects,
+            versions: dated.into_iter().map(|(_, id)| id).collect(),
+        })
+    }
+
+    /// Starts a store that has no version yet from version `id`, writing its
+    /// files into `ws`. Refused when the store already has a version, or
+    /// when `ws` holds files (nothing there is overwritten).
+    pub fn start_from(&self, ws: &Workspace, id: &ObjectId) -> Result<(), VcsError> {
+        let _lock = self.lock()?;
+        if self.head()?.is_some() {
+            return Err(VcsError::Invalid(
+                "this project already has versions".into(),
+            ));
+        }
+        if !self.scan(ws, false)?.files.is_empty() {
+            return Err(VcsError::Invalid(
+                "the folder already holds files; it cannot start from another copy".into(),
+            ));
+        }
+        self.materialize_files(&self.files(id)?, ws)?;
+        let mut refs = self.refs()?;
+        refs.advance(*id);
+        refs.save(&self.refs_path())?;
+        Ok(())
+    }
+
+    /// Registers `root` and the versions it descends from that this store
+    /// does not know yet, once every object they need is stored and their
+    /// content digests check (as a bundle import does). Refs do not move:
+    /// the caller merges. Returns the versions added, oldest first.
+    pub fn adopt(&self, root: &ObjectId) -> Result<Vec<ObjectId>, VcsError> {
+        let _lock = self.lock()?;
+        let known: HashSet<ObjectId> = self.all_versions()?.into_iter().collect();
+        let mut fresh = Vec::new();
+        let mut queue = VecDeque::from([*root]);
+        let mut seen = HashSet::new();
+        while let Some(id) = queue.pop_front() {
+            if known.contains(&id) || !seen.insert(id) {
+                continue;
+            }
+            let v = self.version(&id)?;
+            let mut marked = HashSet::new();
+            self.mark_tree(v.tree, &mut marked)?;
+            if let Some(s) = v.state {
+                self.mark_tree(s, &mut marked)?;
+            }
+            if let Some(o) = marked.iter().find(|o| !self.store.contains(o)) {
+                return Err(VcsError::Missing(o.to_hex()));
+            }
+            queue.extend(v.parents.iter().copied());
+            fresh.push((id, v));
+        }
+        let mut unconfirmed = self.unconfirmed()?;
+        for (id, v) in &fresh {
+            match self.confirm_digest(v)? {
+                Some(true) => {}
+                Some(false) => {
+                    return Err(VcsError::Corrupt(format!(
+                        "version {id}: its content digest does not match its files"
+                    )));
+                }
+                None => {
+                    unconfirmed.insert(*id);
+                }
+            }
+        }
+        store::write_atomic(&self.unconfirmed_path(), &serde_json::to_vec(&unconfirmed)?)?;
+        fresh.sort_by_key(|(_, v)| v.created_at);
+        for (id, v) in &fresh {
+            self.append_log(*id, v.created_at)?;
+        }
+        Ok(fresh.into_iter().map(|(id, _)| id).collect())
+    }
+
     pub fn store(&self) -> &Store {
         &self.store
     }
@@ -1504,6 +1648,13 @@ impl Vcs {
         refs.save(&self.refs_path())?;
         Ok(count)
     }
+}
+
+/// See [`Vcs::closure`].
+#[derive(Debug, Clone, Default)]
+pub struct Closure {
+    pub objects: Vec<ObjectId>,
+    pub versions: Vec<ObjectId>,
 }
 
 const BUNDLE_MAGIC: &[u8; 8] = b"DVBNDL01";

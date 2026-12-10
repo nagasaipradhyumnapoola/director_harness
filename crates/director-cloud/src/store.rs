@@ -1,0 +1,122 @@
+//! The one small interface every storage adapter implements (spec §67).
+//!
+//! Storage holds bytes and nothing else: it cannot run agents (§66). Every
+//! write can carry a condition, which is what makes synchronisation safe
+//! without a server of Director's own: a cloud head moves only from the
+//! version the writer last saw, a job is created once, a lease is taken
+//! over only from the holder whose expiry the taker read.
+
+use std::fmt;
+
+use async_trait::async_trait;
+
+/// An opaque version tag of one stored value, as the backend reports it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Etag(pub String);
+
+impl fmt::Display for Etag {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// When a write may happen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Put {
+    /// Always.
+    Any,
+    /// Only if nothing is stored under the key.
+    IfAbsent,
+    /// Only if the stored value still has this tag.
+    IfMatch(Etag),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError {
+    /// The write's condition did not hold: someone else wrote first.
+    #[error("the stored value changed since it was read")]
+    Conflict,
+    #[error("storage refused the credentials: {0}")]
+    Unauthorized(String),
+    #[error("invalid storage key {0:?}")]
+    BadKey(String),
+    #[error("storage I/O: {0}")]
+    Io(String),
+    #[error("storage protocol: {0}")]
+    Protocol(String),
+}
+
+impl From<std::io::Error> for StoreError {
+    fn from(e: std::io::Error) -> Self {
+        Self::Io(e.to_string())
+    }
+}
+
+#[async_trait]
+pub trait ObjectStore: Send + Sync {
+    /// The value and its tag, or `None` when nothing is stored.
+    async fn get(&self, key: &str) -> Result<Option<(Vec<u8>, Etag)>, StoreError>;
+    /// Writes `body` under `key` when `cond` holds, else [`StoreError::Conflict`].
+    async fn put(&self, key: &str, body: Vec<u8>, cond: Put) -> Result<Etag, StoreError>;
+    /// Every key that starts with `prefix`, sorted.
+    async fn list(&self, prefix: &str) -> Result<Vec<String>, StoreError>;
+    /// Removes `key`; removing what is not there is not an error.
+    async fn delete(&self, key: &str) -> Result<(), StoreError>;
+    /// For messages: "folder D:\\backup", "s3 https://...".
+    fn describe(&self) -> String;
+}
+
+/// Keys are `/`-separated paths of lowercase ASCII letters, digits, `.`,
+/// `_` and `-`, so every backend (a folder on any OS, S3, the relay) stores
+/// them the same way and none can name a path outside its root.
+pub fn check_key(key: &str) -> Result<(), StoreError> {
+    let bad = || StoreError::BadKey(key.to_owned());
+    if key.is_empty() || key.len() > 512 {
+        return Err(bad());
+    }
+    for seg in key.split('/') {
+        if seg.is_empty()
+            || seg == "."
+            || seg == ".."
+            || !seg
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b))
+        {
+            return Err(bad());
+        }
+    }
+    Ok(())
+}
+
+/// Like [`check_key`] for a listing prefix, which may be empty or end in `/`.
+pub fn check_prefix(prefix: &str) -> Result<(), StoreError> {
+    let trimmed = prefix.trim_end_matches('/');
+    if trimmed.is_empty() {
+        return if prefix.is_empty() {
+            Ok(())
+        } else {
+            Err(StoreError::BadKey(prefix.to_owned()))
+        };
+    }
+    check_key(trimmed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_cannot_leave_the_root() {
+        for k in ["p/x/o/ab12", "a", "a.b-c_d/e"] {
+            assert!(check_key(k).is_ok(), "{k}");
+        }
+        for k in [
+            "", "/a", "a/", "a//b", "../a", "a/../b", "A", "a b", "a\\b", "c:", "ü",
+        ] {
+            assert!(check_key(k).is_err(), "{k}");
+        }
+        assert!(check_prefix("").is_ok());
+        assert!(check_prefix("p/x/").is_ok());
+        assert!(check_prefix("/").is_err());
+    }
+}

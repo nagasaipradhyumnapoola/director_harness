@@ -450,6 +450,115 @@ pub async fn timeline(
     Ok(rows)
 }
 
+/// What [`merge_state`] did.
+#[derive(Debug, Default, Clone, Serialize)]
+pub struct StateMerge {
+    /// State files taken from the other side, which only it had changed.
+    pub taken: Vec<String>,
+    /// Files both sides changed: ours stays, theirs is kept under `apart`.
+    pub kept_apart: Vec<String>,
+    /// Journal events the other side recorded that this one lacked.
+    pub events_added: u64,
+    /// Memory statements updated from the other side.
+    pub memories_updated: u64,
+}
+
+/// Brings Director's state from another copy of the project into
+/// `state_dir` (Catch Up, spec §75 steps 15-24). `base` is the state both
+/// copies last shared, `theirs` the other copy's. Nothing either side
+/// recorded is lost: the journal (conversations, tasks, evidence) and
+/// memory are merged record by record; any other file the other side
+/// changed is taken only if this side left it alone, and otherwise written
+/// under `apart` for the user to look at. A file the other side deleted is
+/// left in place. Run only while nothing else uses the project's databases.
+pub async fn merge_state(
+    state_dir: &Path,
+    base: &BTreeMap<String, Vec<u8>>,
+    theirs: &BTreeMap<String, Vec<u8>>,
+    apart: &Path,
+) -> Result<StateMerge, VersionsError> {
+    let mut out = StateMerge::default();
+    let mine = snapshot_state(state_dir).await?.files;
+    let scratch = vcs_dir(state_dir).join("tmp");
+    std::fs::create_dir_all(&scratch)?;
+    for (rel, bytes) in theirs {
+        let parts: Vec<&str> = rel.split('/').collect();
+        if parts.iter().any(|c| !plain_component(c))
+            || NOT_STATE.iter().any(|n| n.eq_ignore_ascii_case(parts[0]))
+        {
+            continue;
+        }
+        if base.get(rel) == Some(bytes) || mine.get(rel) == Some(bytes) {
+            continue;
+        }
+        if rel == "director.db" || rel == "memory.db" {
+            let tmp = scratch.join(format!("theirs-{}", parts[0]));
+            std::fs::write(&tmp, bytes)?;
+            let merged = if rel == "director.db" {
+                let j = Journal::open(&state_dir.join(rel)).await?;
+                let n = j.absorb(&tmp).await;
+                j.close().await;
+                n.map(|n| out.events_added += n)
+                    .map_err(VersionsError::from)
+            } else {
+                let m = crate::memory::MemoryStore::open(&state_dir.join(rel))
+                    .await
+                    .map_err(|e| VersionsError::Task(e.to_string()))?;
+                let n = m.absorb(&tmp).await;
+                m.close().await;
+                n.map(|n| out.memories_updated += n)
+                    .map_err(|e| VersionsError::Task(e.to_string()))
+            };
+            for side in ["", "-wal", "-shm"] {
+                let _ = std::fs::remove_file(format!("{}{side}", tmp.display()));
+            }
+            merged?;
+            continue;
+        }
+        let ours_untouched = match mine.get(rel) {
+            None => !state_dir.join(rel).exists(),
+            Some(m) => base.get(rel) == Some(m),
+        };
+        let dest = if ours_untouched {
+            out.taken.push(rel.clone());
+            state_dir.join(rel)
+        } else {
+            out.kept_apart.push(rel.clone());
+            apart.join(rel)
+        };
+        write_state_file(state_dir, &dest, bytes)?;
+    }
+    Ok(out)
+}
+
+/// Writes one state file, never through a link inside the state folder.
+fn write_state_file(state_dir: &Path, dest: &Path, bytes: &[u8]) -> Result<(), VersionsError> {
+    if let Ok(rest) = dest.strip_prefix(state_dir) {
+        let mut at = state_dir.to_path_buf();
+        for c in rest.parent().into_iter().flat_map(Path::components) {
+            at.push(c);
+            if std::fs::symlink_metadata(&at).is_ok_and(|m| m.file_type().is_symlink()) {
+                return Err(VersionsError::Task(format!(
+                    "state path {} crosses a link",
+                    dest.display()
+                )));
+            }
+        }
+    }
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    if dest.extension().is_some_and(|e| e == "db") {
+        for side in ["-wal", "-shm", "-journal"] {
+            let _ = std::fs::remove_file(format!("{}{side}", dest.display()));
+        }
+    }
+    let tmp = dest.with_extension("restore-tmp");
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(&tmp, dest)?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

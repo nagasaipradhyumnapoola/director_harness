@@ -439,6 +439,54 @@ impl MemoryStore {
         Ok(out)
     }
 
+    /// Closes the database, so its file can be copied or replaced.
+    pub async fn close(&self) {
+        self.pool.close().await;
+    }
+
+    /// Adds what another copy of this memory holds (Catch Up, spec §75):
+    /// every revision either side kept, and for each statement the record
+    /// changed most recently. Returns the statements that changed here.
+    pub async fn absorb(&self, other: &Path) -> Result<u64, MemoryError> {
+        let theirs = Self::open(other).await?;
+        let records: Vec<String> = sqlx::query_scalar("SELECT record FROM memories")
+            .fetch_all(&theirs.pool)
+            .await?;
+        let revisions: Vec<(String, i64, String)> =
+            sqlx::query_as("SELECT id, revision, record FROM memory_revisions")
+                .fetch_all(&theirs.pool)
+                .await?;
+        theirs.pool.close().await;
+        let mut changed = 0;
+        for json in records {
+            let rec: MemoryRecord = serde_json::from_str(&json)?;
+            let mine: Option<String> =
+                sqlx::query_scalar("SELECT updated_at FROM memories WHERE id = ?")
+                    .bind(rec.id.to_string())
+                    .fetch_optional(&self.pool)
+                    .await?;
+            let newer = match mine.as_deref().map(chrono::DateTime::parse_from_rfc3339) {
+                Some(Ok(at)) => rec.updated_at > at,
+                Some(Err(_)) | None => true,
+            };
+            if newer {
+                self.write(&rec, false).await?;
+                changed += 1;
+            }
+        }
+        for (id, revision, record) in revisions {
+            sqlx::query(
+                "INSERT OR IGNORE INTO memory_revisions (id, revision, record) VALUES (?, ?, ?)",
+            )
+            .bind(id)
+            .bind(revision)
+            .bind(record)
+            .execute(&self.pool)
+            .await?;
+        }
+        Ok(changed)
+    }
+
     async fn write(&self, rec: &MemoryRecord, keep_revision: bool) -> Result<(), MemoryError> {
         let json = serde_json::to_string(rec)?;
         let key = rec.id.to_string();
