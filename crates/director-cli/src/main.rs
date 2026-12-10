@@ -3,6 +3,7 @@
 mod eval_cmd;
 mod memory_cmd;
 mod profiles_cmd;
+mod providers_cmd;
 mod skills_cmd;
 
 use std::{
@@ -47,11 +48,9 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// List model provider presets and whether a key is configured.
-    Providers {
-        #[arg(long)]
-        json: bool,
-    },
+    /// Model providers: presets, accounts, keys (OS keychain), model
+    /// discovery, local servers and agent CLI logins.
+    Providers(providers_cmd::ProvidersArgs),
     /// Show the state of a task.
     Status {
         task_id: String,
@@ -311,7 +310,7 @@ async fn main() -> ExitCode {
     let result = match cli.command {
         Command::Run(args) => run(*args).await,
         Command::Agents { json } => agents(json).map(|()| ExitCode::SUCCESS),
-        Command::Providers { json } => providers(json).map(|()| ExitCode::SUCCESS),
+        Command::Providers(args) => providers_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
         Command::Status {
             task_id,
             repo,
@@ -1088,37 +1087,6 @@ fn agents(json: bool) -> Result<()> {
         "\n{installed} of {} installed. Run one with: director run --agent <id> --task \"...\" --check \"<test command>\"",
         found.len()
     );
-    Ok(())
-}
-
-fn providers(json: bool) -> Result<()> {
-    let rows: Vec<_> = PRESETS
-        .iter()
-        .map(|p| {
-            // Report where a key comes from, never the key itself.
-            let key = match (p.api_key(), p.key_required) {
-                (Some((_, var)), _) => format!("set ({var})"),
-                (None, true) => format!("missing ({})", p.key_env.join(" or ")),
-                (None, false) => "not needed".to_owned(),
-            };
-            (p, key)
-        })
-        .collect();
-    if json {
-        let v: Vec<_> = rows.iter().map(|(p, key)| json!({"id": p.id, "label": p.label, "protocol": p.protocol, "base_url": p.effective_base_url(), "key": key})).collect();
-        println!("{}", serde_json::to_string_pretty(&v)?);
-        return Ok(());
-    }
-    println!("{:<18} {:<30} {:<12} KEY", "PRESET", "LABEL", "PROTOCOL");
-    for (p, key) in rows {
-        println!(
-            "{:<18} {:<30} {:<12} {key}",
-            p.id,
-            p.label,
-            format!("{:?}", p.protocol)
-        );
-    }
-    println!("\nUse as --model <preset>/<model>, e.g. --model openrouter/qwen/qwen3-coder");
     Ok(())
 }
 

@@ -6,6 +6,7 @@
 pub mod acp;
 pub mod detect;
 pub mod headless;
+pub mod login;
 pub mod registry;
 pub mod shim;
 

@@ -10,7 +10,7 @@ repository.workspace = true
 chrono = "0.4.45"
 director-agents = { version = "0.1.0", path = "../director-agents" }
 director-contracts = { version = "0.1.0", path = "../director-contracts" }
-director-providers = { version = "0.1.0", path = "../director-providers" }
+director-providers = { version = "0.1.0", path = "../director-providers", default-features = false }
 director-tools = { version = "0.1.0", path = "../director-tools" }
 ignore = "0.4.30"
 regex = "1.13.2"

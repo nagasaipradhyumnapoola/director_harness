@@ -16,6 +16,18 @@ pub mod state;
 pub mod tool;
 pub mod twin;
 
+/// Director's per-user directory: `$DIRECTOR_HOME`, or `.director` in the
+/// user's home directory. Here so every crate finds the same folder.
+pub fn director_home() -> Option<std::path::PathBuf> {
+    if let Some(h) = std::env::var_os("DIRECTOR_HOME").filter(|h| !h.is_empty()) {
+        return Some(std::path::PathBuf::from(h));
+    }
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .filter(|h| !h.is_empty())
+        .map(|h| std::path::PathBuf::from(h).join(".director"))
+}
+
 /// Version of the persisted record shapes in this crate.
 pub const SCHEMA_VERSION: u32 = 1;
 

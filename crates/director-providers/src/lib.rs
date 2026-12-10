@@ -4,9 +4,13 @@
 //! Models are addressed as `preset/model`, e.g. `anthropic/claude-sonnet-4-5`,
 //! `openrouter/qwen/qwen3-coder`, `ollama/qwen2.5-coder:32b`.
 
+pub mod accounts;
 mod anthropic;
+pub mod discover;
 mod gemini;
+pub mod hardware;
 mod http;
+pub mod keys;
 pub mod mock;
 mod openai;
 pub mod presets;
@@ -28,6 +32,12 @@ pub enum ProviderError {
     UnknownPreset(String),
     #[error("no API key for {preset}: set {vars}")]
     MissingKey { preset: String, vars: String },
+    #[error("no account `{account}` for {preset} (director providers accounts)")]
+    UnknownAccount { preset: String, account: String },
+    #[error("account {0} is paused (director providers resume)")]
+    AccountPaused(String),
+    #[error("keychain: {0}")]
+    Keychain(String),
     #[error("HTTP error: {0}")]
     Http(String),
     #[error("provider returned HTTP {status}: {body}")]
@@ -65,35 +75,37 @@ impl std::fmt::Debug for HttpProvider {
 }
 
 impl HttpProvider {
-    /// Resolves `preset/model`. `base_url` overrides the preset's URL.
+    /// Resolves `[account@]preset/model` against the user's accounts and
+    /// the keychain. `base_url` overrides the account's and preset's URL.
     pub fn from_ref(model_ref: &str, base_url: Option<&str>) -> Result<Self, ProviderError> {
-        let (preset_id, model) = model_ref
-            .split_once('/')
-            .filter(|(p, m)| !p.is_empty() && !m.is_empty())
-            .ok_or_else(|| ProviderError::BadModelRef(model_ref.to_owned()))?;
-        let preset = presets::find(preset_id)
-            .ok_or_else(|| ProviderError::UnknownPreset(preset_id.to_owned()))?;
-        let api_key = preset.api_key().map(|(k, _)| k);
-        if preset.key_required && api_key.is_none() {
-            return Err(ProviderError::MissingKey {
-                preset: preset.label.to_owned(),
-                vars: preset.key_env.join(" or "),
-            });
-        }
+        // Malformed refs are refused before any file or keychain is read.
+        accounts::parse_ref(model_ref)?;
+        let accounts = director_contracts::director_home()
+            .map(|h| accounts::Accounts::load(&h))
+            .transpose()
+            .map_err(ProviderError::Keychain)?
+            .unwrap_or_default();
+        let store = keys::default_store();
+        Self::from_resolved(accounts::resolve(
+            model_ref,
+            base_url,
+            &accounts,
+            store.as_ref(),
+        )?)
+    }
+
+    pub fn from_resolved(r: accounts::Resolved) -> Result<Self, ProviderError> {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(600))
             .connect_timeout(Duration::from_secs(20))
             .build()
             .map_err(|e| ProviderError::Http(e.to_string()))?;
         Ok(Self {
-            preset,
-            model: model.to_owned(),
-            model_ref: format!("{}/{model}", preset.id),
-            base_url: base_url
-                .map_or_else(|| preset.effective_base_url(), str::to_owned)
-                .trim_end_matches('/')
-                .to_owned(),
-            api_key,
+            preset: r.preset,
+            model_ref: format!("{}/{}", r.preset.id, r.model),
+            model: r.model,
+            base_url: r.base_url,
+            api_key: r.key.map(|(k, _)| k),
             client,
         })
     }

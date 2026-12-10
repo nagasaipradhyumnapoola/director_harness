@@ -3,16 +3,7 @@
 
 use std::path::PathBuf;
 
-/// `$DIRECTOR_HOME`, or `.director` in the user's home directory.
-pub fn director_home() -> Option<PathBuf> {
-    if let Some(h) = std::env::var_os("DIRECTOR_HOME").filter(|h| !h.is_empty()) {
-        return Some(PathBuf::from(h));
-    }
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .filter(|h| !h.is_empty())
-        .map(|h| PathBuf::from(h).join(".director"))
-}
+pub use director_contracts::director_home;
 
 /// Where one repository's private state lives (journal, memory, the
 /// project description): in the user's home, never in the repository.
