@@ -1,0 +1,24 @@
+# A small suite for `director eval`: one task per kind the selector tells
+# apart, each a tiny Python project checked with the standard library only.
+#
+#   director eval evals/smoke/suite.toml --model <preset>/<model> \
+#     --config auto,direct,standard,standard:review+baseline,bare
+
+[[task]]
+name = "rename-helper"
+repo = "rename"
+task = "Rename the function `fmt_row` in src/table.py to `format_row` and update its caller."
+checks = ["python -m unittest -q test_table"]
+
+[[task]]
+name = "average-crash"
+repo = "bug"
+task = "`average([])` crashes with ZeroDivisionError. It should return 0.0 for an empty list."
+checks = ["python -m unittest -q test_stats"]
+
+[[task]]
+name = "add-median"
+repo = "feature"
+task = "Add a `median(values)` function to stats.py: the middle value of the sorted list, the mean of the two middle values for an even count, and 0.0 for an empty list. Keep `mean` working."
+checks = ["python -m unittest -q test_median"]
+regressions = ["python -m unittest -q test_mean"]

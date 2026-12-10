@@ -93,6 +93,9 @@ pub enum EventKind {
         /// `strong` or `light` (native runs); empty for an external agent.
         #[serde(default, skip_serializing_if = "String::is_empty")]
         model_tier: String,
+        /// The kind of task (`sensitive`, `failure`, `small`, `ordinary`).
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        category: String,
         elements: Vec<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         reasons: Vec<String>,

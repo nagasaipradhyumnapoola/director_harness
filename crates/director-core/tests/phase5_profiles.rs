@@ -143,6 +143,22 @@ async fn a_selected_profile_climbs_on_evidence_at_most_twice() {
         ev.iter()
             .any(|k| matches!(k, EventKind::FailureDiagnosed { .. }))
     );
+    // The journal gives the stats what they need, under the start profile.
+    let runs = kernel.journal().profile_runs().await.expect("runs");
+    assert_eq!(runs.len(), 1);
+    let run = &runs[0];
+    assert_eq!(
+        (
+            run.profile.as_str(),
+            run.final_profile.as_str(),
+            run.escalations,
+            run.state.as_str()
+        ),
+        ("direct", "diagnostic", 2, "VERIFIED")
+    );
+    assert_eq!(run.usage.model_calls, 4);
+    let st = director_core::profile::stats(&runs);
+    assert_eq!((st[0].runs, st[0].verified, st[0].escalated), (1, 1, 1));
 }
 
 #[tokio::test]

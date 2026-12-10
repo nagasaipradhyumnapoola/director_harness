@@ -1,6 +1,8 @@
 //! `director` command-line client.
 
+mod eval_cmd;
 mod memory_cmd;
+mod profiles_cmd;
 mod skills_cmd;
 
 use std::{
@@ -75,6 +77,10 @@ enum Command {
     Memory(memory_cmd::MemoryArgs),
     /// The skill library: list, import, pin, exclude, trust, route.
     Skills(skills_cmd::SkillsArgs),
+    /// Execution profiles: list, show, and results per profile and task kind.
+    Profiles(profiles_cmd::ProfilesArgs),
+    /// Run a suite of fixture tasks under several profiles and compare.
+    Eval(eval_cmd::EvalArgs),
     /// Describe the project: languages, packages and dependencies, entry
     /// points, test commands, known failures (the digital twin).
     Twin {
@@ -318,6 +324,8 @@ async fn main() -> ExitCode {
         } => failures(task_id.as_deref(), &repo, state_dir, limit, json).await,
         Command::Memory(args) => memory_cmd::run(args).await,
         Command::Skills(args) => skills_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
+        Command::Profiles(args) => profiles_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
+        Command::Eval(args) => eval_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
         Command::Twin {
             repo,
             state_dir,
@@ -717,21 +725,25 @@ async fn run(args: RunArgs) -> Result<ExitCode> {
         .ok()
         .and_then(|d| director_core::twin::load(&d))
         .map_or(0, |t| t.known_failures.len());
+    // The selector always runs: a named profile still gets the task's
+    // category, so results can be compared per kind of task.
+    let auto = director_core::profile::select(&director_core::profile::Signals {
+        objective: &kernel.goal().user_objective,
+        criteria: kernel.goal().acceptance_criteria.len(),
+        checks: kernel
+            .goal()
+            .acceptance_criteria
+            .iter()
+            .filter(|c| c.check_command.is_some())
+            .count(),
+        protected: kernel.goal().protected_paths.len(),
+        open_failures,
+        tier,
+    });
     let selection = match args.profile {
-        ProfileArg::Auto => director_core::profile::select(&director_core::profile::Signals {
-            objective: &kernel.goal().user_objective,
-            criteria: kernel.goal().acceptance_criteria.len(),
-            checks: kernel
-                .goal()
-                .acceptance_criteria
-                .iter()
-                .filter(|c| c.check_command.is_some())
-                .count(),
-            protected: kernel.goal().protected_paths.len(),
-            open_failures,
-            tier,
-        }),
+        ProfileArg::Auto => auto,
         p => director_core::profile::Selection {
+            category: auto.category,
             profile: match p {
                 ProfileArg::Auto | ProfileArg::Standard => Profile::Standard,
                 ProfileArg::Direct => Profile::Direct,
@@ -761,6 +773,7 @@ async fn run(args: RunArgs) -> Result<ExitCode> {
         profile: selection.profile,
         profile_reasons: selection.reasons,
         model_tier: tier,
+        category: selection.category.to_owned(),
         escalate: matches!(args.profile, ProfileArg::Auto),
         without: args
             .without
@@ -902,6 +915,7 @@ async fn print_events(mut rx: mpsc::UnboundedReceiver<Event>, json: bool) {
                 model_tier,
                 elements,
                 reasons,
+                ..
             } => {
                 let tier = if model_tier.is_empty() {
                     String::new()

@@ -675,6 +675,7 @@ impl Kernel {
         profile: &str,
         version: u32,
         model_tier: &str,
+        category: &str,
         elements: Vec<String>,
         reasons: Vec<String>,
     ) -> Result<(), KernelError> {
@@ -682,6 +683,7 @@ impl Kernel {
             profile: profile.to_owned(),
             version,
             model_tier: model_tier.to_owned(),
+            category: category.to_owned(),
             elements,
             reasons,
         })

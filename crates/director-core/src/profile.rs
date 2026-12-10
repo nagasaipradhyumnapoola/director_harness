@@ -387,6 +387,9 @@ pub struct Signals<'a> {
 pub struct Selection {
     pub profile: Profile,
     pub reasons: Vec<String>,
+    /// The kind of task, for measuring which profile helps which kind:
+    /// `sensitive`, `failure`, `small` or `ordinary`.
+    pub category: &'static str,
 }
 
 /// Words that mark consequential work: a mistake here costs more than the
@@ -478,6 +481,7 @@ pub fn select(s: &Signals<'_>) -> Selection {
     let sensitive = found(&w, SENSITIVE);
     if !sensitive.is_empty() {
         return Selection {
+            category: "sensitive",
             profile: Profile::HighAssurance,
             reasons: vec![format!(
                 "the task touches consequential ground ({})",
@@ -488,6 +492,7 @@ pub fn select(s: &Signals<'_>) -> Selection {
     let failure = found(&w, FAILURE);
     if !failure.is_empty() {
         return Selection {
+            category: "failure",
             profile: Profile::Diagnostic,
             reasons: vec![format!(
                 "the task describes a failure ({}), so it starts by reproducing and localizing it",
@@ -522,6 +527,7 @@ pub fn select(s: &Signals<'_>) -> Selection {
     }
     if why_not_direct.is_empty() {
         return Selection {
+            category: "small",
             profile: Profile::Direct,
             reasons: vec![format!(
                 "a short task ({} words) with {} runnable check(s) and nothing that marks it as hard",
@@ -531,12 +537,85 @@ pub fn select(s: &Signals<'_>) -> Selection {
         };
     }
     Selection {
+        category: "ordinary",
         profile: Profile::Standard,
         reasons: vec![format!(
             "ordinary development: {}",
             why_not_direct.join("; ")
         )],
     }
+}
+
+/// One run as the journal recorded it (see `Journal::profile_runs`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProfileRun {
+    pub task_id: String,
+    pub run_id: String,
+    /// The profile the run started with, and its version.
+    pub profile: String,
+    pub version: u32,
+    pub model_tier: String,
+    pub category: String,
+    /// Where it ended after escalations (the start if none).
+    pub final_profile: String,
+    pub escalations: u32,
+    /// The run's final state, empty if it never finished.
+    pub state: String,
+    pub usage: director_contracts::Usage,
+}
+
+/// Results of one profile version on one kind of task.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ProfileStats {
+    pub profile: String,
+    pub version: u32,
+    pub category: String,
+    pub runs: u32,
+    pub verified: u32,
+    pub escalated: u32,
+    pub model_calls: u64,
+    pub tokens: u64,
+    pub cost_usd: f64,
+}
+
+impl ProfileStats {
+    pub fn verified_rate(&self) -> f64 {
+        if self.runs == 0 {
+            0.0
+        } else {
+            f64::from(self.verified) / f64::from(self.runs)
+        }
+    }
+}
+
+/// Finished runs grouped by starting profile, its version and the task's
+/// category (spec §122: measure which configurations improve which
+/// tasks). Versions are never merged: a changed profile starts afresh.
+pub fn stats(runs: &[ProfileRun]) -> Vec<ProfileStats> {
+    let mut out: std::collections::BTreeMap<(String, u32, String), ProfileStats> =
+        std::collections::BTreeMap::new();
+    for r in runs.iter().filter(|r| !r.state.is_empty()) {
+        let s = out
+            .entry((r.profile.clone(), r.version, r.category.clone()))
+            .or_insert_with(|| ProfileStats {
+                profile: r.profile.clone(),
+                version: r.version,
+                category: r.category.clone(),
+                runs: 0,
+                verified: 0,
+                escalated: 0,
+                model_calls: 0,
+                tokens: 0,
+                cost_usd: 0.0,
+            });
+        s.runs += 1;
+        s.verified += u32::from(r.state == "VERIFIED");
+        s.escalated += u32::from(r.escalations > 0);
+        s.model_calls += u64::from(r.usage.model_calls);
+        s.tokens += r.usage.total_tokens();
+        s.cost_usd += r.usage.cost_usd_estimate;
+    }
+    out.into_values().collect()
 }
 
 #[cfg(test)]
@@ -645,6 +724,49 @@ mod tests {
         ] {
             assert_eq!(model_tier(m), t, "{m}");
         }
+    }
+
+    #[test]
+    fn stats_keep_versions_and_categories_apart() {
+        let run = |profile: &str, version, category: &str, state: &str, esc| ProfileRun {
+            task_id: "t".into(),
+            run_id: "r".into(),
+            profile: profile.into(),
+            version,
+            model_tier: "strong".into(),
+            category: category.into(),
+            final_profile: profile.into(),
+            escalations: esc,
+            state: state.into(),
+            usage: director_contracts::Usage {
+                model_calls: 2,
+                tokens_in: 100,
+                tokens_out: 10,
+                ..Default::default()
+            },
+        };
+        let s = stats(&[
+            run("direct", 1, "small", "VERIFIED", 0),
+            run("direct", 1, "small", "FAILED", 1),
+            run("direct", 2, "small", "VERIFIED", 0),
+            run("standard", 1, "failure", "VERIFIED", 0),
+            run("standard", 1, "failure", "", 0),
+        ]);
+        assert_eq!(s.len(), 3);
+        let d1 = &s[0];
+        assert_eq!(
+            (
+                d1.profile.as_str(),
+                d1.version,
+                d1.runs,
+                d1.verified,
+                d1.escalated
+            ),
+            ("direct", 1, 2, 1, 1)
+        );
+        assert!((d1.verified_rate() - 0.5).abs() < 1e-9);
+        assert_eq!((d1.model_calls, d1.tokens), (4, 220));
+        assert_eq!(s[2].runs, 1, "an unfinished run is not counted");
     }
 
     #[test]

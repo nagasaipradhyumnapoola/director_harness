@@ -427,9 +427,12 @@ dependencies = [
  "director-core",
  "director-providers",
  "director-tools",
+ "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "tokio-util",
+ "toml",
  "tracing",
  "tracing-subscriber",
 ]

@@ -39,6 +39,8 @@ pub struct RunConfig {
     /// Why this profile: the selector's reasons, or that the user chose it.
     /// Journaled with the run so results can be traced to the choice.
     pub profile_reasons: Vec<String>,
+    /// The task's category from the selector, journaled for the stats.
+    pub category: String,
     /// The native model's tier: a light model gets the strict tool set.
     pub model_tier: ModelTier,
     /// Move up the profile ladder on evidence (at most [`MAX_ESCALATIONS`]
@@ -75,6 +77,7 @@ impl Default for RunConfig {
             profile: Profile::Standard,
             without: Elements::empty(),
             profile_reasons: Vec::new(),
+            category: String::new(),
             model_tier: ModelTier::Strong,
             escalate: false,
             pricing: None,
@@ -236,6 +239,7 @@ pub async fn run_task_with(
             } else {
                 ""
             },
+            &cfg.category,
             sc.elements()
                 .iter()
                 .map(|e| e.as_str().to_owned())

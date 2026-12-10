@@ -338,6 +338,65 @@ impl Journal {
     }
 }
 
+impl Journal {
+    /// Every run that recorded its profile, oldest first, with where it
+    /// ended: escalations, final state and usage.
+    pub async fn profile_runs(&self) -> Result<Vec<crate::profile::ProfileRun>, JournalError> {
+        let rows: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT task_id, run_id, payload FROM events \
+             WHERE kind IN ('profile_selected', 'profile_escalated', 'run_finished') \
+             ORDER BY at, seq",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let mut order: Vec<String> = Vec::new();
+        let mut runs: std::collections::BTreeMap<String, crate::profile::ProfileRun> =
+            std::collections::BTreeMap::new();
+        for (task_id, run_id, payload) in rows {
+            match serde_json::from_str(&payload)? {
+                EventKind::ProfileSelected {
+                    profile,
+                    version,
+                    model_tier,
+                    category,
+                    ..
+                } => {
+                    order.push(run_id.clone());
+                    runs.insert(
+                        run_id.clone(),
+                        crate::profile::ProfileRun {
+                            task_id,
+                            run_id,
+                            final_profile: profile.clone(),
+                            profile,
+                            version,
+                            model_tier,
+                            category,
+                            escalations: 0,
+                            state: String::new(),
+                            usage: director_contracts::Usage::default(),
+                        },
+                    );
+                }
+                EventKind::ProfileEscalated { to, .. } => {
+                    if let Some(r) = runs.get_mut(&run_id) {
+                        r.escalations += 1;
+                        r.final_profile = to;
+                    }
+                }
+                EventKind::RunFinished { state, usage, .. } => {
+                    if let Some(r) = runs.get_mut(&run_id) {
+                        r.state = state.to_string();
+                        r.usage = usage;
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(order.into_iter().filter_map(|r| runs.remove(&r)).collect())
+    }
+}
+
 const fn kind_name(k: &EventKind) -> &'static str {
     match k {
         EventKind::TaskCreated { .. } => "task_created",
