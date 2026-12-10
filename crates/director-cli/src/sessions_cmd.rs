@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use clap::{Args, Subcommand, ValueEnum};
 use director_agents::sessions::{self, Continuation, Harness, Role, Session};
 use serde_json::json;
@@ -111,56 +111,13 @@ fn home() -> Option<PathBuf> {
     director_core::home::director_home()
 }
 
-/// Discovered sessions, with imported copies filling in any whose native
-/// file is gone.
 fn all_sessions(hs: &[Harness], limit: usize) -> Vec<(Session, bool)> {
-    let imported = home().map(|h| sessions::imported(&h)).unwrap_or_default();
-    let mut out: Vec<(Session, bool)> = sessions::discover(hs, limit)
-        .into_iter()
-        .map(|s| {
-            let is_imported = imported
-                .iter()
-                .any(|i| i.summary.reference() == s.summary.reference());
-            (s, is_imported)
-        })
-        .collect();
-    for i in imported {
-        let wanted = i.summary.harness.is_some_and(|h| hs.contains(&h));
-        if wanted
-            && !out
-                .iter()
-                .any(|(s, _)| s.summary.reference() == i.summary.reference())
-        {
-            out.push((i, true));
-        }
-    }
-    out.sort_by(|a, b| b.0.summary.updated_at.cmp(&a.0.summary.updated_at));
-    out
+    sessions::all_sessions(hs, limit, home().as_deref())
 }
 
 pub(crate) fn find(reference: &str) -> Result<Session> {
-    let (h, id) = match reference.split_once(':') {
-        Some((h, id)) => (
-            Some(Harness::parse(h).with_context(|| format!("unknown harness `{h}`"))?),
-            id,
-        ),
-        None => (None, reference),
-    };
-    let hs: &[Harness] = match h {
-        Some(Harness::ClaudeCode) => &[Harness::ClaudeCode],
-        Some(Harness::Codex) => &[Harness::Codex],
-        None => &Harness::ALL,
-    };
-    let hits: Vec<Session> = all_sessions(hs, 2000)
-        .into_iter()
-        .map(|(s, _)| s)
-        .filter(|s| s.summary.native_id.starts_with(id))
-        .collect();
-    match hits.len() {
-        0 => bail!("no session `{reference}` (director sessions list)"),
-        1 => Ok(hits.into_iter().next().unwrap_or_else(|| unreachable!())),
-        n => bail!("`{reference}` matches {n} sessions; give more of the id"),
-    }
+    sessions::find(reference, home().as_deref())
+        .map_err(|e| anyhow::anyhow!("{e} (director sessions list)"))
 }
 
 fn row(s: &Session, imported: bool) -> String {

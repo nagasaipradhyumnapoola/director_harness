@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::detect::locate;
-use crate::registry::find;
+use crate::registry::find as find_agent;
 
 /// Longest tool input or output kept per call.
 const MAX_TOOL_TEXT: usize = 2000;
@@ -519,6 +519,68 @@ pub fn discover(harnesses: &[Harness], limit: usize) -> Vec<Session> {
     all
 }
 
+/// Discovered sessions, with Director's imported copies (under `home`)
+/// filling in any whose native file is gone. The flag says imported.
+pub fn all_sessions(
+    harnesses: &[Harness],
+    limit: usize,
+    home: Option<&Path>,
+) -> Vec<(Session, bool)> {
+    let imported = home.map(imported).unwrap_or_default();
+    let mut out: Vec<(Session, bool)> = discover(harnesses, limit)
+        .into_iter()
+        .map(|s| {
+            let is_imported = imported
+                .iter()
+                .any(|i| i.summary.reference() == s.summary.reference());
+            (s, is_imported)
+        })
+        .collect();
+    for i in imported {
+        let wanted = i.summary.harness.is_some_and(|h| harnesses.contains(&h));
+        if wanted
+            && !out
+                .iter()
+                .any(|(s, _)| s.summary.reference() == i.summary.reference())
+        {
+            out.push((i, true));
+        }
+    }
+    out.sort_by(|a, b| b.0.summary.updated_at.cmp(&a.0.summary.updated_at));
+    out
+}
+
+/// One session by `claude:<id>`, `codex:<id>` or a unique id prefix.
+pub fn find(reference: &str, home: Option<&Path>) -> Result<Session, String> {
+    let (h, id) = match reference.split_once(':') {
+        Some((h, id)) => (
+            Some(Harness::parse(h).ok_or_else(|| format!("unknown harness `{h}`"))?),
+            id,
+        ),
+        None => (None, reference),
+    };
+    if id.is_empty() {
+        return Err("give a session id".into());
+    }
+    let hs: &[Harness] = match h {
+        Some(Harness::ClaudeCode) => &[Harness::ClaudeCode],
+        Some(Harness::Codex) => &[Harness::Codex],
+        None => &Harness::ALL,
+    };
+    let mut hits: Vec<Session> = all_sessions(hs, 2000, home)
+        .into_iter()
+        .map(|(s, _)| s)
+        .filter(|s| s.summary.native_id.starts_with(id))
+        .collect();
+    match hits.len() {
+        0 => Err(format!("no session `{reference}`")),
+        1 => Ok(hits.remove(0)),
+        n => Err(format!(
+            "`{reference}` matches {n} sessions; give more of the id"
+        )),
+    }
+}
+
 /// Case-insensitive match on the title, the folder and every turn.
 pub fn matches(s: &Session, query: &str) -> bool {
     let q = query.to_lowercase();
@@ -670,7 +732,10 @@ pub fn plan(s: &Summary, exe: Option<PathBuf>, prompt: Option<&str>) -> Continua
 
 /// Plans with the harness's CLI found on PATH.
 pub fn plan_installed(s: &Summary, prompt: Option<&str>) -> Continuation {
-    let exe = s.harness.and_then(|h| find(h.agent_id())).and_then(locate);
+    let exe = s
+        .harness
+        .and_then(|h| find_agent(h.agent_id()))
+        .and_then(locate);
     plan(s, exe, prompt)
 }
 
