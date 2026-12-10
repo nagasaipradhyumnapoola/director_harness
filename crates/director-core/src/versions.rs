@@ -318,12 +318,17 @@ pub async fn binding(
     id: &ObjectId,
     v: &ProjectVersion,
 ) -> Result<Binding, VersionsError> {
-    let (mut state, runs) = own_state(journal, &v.content_digest).await?;
     // An imported version whose digest could not be recomputed proves
-    // nothing about its content.
+    // nothing about its content: no runs or evidence are tied to it.
     if vcs.unconfirmed()?.contains(id) {
-        state = "unverified";
+        return Ok(Binding {
+            state: "unverified",
+            runs: Vec::new(),
+            evidence: 0,
+            passing: 0,
+        });
     }
+    let (mut state, runs) = own_state(journal, &v.content_digest).await?;
     if state == "unverified"
         && let Some(p) = v.parents.first()
         && let Ok(pv) = vcs.version(p)
