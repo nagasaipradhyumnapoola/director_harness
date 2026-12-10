@@ -239,15 +239,13 @@ pub fn restore_state(
     let mut written = 0;
     for (rel, bytes) in &files {
         let parts: Vec<&str> = rel.split('/').collect();
-        if parts
-            .iter()
-            .any(|c| c.is_empty() || *c == "." || *c == ".." || c.contains(['\\', ':', '\0']))
-        {
+        if parts.iter().any(|c| !plain_component(c)) {
             return Err(VersionsError::Task(format!("bad state path {rel}")));
         }
         // What capture leaves out, restore leaves alone: a state tree from
         // an imported bundle cannot write into the store or the identity.
-        if NOT_STATE.contains(&parts[0]) {
+        // Compared without case, since Windows and macOS folders ignore it.
+        if NOT_STATE.iter().any(|n| n.eq_ignore_ascii_case(parts[0])) {
             continue;
         }
         // Never write through a link inside the state folder.
@@ -275,6 +273,26 @@ pub fn restore_state(
         written += 1;
     }
     Ok(written)
+}
+
+/// A path component that names exactly one file on every platform: not
+/// empty, `.` or `..`; no separators, drive colons, NUL or short-name
+/// tildes; no trailing dot or space (Windows drops them); not a Windows
+/// device name.
+fn plain_component(c: &str) -> bool {
+    const DEVICES: [&str; 22] = [
+        "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",
+        "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+    ];
+    let stem = c.split('.').next().unwrap_or(c);
+    !c.is_empty()
+        && c != "."
+        && c != ".."
+        && !c.contains(['\\', ':', '\0', '~'])
+        && !c.ends_with(['.', ' '])
+        && !DEVICES
+            .iter()
+            .any(|d| d.eq_ignore_ascii_case(stem.trim_end()))
 }
 
 /// How a version stands with respect to verification.
@@ -494,6 +512,20 @@ mod tests {
         assert_eq!(restore_state(&vcs, &crafted, &state).expect("restore"), 1);
         assert_eq!(std::fs::read(state.join("vcs/refs.json")).ok(), refs_before);
         assert!(!state.join("repo.txt").exists());
+        for odd in [
+            "VCS/refs.json",
+            "vcs./refs.json",
+            "Repo.TXT",
+            "nul.db",
+            "a~1/x",
+        ] {
+            let t = vcs
+                .put_state(&BTreeMap::from([(odd.to_owned(), b"x".to_vec())]))
+                .expect("odd");
+            let n = restore_state(&vcs, &t, &state);
+            assert!(matches!(n, Ok(0) | Err(_)), "{odd}: {n:?}");
+        }
+        assert_eq!(std::fs::read(state.join("vcs/refs.json")).ok(), refs_before);
         assert_eq!(
             std::fs::read_to_string(state.join("memory/note.md")).expect("read"),
             "kept"
