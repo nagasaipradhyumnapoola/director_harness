@@ -726,6 +726,7 @@ dependencies = [
  "chrono",
  "clap",
  "director-agents",
+ "director-cloud",
  "director-contracts",
  "director-core",
  "director-orchestrator",

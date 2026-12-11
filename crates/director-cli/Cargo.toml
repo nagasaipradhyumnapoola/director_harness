@@ -19,6 +19,7 @@ keychain = ["director-providers/keychain", "director-server/keychain"]
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive", "env"] }
 director-agents = { version = "0.1.0", path = "../director-agents" }
+director-cloud = { version = "0.1.0", path = "../director-cloud" }
 director-contracts = { version = "0.1.0", path = "../director-contracts" }
 director-core = { version = "0.1.0", path = "../director-core" }
 director-orchestrator = { version = "0.1.0", path = "../director-orchestrator" }
@@ -31,7 +32,7 @@ rpassword = "7.5.5"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.157"
 tempfile = "3.27.0"
-tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "signal", "process", "time"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "signal", "process", "time"] }
 tokio-util = "0.7.20"
 toml = "1.2.3"
 tracing = "0.1.44"

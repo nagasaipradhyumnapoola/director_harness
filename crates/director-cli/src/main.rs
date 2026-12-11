@@ -1,6 +1,7 @@
 //! `director` command-line client.
 
 mod advisor_cmd;
+mod cloud_cmd;
 mod eval_cmd;
 mod memory_cmd;
 mod orchestrate_cmd;
@@ -107,6 +108,15 @@ enum Command {
     /// copies, supervises them and integrates what they verify. It never
     /// writes production code itself.
     Orchestrate(orchestrate_cmd::OrchestrateArgs),
+    /// Storage you own: connect it, Push to Cloud and Catch Up by hand,
+    /// invite and pair devices, and queue work for remote compute.
+    Cloud(cloud_cmd::CloudArgs),
+    /// The self-hostable relay: sealed storage for paired devices and the
+    /// mobile web client.
+    Relay(cloud_cmd::RelayArgs),
+    /// The headless runtime: runs queued jobs on compute you own while your
+    /// laptop is off.
+    Runtime(cloud_cmd::RuntimeArgs),
     /// Describe the project: languages, packages and dependencies, entry
     /// points, test commands, known failures (the digital twin).
     Twin {
@@ -359,6 +369,11 @@ async fn main() -> ExitCode {
         Command::Eval(args) => eval_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
         Command::Versions(args) => versions_cmd::run(args).await,
         Command::Orchestrate(args) => orchestrate_cmd::run(args).await,
+        Command::Cloud(args) => cloud_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
+        Command::Relay(args) => cloud_cmd::relay_cmd(args).await.map(|()| ExitCode::SUCCESS),
+        Command::Runtime(args) => cloud_cmd::runtime_cmd(args)
+            .await
+            .map(|()| ExitCode::SUCCESS),
         Command::Twin {
             repo,
             state_dir,

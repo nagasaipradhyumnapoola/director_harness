@@ -1,0 +1,1017 @@
+//! `director cloud`, `director relay` and `director runtime` (spec Part X):
+//! connect user-owned storage, Push to Cloud and Catch Up by hand, queue
+//! work for remote compute, pair devices, serve a relay, and run the
+//! headless runtime.
+//!
+//! Sync is manual (spec §72): nothing here, and nothing in `director run`,
+//! uploads on its own. Secrets never go in the project's files: storage
+//! credentials and device tokens come from the environment or the OS
+//! keychain, and the cloud settings file holds only where storage is.
+
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+
+use anyhow::{Context, Result, bail};
+use clap::{Args, Subcommand, ValueEnum};
+use director_cloud::{
+    Budget, Cloud, CloudError, Credentials, FolderStore, Invite, Job, ObjectStore, Pairing, Relay,
+    RelayStore, Runtime, RuntimeConfig, S3Config, S3Store, new_id, relay,
+};
+use director_core::versions::{self, Options};
+use director_providers::keys::{KeyStore, default_store};
+use director_vcs::{CheckpointKind, MergeOutcome, Strategy, Vcs};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+/// Names, summaries and job text can come from another device, so control
+/// characters and bidi overrides are neutralised before printing.
+macro_rules! say {
+    ($($t:tt)*) => {
+        println!("{}", director_core::skill_assist::printable(&format!($($t)*), true))
+    };
+}
+
+const RELAY_TOKEN_ENV: &str = "DIRECTOR_RELAY_TOKEN";
+const RELAY_ADMIN_ENV: &str = "DIRECTOR_RELAY_ADMIN";
+const S3_ACCESS_ENV: &str = "DIRECTOR_S3_ACCESS_KEY_ID";
+const S3_SECRET_ENV: &str = "DIRECTOR_S3_SECRET_ACCESS_KEY";
+
+#[derive(Args)]
+pub struct CloudArgs {
+    #[command(subcommand)]
+    pub command: CloudCommand,
+    #[arg(long, default_value = ".", global = true)]
+    pub repo: PathBuf,
+    #[arg(long, global = true)]
+    pub state_dir: Option<PathBuf>,
+    #[arg(long, global = true)]
+    pub json: bool,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum StrategyArg {
+    /// Merge line by line; conflicting lines are marked for you, never
+    /// overwritten.
+    Manual,
+    Ours,
+    Theirs,
+}
+
+#[derive(Subcommand)]
+pub enum CloudCommand {
+    /// Connect this project to storage you own. Credentials come from the
+    /// environment (DIRECTOR_S3_ACCESS_KEY_ID / DIRECTOR_S3_SECRET_ACCESS_KEY,
+    /// DIRECTOR_RELAY_TOKEN) and, with --save, go to the OS keychain.
+    Connect {
+        #[command(subcommand)]
+        to: Target,
+        /// Names this device in what it writes.
+        #[arg(long)]
+        device: Option<String>,
+        /// Keep the credentials in the OS keychain for later commands.
+        #[arg(long)]
+        save: bool,
+    },
+    /// Where this project syncs, what the cloud holds, and the runtimes.
+    Status,
+    /// Push to Cloud: checkpoint the project and make it the cloud version.
+    Push {
+        /// Upload this secret-looking file anyway (repeatable).
+        #[arg(long = "allow-secret")]
+        allow_secrets: Vec<String>,
+        /// Show what would be uploaded, upload nothing.
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long, short, default_value = "Push to Cloud")]
+        message: String,
+    },
+    /// Catch Up: bring the cloud version's files, memory, tasks and
+    /// conversations into this folder. Local work is checkpointed first.
+    CatchUp {
+        #[arg(long, value_enum, default_value = "manual")]
+        strategy: StrategyArg,
+    },
+    /// Print a code another of your devices joins this project with. It
+    /// holds the project key: show it only on a device you own.
+    Invite,
+    /// Join a project from an invite code or a relay pairing link, into
+    /// --repo (an empty or new folder).
+    Join {
+        code: String,
+        #[arg(long)]
+        device: Option<String>,
+        /// Keep a pairing link's device token out of the keychain; set
+        /// DIRECTOR_RELAY_TOKEN instead.
+        #[arg(long)]
+        no_save: bool,
+    },
+    /// Make a relay device token for a phone or another machine and print
+    /// its pairing link. Needs the relay's admin token in
+    /// DIRECTOR_RELAY_ADMIN.
+    Pair { device: String },
+    /// Ask remote compute to run a task.
+    Queue {
+        #[arg(long, conflicts_with = "task_file")]
+        task: Option<String>,
+        #[arg(long)]
+        task_file: Option<PathBuf>,
+        /// A check that must pass (repeatable). The runtime runs only checks
+        /// it was started with.
+        #[arg(long = "check")]
+        checks: Vec<String>,
+        #[arg(long)]
+        model: Option<String>,
+    },
+    /// Jobs in the cloud and their state.
+    Jobs,
+    /// One job, with its messages and result.
+    Job { id: String },
+    /// Send a message to a running job.
+    Message { id: String, text: String },
+    /// Forget the cloud settings and this device's saved credentials. The
+    /// cloud copy is left as it is.
+    Disconnect,
+}
+
+#[derive(Subcommand)]
+pub enum Target {
+    /// A folder: a disk, a NAS share (SMB/NFSv4) or a mounted volume. Not a
+    /// Dropbox/OneDrive/iCloud/Syncthing folder: those do not keep
+    /// conditional writes.
+    Folder { path: PathBuf },
+    /// S3-compatible storage: AWS S3, Cloudflare R2, Backblaze B2, MinIO.
+    S3 {
+        #[arg(long)]
+        endpoint: String,
+        #[arg(long)]
+        bucket: String,
+        #[arg(long, default_value = "auto")]
+        region: String,
+        #[arg(long)]
+        path_style: bool,
+    },
+    /// A relay you run (`director relay serve`).
+    Relay { url: String },
+}
+
+#[derive(Args)]
+pub struct RelayArgs {
+    #[command(subcommand)]
+    pub command: RelayCommand,
+}
+
+#[derive(Subcommand)]
+pub enum RelayCommand {
+    /// Serve the relay: sealed storage for paired devices and the mobile
+    /// web client. It sees ciphertext only. Put it behind https to reach it
+    /// from other machines.
+    Serve {
+        #[arg(long)]
+        dir: PathBuf,
+        #[arg(long, default_value = "127.0.0.1:8787")]
+        bind: String,
+    },
+}
+
+#[derive(Args)]
+pub struct RuntimeArgs {
+    #[command(subcommand)]
+    pub command: RuntimeCommand,
+}
+
+#[derive(Subcommand)]
+pub enum RuntimeCommand {
+    /// Take jobs from the cloud and run them in this working copy, which
+    /// must be joined to the project (`director cloud join`).
+    Serve {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+        /// Names this runtime in leases and results.
+        #[arg(long)]
+        holder: Option<String>,
+        /// The model jobs use, as `preset/model`.
+        #[arg(long)]
+        model: Option<String>,
+        /// An OpenAI-compatible endpoint for that model.
+        #[arg(long)]
+        base_url: Option<String>,
+        /// A check jobs may ask for, exactly as written (repeatable).
+        #[arg(long = "allow-check")]
+        allowed_checks: Vec<String>,
+        /// Let a job choose its own model.
+        #[arg(long)]
+        allow_job_model: bool,
+        #[arg(long)]
+        max_jobs_per_day: Option<u32>,
+        #[arg(long)]
+        max_usd_per_day: Option<f64>,
+        #[arg(long, default_value_t = 10)]
+        poll_seconds: u64,
+        /// Stop after this many minutes with nothing to do.
+        #[arg(long)]
+        idle_exit_minutes: Option<u64>,
+        /// Run what is queued now, then stop.
+        #[arg(long)]
+        once: bool,
+        #[arg(long, default_value_t = 120)]
+        max_job_minutes: u64,
+    },
+}
+
+/// Where a project's cloud storage is. No secrets.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum Storage {
+    Folder { path: PathBuf },
+    S3(S3Config),
+    Relay { url: String },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CloudConfig {
+    storage: Storage,
+    device: String,
+    /// Always `manual`: Director never uploads on its own (spec §72).
+    sync: String,
+}
+
+fn config_path(state: &Path) -> PathBuf {
+    state.join("cloud").join("config.json")
+}
+
+fn load_config(state: &Path) -> Result<CloudConfig> {
+    let p = config_path(state);
+    let b = std::fs::read(&p).with_context(
+        || "this project is not connected to a cloud; run `director cloud connect`",
+    )?;
+    serde_json::from_slice(&b).with_context(|| format!("reading {}", p.display()))
+}
+
+fn save_config(state: &Path, cfg: &CloudConfig) -> Result<()> {
+    let p = config_path(state);
+    if let Some(d) = p.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    std::fs::write(&p, serde_json::to_vec_pretty(cfg)?)?;
+    Ok(())
+}
+
+/// Keychain entry names; the secrets themselves never reach a file.
+fn entry(what: &str, project: &str) -> String {
+    format!("cloud-{what}:{project}")
+}
+
+fn secret(keys: &dyn KeyStore, env: &str, what: &str, project: &str) -> Result<Option<String>> {
+    if let Ok(v) = std::env::var(env)
+        && !v.trim().is_empty()
+    {
+        return Ok(Some(v.trim().to_owned()));
+    }
+    keys.get(&entry(what, project))
+        .map_err(|e| anyhow::anyhow!("keychain: {e}"))
+}
+
+fn need(v: Option<String>, env: &str) -> Result<String> {
+    v.with_context(|| format!("set {env} (or connect again with --save)"))
+}
+
+/// A device name the relay and leases accept.
+fn device_name(explicit: Option<String>) -> String {
+    let raw = explicit
+        .or_else(|| std::env::var("COMPUTERNAME").ok())
+        .or_else(|| std::env::var("HOSTNAME").ok())
+        .unwrap_or_default();
+    let mut s: String = raw
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    s = s.trim_matches('-').chars().take(40).collect();
+    if s.is_empty() || s == "admin" {
+        "device".to_owned()
+    } else {
+        s
+    }
+}
+
+fn store_for(
+    storage: &Storage,
+    keys: &dyn KeyStore,
+    project: &str,
+) -> Result<Arc<dyn ObjectStore>> {
+    Ok(match storage {
+        Storage::Folder { path } => Arc::new(FolderStore::new(path.clone())?),
+        Storage::S3(cfg) => {
+            let creds = Credentials {
+                access_key: need(
+                    secret(keys, S3_ACCESS_ENV, "s3-access", project)?,
+                    S3_ACCESS_ENV,
+                )?,
+                secret_key: need(
+                    secret(keys, S3_SECRET_ENV, "s3-secret", project)?,
+                    S3_SECRET_ENV,
+                )?,
+            };
+            Arc::new(S3Store::new(cfg.clone(), creds)?)
+        }
+        Storage::Relay { url } => {
+            let token = need(
+                secret(keys, RELAY_TOKEN_ENV, "relay", project)?,
+                RELAY_TOKEN_ENV,
+            )?;
+            Arc::new(RelayStore::new(url, &token)?)
+        }
+    })
+}
+
+struct Project {
+    repo: PathBuf,
+    state: PathBuf,
+}
+
+fn project(repo: &Path, state: Option<PathBuf>) -> Result<Project> {
+    let repo = repo
+        .canonicalize()
+        .with_context(|| format!("repo {}", repo.display()))?;
+    let state = crate::state_dir(&repo, state)?;
+    Ok(Project { repo, state })
+}
+
+fn open_vcs(p: &Project) -> Result<Vcs> {
+    versions::open(&p.state)?
+        .context("no version history for this project yet; run `director versions init`")
+}
+
+fn open_cloud(p: &Project, vcs: &Vcs) -> Result<(Cloud, CloudConfig)> {
+    let cfg = load_config(&p.state)?;
+    let keys = default_store();
+    let (project, _) = vcs.identity()?;
+    let store = store_for(&cfg.storage, keys.as_ref(), &project)?;
+    let cloud =
+        Cloud::new(store, vcs, cfg.device.clone())?.remembering(p.state.join("cloud").join("seen"));
+    Ok((cloud, cfg))
+}
+
+fn print_json(v: &impl Serialize) -> Result<()> {
+    println!("{}", serde_json::to_string_pretty(v)?);
+    Ok(())
+}
+
+pub async fn run(args: CloudArgs) -> Result<()> {
+    let json = args.json;
+    match args.command {
+        CloudCommand::Join {
+            code,
+            device,
+            no_save,
+        } => join(&args.repo, args.state_dir, &code, device, no_save, json).await,
+        CloudCommand::Connect { to, device, save } => {
+            let p = project(&args.repo, args.state_dir)?;
+            connect(&p, to, device, save, json).await
+        }
+        command => {
+            let p = project(&args.repo, args.state_dir)?;
+            let vcs = open_vcs(&p)?;
+            if matches!(command, CloudCommand::Disconnect) {
+                return disconnect(&p, &vcs, json);
+            }
+            let (cloud, cfg) = open_cloud(&p, &vcs)?;
+            match command {
+                CloudCommand::Status => status(&p, &vcs, &cloud, &cfg, json).await,
+                CloudCommand::Push {
+                    allow_secrets,
+                    dry_run,
+                    message,
+                } => push(&p, &vcs, &cloud, &allow_secrets, dry_run, &message, json).await,
+                CloudCommand::CatchUp { strategy } => {
+                    catch_up(&p, &vcs, &cloud, strategy, json).await
+                }
+                CloudCommand::Invite => invite(&vcs, &cfg, json),
+                CloudCommand::Pair { device } => pair(&vcs, &cfg, &device, json).await,
+                CloudCommand::Queue {
+                    task,
+                    task_file,
+                    checks,
+                    model,
+                } => queue(&cloud, task, task_file, checks, model, json).await,
+                CloudCommand::Jobs => jobs(&cloud, json).await,
+                CloudCommand::Job { id } => job(&cloud, &id, json).await,
+                CloudCommand::Message { id, text } => {
+                    let q = cloud.message(&id, &new_id()?, &text).await?;
+                    if json {
+                        print_json(&json!({ "job": id, "queued": q }))
+                    } else {
+                        say!("Message sent to job {id}.");
+                        Ok(())
+                    }
+                }
+                CloudCommand::Join { .. }
+                | CloudCommand::Connect { .. }
+                | CloudCommand::Disconnect => {
+                    unreachable!("handled above")
+                }
+            }
+        }
+    }
+}
+
+async fn connect(
+    p: &Project,
+    to: Target,
+    device: Option<String>,
+    save: bool,
+    json: bool,
+) -> Result<()> {
+    let vcs = open_vcs(p)?;
+    let (project, _) = vcs.identity()?;
+    let keys = default_store();
+    let storage = match to {
+        Target::Folder { path } => {
+            std::fs::create_dir_all(&path)?;
+            Storage::Folder {
+                path: path.canonicalize()?,
+            }
+        }
+        Target::S3 {
+            endpoint,
+            bucket,
+            region,
+            path_style,
+        } => {
+            if save {
+                for (env, what) in [(S3_ACCESS_ENV, "s3-access"), (S3_SECRET_ENV, "s3-secret")] {
+                    let v = std::env::var(env).with_context(|| format!("set {env} to save it"))?;
+                    keys.set(&entry(what, &project), v.trim())
+                        .map_err(|e| anyhow::anyhow!("keychain: {e}"))?;
+                }
+            }
+            Storage::S3(S3Config {
+                endpoint,
+                region,
+                bucket,
+                path_style,
+            })
+        }
+        Target::Relay { url } => {
+            if save {
+                let v = std::env::var(RELAY_TOKEN_ENV)
+                    .with_context(|| format!("set {RELAY_TOKEN_ENV} to save it"))?;
+                keys.set(&entry("relay", &project), v.trim())
+                    .map_err(|e| anyhow::anyhow!("keychain: {e}"))?;
+            }
+            Storage::Relay {
+                url: url.trim_end_matches('/').to_owned(),
+            }
+        }
+    };
+    let store = store_for(&storage, keys.as_ref(), &project)?;
+    // A round trip proves the storage answers and the credentials work.
+    let cloud = Cloud::new(store, &vcs, device_name(device.clone()))?
+        .remembering(p.state.join("cloud").join("seen"));
+    let head = cloud.head().await?;
+    let cfg = CloudConfig {
+        storage,
+        device: cloud.device().to_owned(),
+        sync: "manual".into(),
+    };
+    save_config(&p.state, &cfg)?;
+    if json {
+        return print_json(&json!({
+            "connected": cfg.storage,
+            "device": cfg.device,
+            "cloud_version": head.and_then(|(h, _)| h.version),
+            "sync": "manual",
+        }));
+    }
+    say!("Connected to {}.", cloud.store().describe());
+    match head.and_then(|(h, _)| h.version) {
+        Some(v) => {
+            say!("The cloud holds version {v}. Run `director cloud catch-up` to bring it here.")
+        }
+        None => say!("The cloud is empty. Run `director cloud push` to send this project."),
+    }
+    say!("Sync is manual: nothing is uploaded until you push.");
+    Ok(())
+}
+
+async fn status(
+    p: &Project,
+    vcs: &Vcs,
+    cloud: &Cloud,
+    cfg: &CloudConfig,
+    json: bool,
+) -> Result<()> {
+    let local = vcs.head()?.map(|h| h.to_hex());
+    let head = cloud.head().await?.map(|(h, _)| h);
+    let cloud_v = head.as_ref().and_then(|h| h.version.clone());
+    let relation = match (&local, &cloud_v) {
+        (_, None) => "cloud empty",
+        (None, Some(_)) => "behind",
+        (Some(l), Some(c)) if l == c => "in sync",
+        (Some(l), Some(c)) => {
+            let (l, c) = (l.parse()?, c.parse()?);
+            if !vcs.knows_version(&c)? {
+                "behind"
+            } else if vcs.merge_base(l, c)? == Some(c) {
+                "ahead"
+            } else if vcs.merge_base(l, c)? == Some(l) {
+                "behind"
+            } else {
+                "diverged"
+            }
+        }
+    };
+    let changes = vcs.status(&director_tools::Workspace::new(&p.repo)?)?;
+    let jobs = cloud.job_ids().await?.len();
+    let runtimes = cloud.runtimes().await?;
+    if json {
+        return print_json(&json!({
+            "storage": cfg.storage,
+            "device": cfg.device,
+            "sync": cfg.sync,
+            "local_version": local,
+            "cloud_version": cloud_v,
+            "cloud_seq": head.as_ref().map(|h| h.seq),
+            "cloud_pushed_by": head.as_ref().map(|h| h.device.clone()),
+            "relation": relation,
+            "unsaved_changes": changes.len(),
+            "jobs": jobs,
+            "runtimes": runtimes,
+        }));
+    }
+    say!("Storage: {}", cloud.store().describe());
+    say!("Device: {} (sync: {})", cfg.device, cfg.sync);
+    say!(
+        "This copy: {}",
+        local.as_deref().unwrap_or("no version yet")
+    );
+    match &head {
+        Some(h) => say!(
+            "Cloud: {} (#{}, pushed by {})",
+            h.version.as_deref().unwrap_or("no version yet"),
+            h.seq,
+            h.device
+        ),
+        None => say!("Cloud: empty"),
+    }
+    say!(
+        "State: {relation}; {} unsaved change(s); {jobs} job(s)",
+        changes.len()
+    );
+    for r in runtimes {
+        say!(
+            "Runtime {}: {}{} ({} job(s), ${:.2} today)",
+            r.holder,
+            r.state,
+            r.job.map(|j| format!(" on {j}")).unwrap_or_default(),
+            r.jobs_today,
+            r.usd_today
+        );
+    }
+    Ok(())
+}
+
+async fn push(
+    p: &Project,
+    vcs: &Vcs,
+    cloud: &Cloud,
+    allow_secrets: &[String],
+    dry_run: bool,
+    message: &str,
+    json: bool,
+) -> Result<()> {
+    let version = if dry_run {
+        vcs.head()?.context("no version to push yet")?
+    } else {
+        let mut o = Options::new(CheckpointKind::CloudPush, message);
+        o.created_by = "user".to_owned();
+        versions::checkpoint(vcs, &p.repo, &p.state, o).await?.id
+    };
+    let plan = cloud.plan_push(vcs, &version).await?;
+    if dry_run {
+        if json {
+            return print_json(&plan);
+        }
+        say!(
+            "Would push {}: {} of {} object(s) missing ({} bytes), {} version(s).",
+            plan.version,
+            plan.objects_missing,
+            plan.objects_needed,
+            plan.bytes_missing,
+            plan.versions_missing
+        );
+        if !plan.secrets.is_empty() {
+            say!("Secret-looking files, not uploaded unless named with --allow-secret:");
+            for s in &plan.secrets {
+                say!("  {s}");
+            }
+        }
+        return Ok(());
+    }
+    let report = match cloud.push(vcs, &version, allow_secrets, None).await {
+        Ok(r) => r,
+        Err(CloudError::Behind { cloud: c }) => {
+            bail!(
+                "the cloud has version {c}, which this copy has not caught up on: run `director cloud catch-up` first"
+            )
+        }
+        Err(e) => return Err(e.into()),
+    };
+    if json {
+        return print_json(&report);
+    }
+    if report.up_to_date {
+        say!("The cloud already holds {}.", report.version);
+    } else {
+        say!(
+            "Pushed {}: {} object(s), {} bytes (cloud #{}).",
+            report.version,
+            report.uploaded,
+            report.bytes,
+            report.head_seq
+        );
+    }
+    Ok(())
+}
+
+async fn catch_up(
+    p: &Project,
+    vcs: &Vcs,
+    cloud: &Cloud,
+    strategy: StrategyArg,
+    json: bool,
+) -> Result<()> {
+    let strategy = match strategy {
+        StrategyArg::Manual => Strategy::Manual,
+        StrategyArg::Ours => Strategy::Ours,
+        StrategyArg::Theirs => Strategy::Theirs,
+    };
+    let out = cloud.catch_up(vcs, &p.repo, &p.state, strategy).await?;
+    if json {
+        return print_json(&out);
+    }
+    if out.cloud_version.is_none() {
+        say!("The cloud is empty.");
+        return Ok(());
+    }
+    if out.up_to_date {
+        say!("Already up to date.");
+        return Ok(());
+    }
+    say!("Fetched {} object(s).", out.fetched);
+    if out.started {
+        say!("Started this copy from the cloud version.");
+    }
+    match &out.outcome {
+        Some(MergeOutcome::Conflicts { conflicts, .. }) => {
+            say!("Conflicting lines are marked in these files; nothing was overwritten:");
+            for c in conflicts {
+                say!("  {c}");
+            }
+            say!("Resolve them, then run `director versions merge --continue`.");
+        }
+        Some(MergeOutcome::Merged { auto_merged, .. }) if !auto_merged.is_empty() => {
+            say!("Merged; combined changes in {} file(s).", auto_merged.len());
+        }
+        Some(_) => say!("Caught up."),
+        None => {}
+    }
+    let s = &out.state;
+    say!(
+        "State: {} event(s) and {} memory statement(s) added.",
+        s.events_added,
+        s.memories_updated
+    );
+    if !s.kept_apart.is_empty() {
+        say!(
+            "Kept apart for you to look at (under {}/cloud/apart): {}",
+            p.state.display(),
+            s.kept_apart.join(", ")
+        );
+    }
+    Ok(())
+}
+
+fn invite(vcs: &Vcs, cfg: &CloudConfig, json: bool) -> Result<()> {
+    let (project, key) = vcs.identity()?;
+    let code = Invite {
+        project,
+        key,
+        storage: serde_json::to_value(&cfg.storage)?,
+    }
+    .code();
+    if json {
+        return print_json(&json!({ "code": code }));
+    }
+    eprintln!(
+        "This code holds the project key, which reads every version. Use it only on a device you own, and do not paste it anywhere else."
+    );
+    println!("{code}");
+    eprintln!(
+        "On the other device: director cloud join <code> --repo <empty folder>. It brings its own storage credentials."
+    );
+    Ok(())
+}
+
+async fn pair(vcs: &Vcs, cfg: &CloudConfig, device: &str, json: bool) -> Result<()> {
+    let Storage::Relay { url } = &cfg.storage else {
+        bail!(
+            "pairing needs a relay; this project uses other storage (use `director cloud invite`)"
+        );
+    };
+    let admin = std::env::var(RELAY_ADMIN_ENV)
+        .with_context(|| format!("set {RELAY_ADMIN_ENV} to the relay's admin token"))?;
+    let (project, key) = vcs.identity()?;
+    let token = relay::add_device_remote(url, admin.trim(), device, &project).await?;
+    let link = Pairing {
+        relay: url.clone(),
+        token,
+        project,
+        key,
+        device: device.to_owned(),
+    }
+    .link()?;
+    if json {
+        return print_json(&json!({ "device": device, "link": link }));
+    }
+    eprintln!(
+        "This link holds the project key and {device}'s token. Open it only on {device}; anyone with it can read and change the project."
+    );
+    println!("{link}");
+    Ok(())
+}
+
+async fn join(
+    repo: &Path,
+    state: Option<PathBuf>,
+    code: &str,
+    device: Option<String>,
+    no_save: bool,
+    json: bool,
+) -> Result<()> {
+    let (project_id, key, storage, token) = if let Some(p) = Pairing::from_link(code) {
+        (
+            p.project,
+            p.key,
+            Storage::Relay { url: p.relay },
+            Some((p.token, p.device)),
+        )
+    } else if let Some(i) = Invite::from_code(code) {
+        let storage: Storage =
+            serde_json::from_value(i.storage).context("the invite names unknown storage")?;
+        (i.project, i.key, storage, None)
+    } else {
+        bail!("not an invite code or a pairing link");
+    };
+    std::fs::create_dir_all(repo)?;
+    let p = project(repo, state)?;
+    let vcs = Vcs::join(&versions::vcs_dir(&p.state), &project_id, &key)?;
+    let device = device_name(device.or_else(|| token.as_ref().map(|(_, d)| d.clone())));
+    let keys = default_store();
+    if let Some((t, _)) = &token
+        && !no_save
+    {
+        keys.set(&entry("relay", &project_id), t).map_err(|e| {
+            anyhow::anyhow!("keychain: {e} (use --no-save and set {RELAY_TOKEN_ENV})")
+        })?;
+    }
+    let cfg = CloudConfig {
+        storage,
+        device,
+        sync: "manual".into(),
+    };
+    save_config(&p.state, &cfg)?;
+    let (cloud, _) = open_cloud(&p, &vcs)?;
+    let out = cloud
+        .catch_up(&vcs, &p.repo, &p.state, Strategy::Manual)
+        .await?;
+    if json {
+        return print_json(&json!({
+            "project": project_id,
+            "device": cfg.device,
+            "repo": p.repo,
+            "catch_up": out,
+        }));
+    }
+    say!("Joined as {} in {}.", cfg.device, p.repo.display());
+    match out.cloud_version {
+        Some(v) => say!("Caught up to cloud version {v}."),
+        None => say!("The cloud is empty so far."),
+    }
+    Ok(())
+}
+
+async fn queue(
+    cloud: &Cloud,
+    task: Option<String>,
+    task_file: Option<PathBuf>,
+    checks: Vec<String>,
+    model: Option<String>,
+    json: bool,
+) -> Result<()> {
+    let objective = match (task, task_file) {
+        (Some(t), _) => t,
+        (None, Some(f)) => {
+            std::fs::read_to_string(&f).with_context(|| format!("{}", f.display()))?
+        }
+        (None, None) => bail!("give --task or --task-file"),
+    };
+    let job = Job {
+        id: new_id()?,
+        objective,
+        checks,
+        model,
+        created_by: cloud.device().to_owned(),
+        created_at: chrono::Utc::now(),
+    };
+    let q = cloud.queue(&job).await?;
+    if json {
+        return print_json(&json!({ "id": job.id, "queued": q }));
+    }
+    say!("Queued job {}.", job.id);
+    Ok(())
+}
+
+async fn jobs(cloud: &Cloud, json: bool) -> Result<()> {
+    let mut views = Vec::new();
+    for id in cloud.job_ids().await? {
+        if let Some(v) = cloud.job(&id).await? {
+            views.push(v);
+        }
+    }
+    views.sort_by_key(|v| v.job.created_at);
+    if json {
+        return print_json(&views);
+    }
+    if views.is_empty() {
+        say!("No jobs.");
+    }
+    for v in views {
+        let state = match (&v.result, &v.lease) {
+            (Some(r), _) => r.state.clone(),
+            (None, Some(l)) if l.expires_at > chrono::Utc::now() => {
+                format!("running on {}", l.holder)
+            }
+            _ => "queued".into(),
+        };
+        let first = v
+            .job
+            .objective
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .to_owned();
+        say!("{}  {state:<18}  {first}", v.job.id);
+    }
+    Ok(())
+}
+
+async fn job(cloud: &Cloud, id: &str, json: bool) -> Result<()> {
+    let v = cloud
+        .job(id)
+        .await?
+        .with_context(|| format!("no job {id}"))?;
+    if json {
+        return print_json(&v);
+    }
+    say!(
+        "Job {} by {} at {}",
+        v.job.id,
+        v.job.created_by,
+        v.job.created_at
+    );
+    say!("{}", v.job.objective);
+    for c in &v.job.checks {
+        say!("check: {c}");
+    }
+    for m in &v.messages {
+        say!("[{}] {}: {}", m.at, m.from, m.text);
+    }
+    match (&v.result, &v.lease) {
+        (Some(r), _) => {
+            say!("Result: {} by {}", r.state, r.holder);
+            say!("{}", r.summary);
+            if let Some(ver) = &r.version {
+                say!("Version: {ver} (run `director cloud catch-up`)");
+            }
+            if let Some(c) = r.cost_usd {
+                say!("Estimated cost: ${c:.4}");
+            }
+        }
+        (None, Some(l)) => say!(
+            "Running on {} (lease #{}, until {})",
+            l.holder,
+            l.token,
+            l.expires_at
+        ),
+        (None, None) => say!("Queued."),
+    }
+    Ok(())
+}
+
+fn disconnect(p: &Project, vcs: &Vcs, json: bool) -> Result<()> {
+    let (project, _) = vcs.identity()?;
+    let keys = default_store();
+    for what in ["relay", "s3-access", "s3-secret"] {
+        let _ = keys.delete(&entry(what, &project));
+    }
+    let existed = std::fs::remove_file(config_path(&p.state)).is_ok();
+    let _ = std::fs::remove_file(p.state.join("cloud").join("seen"));
+    if json {
+        return print_json(&json!({ "disconnected": existed }));
+    }
+    say!(
+        "{}",
+        if existed {
+            "Disconnected. The cloud copy is unchanged."
+        } else {
+            "This project was not connected."
+        }
+    );
+    Ok(())
+}
+
+pub async fn relay_cmd(args: RelayArgs) -> Result<()> {
+    match args.command {
+        RelayCommand::Serve { dir, bind } => {
+            std::fs::create_dir_all(&dir)?;
+            let (r, admin) = Relay::open(&dir)?;
+            let listener = tokio::net::TcpListener::bind(&bind)
+                .await
+                .with_context(|| format!("binding {bind}"))?;
+            let addr = listener.local_addr()?;
+            if let Some(t) = admin {
+                eprintln!("Admin token (shown once; it adds and revokes devices): {t}");
+            }
+            if !addr.ip().is_loopback() {
+                eprintln!(
+                    "Listening beyond this machine over plain http. Put the relay behind https (a reverse proxy) before pairing devices with it."
+                );
+            }
+            println!("relay listening on http://{addr}");
+            relay::serve(r, listener).await?;
+            Ok(())
+        }
+    }
+}
+
+pub async fn runtime_cmd(args: RuntimeArgs) -> Result<()> {
+    let RuntimeCommand::Serve {
+        repo,
+        state_dir,
+        holder,
+        model,
+        base_url,
+        allowed_checks,
+        allow_job_model,
+        max_jobs_per_day,
+        max_usd_per_day,
+        poll_seconds,
+        idle_exit_minutes,
+        once,
+        max_job_minutes,
+    } = args.command;
+    let p = project(&repo, state_dir)?;
+    let vcs = open_vcs(&p)?;
+    let (cloud, cfg) = open_cloud(&p, &vcs)?;
+    let mut run_args = Vec::new();
+    if let Some(m) = model {
+        run_args.extend(["--model".to_owned(), m]);
+    }
+    if let Some(u) = base_url {
+        run_args.extend(["--base-url".to_owned(), u]);
+    }
+    let holder = holder.unwrap_or_else(|| format!("runtime-{}", cfg.device));
+    let rt = Runtime::new(
+        cloud,
+        vcs,
+        RuntimeConfig {
+            exe: std::env::current_exe()?,
+            repo: p.repo.clone(),
+            state: p.state.clone(),
+            holder: holder.clone(),
+            run_args,
+            allowed_checks,
+            allow_job_model,
+            budget: Budget {
+                max_jobs_per_day,
+                max_usd_per_day,
+            },
+            poll: Duration::from_secs(poll_seconds.max(1)),
+            idle_exit: idle_exit_minutes.map(|m| Duration::from_secs(m * 60)),
+            once,
+            max_job: Duration::from_secs(max_job_minutes.max(1) * 60),
+        },
+    );
+    eprintln!("runtime {holder} serving {}", p.repo.display());
+    rt.serve(async {
+        let _ = tokio::signal::ctrl_c().await;
+    })
+    .await?;
+    Ok(())
+}
