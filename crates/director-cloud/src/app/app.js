@@ -90,7 +90,9 @@ async function client(p) {
 }
 
 function jobState(view) {
-  if (view.result) return view.result.state === "done" || view.result.state === "verified" ? "done" : "failed";
+  // Task states as `director run` reports them (VERIFIED, ...), plus the
+  // runtime's own REFUSED, STOPPED and FAILED.
+  if (view.result) return String(view.result.state).toUpperCase() === "VERIFIED" ? "done" : "failed";
   if (view.lease && Date.parse(view.lease.expires_at) > Date.now()) return "running";
   return "queued";
 }
@@ -100,7 +102,8 @@ function describe(view) {
   if (st === "running") return `running on ${view.lease.holder}`;
   if (st === "queued") return `queued ${ago(view.job.created_at)}`;
   const cost = view.result.cost_usd != null ? ` · $${view.result.cost_usd.toFixed(2)}` : "";
-  return `${view.result.state} on ${view.result.holder} ${ago(view.result.finished_at)}${cost}`;
+  const state = String(view.result.state).toLowerCase().replaceAll("_", " ");
+  return `${state} on ${view.result.holder} ${ago(view.result.finished_at)}${cost}`;
 }
 
 async function loadJobs(api) {

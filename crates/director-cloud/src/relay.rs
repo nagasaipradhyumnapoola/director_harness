@@ -676,6 +676,82 @@ impl Pairing {
     }
 }
 
+/// What `director cloud invite` hands another device of the same user: the
+/// project's identity and where its storage is. Never credentials: each
+/// device brings its own. The key reads every version, so the code is shown
+/// only on the device that invites.
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Invite {
+    pub project: String,
+    pub key: String,
+    /// The storage settings, as `director cloud connect` records them.
+    pub storage: serde_json::Value,
+}
+
+/// Leaves out the key.
+impl std::fmt::Debug for Invite {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Invite")
+            .field("project", &self.project)
+            .field("storage", &self.storage)
+            .finish_non_exhaustive()
+    }
+}
+
+const INVITE_PREFIX: &str = "director-invite:";
+
+impl Invite {
+    pub fn code(&self) -> String {
+        let json = serde_json::to_vec(self).unwrap_or_default();
+        format!("{INVITE_PREFIX}{}", b64url(&json))
+    }
+
+    pub fn from_code(code: &str) -> Option<Self> {
+        let body = code.trim().strip_prefix(INVITE_PREFIX)?;
+        serde_json::from_slice(&b64url_decode(body)?).ok()
+    }
+}
+
+/// Asks the relay at `base` for a device token limited to `project`, with
+/// the relay's admin token. Returns the new device token.
+pub async fn add_device_remote(
+    base: &str,
+    admin: &str,
+    name: &str,
+    project: &str,
+) -> Result<String, StoreError> {
+    check_transport(base)?;
+    let http = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| StoreError::Io(e.to_string()))?;
+    let resp = http
+        .post(format!("{}/v1/devices", base.trim_end_matches('/')))
+        .bearer_auth(admin)
+        .json(&serde_json::json!({ "name": name, "project": project }))
+        .send()
+        .await
+        .map_err(|e| StoreError::Io(e.to_string()))?;
+    if !resp.status().is_success() {
+        return Err(RelayStore::fail(resp).await);
+    }
+    #[derive(Deserialize)]
+    struct Made {
+        token: String,
+    }
+    let made: Made = resp
+        .json()
+        .await
+        .map_err(|e| StoreError::Protocol(e.to_string()))?;
+    Ok(made.token)
+}
+
+/// Serves the relay on `listener` until the process ends.
+pub async fn serve(relay: Arc<Relay>, listener: tokio::net::TcpListener) -> std::io::Result<()> {
+    axum::serve(listener, router(relay)).await
+}
+
 const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
 fn b64url(data: &[u8]) -> String {

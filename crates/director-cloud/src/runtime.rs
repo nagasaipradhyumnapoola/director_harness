@@ -1,0 +1,503 @@
+//! The headless runtime (spec §66 "compute", §70, §76): runs on remote
+//! compute the user owns (a VPS, a home server, WSL, a cloud VM) and keeps
+//! work going while the laptop is off.
+//!
+//! It takes jobs from storage, leases one, catches its own working copy up
+//! with the cloud, runs `director run` on it, then publishes the resulting
+//! version under the job's fence and records the result. A cost governor
+//! caps jobs and estimated spend per day; an idle timer lets a machine stop
+//! itself when nothing is left to do.
+//!
+//! Commands that run on this machine are the runtime owner's to decide: a
+//! job's checks must match ones the runtime was started with word for word,
+//! and a job may name a model only when the runtime allows it.
+
+use std::{
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::{Duration, Instant},
+};
+
+use chrono::{DateTime, Utc};
+use director_vcs::{Strategy, Vcs};
+use serde::{Deserialize, Serialize};
+use tokio::io::AsyncReadExt;
+
+use crate::{
+    jobs::{Job, JobResult, LEASE, Lease},
+    store::Put,
+    sync::{Cloud, CloudError, Fence},
+};
+
+/// Daily limits (spec §70 cost governor). `None` is no limit.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Budget {
+    pub max_jobs_per_day: Option<u32>,
+    pub max_usd_per_day: Option<f64>,
+}
+
+#[derive(Debug, Clone)]
+pub struct RuntimeConfig {
+    /// The `director` binary that runs each job.
+    pub exe: PathBuf,
+    /// The runtime's own working copy and state folder.
+    pub repo: PathBuf,
+    pub state: PathBuf,
+    /// Names this runtime in leases and results.
+    pub holder: String,
+    /// Arguments added to every `director run`, e.g. `--model x/y`.
+    pub run_args: Vec<String>,
+    /// Checks a job may ask for, exactly as written.
+    pub allowed_checks: Vec<String>,
+    /// Whether a job's `model` replaces the runtime's.
+    pub allow_job_model: bool,
+    pub budget: Budget,
+    /// How often to look for work.
+    pub poll: Duration,
+    /// Exit after this long with nothing to do.
+    pub idle_exit: Option<Duration>,
+    /// Work through what is queued now, then return.
+    pub once: bool,
+    /// A job running longer than this is stopped.
+    pub max_job: Duration,
+}
+
+/// What the runtime tells paired devices about itself, at `rt/<holder>`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct RuntimeStatus {
+    pub holder: String,
+    /// `idle`, `working`, `paused` (budget reached) or `stopped`.
+    pub state: String,
+    pub job: Option<String>,
+    pub at: DateTime<Utc>,
+    pub jobs_today: u32,
+    pub usd_today: f64,
+    pub budget: Budget,
+}
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+struct Ledger {
+    day: String,
+    jobs: u32,
+    usd: f64,
+}
+
+/// One pass over the queue.
+#[derive(Debug, Default, Clone, Serialize)]
+pub struct Pass {
+    pub ran: Vec<String>,
+    pub refused: Vec<String>,
+    /// A job was waiting but the daily budget was reached.
+    pub paused: bool,
+}
+
+pub struct Runtime {
+    cloud: Cloud,
+    vcs: Vcs,
+    cfg: RuntimeConfig,
+}
+
+fn today() -> String {
+    Utc::now().format("%Y-%m-%d").to_string()
+}
+
+impl Runtime {
+    pub fn new(cloud: Cloud, vcs: Vcs, cfg: RuntimeConfig) -> Self {
+        Self { cloud, vcs, cfg }
+    }
+
+    fn ledger_path(&self) -> PathBuf {
+        self.cfg.state.join("runtime").join("ledger.json")
+    }
+
+    fn ledger(&self) -> Ledger {
+        let l: Ledger = std::fs::read(self.ledger_path())
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        if l.day == today() {
+            l
+        } else {
+            Ledger {
+                day: today(),
+                ..Ledger::default()
+            }
+        }
+    }
+
+    fn record(&self, usd: f64) -> Result<(), CloudError> {
+        let mut l = self.ledger();
+        l.jobs += 1;
+        l.usd += usd.max(0.0);
+        let p = self.ledger_path();
+        if let Some(d) = p.parent() {
+            std::fs::create_dir_all(d).map_err(|e| CloudError::Invalid(e.to_string()))?;
+        }
+        std::fs::write(&p, serde_json::to_vec(&l).unwrap_or_default())
+            .map_err(|e| CloudError::Invalid(e.to_string()))
+    }
+
+    fn over_budget(&self) -> bool {
+        let l = self.ledger();
+        self.cfg
+            .budget
+            .max_jobs_per_day
+            .is_some_and(|m| l.jobs >= m)
+            || self.cfg.budget.max_usd_per_day.is_some_and(|m| l.usd >= m)
+    }
+
+    async fn status(&self, state: &str, job: Option<&str>) {
+        let l = self.ledger();
+        let s = RuntimeStatus {
+            holder: self.cfg.holder.clone(),
+            state: state.to_owned(),
+            job: job.map(str::to_owned),
+            at: Utc::now(),
+            jobs_today: l.jobs,
+            usd_today: l.usd,
+            budget: self.cfg.budget.clone(),
+        };
+        // Status is advisory: losing one write only delays what a phone shows.
+        let _ = self
+            .cloud
+            .write(&format!("rt/{}", self.cfg.holder), &s, Put::Any)
+            .await;
+    }
+
+    /// Runs until stopped: `once`, idle for `idle_exit`, or `stop` resolves.
+    pub async fn serve(
+        &self,
+        stop: impl std::future::Future<Output = ()>,
+    ) -> Result<(), CloudError> {
+        tokio::pin!(stop);
+        let mut idle_since = Instant::now();
+        loop {
+            let pass = self.pass().await?;
+            if !pass.ran.is_empty() {
+                idle_since = Instant::now();
+            }
+            if self.cfg.once {
+                break;
+            }
+            if self
+                .cfg
+                .idle_exit
+                .is_some_and(|d| idle_since.elapsed() >= d)
+            {
+                break;
+            }
+            tokio::select! {
+                () = &mut stop => break,
+                () = tokio::time::sleep(self.cfg.poll) => {}
+            }
+        }
+        self.status("stopped", None).await;
+        Ok(())
+    }
+
+    /// Takes every job that is free now, oldest first, one after another.
+    pub async fn pass(&self) -> Result<Pass, CloudError> {
+        let mut out = Pass::default();
+        let mut open = Vec::new();
+        for id in self.cloud.job_ids().await? {
+            if let Some(view) = self.cloud.job(&id).await?
+                && view.result.is_none()
+            {
+                open.push(view);
+            }
+        }
+        open.sort_by(|a, b| (a.job.created_at, &a.job.id).cmp(&(b.job.created_at, &b.job.id)));
+        for view in open {
+            let id = view.job.id.clone();
+            if view
+                .lease
+                .as_ref()
+                .is_some_and(|l| l.expires_at > Utc::now() && l.holder != self.cfg.holder)
+            {
+                continue;
+            }
+            if self.over_budget() {
+                out.paused = true;
+                self.status("paused", None).await;
+                break;
+            }
+            let Some(lease) = self.cloud.acquire(&id, &self.cfg.holder).await? else {
+                continue;
+            };
+            if let Some(why) = self.refusal(&view.job) {
+                let r = JobResult {
+                    holder: self.cfg.holder.clone(),
+                    token: lease.token,
+                    state: "REFUSED".into(),
+                    summary: why,
+                    version: None,
+                    finished_at: Utc::now(),
+                    cost_usd: None,
+                };
+                self.cloud.complete(&id, &lease, &r).await?;
+                out.refused.push(id);
+                continue;
+            }
+            self.status("working", Some(&id)).await;
+            match self.run_job(&view.job, lease).await {
+                Ok(()) => out.ran.push(id),
+                // Someone else holds the job now; their result counts.
+                Err(CloudError::Fenced { .. }) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        if !out.paused {
+            self.status("idle", None).await;
+        }
+        Ok(out)
+    }
+
+    fn refusal(&self, job: &Job) -> Option<String> {
+        let bad: Vec<&String> = job
+            .checks
+            .iter()
+            .filter(|c| !self.cfg.allowed_checks.iter().any(|a| a == *c))
+            .collect();
+        if !bad.is_empty() {
+            return Some(format!(
+                "this runtime was not started with these checks allowed: {}",
+                bad.iter()
+                    .map(|s| s.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+        if job.model.is_some() && !self.cfg.allow_job_model {
+            return Some("this runtime does not let a task choose its model".into());
+        }
+        None
+    }
+
+    async fn run_job(&self, job: &Job, mut lease: Lease) -> Result<(), CloudError> {
+        let fence = |l: &Lease| l.token;
+        let caught = self
+            .cloud
+            .catch_up(&self.vcs, &self.cfg.repo, &self.cfg.state, Strategy::Theirs)
+            .await?;
+        self.start_at_cloud(caught.cloud_version.as_deref()).await?;
+        let before = self.vcs.head()?;
+        let mut task = job.objective.clone();
+        let messages = self.cloud.messages(&job.id).await?;
+        if !messages.is_empty() {
+            task.push_str("\n\nMessages from the user:\n");
+            for m in &messages {
+                task.push_str(&format!("- {}\n", m.text));
+            }
+        }
+        let dir = self.cfg.state.join("runtime");
+        std::fs::create_dir_all(&dir).map_err(|e| CloudError::Invalid(e.to_string()))?;
+        let task_file = dir.join(format!("{}.task.txt", job.id));
+        std::fs::write(&task_file, &task).map_err(|e| CloudError::Invalid(e.to_string()))?;
+
+        let mut cmd = tokio::process::Command::new(&self.cfg.exe);
+        cmd.arg("run")
+            .arg("--task-file")
+            .arg(&task_file)
+            .arg("--repo")
+            .arg(&self.cfg.repo)
+            .arg("--state-dir")
+            .arg(&self.cfg.state)
+            .arg("--json");
+        for c in &job.checks {
+            cmd.arg("--check").arg(c);
+        }
+        let mut args = self.cfg.run_args.clone();
+        if let (Some(m), true) = (&job.model, self.cfg.allow_job_model) {
+            strip_model(&mut args);
+            args.extend(["--model".to_owned(), m.clone()]);
+        }
+        cmd.args(&args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        let mut child = cmd.spawn().map_err(|e| {
+            CloudError::Invalid(format!("cannot start {}: {e}", self.cfg.exe.display()))
+        })?;
+        let mut stdout = child.stdout.take();
+        let reader = tokio::spawn(async move {
+            let mut buf = Vec::new();
+            if let Some(s) = stdout.as_mut() {
+                let _ = s.read_to_end(&mut buf).await;
+            }
+            buf
+        });
+        let started = Instant::now();
+        let mut tick = tokio::time::interval(LEASE / 3);
+        tick.tick().await;
+        let exit = loop {
+            tokio::select! {
+                status = child.wait() => break status.ok(),
+                _ = tick.tick() => {
+                    match self.cloud.renew(&job.id, &lease).await {
+                        Ok(l) => lease = l,
+                        Err(e) => {
+                            let _ = child.kill().await;
+                            return Err(e);
+                        }
+                    }
+                    if started.elapsed() > self.cfg.max_job {
+                        let _ = child.kill().await;
+                        break None;
+                    }
+                }
+            }
+        };
+        let _ = std::fs::remove_file(&task_file);
+        let out = reader.await.unwrap_or_default();
+        let parsed = last_result(&out);
+        let state = match (&parsed, exit) {
+            (Some(r), _) => r.state.clone(),
+            (None, None) => "STOPPED".into(),
+            (None, Some(_)) => "FAILED".into(),
+        };
+        let summary = parsed
+            .as_ref()
+            .map(|r| r.summary.clone())
+            .unwrap_or_else(|| "the run ended without a result".into());
+        let cost = parsed.as_ref().map(|r| r.usage.cost_usd_estimate);
+
+        // Publish what the run recorded, under this job's fence.
+        let lease = self.cloud.renew(&job.id, &lease).await?;
+        let after = self.vcs.head()?;
+        let mut version = None;
+        if let Some(v) = after.filter(|a| Some(*a) != before) {
+            self.cloud
+                .push(
+                    &self.vcs,
+                    &v,
+                    &[],
+                    Some(Fence {
+                        job: &job.id,
+                        token: fence(&lease),
+                    }),
+                )
+                .await?;
+            version = Some(v.to_hex());
+        }
+        self.record(cost.unwrap_or(0.0))?;
+        self.cloud
+            .complete(
+                &job.id,
+                &lease,
+                &JobResult {
+                    holder: self.cfg.holder.clone(),
+                    token: lease.token,
+                    state,
+                    summary,
+                    version,
+                    finished_at: Utc::now(),
+                    cost_usd: cost,
+                },
+            )
+            .await
+    }
+}
+
+impl Runtime {
+    /// Makes the working copy's files exactly the cloud version's. Anything
+    /// left from a job that was stopped or lost its lease stays in this
+    /// copy's history only; its files never reach the next job.
+    async fn start_at_cloud(&self, cloud: Option<&str>) -> Result<(), CloudError> {
+        let Some(cv) = cloud else { return Ok(()) };
+        let ws = director_tools::Workspace::new(&self.cfg.repo)
+            .map_err(|e| CloudError::Invalid(e.to_string()))?;
+        let head = self.vcs.head()?.map(|h| h.to_hex());
+        if head.as_deref() == Some(cv) && self.vcs.status(&ws)?.is_empty() {
+            return Ok(());
+        }
+        let (state, _) = director_core::versions::state_tree(&self.vcs, &self.cfg.state).await?;
+        self.vcs.restore(&ws, cv, &[], Some(state))?;
+        Ok(())
+    }
+}
+
+impl crate::sync::Cloud {
+    /// What each runtime last said about itself.
+    pub async fn runtimes(&self) -> Result<Vec<RuntimeStatus>, CloudError> {
+        let mut out = Vec::new();
+        for holder in self.list("rt/").await? {
+            if let Some((s, _)) = self.read::<RuntimeStatus>(&format!("rt/{holder}")).await? {
+                out.push(s);
+            }
+        }
+        Ok(out)
+    }
+}
+
+fn strip_model(args: &mut Vec<String>) {
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--model" {
+            args.drain(i..(i + 2).min(args.len()));
+        } else if args[i].starts_with("--model=") {
+            args.remove(i);
+        } else {
+            i += 1;
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct RunOutcome {
+    state: String,
+    #[serde(default)]
+    summary: String,
+    #[serde(default)]
+    usage: Usage,
+}
+
+#[derive(Deserialize, Default)]
+struct Usage {
+    #[serde(default)]
+    cost_usd_estimate: f64,
+}
+
+/// The final `{"type":"result"}` line `director run --json` prints.
+fn last_result(stdout: &[u8]) -> Option<RunOutcome> {
+    #[derive(Deserialize)]
+    struct Line {
+        #[serde(rename = "type")]
+        kind: String,
+        result: Option<RunOutcome>,
+    }
+    String::from_utf8_lossy(stdout)
+        .lines()
+        .rev()
+        .filter_map(|l| serde_json::from_str::<Line>(l).ok())
+        .find(|l| l.kind == "result")
+        .and_then(|l| l.result)
+}
+
+/// Where a runtime keeps its working copy for a project under `root`.
+pub fn working_copy(root: &Path, project: &str) -> (PathBuf, PathBuf) {
+    let base = root.join(project);
+    (base.join("repo"), base.join("state"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn model_flags_are_replaced_not_duplicated() {
+        let mut a: Vec<String> = ["--model", "a/b", "--x", "--model=c/d", "--y"]
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect();
+        strip_model(&mut a);
+        assert_eq!(a, ["--x", "--y"]);
+        let out = b"{\"type\":\"event\"}\n{\"type\":\"result\",\"result\":{\"state\":\"verified\",\"summary\":\"ok\",\"usage\":{\"cost_usd_estimate\":0.25}}}\n";
+        let r = last_result(out).expect("result");
+        assert_eq!(
+            (r.state.as_str(), r.usage.cost_usd_estimate),
+            ("verified", 0.25)
+        );
+        assert!(last_result(b"garbage").is_none());
+    }
+}
