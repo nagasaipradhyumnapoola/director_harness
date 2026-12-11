@@ -473,18 +473,31 @@ impl MemoryStore {
                     .bind(rec.id.to_string())
                     .fetch_optional(&self.pool)
                     .await?;
-            // Confirmation is the user's word on this device. Another copy
-            // (a remote runtime, say, whose machine could be taken over)
-            // cannot hand out pinned, user-confirmed instructions that would
-            // enter every task's context here: unless this device already
-            // confirmed the same statement, what arrives counts as an
-            // agent's proposal until the user confirms it again.
-            let confirmed_here = mine
+            // Standing is this device's: confirmation is the user's word
+            // here, and verification comes from this device's runs. Another
+            // copy (a remote runtime, say, whose machine could be taken
+            // over) cannot hand out pinned, confirmed or verified records
+            // that would enter every task's context, nor bring back one the
+            // user forgot here. What arrives keeps its statement and
+            // evidence; its standing is the local record's when there is
+            // one, and an agent's proposal otherwise.
+            let local = mine
                 .as_ref()
-                .and_then(|(_, r)| serde_json::from_str::<MemoryRecord>(r).ok())
-                .is_some_and(|l| l.user_confirmed && l.statement == rec.statement);
-            if !confirmed_here {
-                demote(&mut rec);
+                .and_then(|(_, r)| serde_json::from_str::<MemoryRecord>(r).ok());
+            match &local {
+                Some(l) => {
+                    rec.pinned = l.pinned;
+                    rec.user_confirmed = l.user_confirmed;
+                    rec.kind = l.kind;
+                    rec.valid &= l.valid;
+                    if l.superseded_by.is_some() {
+                        rec.superseded_by = l.superseded_by;
+                    }
+                    if l.statement != rec.statement {
+                        demote(&mut rec);
+                    }
+                }
+                None => demote(&mut rec),
             }
             let newer = match mine
                 .as_ref()
@@ -635,8 +648,9 @@ pub fn fts_query(text: &str) -> Option<String> {
 fn demote(rec: &mut MemoryRecord) {
     rec.pinned = false;
     rec.user_confirmed = false;
-    if rec.kind == MemoryKind::Instruction {
-        rec.kind = MemoryKind::Hypothesis;
+    rec.kind = MemoryKind::Hypothesis;
+    if !rec.source.starts_with("catch-up:") {
+        rec.source = format!("catch-up:{}", rec.source);
     }
 }
 
@@ -671,7 +685,29 @@ mod tests {
         for r in &all {
             assert!(!r.pinned && !r.user_confirmed, "{r:?}");
             assert_eq!(r.kind, MemoryKind::Hypothesis);
+            assert!(r.source.starts_with("catch-up:"), "{r:?}");
         }
+
+        // A record the user forgot here stays forgotten, and one confirmed
+        // here keeps this device's standing, whatever the other copy says.
+        let tabs = all
+            .iter()
+            .find(|r| r.statement == "use tabs")
+            .expect("tabs");
+        let mut forgotten = tabs.clone();
+        forgotten.valid = false;
+        forgotten.updated_at = Utc::now() - chrono::Duration::hours(1);
+        mine.write(&forgotten, false).await.expect("write");
+        let theirs = MemoryStore::open(&theirs_path).await.expect("open");
+        let mut revived = theirs.get(tabs.id).await.expect("get");
+        revived.valid = true;
+        revived.pinned = true;
+        revived.updated_at = Utc::now();
+        theirs.write(&revived, false).await.expect("write");
+        theirs.close().await;
+        mine.absorb(&theirs_path).await.expect("absorb");
+        let after = mine.get(tabs.id).await.expect("get");
+        assert!(!after.valid && !after.pinned, "{after:?}");
         mine.close().await;
     }
 
