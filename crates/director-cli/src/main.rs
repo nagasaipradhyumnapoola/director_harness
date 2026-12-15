@@ -4,6 +4,7 @@ mod advisor_cmd;
 mod cloud_cmd;
 mod eval_cmd;
 mod host_cmd;
+mod machine_cmd;
 mod memory_cmd;
 mod orchestrate_cmd;
 mod profiles_cmd;
@@ -120,6 +121,9 @@ enum Command {
     Runtime(cloud_cmd::RuntimeArgs),
     /// Other machines that run this project's work: SSH hosts and WSL.
     Host(host_cmd::HostArgs),
+    /// Machines in your own cloud account: sizes and prices, create, what
+    /// they cost, delete.
+    Machine(machine_cmd::MachineArgs),
     /// Describe the project: languages, packages and dependencies, entry
     /// points, test commands, known failures (the digital twin).
     Twin {
@@ -374,6 +378,7 @@ async fn main() -> ExitCode {
         Command::Orchestrate(args) => orchestrate_cmd::run(args).await,
         Command::Cloud(args) => cloud_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
         Command::Relay(args) => cloud_cmd::relay_cmd(args).await.map(|()| ExitCode::SUCCESS),
+        Command::Machine(args) => machine_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
         Command::Host(args) => host_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
         Command::Runtime(args) => cloud_cmd::runtime_cmd(args)
             .await

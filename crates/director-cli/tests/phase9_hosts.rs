@@ -76,7 +76,8 @@ impl Laptop {
 
 /// What differs between the ways to reach a machine.
 struct Machine {
-    /// Arguments after `director host add box`.
+    /// Arguments after `director host add box`; none when it is already
+    /// connected.
     add: Vec<String>,
     /// `--binary`, when this program cannot run there.
     binary: Option<String>,
@@ -88,9 +89,11 @@ struct Machine {
 /// job there; its files, commands and changes can be seen; and everything
 /// but the project's files can be removed again.
 async fn a_machine_does_the_work(laptop: &mut Laptop, m: &Machine, relay: &str, admin: &str) {
-    let mut add = vec!["host", "add", "box"];
-    add.extend(m.add.iter().map(String::as_str));
-    laptop.ok(&add).await;
+    if !m.add.is_empty() {
+        let mut add = vec!["host", "add", "box"];
+        add.extend(m.add.iter().map(String::as_str));
+        laptop.ok(&add).await;
+    }
     let p = laptop.json(&["host", "probe", "box"]).await;
     assert_eq!(p["os"], "Linux", "{p}");
     assert!(p["cpus"].as_u64() > Some(0), "{p}");
@@ -218,6 +221,13 @@ async fn a_machine_does_the_work(laptop: &mut Laptop, m: &Machine, relay: &str, 
     assert_eq!(done["result"]["state"], "REFUSED", "{done}");
     assert_eq!(done["result"]["holder"], "box", "{done}");
 
+    // A machine of the user's cloud account is not deleted while the
+    // project runs there.
+    if m.add.is_empty() {
+        let (ok, _, err) = laptop.run(&["machine", "delete", "box", "--yes"]).await;
+        assert!(!ok && err.contains("still runs"), "{err}");
+    }
+
     // Deploying again replaces the runtime rather than adding one.
     let again = laptop.json(&deploy).await;
     assert_eq!(again["runtime"]["running"], true, "{again}");
@@ -279,19 +289,23 @@ mod linux {
 
     use super::*;
 
-    #[tokio::test(flavor = "multi_thread")]
-    async fn s155_a_machine_over_ssh_does_the_work() {
-        let tmp = tempfile::tempdir().expect("tmp");
-        let root = tmp.path().canonicalize().expect("root");
-        let there = root.join("machine");
-        std::fs::create_dir_all(&there).expect("home");
+    /// The host key a new machine reports after its first one is replaced.
+    const NEW_KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINEWKEY";
+
+    /// A program that stands in for `ssh`, with `there` as the machine's
+    /// home. Root logins, which only the setup of a new machine makes, get
+    /// the answer its script would give: the script itself would change
+    /// this machine.
+    fn fake_ssh(root: &Path, there: &Path) -> String {
+        std::fs::create_dir_all(there).expect("home");
         let fake = root.join("fake-ssh");
         // The last argument is the command; sshd gives it to the login
         // shell. No systemd session is reachable from there.
         std::fs::write(
             &fake,
             format!(
-                "#!/bin/sh\nfor last; do :; done\ncd '{h}' || exit 255\nunset DIRECTOR_HOME \
+                "#!/bin/sh\nfor last; do case \"$last\" in root@*) echo '{NEW_KEY}'; exit 0;; \
+                 esac; done\ncd '{h}' || exit 255\nunset DIRECTOR_HOME \
                  DIRECTOR_RELAY_TOKEN DIRECTOR_RELAY_ADMIN DIRECTOR_TEST_SECRET \
                  DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR\nHOME='{h}' exec sh -c \"$last\"\n",
                 h = there.display()
@@ -299,11 +313,143 @@ mod linux {
         )
         .expect("write");
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        fake.display().to_string()
+    }
+
+    /// §149 on a stand-in for Hetzner's API: a price is shown and accepted,
+    /// the machine is created and set up over a checked connection, the
+    /// project is installed and works there, the cost is visible, and
+    /// deleting the machine ends it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn s149_a_machine_is_created_used_paid_for_and_deleted() {
+        use axum::{
+            Json, Router,
+            routing::{delete, get},
+        };
+        use serde_json::json;
+        use std::sync::{Arc, Mutex};
+
+        let tmp = tempfile::tempdir().expect("tmp");
+        let root = tmp.path().canonicalize().expect("root");
+        let there = root.join("machine");
+        let servers: Arc<Mutex<Vec<Value>>> = Arc::default();
+        let (s1, s2, s3) = (servers.clone(), servers.clone(), servers.clone());
+        let price = |h: &str, m: &str| {
+            json!([{"location": "fsn1", "price_hourly": {"gross": h},
+                "price_monthly": {"gross": m}}])
+        };
+        let pricing = json!({"pricing": {"currency": "EUR",
+            "primary_ips": [{"type": "ipv4", "prices": price("0.001", "0.60")}]}});
+        let types = json!({"server_types": [{"name": "cx23", "cores": 2, "memory": 4,
+            "disk": 40, "architecture": "x86", "prices": price("0.01", "5.00"),
+            "locations": [{"name": "fsn1", "available": true, "deprecation": null}]}]});
+        let app = Router::new()
+            .route("/pricing", get(|| async { Json(pricing) }))
+            .route("/server_types", get(|| async { Json(types) }))
+            .route(
+                "/servers",
+                get(|| async move { Json(json!({"servers": *s1.lock().expect("lock")})) }).post(
+                    |Json(b): Json<Value>| async move {
+                        let s = json!({"id": 9, "status": "running", "sent": b,
+                            "public_net": {"ipv4": {"ip": "127.0.0.1"}}});
+                        s2.lock().expect("lock").push(s.clone());
+                        Json(json!({ "server": s }))
+                    },
+                ),
+            )
+            .route(
+                "/servers/{id}",
+                delete(|| async move {
+                    s3.lock().expect("lock").clear();
+                    axum::http::StatusCode::NO_CONTENT
+                }),
+            );
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let api = format!("http://{}", l.local_addr().expect("addr"));
+        tokio::spawn(async move { axum::serve(l, app).await.expect("api") });
+
+        let mut laptop = Laptop::new(&root);
+        laptop.env.extend([
+            ("DIRECTOR_SSH".to_owned(), fake_ssh(&root, &there)),
+            ("DIRECTOR_COMPUTE_API".to_owned(), api),
+            ("HCLOUD_TOKEN".to_owned(), "test-token".to_owned()),
+        ]);
+        let sizes = laptop.json(&["machine", "sizes", "hetzner"]).await;
+        assert_eq!(sizes[0]["price"]["monthly"], 5.6, "{sizes}");
+
+        // Without accepting the price, or for less than it, nothing happens.
+        let create = [
+            "machine",
+            "create",
+            "box",
+            "--provider",
+            "hetzner",
+            "--size",
+            "cx23",
+            "--region",
+            "fsn1",
+        ];
+        let (ok, _, err) = laptop.run(&create).await;
+        assert!(!ok && err.contains("--accept-monthly 5.60"), "{err}");
+        let with = |max: &'static str| {
+            let mut a = create.to_vec();
+            a.extend(["--accept-monthly", max]);
+            a
+        };
+        let (ok, _, err) = laptop.run(&with("5.59")).await;
+        assert!(!ok && err.contains("nothing was created"), "{err}");
+        assert!(servers.lock().expect("lock").is_empty());
+
+        let made = laptop.json(&with("5.60")).await;
+        assert_eq!(made["address"], "127.0.0.1", "{made}");
+        // The machine never gets the provider's token, and the key it was
+        // started with is replaced and forgotten.
+        let sent = servers.lock().expect("lock")[0]["sent"].to_string();
+        assert!(sent.contains("#cloud-config") && !sent.contains("test-token"));
+        let keys = laptop.home.join("machines").join("box");
+        let known = std::fs::read_to_string(keys.join("known_hosts")).expect("known_hosts");
+        assert_eq!(known, format!("127.0.0.1 {NEW_KEY}\n"));
+        assert!(!keys.join("first_host_key").exists());
+
+        let (relay, admin) = start_relay(&root.join("relay")).await;
+        let m = Machine {
+            add: Vec::new(),
+            binary: None,
+            dir: there.join("work").display().to_string(),
+        };
+        a_machine_does_the_work(&mut laptop, &m, &relay, &admin).await;
+
+        let list = laptop.json(&["machine", "list"]).await;
+        assert_eq!(list[0]["state"], "running", "{list}");
+        assert!(
+            list[0]["estimated_cost"].as_f64() >= Some(0.011),
+            "a started hour counts: {list}"
+        );
+        let (ok, _, _) = laptop.run(&["machine", "delete", "box"]).await;
+        assert!(!ok, "deleting asks first");
+        assert_eq!(servers.lock().expect("lock").len(), 1);
+        laptop.ok(&["machine", "delete", "box", "--yes"]).await;
+        assert!(servers.lock().expect("lock").is_empty());
+        assert!(!keys.exists(), "its keys go with it");
+        let list = laptop.json(&["machine", "list"]).await;
+        assert_eq!(list.as_array().map(Vec::len), Some(0), "{list}");
+        // What it cost stays on record.
+        let all = laptop.json(&["machine", "list", "--all"]).await;
+        assert_eq!(all[0]["state"], "deleted", "{all}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn s155_a_machine_over_ssh_does_the_work() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let root = tmp.path().canonicalize().expect("root");
+        let there = root.join("machine");
         let (relay, admin) = start_relay(&root.join("relay")).await;
         let mut laptop = Laptop::new(&root);
         laptop
             .env
-            .push(("DIRECTOR_SSH".into(), fake.display().to_string()));
+            .push(("DIRECTOR_SSH".into(), fake_ssh(&root, &there)));
         let m = Machine {
             add: vec!["ssh".into(), "me@machine".into()],
             binary: None,
