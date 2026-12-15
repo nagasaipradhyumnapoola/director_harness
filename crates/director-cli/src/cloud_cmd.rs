@@ -747,6 +747,42 @@ async fn unpair(cfg: &CloudConfig, device: &str, json: bool) -> Result<()> {
     Ok(())
 }
 
+/// What became of a machine's relay token.
+pub(crate) enum Revoked {
+    /// The project does not use a relay, so there is none.
+    NoRelay,
+    Yes,
+    /// Still valid: the admin token is not set here, or the relay said why.
+    No(String),
+}
+
+/// Revokes the token [`handover`] made for `device`.
+pub(crate) async fn revoke_handover(
+    repo: &Path,
+    state: Option<PathBuf>,
+    device: &str,
+) -> Result<Revoked> {
+    let p = project(repo, state)?;
+    // A project disconnected since has nothing to say about the relay.
+    let Ok(CloudConfig {
+        storage: Storage::Relay { url },
+        ..
+    }) = load_config(&p.state)
+    else {
+        return Ok(Revoked::NoRelay);
+    };
+    let admin = match relay_admin() {
+        Ok(a) => a,
+        Err(e) => return Ok(Revoked::No(e.to_string())),
+    };
+    Ok(
+        match relay::revoke_device_remote(&url, &admin, device).await {
+            Ok(_) => Revoked::Yes,
+            Err(e) => Revoked::No(e.to_string()),
+        },
+    )
+}
+
 pub(crate) fn project_state(repo: &Path, state: Option<PathBuf>) -> Result<PathBuf> {
     Ok(project(repo, state)?.state)
 }

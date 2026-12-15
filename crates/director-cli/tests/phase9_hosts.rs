@@ -225,7 +225,9 @@ async fn a_machine_does_the_work(laptop: &mut Laptop, m: &Machine, relay: &str, 
     let s = laptop.json(&["host", "status", "box"]).await;
     assert_eq!(s["runtime"]["running"], false, "{s}");
 
-    laptop.ok(&["host", "undeploy", "box"]).await;
+    // Undeploying also revokes the machine's token, and only that one.
+    let u = laptop.json(&["host", "undeploy", "box"]).await;
+    assert_eq!(u["token_revoked"], true, "{u}");
     let (ok, _, _) = laptop.run(&["host", "status", "box"]).await;
     assert!(!ok, "nothing is deployed any more");
     let kept = laptop.json(&["host", "ls", "box", &m.dir]).await;
@@ -235,10 +237,16 @@ async fn a_machine_does_the_work(laptop: &mut Laptop, m: &Machine, relay: &str, 
         .await;
     assert_eq!(left.as_array().map(Vec::len), Some(0), "{left}");
 
-    // The machine's token can be revoked alone.
     let r = laptop.json(&["cloud", "unpair", "box"]).await;
-    assert_eq!(r["revoked"], true);
+    assert_eq!(r["revoked"], false, "already revoked");
     laptop.ok(&["cloud", "status"]).await;
+
+    // What a machine says in an error cannot steer this terminal.
+    let (ok, _, err) = laptop
+        .run(&["host", "ls", "box", "/none\u{1b}]0;title\u{7}"])
+        .await;
+    assert!(!ok && err.contains("title"), "{err:?}");
+    assert!(!err.contains(['\u{1b}', '\u{7}']), "{err:?}");
 }
 
 /// The project's id, from the version store of the only project in `home`.

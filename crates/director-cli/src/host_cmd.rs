@@ -14,7 +14,7 @@ use director_cloud::host::{self, Host, Hosts, Probe, Reach, Service};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::cloud_cmd;
+use crate::cloud_cmd::{self, Revoked};
 
 /// Everything a host answers is untrusted text.
 macro_rules! say {
@@ -487,13 +487,35 @@ async fn status(on: OnHost, json: bool) -> Result<()> {
 }
 
 async fn undeploy(on: OnHost, json: bool) -> Result<()> {
+    let (repo, state_dir) = (on.repo.clone(), on.state_dir.clone());
     let (h, state, d) = deployed(on)?;
-    h.forget(&d.id).await?;
+    // First, and whatever happens next: the machine may be lost or taken
+    // over, and then its token is what matters.
+    let revoked = cloud_cmd::revoke_handover(&repo, state_dir, &d.host).await?;
+    let still_valid = match &revoked {
+        Revoked::No(why) => Some(format!(
+            "Its relay token still works ({why}). Revoke it with `director cloud unpair {}`.",
+            d.host
+        )),
+        _ => None,
+    };
+    if let Err(e) = h.forget(&d.id).await {
+        bail!(
+            "nothing was removed from {}: {e}. {}",
+            d.host,
+            still_valid.unwrap_or_else(|| "It can no longer use the relay.".into())
+        );
+    }
     let mut all = deployments(&state)?;
     all.retain(|x| x.host != d.host);
     save_deployments(&state, &all)?;
     if json {
-        return print_json(&json!({ "undeployed": d.id, "files_kept": d.dir }));
+        return print_json(&json!({
+            "undeployed": d.id,
+            "files_kept": d.dir,
+            "token_revoked": matches!(revoked, Revoked::Yes),
+            "token_still_valid": still_valid.is_some(),
+        }));
     }
     say!(
         "Removed the runtime, its settings and credentials from {}. The project's files stay \
@@ -501,6 +523,9 @@ async fn undeploy(on: OnHost, json: bool) -> Result<()> {
         d.host,
         d.dir
     );
+    if let Some(w) = still_valid {
+        say!("{w}");
+    }
     Ok(())
 }
 
@@ -612,6 +637,16 @@ async fn deploy(a: DeployArgs, json: bool) -> Result<()> {
         Some(d) => format!("{}/{}", p.home, d.trim_start_matches("~/")),
         None => format!("{}/director/{}", p.home, slug(&hand.name, 40)),
     };
+    // Recorded before the machine gets anything, so whatever fails from here
+    // on, `undeploy` can remove it and revoke the machine's token.
+    let mut all = deployments(&hand.state)?;
+    all.retain(|x| x.host != a.on.name);
+    all.push(Deployed {
+        host: a.on.name.clone(),
+        id: id.clone(),
+        dir: dir.clone(),
+    });
+    save_deployments(&hand.state, &all)?;
     if !json {
         say!("{} answers ({} {}).", h.describe(), p.os, p.arch);
     }
@@ -646,16 +681,6 @@ async fn deploy(a: DeployArgs, json: bool) -> Result<()> {
     }
     let joined: serde_json::Value = serde_json::from_slice(&out.stdout)
         .with_context(|| format!("{} answered something unexpected", h.name))?;
-    // Recorded before it starts, so a start that fails can still be looked
-    // at and removed.
-    let mut all = deployments(&hand.state)?;
-    all.retain(|x| x.host != a.on.name);
-    all.push(Deployed {
-        host: a.on.name.clone(),
-        id: id.clone(),
-        dir: dir.clone(),
-    });
-    save_deployments(&hand.state, &all)?;
     let s = h
         .start(&Service {
             id,
