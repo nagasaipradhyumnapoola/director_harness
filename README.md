@@ -4,7 +4,7 @@ A Rust-first AI coding-agent harness for people who build by describing what the
 
 Director runs a deterministic kernel around the model. The model proposes; the kernel decides. Work is only marked done when a Completion Gate has evidence, tied to the exact version it checked, that every acceptance criterion passes.
 
-**Status: Phase 3 (root-cause intelligence) built; Phase 1's benchmark evidence pending.** The headless CLI runs tasks end to end with a native model loop or an external agent CLI, verifies them with checks bound to the exact workspace contents, judges requirements no command can check, diagnoses failures down to where they start, and reviews the change. The desktop app does not exist yet.
+**Status: Phases 1 to 8 built, Phase 9 (remote runtime and your own cloud) in progress; Phase 1's benchmark evidence pending.** The headless CLI runs tasks end to end with a native model loop or an external agent CLI, verifies them with checks bound to the exact workspace contents, judges requirements no command can check, diagnoses failures down to where they start, and reviews the change. A Tauri desktop app with a status island sits on the same runtime.
 
 ## Quickstart
 
@@ -202,6 +202,27 @@ The desktop app's **Orchestrator** view shows the plan as a tree of items and wo
 ```powershell
 cd apps/desktop; npm ci; npm run tauri dev
 ```
+
+### Continue on another machine
+
+Director syncs through storage you own. Nothing is uploaded until you push, and everything is encrypted on your device first.
+
+```bash
+director cloud connect folder /mnt/nas/director     # or: s3 --endpoint ... --bucket ..., or: relay https://...
+director cloud push
+director cloud invite                               # holds the project key: use it only on your own devices
+
+# on the other machine, in an empty folder
+director cloud join <code> --repo ~/work/app
+director runtime serve --repo ~/work/app --model <preset/model> --allow-check "cargo test" --max-usd-per-day 5
+
+# from any joined device
+director cloud queue --task "Fix the failing test" --check "cargo test"
+director cloud jobs
+director cloud catch-up
+```
+
+`director relay serve` runs a small relay for devices without shared storage; `director cloud pair phone` prints a link that opens its web client on a phone.
 
 Other commands: `director agents`, `director providers`, `director status <task>`, `director failures [task]`, `director doctor`. Add `--json` to `run` for machine-readable events and results. SWE-bench tooling lives in [benchmarks/](benchmarks/README.md).
 

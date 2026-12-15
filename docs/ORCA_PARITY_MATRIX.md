@@ -14,7 +14,7 @@ Spec §5 and §162. Orca is the functional reference; its interface is not copie
 
 **Columns.** Platforms are Windows, macOS and Linux unless stated. "Phase" is the Director phase that builds the gap (`docs/IMPLEMENTATION_PLAN.md`). Verification evidence is the named test once the row is Implemented; it is filled in as rows close, and §162's final pass checks every row.
 
-Last verified: 2026-12-10.
+Orca read: 2026-12-10. Director's column last updated: 2026-12-15.
 
 ## A. Agents
 
@@ -127,12 +127,12 @@ Last verified: 2026-12-10.
 | O-I01 | Four ways to run: local, SSH, Remote Server, per-workspace Cloud VM (ways-to-run) | Partial: local only | SSH and WSL hosts, self-hosted runtime, user-owned cloud VMs | 9 | §149, §155 |
 | O-I02 | SSH targets: host-key check, passphrases, MFA, Kerberos, FIDO2, port forwarding, managed server, Windows hosts (ssh) | Missing | SSH via the system `ssh` so the user's keys, agents, MFA and Kerberos work; host keys checked; runtime installed on the host | 9 | §155 SSH |
 | O-I03 | Sessions survive app close; reconnect and restart (ssh, remote-servers) | Missing | Runtime owns sessions; clients reconnect with event replay | 9 | §154 |
-| O-I04 | Remote Orca Server, `orca serve`, as a service, GPU, machine images (remote-servers) | Missing | `director runtime serve` headless, systemd / service install | 9 | §149 |
+| O-I04 | Remote Orca Server, `orca serve`, as a service, GPU, machine images (remote-servers) | Partial: `director runtime serve` runs queued jobs headless with daily caps and idle exit | systemd / service install | 9 | `s150_work_continues_while_the_laptop_is_off`; §149 |
 | O-I05 | WSL hosts on Windows (wsl-hosts) | Missing | WSL distro as a host through `wsl.exe` | 9 | §155 WSL |
-| O-I06 | Device pairing with access links, trust, revoke a lost phone (mobile, remote-servers) | Missing | One-time pairing code, per-device token, revocation | 9 | revoked device refused |
-| O-I07 | iOS and Android apps: chat, files, diffs, source control, terminal, browser view, account switcher (mobile, android-apk) | Missing | Mobile web client served by the runtime (works on any phone browser); store apps | 9 (web client) | §150 from a phone-sized client |
+| O-I06 | Device pairing with access links, trust, revoke a lost phone (mobile, remote-servers) | Implemented: `director cloud pair` makes a per-device token and link; the relay revokes it at once | Revoking does not rotate the project key (ADR-028) | 9 | `devices_share_a_project_through_the_relay` |
+| O-I07 | iOS and Android apps: chat, files, diffs, source control, terminal, browser view, account switcher (mobile, android-apk) | Partial: the relay serves a web client that queues tasks, sends messages and shows results, decrypting on the phone | Files, diffs and terminal in the web client; store apps | 9 (web client) | §150 from a phone-sized client |
 | O-I08 | Store distribution of mobile apps | Blocked: needs Apple and Google developer accounts | Web client meanwhile | 12 | — |
-| O-I09 | Orca Relay for firewalled hosts (mobile) | Equivalent: self-hostable `director relay serve`; no Director-hosted relay | Build the relay | 9 | §154 through the relay |
+| O-I09 | Orca Relay for firewalled hosts (mobile) | Equivalent: self-hostable `director relay serve`, which sees ciphertext only; no Director-hosted relay | none | 9 | `devices_share_a_project_through_the_relay` |
 | O-I10 | Per-workspace Cloud VMs on Orca Cloud (ways-to-run) | Equivalent: BYOC on the user's own providers with the cost governor | Build BYOC | 9 | §149 |
 | O-I11 | Mobile push notifications (notifications) | Missing | Push through the user's relay or Web Push | 10 | finished agent pings the phone |
 
@@ -157,4 +157,4 @@ Last verified: 2026-12-10.
 
 ## Totals
 
-Rows: 89. Implemented 2, Exceeds 5, Equivalent 3, Partial 28, Missing 50, Blocked 1. Phase 9 closes the remote, cloud, mobile-web, SSH, WSL, relay and agent-catalogue rows; Phase 10 the rest except installers, managed configuration and localization (Phase 12).
+Rows: 89. Implemented 3, Exceeds 5, Equivalent 3, Partial 30, Missing 47, Blocked 1. Phase 9 closes the remote, cloud, mobile-web, SSH, WSL, relay and agent-catalogue rows; Phase 10 the rest except installers, managed configuration and localization (Phase 12).

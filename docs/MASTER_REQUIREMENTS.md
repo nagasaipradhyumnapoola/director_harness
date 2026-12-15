@@ -80,16 +80,16 @@ North-star goal (user): Director should top SWE-agent benchmarks (SWE-bench fami
 
 | ID | Requirement | Spec | Phase | Acceptance test | Status |
 |---|---|---|---|---|---|
-| R-060 | Native content-addressed project versioning (BLAKE3, zstd), no Git required | §59–65 | 7 | §148 | planned |
-| R-061 | Local-first, BYOC compute/storage/connectivity adapters | §66–67 | 9 | §149 | planned |
+| R-060 | Native content-addressed project versioning (BLAKE3, zstd), no Git required | §59–65 | 7 | §148 | implemented |
+| R-061 | Local-first, BYOC compute/storage/connectivity adapters | §66–67 | 9 | §149 | in-progress |
 | R-062 | Cloud Setup Wizard with live, dated provider catalogue | §68 | 9 | wizard e2e | planned |
-| R-063 | Cloud cost governor | §69 | 9 | billing tests | planned |
+| R-063 | Cloud cost governor | §69 | 9 | billing tests | in-progress |
 | R-064 | Reproducible environment recipes | §70 | 9 | recipe tests | planned |
-| R-065 | Push to Cloud, sync policies, departure reminders | §71–73 | 9 | §151, §153 | planned |
-| R-066 | Phone continuation and Catch Up into original folder | §74–75 | 9 | §150 | planned |
-| R-067 | Execution ownership: leases, fencing, three-way merge | §76 | 9 | §152, §154 | planned |
-| R-068 | Multi-device pairing and mobile companion | §77–78 | 9 | §154 | planned |
-| R-069 | SSH, WSL, self-hosted runtime and relay | §79–80 | 9 | §155 | planned |
+| R-065 | Push to Cloud, sync policies, departure reminders | §71–73 | 9 | §151, §153 | in-progress |
+| R-066 | Phone continuation and Catch Up into original folder | §74–75 | 9 | §150 | in-progress |
+| R-067 | Execution ownership: leases, fencing, three-way merge | §76 | 9 | §152, §154 | in-progress |
+| R-068 | Multi-device pairing and mobile companion | §77–78 | 9 | §154 | in-progress |
+| R-069 | SSH, WSL, self-hosted runtime and relay | §79–80 | 9 | §155 | in-progress |
 
 ## Application features
 

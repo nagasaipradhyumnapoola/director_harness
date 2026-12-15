@@ -13,7 +13,7 @@ Each phase ships a working increment and is pushed to GitHub when its exit evide
 | **6** Interface & interoperability | §123 | desktop app per UI brief, status island, BYOK/local/subscriptions, external adapters, Advisor — **done** (§142, §143, §161) |
 | **7** Native version control | §124 | §148 without Git — **done** |
 | **8** Orchestration | §125 | §144, §156 — **done** |
-| **9** Remote runtime & BYOC | §126 | §149–155, laptop-off continuation; Orca parity rows for remote, mobile and agents |
+| **9** Remote runtime & BYOC | §126 | §149–155, laptop-off continuation; Orca parity rows for remote, mobile and agents — **in progress** (§150, §151 pass; status in the breakdown) |
 | **10** Remaining app features | §127, Orca parity | terminal, editor, browser, Design Mode, Git, worktrees, bots, automations, connectors, MCP, plugins (`docs/ORCA_PARITY_MATRIX.md`) |
 | **11** RSI & harness evolution | §128 | §145–147 |
 | **12** Hardening | §129 | security audit, installers, docs, reproducible benchmarks |
@@ -251,12 +251,28 @@ Status as of 2026-12-10: built and tested (ADR-026).
 
 Goal (§126, Part X §66-76): the project and its work outlive the laptop. Storage, compute, connectivity, inference and synchronisation stay separate; everything runs on infrastructure the user owns. Exit tests §149-155.
 
+Status as of 2026-12-15 (steps refer to the list below):
+
+| Step | State | Where |
+|---|---|---|
+| 1 Storage adapters | built | `director-cloud`: `folder.rs`, `s3.rs`, `relay.rs` |
+| 2 Push to Cloud | built | `sync.rs`, `seal.rs`; `director cloud push` |
+| 3 Catch Up | built | `sync.rs`, `director-core` `versions::merge_state`; `director cloud catch-up` |
+| 4 Jobs, leases, fencing | built | `jobs.rs` |
+| 5 Headless runtime | built; SSH and WSL hosts and provisioning are not | `runtime.rs`; `director runtime serve` |
+| 6 Relay and pairing | built | `relay.rs`, `app/`; `director relay serve`, `director cloud pair` |
+| 7 Sync policy and cost governor | manual sync, daily job and spend caps and idle exit built; intervals, reminders and machine cost are not | `runtime.rs` |
+| 8 Parity rows | agent catalogue, relay, pairing, mobile web client; the rest open | `docs/ORCA_PARITY_MATRIX.md` |
+| 9 Setup catalogue | not built | |
+| 10 Surfaces | CLI built; local API and desktop view are not | `cloud_cmd.rs` |
+| 11 Exit tests | §150 and §151 through the real binary; §152 to §154 at crate level; §149 and §155 open | `phase9_cloud.rs`, `two_devices.rs`, `relay.rs` |
+
 1. **Storage adapters (§67).** A new crate, `director-cloud`, with one small object-store interface: put with a condition (create only, or replace only a known version), get, head, list, delete.
    - A folder, for an external drive, network share or self-hosted disk.
    - S3-compatible storage (Amazon S3, Cloudflare R2, Backblaze B2, Wasabi, MinIO, Google Cloud Storage's interoperability endpoint) with Signature V4 and conditional writes.
    - The self-hostable relay (item 6).
-2. **Push to Cloud (§71).** A consistent native version (files and Director's state), refused while secret-looking files are in it unless the user names them. Objects are encrypted on the device with a per-project key (XChaCha20-Poly1305, the object id as associated data), uploaded only when missing, and checked. The version manifest is published after every object it needs, and the cloud head moves by a conditional write, so an interrupted push publishes nothing and two pushes cannot overwrite each other. A cloud that moved ahead needs Catch Up first: no last-write-wins.
-3. **Catch Up (§75, §76).** Download and verify the cloud version's missing objects, then merge it into the original folder with the native three-way merge: a recovery version first, fast-forward when possible, conflicts kept as markers unless the user chose keep-local or keep-cloud. Director's state is merged too: the journal by event identity (tasks, conversations, evidence), other state files taken from the side that changed them, and kept apart when both did.
+2. **Push to Cloud (§71).** A consistent native version (files and Director's state), refused while secret-looking files are in it unless the user names them. Objects are encrypted on the device with a key derived from the project key (AES-256-GCM, the storage key as associated data, so the browser client opens the same values with WebCrypto), uploaded only when missing, and checked. The version manifest is published after every object it needs, and the cloud head moves by a conditional write, so an interrupted push publishes nothing and two pushes cannot overwrite each other. A cloud that moved ahead needs Catch Up first: no last-write-wins.
+3. **Catch Up (§75, §76).** Download and verify the cloud version's missing objects, then merge it into the original folder with the native three-way merge: a recovery version first, fast-forward when possible, conflicts kept as markers unless the user chose keep-local or keep-cloud. Director's state is merged too: the journal by event identity (tasks, conversations, evidence), conversation threads taken from the side that changed them, and every other changed file kept apart for the user, since settings decide what runs (ADR-028).
 4. **Jobs, leases and fencing (§76, §154).** Work for remote compute is a job in storage with a client-chosen id, written create-only, so a reconnecting device cannot queue it twice; messages to a job likewise. A runtime claims a job with a lease holding a fencing token; a runtime whose lease was taken over cannot publish its result or a cloud version.
 5. **Headless runtime and compute (§66, §67, §149, §155).** `director runtime serve` takes jobs, keeps its own copy of the project by Catch Up, runs the task as `director run` does, and pushes the result as a cloud version. Compute adapters: this machine, SSH hosts and WSL, with probing, runtime installation, start and stop, remote commands and file listing.
 6. **Relay and pairing (§67, §74).** `director relay serve`, a self-hostable authenticated store for devices without a cloud bucket. Pairing hands another device the project's storage settings and key through a one-time code.

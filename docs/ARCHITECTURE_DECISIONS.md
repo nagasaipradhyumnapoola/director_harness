@@ -248,3 +248,19 @@ Format: context → decision → consequences. Status `accepted` unless noted. D
   - Where Orca relies on its own hosted services (Orca Cloud VMs, Orca Relay, push), Director builds an equivalent the user runs or owns: BYOC compute, a self-hostable relay, push through the user's relay.
   - Rows are assigned to phases: remote, cloud, SSH, WSL, pairing, relay, the mobile web client and the agent catalogue in Phase 9; terminal, editor, browser, Design Mode, Git, worktrees, bots, connectors, automations, MCP and plugins in Phase 10; installers, managed configuration and localization in Phase 12.
 - **Consequences:** R-096 and §162 are back in scope. The matrix is updated as rows close, and §162's final pass verifies every row.
+
+## ADR-028 The cloud is sealed storage the user owns; devices keep their own judgement
+- **Date:** 2026-12-11. **Context:** spec §66 to §76. A project must outlive the laptop without a service run by Director, without a storage or relay operator reading it, and without one device being able to take over another.
+- **Decision:**
+  - A new crate, `director-cloud`. Everything goes through one object-store interface with conditional writes, with three adapters: a folder, S3-compatible storage and a self-hostable relay. Compute is separate: a runtime is another device that takes jobs from the same storage.
+  - Every value is sealed on the device (AES-256-GCM, key derived from the project key, storage key as associated data). Storage sees names, sizes and times, not contents.
+  - The cloud head moves only by compare-and-swap after every object it needs is present. Jobs are created once under an id the client chose. A lease carries a fencing token, and a push for a job needs the current one.
+  - A device remembers the newest head it saw and refuses an older or different one at that position.
+  - Sync is manual. `director run` and closing upload nothing.
+  - Holding the project key means a device can read and write the project. It does not mean other devices obey it. On Catch Up: settings from another device are kept apart, never applied; memory arrives unpinned, unconfirmed and unverified; timestamps ahead of this clock count as now; trees cannot hold `.git`, `.director` or links out of the folder. A runtime runs only checks its owner allowed, word for word.
+- **Consequences:**
+  - A memory statement confirmed on one laptop has to be confirmed again on another.
+  - Revoking a device stops its token, not its knowledge of the key. A new key needs a new cloud project.
+  - The web client is code served by the relay and holds the key in the browser, so the relay must be one the user runs or trusts, over https.
+  - Folders kept in step by Dropbox, OneDrive, iCloud or Syncthing do not keep conditional writes and must not be used as storage.
+  - A relay keeps no per-device quota.

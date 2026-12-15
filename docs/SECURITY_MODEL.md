@@ -25,6 +25,8 @@ User source code · API keys and OAuth sessions · cloud credentials · project 
 | Local API abuse | another local process drives the runtime | loopback only + random per-install token; no open ports | 1 |
 | Malicious skill/plugin | skill script deletes files | package inspection, permission manifests, sandboxed execution, no silent exec bit | 4 / 10 |
 | Duplicate execution | two devices resume same task | leases + fencing tokens | 9 |
+| Storage or relay operator reads or alters the project | bucket owner opens objects, serves an old head | values sealed on the device; hashes checked; a device refuses a head older than one it saw | 9 |
+| A paired device or runtime is taken over | it plants `.git/hooks`, settings, "confirmed" memory, future timestamps | Catch Up takes content, not standing (ADR-028); a runtime runs only allowed checks | 9 |
 | Supply chain | compromised crate/npm package | minimal deps, `cargo audit`/`cargo deny`, lockfiles, pinned CI | 1 |
 | Benchmark integrity | reading hidden tests | gate restricted to developer-visible signals (ADR-007) | 1 |
 
