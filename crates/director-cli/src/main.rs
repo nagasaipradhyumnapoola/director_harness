@@ -391,7 +391,12 @@ async fn main() -> ExitCode {
         Command::Doctor { json } => doctor(json).await.map(|()| ExitCode::SUCCESS),
     };
     result.unwrap_or_else(|e| {
-        eprintln!("error: {e:#}");
+        // Errors quote what other machines, agents and files said; none of
+        // it may steer the terminal.
+        eprintln!(
+            "error: {}",
+            director_core::skill_assist::printable(&format!("{e:#}"), true)
+        );
         ExitCode::from(2)
     })
 }
