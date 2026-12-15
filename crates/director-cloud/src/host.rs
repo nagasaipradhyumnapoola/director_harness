@@ -699,10 +699,11 @@ mv -f "$d/env.new" "$d/env"
         Ok(())
     }
 
-    /// Starts the runtime, replacing a running one for the same copy. With
-    /// systemd it also starts at boot (if the host allows lingering) and
-    /// after a failure; without, it is a background process that outlives
-    /// this connection but not a restart of the host.
+    /// Starts the runtime, replacing a running one for the same copy. Where
+    /// the host has systemd and lets the user's services linger, it also
+    /// starts at boot and after a failure. Elsewhere it is a background
+    /// process that outlives this connection but not a restart. In WSL it
+    /// lasts while the Windows user is signed in.
     pub async fn start(&self, s: &Service) -> Result<ServiceStatus, HostError> {
         service_id(&s.id)?;
         self.stop(&s.id).await?;
@@ -729,7 +730,13 @@ d="$HOME/$1/$2"; u="director-runtime-$2"
 mkdir -p "$d"
 cat > "$d/run.sh"
 chmod 700 "$d/run.sh"
+[ "$3" = detach ] || exit 0
+# A user service ends with the user's last session unless lingering is on.
 if systemctl --user show-environment >/dev/null 2>&1; then
+  loginctl enable-linger >/dev/null 2>&1 || true
+fi
+if [ -e "/var/lib/systemd/linger/$(id -un)" ] \
+  && systemctl --user show-environment >/dev/null 2>&1; then
   mkdir -p "$HOME/.config/systemd/user"
   cat > "$HOME/.config/systemd/user/$u.service" <<UNIT
 [Unit]
@@ -744,8 +751,7 @@ RestartSec=10
 WantedBy=default.target
 UNIT
   systemctl --user daemon-reload
-  systemctl --user enable --now "$u" >/dev/null 2>&1
-  loginctl enable-linger >/dev/null 2>&1 || true
+  systemctl --user enable --now "$u" >/dev/null
 else
   if command -v setsid >/dev/null 2>&1; then
     setsid nohup /bin/sh "$d/run.sh" </dev/null >/dev/null 2>&1 &
@@ -754,16 +760,45 @@ else
   fi
   echo $! > "$d/pid"
 fi
-sleep 1
 "#;
+        let wsl = matches!(self.reach, Reach::Wsl { .. });
         self.ok(
             SCRIPT,
-            &[RUNTIMES, &s.id],
+            &[RUNTIMES, &s.id, if wsl { "hold" } else { "detach" }],
             run.as_bytes(),
             Duration::from_secs(90),
         )
         .await?;
+        if wsl {
+            self.hold(&s.id)?;
+        }
+        tokio::time::sleep(Duration::from_millis(1500)).await;
         self.status(&s.id).await
+    }
+
+    /// Runs a WSL runtime under a `wsl.exe` of this machine that outlives
+    /// this program. WSL stops a distribution seconds after the last one
+    /// ends, whatever services run inside it.
+    fn hold(&self, id: &str) -> Result<(), HostError> {
+        const SCRIPT: &str = r#"
+d="$HOME/$1/$2"
+echo $$ > "$d/pid"
+exec /bin/sh "$d/run.sh"
+"#;
+        let mut c = self.command(SCRIPT, &[RUNTIMES, id], false)?;
+        c.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(false);
+        #[cfg(windows)]
+        {
+            // No console window, and no Ctrl-C from this one.
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+            c.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
+        }
+        c.spawn()?;
+        Ok(())
     }
 
     /// Stops the runtime. Work it was doing goes back to the queue when its
@@ -801,7 +836,7 @@ exit 0
 d="$HOME/$1/$2"; u="director-runtime-$2"
 r=0; m=0
 if [ -f "$HOME/.config/systemd/user/$u.service" ]; then
-  m=1
+  [ -e "/var/lib/systemd/linger/$(id -un)" ] && m=1
   systemctl --user is-active --quiet "$u" && r=1
 elif [ -f "$d/pid" ]; then
   ps -o args= -p "$(cat "$d/pid")" 2>/dev/null | grep -F "runtime serve" >/dev/null && r=1
