@@ -45,6 +45,13 @@ async fn scripted(Json(req): Json<Value>) -> Json<Value> {
     }))
 }
 
+/// The binary under test. `DIRECTOR_TEST_BIN` names it when the tests were
+/// built on another machine than they run on.
+fn director_bin() -> PathBuf {
+    std::env::var_os("DIRECTOR_TEST_BIN")
+        .map_or_else(|| env!("CARGO_BIN_EXE_director").into(), PathBuf::from)
+}
+
 /// One machine: its own Director home and project folder.
 struct Device {
     home: PathBuf,
@@ -62,7 +69,7 @@ impl Device {
     }
 
     async fn director(&self, args: &[&str]) -> (bool, String, String) {
-        let out = tokio::process::Command::new(env!("CARGO_BIN_EXE_director"))
+        let out = tokio::process::Command::new(director_bin())
             .args(args)
             .arg("--repo")
             .arg(&self.repo)

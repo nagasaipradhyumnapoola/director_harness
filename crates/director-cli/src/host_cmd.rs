@@ -1,0 +1,717 @@
+//! `director host`: other machines that run this project's work (spec §67,
+//! §79, §155). A Linux or macOS machine over SSH, or a WSL distribution:
+//! connect it, install Director, start the headless runtime there, and look
+//! at its files, changes, logs and running servers.
+
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use anyhow::{Context, Result, bail};
+use clap::{Args, Subcommand};
+use director_cloud::host::{self, Host, Hosts, Probe, Reach, Service};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use crate::cloud_cmd;
+
+/// Everything a host answers is untrusted text.
+macro_rules! say {
+    ($($t:tt)*) => {
+        println!("{}", director_core::skill_assist::printable(&format!($($t)*), true))
+    };
+}
+
+#[derive(Args)]
+pub struct HostArgs {
+    #[command(subcommand)]
+    pub command: HostCommand,
+    #[arg(long, global = true)]
+    pub json: bool,
+}
+
+#[derive(Subcommand)]
+pub enum HostCommand {
+    /// Connect a machine. Nothing is installed on it yet.
+    Add {
+        /// What to call it here: lowercase letters, digits and -.
+        name: String,
+        #[command(subcommand)]
+        to: AddTarget,
+    },
+    /// Connected machines, and WSL distributions and SSH aliases you could
+    /// connect.
+    List,
+    /// Forget a machine. What runs on it is left running.
+    Remove { name: String },
+    /// Check that a machine answers, and what it has.
+    Probe { name: String },
+    /// Put Director on the machine.
+    Install {
+        name: String,
+        /// The `director` binary for that machine. Without it, this one is
+        /// used when both run the same system and processor.
+        #[arg(long)]
+        binary: Option<PathBuf>,
+    },
+    /// Install Director, join this project there and start its runtime.
+    /// Push to Cloud first: the machine starts from the cloud version.
+    Deploy(Box<DeployArgs>),
+    /// The project's runtime on the machine, with the end of its log.
+    Status(OnHost),
+    /// Stop the project's runtime there. Its files stay.
+    Stop(OnHost),
+    /// Stop the runtime and remove its settings, credentials and log. The
+    /// project's files on the machine stay.
+    Undeploy(OnHost),
+    /// What changed in the machine's copy since its last version, or inside
+    /// one file.
+    Diff {
+        #[command(flatten)]
+        on: OnHost,
+        #[arg(long)]
+        file: Option<String>,
+    },
+    /// List a folder on the machine (default: the home folder).
+    Ls { name: String, path: Option<String> },
+    /// Copy a file from the machine.
+    Get {
+        name: String,
+        remote: String,
+        local: PathBuf,
+    },
+    /// Copy a file to the machine.
+    Put {
+        name: String,
+        local: PathBuf,
+        remote: String,
+    },
+    /// Run a command on the machine, or open a shell there.
+    Shell {
+        name: String,
+        /// Start in this folder.
+        #[arg(long)]
+        dir: Option<String>,
+        #[arg(last = true)]
+        command: Vec<String>,
+    },
+    /// Open a port of the machine on this one until Ctrl-C, to preview what
+    /// runs there.
+    Forward {
+        name: String,
+        port: u16,
+        /// The port here (default: the same).
+        #[arg(long)]
+        local: Option<u16>,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum AddTarget {
+    /// Over SSH, with your own SSH configuration, keys and agent.
+    Ssh {
+        /// `user@host`, or an alias from your SSH configuration.
+        target: String,
+        #[arg(long)]
+        port: Option<u16>,
+        #[arg(long)]
+        identity: Option<PathBuf>,
+    },
+    /// A WSL distribution on this machine.
+    Wsl { distro: String },
+}
+
+#[derive(Args)]
+pub struct OnHost {
+    pub name: String,
+    #[arg(long, default_value = ".")]
+    pub repo: PathBuf,
+    #[arg(long)]
+    pub state_dir: Option<PathBuf>,
+}
+
+#[derive(Args)]
+pub struct DeployArgs {
+    #[command(flatten)]
+    pub on: OnHost,
+    /// The `director` binary for that machine.
+    #[arg(long)]
+    pub binary: Option<PathBuf>,
+    /// Where the project goes on the machine (default:
+    /// ~/director/<project>).
+    #[arg(long)]
+    pub dir: Option<String>,
+    /// Where the storage folder is on that machine, when the project syncs
+    /// through a network share both machines mount.
+    #[arg(long)]
+    pub storage_path: Option<String>,
+    /// Give the runtime this variable from your environment, such as a
+    /// model key (repeatable). Only the variables you name are sent.
+    #[arg(long = "env")]
+    pub env: Vec<String>,
+    /// The model jobs use, as `preset/model`.
+    #[arg(long)]
+    pub model: Option<String>,
+    /// An OpenAI-compatible endpoint for that model, as the machine
+    /// reaches it.
+    #[arg(long)]
+    pub base_url: Option<String>,
+    /// A check jobs may ask for, exactly as written (repeatable).
+    #[arg(long = "allow-check")]
+    pub allowed_checks: Vec<String>,
+    /// Let a job choose its own model.
+    #[arg(long)]
+    pub allow_job_model: bool,
+    #[arg(long)]
+    pub max_jobs_per_day: Option<u32>,
+    #[arg(long)]
+    pub max_usd_per_day: Option<f64>,
+    #[arg(long, default_value_t = 10)]
+    pub poll_seconds: u64,
+    /// Stop the runtime after this many minutes with nothing to do.
+    #[arg(long)]
+    pub idle_exit_minutes: Option<u64>,
+}
+
+/// Where this project runs on one host: `<state>/cloud/hosts.json`. The
+/// `cloud` folder never leaves this device.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Deployed {
+    host: String,
+    id: String,
+    dir: String,
+}
+
+fn deployed_path(state: &Path) -> PathBuf {
+    state.join("cloud").join("hosts.json")
+}
+
+fn deployments(state: &Path) -> Result<Vec<Deployed>> {
+    match std::fs::read(deployed_path(state)) {
+        Ok(b) => Ok(serde_json::from_slice(&b)?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn save_deployments(state: &Path, d: &[Deployed]) -> Result<()> {
+    std::fs::write(deployed_path(state), serde_json::to_vec_pretty(d)?)?;
+    Ok(())
+}
+
+fn print_json(v: &impl Serialize) -> Result<()> {
+    println!("{}", serde_json::to_string_pretty(v)?);
+    Ok(())
+}
+
+fn home() -> Result<PathBuf> {
+    director_core::home::director_home().context("no home directory; set DIRECTOR_HOME")
+}
+
+fn find(name: &str) -> Result<Host> {
+    Ok(Hosts::load(&home()?)?.get(name)?.clone())
+}
+
+/// The host, and this project's runtime on it.
+fn deployed(on: OnHost) -> Result<(Host, PathBuf, Deployed)> {
+    let h = find(&on.name)?;
+    let state = cloud_cmd::project_state(&on.repo, on.state_dir)?;
+    let d = deployments(&state)?
+        .into_iter()
+        .find(|d| d.host == on.name)
+        .with_context(|| {
+            format!(
+                "this project is not on {}; run `director host deploy {}`",
+                on.name, on.name
+            )
+        })?;
+    Ok((h, state, d))
+}
+
+/// The same characters as [`host::valid_name`], from any text.
+fn slug(s: &str, max: usize) -> String {
+    let all: String = s
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let cut: String = all.trim_matches('-').chars().take(max).collect();
+    match cut.trim_matches('-') {
+        "" => "project".to_owned(),
+        s => s.to_owned(),
+    }
+}
+
+pub async fn run(args: HostArgs) -> Result<()> {
+    let json = args.json;
+    match args.command {
+        HostCommand::Add { name, to } => add(&name, to, json),
+        HostCommand::List => list(json).await,
+        HostCommand::Remove { name } => remove(&name, json),
+        HostCommand::Probe { name } => {
+            let h = find(&name)?;
+            let p = h.probe().await?;
+            if json {
+                return print_json(&p);
+            }
+            show_probe(&h, &p);
+            Ok(())
+        }
+        HostCommand::Install { name, binary } => {
+            let h = find(&name)?;
+            let p = h.probe().await?;
+            let changed = install(&h, &p, binary.as_deref()).await?;
+            if json {
+                return print_json(&json!({ "installed": changed }));
+            }
+            say!(
+                "{}",
+                if changed {
+                    "Director is installed."
+                } else {
+                    "Director was already there."
+                }
+            );
+            Ok(())
+        }
+        HostCommand::Deploy(a) => deploy(*a, json).await,
+        HostCommand::Status(on) => status(on, json).await,
+        HostCommand::Stop(on) => {
+            let (h, _, d) = deployed(on)?;
+            h.stop(&d.id).await?;
+            if json {
+                return print_json(&json!({ "stopped": d.id }));
+            }
+            say!("Stopped. Its files are in {} on {}.", d.dir, d.host);
+            Ok(())
+        }
+        HostCommand::Undeploy(on) => undeploy(on, json).await,
+        HostCommand::Diff { on, file } => {
+            let (h, _, d) = deployed(on)?;
+            let mut a = vec!["versions", "diff", "--repo", &d.dir];
+            if let Some(f) = &file {
+                a.extend(["--file", f]);
+            }
+            if json {
+                a.push("--json");
+            }
+            let out = h.director(&d.id, &a, b"", Duration::from_secs(120)).await?;
+            if out.code != 0 {
+                bail!("{}: {}", d.host, out.stderr);
+            }
+            say!("{}", String::from_utf8_lossy(&out.stdout).trim_end());
+            Ok(())
+        }
+        HostCommand::Ls { name, path } => {
+            let files = find(&name)?.list(path.as_deref().unwrap_or(".")).await?;
+            if json {
+                return print_json(&files);
+            }
+            for f in files {
+                match f.kind.as_str() {
+                    "dir" => say!("{:>12}  {}/", "", f.name),
+                    "link" => say!("{:>12}  {} (link)", "", f.name),
+                    _ => say!("{:>12}  {}", f.size, f.name),
+                }
+            }
+            Ok(())
+        }
+        HostCommand::Get {
+            name,
+            remote,
+            local,
+        } => {
+            let b = find(&name)?.read(&remote, MAX_COPY).await?;
+            std::fs::write(&local, &b).with_context(|| format!("{}", local.display()))?;
+            if json {
+                return print_json(&json!({ "bytes": b.len(), "to": local }));
+            }
+            say!("{} bytes to {}", b.len(), local.display());
+            Ok(())
+        }
+        HostCommand::Put {
+            name,
+            local,
+            remote,
+        } => {
+            let b = std::fs::read(&local).with_context(|| format!("{}", local.display()))?;
+            find(&name)?.write(&remote, &b).await?;
+            if json {
+                return print_json(&json!({ "bytes": b.len(), "to": remote }));
+            }
+            say!("{} bytes to {name}:{remote}", b.len());
+            Ok(())
+        }
+        HostCommand::Shell { name, dir, command } => {
+            let status = find(&name)?
+                .terminal(dir.as_deref(), &command)?
+                .status()
+                .await?;
+            if !status.success() {
+                bail!(
+                    "the command ended with exit code {}",
+                    status.code().unwrap_or(-1)
+                );
+            }
+            Ok(())
+        }
+        HostCommand::Forward { name, port, local } => forward(&name, port, local).await,
+    }
+}
+
+/// Files copied whole through memory.
+const MAX_COPY: u64 = 512 * 1024 * 1024;
+
+fn add(name: &str, to: AddTarget, json: bool) -> Result<()> {
+    let reach = match to {
+        AddTarget::Ssh {
+            target,
+            port,
+            identity,
+        } => Reach::Ssh {
+            target,
+            port,
+            identity: identity
+                .map(|i| i.canonicalize().map(|p| director_core::home::plain(&p)))
+                .transpose()
+                .context("the identity file")?,
+            known_hosts: None,
+        },
+        AddTarget::Wsl { distro } => Reach::Wsl { distro },
+    };
+    let h = Host::new(name, reach)?;
+    let dir = home()?;
+    let mut all = Hosts::load(&dir)?;
+    all.put(h.clone());
+    all.save(&dir)?;
+    if json {
+        return print_json(&h);
+    }
+    say!(
+        "Added {name} ({}). Check it with `director host probe {name}`.",
+        h.describe()
+    );
+    Ok(())
+}
+
+fn remove(name: &str, json: bool) -> Result<()> {
+    let dir = home()?;
+    let mut h = Hosts::load(&dir)?;
+    let removed = h.remove(name);
+    h.save(&dir)?;
+    if json {
+        return print_json(&json!({ "removed": removed }));
+    }
+    say!(
+        "{}",
+        if removed {
+            "Forgotten. Anything running on it is still running."
+        } else {
+            "No such host."
+        }
+    );
+    Ok(())
+}
+
+async fn list(json: bool) -> Result<()> {
+    let known = Hosts::load(&home()?)?.hosts;
+    let distros = host::wsl_distros().await;
+    let aliases = std::env::home_dir()
+        .map(|h| host::ssh_aliases(&h.join(".ssh").join("config")))
+        .unwrap_or_default();
+    if json {
+        return print_json(&json!({
+            "hosts": known, "wsl": distros, "ssh_aliases": aliases,
+        }));
+    }
+    if known.is_empty() {
+        say!(
+            "No hosts yet. Add one with `director host add <name> ssh <user@host>` or \
+             `director host add <name> wsl <distribution>`."
+        );
+    }
+    for h in &known {
+        say!("{:<16} {}", h.name, h.describe());
+    }
+    if !distros.is_empty() {
+        say!("WSL distributions here: {}", distros.join(", "));
+    }
+    if !aliases.is_empty() {
+        say!("SSH aliases: {}", aliases.join(", "));
+    }
+    Ok(())
+}
+
+fn show_probe(h: &Host, p: &Probe) {
+    say!("{} answers.", h.describe());
+    say!(
+        "{} {}, {} processor(s), {} MB memory, {} MB free disk",
+        p.os,
+        p.arch,
+        p.cpus,
+        p.memory_mb,
+        p.disk_free_mb
+    );
+    say!("Tools: {}", p.tools.join(", "));
+    say!(
+        "Director: {}",
+        if p.director.is_some() {
+            "installed"
+        } else {
+            "not installed"
+        }
+    );
+    if !p.systemd {
+        say!("No systemd user session: the runtime does not start again after a restart.");
+    }
+}
+
+async fn status(on: OnHost, json: bool) -> Result<()> {
+    let (h, _, d) = deployed(on)?;
+    let s = h.status(&d.id).await?;
+    if json {
+        return print_json(&json!({ "host": d.host, "dir": d.dir, "runtime": s }));
+    }
+    say!(
+        "{} in {}: {}{}",
+        h.describe(),
+        d.dir,
+        if s.running { "running" } else { "stopped" },
+        if s.managed { " (starts at boot)" } else { "" }
+    );
+    if !s.log.trim().is_empty() {
+        say!("{}", s.log.trim_end());
+    }
+    Ok(())
+}
+
+async fn undeploy(on: OnHost, json: bool) -> Result<()> {
+    let (h, state, d) = deployed(on)?;
+    h.forget(&d.id).await?;
+    let mut all = deployments(&state)?;
+    all.retain(|x| x.host != d.host);
+    save_deployments(&state, &all)?;
+    if json {
+        return print_json(&json!({ "undeployed": d.id, "files_kept": d.dir }));
+    }
+    say!(
+        "Removed the runtime, its settings and credentials from {}. The project's files stay \
+         in {}.",
+        d.host,
+        d.dir
+    );
+    Ok(())
+}
+
+async fn forward(name: &str, port: u16, local: Option<u16>) -> Result<()> {
+    let h = find(name)?;
+    let local = local.unwrap_or(port);
+    let Some(mut c) = h.forward(port, local)? else {
+        say!("WSL shares this machine's loopback: open http://127.0.0.1:{port}");
+        return Ok(());
+    };
+    let mut child = c.spawn()?;
+    say!("http://127.0.0.1:{local} is port {port} on {name}. Ctrl-C to stop.");
+    tokio::select! {
+        s = child.wait() => {
+            let s = s?;
+            bail!("the connection ended ({s})")
+        }
+        _ = tokio::signal::ctrl_c() => {
+            let _ = child.kill().await;
+            Ok(())
+        }
+    }
+}
+
+/// Installs `binary`, or this program when the host can run it, or keeps
+/// what the host has.
+async fn install(h: &Host, p: &Probe, binary: Option<&Path>) -> Result<bool> {
+    let os = match std::env::consts::OS {
+        "linux" => "Linux",
+        "macos" => "Darwin",
+        _ => "",
+    };
+    let path = match binary {
+        Some(b) => b.to_path_buf(),
+        None if os == p.os && std::env::consts::ARCH == p.arch => std::env::current_exe()?,
+        None if p.director.is_some() => return Ok(false),
+        None => bail!(
+            "{} is {} {}; this director cannot run there. Build one for it (`cargo build \
+             --release --target {}-unknown-linux-musl -p director-cli --no-default-features`) or \
+             take the one CI builds, and pass it with --binary",
+            h.name,
+            p.os,
+            p.arch,
+            p.arch
+        ),
+    };
+    let bytes = std::fs::read(&path).with_context(|| format!("{}", path.display()))?;
+    Ok(h.install(&bytes, p).await?)
+}
+
+/// The arguments of `director runtime serve` there. A value is joined to
+/// its flag, so one that starts with `-` is never read as another flag.
+fn runtime_args(a: &DeployArgs) -> Vec<String> {
+    let mut args = vec![
+        format!("--holder={}", a.on.name),
+        format!("--poll-seconds={}", a.poll_seconds),
+    ];
+    for (flag, v) in [
+        ("--model", a.model.clone()),
+        ("--base-url", a.base_url.clone()),
+        (
+            "--max-jobs-per-day",
+            a.max_jobs_per_day.map(|n| n.to_string()),
+        ),
+        (
+            "--max-usd-per-day",
+            a.max_usd_per_day.map(|n| n.to_string()),
+        ),
+        (
+            "--idle-exit-minutes",
+            a.idle_exit_minutes.map(|n| n.to_string()),
+        ),
+    ] {
+        if let Some(v) = v {
+            args.push(format!("{flag}={v}"));
+        }
+    }
+    args.extend(
+        a.allowed_checks
+            .iter()
+            .map(|c| format!("--allow-check={c}")),
+    );
+    if a.allow_job_model {
+        args.push("--allow-job-model".into());
+    }
+    args
+}
+
+async fn deploy(a: DeployArgs, json: bool) -> Result<()> {
+    let h = find(&a.on.name)?;
+    let mut env = Vec::new();
+    for k in &a.env {
+        // The value comes from the environment, so it is in no argument
+        // list and no shell history.
+        let v = std::env::var(k).with_context(|| format!("{k} is not set here"))?;
+        env.push((k.clone(), v));
+    }
+    let p = h.probe().await?;
+    let hand = cloud_cmd::handover(
+        &a.on.repo,
+        a.on.state_dir.clone(),
+        &a.on.name,
+        a.storage_path.as_deref(),
+    )
+    .await?;
+    let id = format!("{}-{}", slug(&hand.name, 28), slug(&hand.project, 8));
+    let dir = match &a.dir {
+        Some(d) if d.starts_with('/') => d.clone(),
+        Some(d) => format!("{}/{}", p.home, d.trim_start_matches("~/")),
+        None => format!("{}/director/{}", p.home, slug(&hand.name, 40)),
+    };
+    if !json {
+        say!("{} answers ({} {}).", h.describe(), p.os, p.arch);
+    }
+    if install(&h, &p, a.binary.as_deref()).await? && !json {
+        say!("Director installed.");
+    }
+    // A runtime already there must not work in the copy while it changes.
+    h.stop(&id).await?;
+    env.splice(0..0, hand.env);
+    h.set_env(&id, &env).await?;
+    let sent: Vec<&str> = env.iter().map(|(k, _)| k.as_str()).collect();
+    let out = h
+        .director(
+            &id,
+            &[
+                "cloud",
+                "join",
+                "-",
+                "--repo",
+                &dir,
+                "--device",
+                &a.on.name,
+                "--no-save",
+                "--json",
+            ],
+            format!("{}\n", hand.code).as_bytes(),
+            Duration::from_secs(1800),
+        )
+        .await?;
+    if out.code != 0 {
+        bail!("joining the project on {}: {}", h.name, out.stderr);
+    }
+    let joined: serde_json::Value = serde_json::from_slice(&out.stdout)
+        .with_context(|| format!("{} answered something unexpected", h.name))?;
+    // Recorded before it starts, so a start that fails can still be looked
+    // at and removed.
+    let mut all = deployments(&hand.state)?;
+    all.retain(|x| x.host != a.on.name);
+    all.push(Deployed {
+        host: a.on.name.clone(),
+        id: id.clone(),
+        dir: dir.clone(),
+    });
+    save_deployments(&hand.state, &all)?;
+    let s = h
+        .start(&Service {
+            id,
+            dir: dir.clone(),
+            args: runtime_args(&a),
+        })
+        .await?;
+    if !s.running {
+        bail!("the runtime on {} stopped at once:\n{}", h.name, s.log);
+    }
+    if json {
+        return print_json(&json!({
+            "host": h.name, "dir": dir, "runtime": s, "sent": sent,
+            "cloud_version": joined["catch_up"]["cloud_version"],
+        }));
+    }
+    say!("The project is in {dir} and its runtime is running.");
+    if !sent.is_empty() {
+        say!(
+            "{} now holds these credentials, readable by {} only: {}",
+            h.name,
+            p.user,
+            sent.join(", ")
+        );
+    }
+    if a.allowed_checks.is_empty() {
+        say!("No checks are allowed, so jobs that ask for one are refused (--allow-check).");
+    }
+    if !s.managed {
+        say!("It does not start again by itself after the machine restarts.");
+    }
+    say!(
+        "Queue work with `director cloud queue`; stop it with `director host stop {}`.",
+        h.name
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn runtime_names_are_always_valid() {
+        for (n, p) in [
+            ("My App!", "prj_01ABC"),
+            ("", ""),
+            ("---", "x"),
+            (
+                "a-very-long-project-name-that-goes-on-and-on",
+                "0123456789abcdef",
+            ),
+            ("\u{e9}t\u{e9}", "\u{e9}"),
+        ] {
+            let id = format!("{}-{}", slug(n, 28), slug(p, 8));
+            assert!(host::valid_name(&id), "{id:?}");
+        }
+    }
+}

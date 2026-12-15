@@ -100,6 +100,8 @@ pub enum CloudCommand {
     /// Join a project from an invite code or a relay pairing link, into
     /// --repo (an empty or new folder).
     Join {
+        /// `-` reads it from standard input, which keeps the project key
+        /// out of the process list and the shell history.
         code: String,
         #[arg(long)]
         device: Option<String>,
@@ -112,6 +114,10 @@ pub enum CloudCommand {
     /// its pairing link. Needs the relay's admin token in
     /// DIRECTOR_RELAY_ADMIN.
     Pair { device: String },
+    /// Revoke a relay device, such as a lost phone: its token stops working
+    /// at once. Needs DIRECTOR_RELAY_ADMIN. The device still knows the
+    /// project key, which only a new cloud project changes.
+    Unpair { device: String },
     /// Ask remote compute to run a task.
     Queue {
         #[arg(long, conflicts_with = "task_file")]
@@ -393,6 +399,7 @@ pub async fn run(args: CloudArgs) -> Result<()> {
                 }
                 CloudCommand::Invite => invite(&vcs, &cfg, json),
                 CloudCommand::Pair { device } => pair(&vcs, &cfg, &device, json).await,
+                CloudCommand::Unpair { device } => unpair(&cfg, &device, json).await,
                 CloudCommand::Queue {
                     task,
                     task_file,
@@ -718,16 +725,114 @@ fn invite(vcs: &Vcs, cfg: &CloudConfig, json: bool) -> Result<()> {
     Ok(())
 }
 
+fn relay_admin() -> Result<String> {
+    let v = std::env::var(RELAY_ADMIN_ENV)
+        .with_context(|| format!("set {RELAY_ADMIN_ENV} to the relay's admin token"))?;
+    Ok(v.trim().to_owned())
+}
+
+async fn unpair(cfg: &CloudConfig, device: &str, json: bool) -> Result<()> {
+    let Storage::Relay { url } = &cfg.storage else {
+        bail!("this project does not use a relay");
+    };
+    let revoked = relay::revoke_device_remote(url, &relay_admin()?, device).await?;
+    if json {
+        return print_json(&json!({ "device": device, "revoked": revoked }));
+    }
+    if revoked {
+        say!("{device} can no longer use the relay. It still knows the project key.");
+    } else {
+        say!("The relay has no device {device}.");
+    }
+    Ok(())
+}
+
+pub(crate) fn project_state(repo: &Path, state: Option<PathBuf>) -> Result<PathBuf> {
+    Ok(project(repo, state)?.state)
+}
+
+/// What another machine needs to work on this project.
+pub(crate) struct Handover {
+    pub state: PathBuf,
+    /// The project folder's name.
+    pub name: String,
+    pub project: String,
+    /// An invite code. It holds the project key.
+    pub code: String,
+    /// Storage credentials for that machine's environment.
+    pub env: Vec<(String, String)>,
+}
+
+/// Prepares `device` to join this project: an invite, and credentials for
+/// the storage. On a relay it gets a token of its own, so it can be revoked
+/// alone.
+pub(crate) async fn handover(
+    repo: &Path,
+    state: Option<PathBuf>,
+    device: &str,
+    storage_path: Option<&str>,
+) -> Result<Handover> {
+    let p = project(repo, state)?;
+    let vcs = open_vcs(&p)?;
+    let (cloud, cfg) = open_cloud(&p, &vcs)?;
+    if cloud.head().await?.and_then(|(h, _)| h.version).is_none() {
+        bail!("the cloud is empty: run `director cloud push` first");
+    }
+    let (project, key) = vcs.identity()?;
+    let keys = default_store();
+    let mut env = Vec::new();
+    let storage = match (&cfg.storage, storage_path) {
+        (Storage::Folder { .. }, Some(path)) => Storage::Folder {
+            path: PathBuf::from(path),
+        },
+        (Storage::Folder { path }, None) => bail!(
+            "this project syncs through the folder {}. If that is a network share the other \
+             machine mounts too, pass its path there with --storage-path; otherwise connect a \
+             relay or S3-compatible storage. A folder of this computer does not work for WSL: \
+             Windows and WSL do not see each other's file locks",
+            path.display()
+        ),
+        (_, Some(_)) => bail!("--storage-path is for projects that sync through a folder"),
+        (Storage::S3(c), None) => {
+            for (name, what) in [(S3_ACCESS_ENV, "s3-access"), (S3_SECRET_ENV, "s3-secret")] {
+                let v = need(secret(keys.as_ref(), name, what, &project)?, name)?;
+                env.push((name.to_owned(), v));
+            }
+            Storage::S3(c.clone())
+        }
+        (Storage::Relay { url }, None) => {
+            let token = relay::add_device_remote(url, &relay_admin()?, device, &project).await?;
+            env.push((RELAY_TOKEN_ENV.to_owned(), token));
+            Storage::Relay { url: url.clone() }
+        }
+    };
+    let code = Invite {
+        project: project.clone(),
+        key,
+        storage: serde_json::to_value(&storage)?,
+    }
+    .code();
+    Ok(Handover {
+        name: p
+            .repo
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        state: p.state,
+        project,
+        code,
+        env,
+    })
+}
+
 async fn pair(vcs: &Vcs, cfg: &CloudConfig, device: &str, json: bool) -> Result<()> {
     let Storage::Relay { url } = &cfg.storage else {
         bail!(
             "pairing needs a relay; this project uses other storage (use `director cloud invite`)"
         );
     };
-    let admin = std::env::var(RELAY_ADMIN_ENV)
-        .with_context(|| format!("set {RELAY_ADMIN_ENV} to the relay's admin token"))?;
     let (project, key) = vcs.identity()?;
-    let token = relay::add_device_remote(url, admin.trim(), device, &project).await?;
+    let token = relay::add_device_remote(url, &relay_admin()?, device, &project).await?;
     let link = Pairing {
         relay: url.clone(),
         token,
@@ -754,6 +859,13 @@ async fn join(
     no_save: bool,
     json: bool,
 ) -> Result<()> {
+    let mut typed = String::new();
+    let code = if code == "-" {
+        std::io::stdin().read_line(&mut typed)?;
+        typed.trim()
+    } else {
+        code
+    };
     let (project_id, key, storage, token) = if let Some(p) = Pairing::from_link(code) {
         (
             p.project,
@@ -1009,9 +1121,22 @@ pub async fn runtime_cmd(args: RuntimeArgs) -> Result<()> {
         },
     );
     eprintln!("runtime {holder} serving {}", p.repo.display());
-    rt.serve(async {
-        let _ = tokio::signal::ctrl_c().await;
-    })
-    .await?;
+    rt.serve(asked_to_stop()).await?;
     Ok(())
+}
+
+/// Ctrl-C, or the signal a service manager sends.
+async fn asked_to_stop() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        if let Ok(mut term) = signal(SignalKind::terminate()) {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = term.recv() => {}
+            }
+            return;
+        }
+    }
+    let _ = tokio::signal::ctrl_c().await;
 }

@@ -1,0 +1,550 @@
+//! §155 remote environments, and the parts of §149 that do not need a
+//! provider: connect a machine, install Director on it, run the project's
+//! work there, and look at its files, terminal, changes and previews, all
+//! through the real binary.
+//!
+//! - On Linux the machine is this one through a stand-in for `ssh` that
+//!   does what sshd does with a command: hand it to the login shell, with
+//!   another home folder.
+//! - On Linux with OpenSSH's server installed, the same runs again through
+//!   the real `ssh` and `sshd`, with real keys and host-key checks.
+//! - On Windows, `DIRECTOR_TEST_WSL=<distribution>` and
+//!   `DIRECTOR_TEST_LINUX_BIN=<director built for Linux>` run it in that
+//!   distribution. It writes under `~/.director` there and cleans up.
+
+use std::path::{Path, PathBuf};
+
+use serde_json::Value;
+
+/// The binary under test. `DIRECTOR_TEST_BIN` names it when the tests were
+/// built on another machine than they run on.
+fn director_bin() -> PathBuf {
+    std::env::var_os("DIRECTOR_TEST_BIN")
+        .map_or_else(|| env!("CARGO_BIN_EXE_director").into(), PathBuf::from)
+}
+
+/// The laptop: its own Director home and project, and the environment its
+/// commands run with.
+struct Laptop {
+    home: PathBuf,
+    repo: PathBuf,
+    env: Vec<(String, String)>,
+}
+
+impl Laptop {
+    fn new(root: &Path) -> Self {
+        let l = Self {
+            home: root.join("laptop").join("home"),
+            repo: root.join("laptop").join("my app"),
+            env: Vec::new(),
+        };
+        std::fs::create_dir_all(&l.repo).expect("repo");
+        l
+    }
+
+    fn command(&self, args: &[&str]) -> tokio::process::Command {
+        let mut c = tokio::process::Command::new(director_bin());
+        c.args(args)
+            .current_dir(&self.repo)
+            .env("DIRECTOR_HOME", &self.home)
+            .envs(self.env.iter().map(|(k, v)| (k, v)));
+        c
+    }
+
+    async fn run(&self, args: &[&str]) -> (bool, String, String) {
+        let out = self.command(args).output().await.expect("director");
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    }
+
+    async fn ok(&self, args: &[&str]) -> String {
+        let (ok, out, err) = self.run(args).await;
+        assert!(ok, "director {args:?} failed\nstdout: {out}\nstderr: {err}");
+        out
+    }
+
+    async fn json(&self, args: &[&str]) -> Value {
+        let mut a = args.to_vec();
+        a.push("--json");
+        let out = self.ok(&a).await;
+        serde_json::from_str(out.trim()).unwrap_or_else(|e| panic!("{args:?}: {e}: {out}"))
+    }
+}
+
+/// What differs between the ways to reach a machine.
+struct Machine {
+    /// Arguments after `director host add box`.
+    add: Vec<String>,
+    /// `--binary`, when this program cannot run there.
+    binary: Option<String>,
+    /// The project's folder there.
+    dir: String,
+}
+
+/// The machine answers; Director is installed; the project's runtime runs a
+/// job there; its files, commands and changes can be seen; and everything
+/// but the project's files can be removed again.
+async fn a_machine_does_the_work(laptop: &mut Laptop, m: &Machine, relay: &str, admin: &str) {
+    let mut add = vec!["host", "add", "box"];
+    add.extend(m.add.iter().map(String::as_str));
+    laptop.ok(&add).await;
+    let p = laptop.json(&["host", "probe", "box"]).await;
+    assert_eq!(p["os"], "Linux", "{p}");
+    assert!(p["cpus"].as_u64() > Some(0), "{p}");
+
+    std::fs::write(laptop.repo.join("notes.md"), "# Notes\n").expect("write");
+    laptop.ok(&["versions", "init"]).await;
+
+    // The laptop gets its own token on the relay, then pushes.
+    laptop
+        .env
+        .push(("DIRECTOR_RELAY_ADMIN".into(), admin.into()));
+    let state = laptop.json(&["versions", "log"]).await;
+    assert!(!state.to_string().is_empty());
+    let project = project_id(&laptop.home);
+    let token = director_cloud::relay::add_device_remote(relay, admin, "laptop", &project)
+        .await
+        .expect("token");
+    laptop.env.push(("DIRECTOR_RELAY_TOKEN".into(), token));
+    laptop
+        .ok(&["cloud", "connect", "--device", "laptop", "relay", relay])
+        .await;
+
+    // Nothing to start from yet: deploying says so and installs nothing.
+    let mut deploy = vec![
+        "host".to_owned(),
+        "deploy".into(),
+        "box".into(),
+        "--dir".into(),
+        m.dir.clone(),
+        "--env".into(),
+        "DIRECTOR_TEST_SECRET".into(),
+        "--allow-check=cat notes.md".into(),
+        "--poll-seconds=1".into(),
+        "--max-jobs-per-day=3".into(),
+    ];
+    if let Some(b) = &m.binary {
+        deploy.extend(["--binary".into(), b.clone()]);
+    }
+    let deploy: Vec<&str> = deploy.iter().map(String::as_str).collect();
+    laptop.env.push((
+        "DIRECTOR_TEST_SECRET".into(),
+        "it's $HOME `id` \"x\"".into(),
+    ));
+    let (ok, _, err) = laptop.run(&deploy).await;
+    assert!(!ok && err.contains("cloud push"), "{err}");
+
+    laptop.ok(&["cloud", "push"]).await;
+    let d = laptop.json(&deploy).await;
+    assert_eq!(d["runtime"]["running"], true, "{d}");
+    assert!(d["cloud_version"].is_string(), "{d}");
+    // Names of what was sent are shown, never values.
+    assert!(
+        d["sent"].to_string().contains("DIRECTOR_TEST_SECRET"),
+        "{d}"
+    );
+    assert!(!d.to_string().contains("`id`"), "{d}");
+
+    // Files: the project is there, and copies go both ways unchanged.
+    let ls = laptop.json(&["host", "ls", "box", &m.dir]).await;
+    assert!(
+        ls.as_array()
+            .expect("files")
+            .iter()
+            .any(|f| f["name"] == "notes.md" && f["kind"] == "file" && f["size"] == 8),
+        "{ls}"
+    );
+    let odd = laptop.home.join("odd.bin");
+    let bytes: Vec<u8> = (0..=255u8).cycle().take(70_000).collect();
+    std::fs::write(&odd, &bytes).expect("write");
+    let there = format!("{}/with 'odd' name $x.bin", m.dir);
+    let here = laptop.home.join("back.bin");
+    laptop
+        .ok(&["host", "put", "box", odd.to_str().expect("path"), &there])
+        .await;
+    laptop
+        .ok(&["host", "get", "box", &there, here.to_str().expect("path")])
+        .await;
+    assert_eq!(std::fs::read(&here).expect("read"), bytes);
+
+    // Terminal: a command runs in the project's folder, with its arguments
+    // as given.
+    let out = laptop
+        .ok(&[
+            "host",
+            "shell",
+            "box",
+            "--dir",
+            &m.dir,
+            "--",
+            "sh",
+            "-c",
+            "pwd; printf '[%s]' \"$1\"",
+            "sh",
+            "a 'b' $c",
+        ])
+        .await;
+    assert!(
+        out.contains(&m.dir) && out.contains("[a 'b' $c]"),
+        "{out:?}"
+    );
+
+    // Diffs: what changed there since its last version.
+    let diff = laptop.ok(&["host", "diff", "box", "--json"]).await;
+    assert!(diff.contains("odd"), "{diff}");
+    laptop
+        .ok(&["host", "shell", "box", "--", "rm", "--", &there])
+        .await;
+
+    // Execution: a job is taken by the runtime there. It was started with
+    // one check, so anything else is refused on that machine.
+    let q = laptop
+        .json(&[
+            "cloud", "queue", "--task", "Anything", "--check", "rm -rf /",
+        ])
+        .await;
+    let id = q["id"].as_str().expect("id").to_owned();
+    let mut done = Value::Null;
+    for _ in 0..120 {
+        done = laptop.json(&["cloud", "job", &id]).await;
+        if done["result"]["state"].is_string() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+    assert_eq!(done["result"]["state"], "REFUSED", "{done}");
+    assert_eq!(done["result"]["holder"], "box", "{done}");
+
+    // Deploying again replaces the runtime rather than adding one.
+    let again = laptop.json(&deploy).await;
+    assert_eq!(again["runtime"]["running"], true, "{again}");
+    laptop.ok(&["host", "stop", "box"]).await;
+    let s = laptop.json(&["host", "status", "box"]).await;
+    assert_eq!(s["runtime"]["running"], false, "{s}");
+
+    laptop.ok(&["host", "undeploy", "box"]).await;
+    let (ok, _, _) = laptop.run(&["host", "status", "box"]).await;
+    assert!(!ok, "nothing is deployed any more");
+    let kept = laptop.json(&["host", "ls", "box", &m.dir]).await;
+    assert!(kept.to_string().contains("notes.md"), "{kept}");
+    let left = laptop
+        .json(&["host", "ls", "box", ".director/runtimes"])
+        .await;
+    assert_eq!(left.as_array().map(Vec::len), Some(0), "{left}");
+
+    // The machine's token can be revoked alone.
+    let r = laptop.json(&["cloud", "unpair", "box"]).await;
+    assert_eq!(r["revoked"], true);
+    laptop.ok(&["cloud", "status"]).await;
+}
+
+/// The project's id, from the version store of the only project in `home`.
+fn project_id(home: &Path) -> String {
+    let dir = std::fs::read_dir(home.join("projects"))
+        .expect("projects")
+        .flatten()
+        .next()
+        .expect("a project")
+        .path();
+    let f = std::fs::read(dir.join("vcs").join("project.json")).expect("project.json");
+    let v: Value = serde_json::from_slice(&f).expect("json");
+    v["project_id"].as_str().expect("id").to_owned()
+}
+
+#[cfg(target_os = "linux")]
+async fn start_relay(dir: &Path) -> (String, String) {
+    let (r, admin) = director_cloud::Relay::open(dir).expect("relay");
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let url = format!("http://{}", l.local_addr().expect("addr"));
+    tokio::spawn(director_cloud::relay::serve(r, l));
+    (url, admin.expect("admin token"))
+}
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn s155_a_machine_over_ssh_does_the_work() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let root = tmp.path().canonicalize().expect("root");
+        let there = root.join("machine");
+        std::fs::create_dir_all(&there).expect("home");
+        let fake = root.join("fake-ssh");
+        // The last argument is the command; sshd gives it to the login
+        // shell. No systemd session is reachable from there.
+        std::fs::write(
+            &fake,
+            format!(
+                "#!/bin/sh\nfor last; do :; done\ncd '{h}' || exit 255\nunset DIRECTOR_HOME \
+                 DIRECTOR_RELAY_TOKEN DIRECTOR_RELAY_ADMIN DIRECTOR_TEST_SECRET \
+                 DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR\nHOME='{h}' exec sh -c \"$last\"\n",
+                h = there.display()
+            ),
+        )
+        .expect("write");
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let (relay, admin) = start_relay(&root.join("relay")).await;
+        let mut laptop = Laptop::new(&root);
+        laptop
+            .env
+            .push(("DIRECTOR_SSH".into(), fake.display().to_string()));
+        let m = Machine {
+            add: vec!["ssh".into(), "me@machine".into()],
+            binary: None,
+            dir: there.join("work/my app").display().to_string(),
+        };
+        a_machine_does_the_work(&mut laptop, &m, &relay, &admin).await;
+    }
+
+    /// Stops sshd when the test ends, however it ends.
+    struct Sshd(std::process::Child);
+    impl Drop for Sshd {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    fn keygen(path: &Path) {
+        let ok = std::process::Command::new("ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+            .arg(path)
+            .status()
+            .expect("ssh-keygen")
+            .success();
+        assert!(ok);
+    }
+
+    /// Through real OpenSSH: an unknown host key is refused until the user
+    /// has accepted it, a changed one is refused, and a preview of a server
+    /// on the machine's loopback opens here.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn s155_real_openssh_with_host_keys_and_a_preview() {
+        let sshd = Path::new("/usr/sbin/sshd");
+        if !sshd.exists() {
+            eprintln!("skipped: no /usr/sbin/sshd here");
+            return;
+        }
+        let tmp = tempfile::tempdir().expect("tmp");
+        let root = tmp.path().canonicalize().expect("root");
+        let (host_key, user_key) = (root.join("host_key"), root.join("user_key"));
+        keygen(&host_key);
+        keygen(&user_key);
+        std::fs::copy(root.join("user_key.pub"), root.join("authorized")).expect("copy");
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .expect("bind")
+            .local_addr()
+            .expect("addr")
+            .port();
+        let conf = root.join("sshd_config");
+        std::fs::write(
+            &conf,
+            format!(
+                "Port {port}\nListenAddress 127.0.0.1\nHostKey {}\nAuthorizedKeysFile {}\n\
+                 PidFile none\nStrictModes no\nUsePAM no\nPasswordAuthentication no\n",
+                host_key.display(),
+                root.join("authorized").display()
+            ),
+        )
+        .expect("write");
+        let _sshd = Sshd(
+            std::process::Command::new(sshd)
+                .args(["-D", "-e", "-f"])
+                .arg(&conf)
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .expect("sshd"),
+        );
+        for _ in 0..50 {
+            if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        let user = String::from_utf8(
+            std::process::Command::new("id")
+                .arg("-un")
+                .output()
+                .expect("id")
+                .stdout,
+        )
+        .expect("utf8");
+        let known = root.join("known hosts");
+        std::fs::write(&known, "").expect("write");
+        let laptop = Laptop::new(&root);
+        // The record names its own known_hosts, so the user's is untouched.
+        let record = |target: String| {
+            serde_json::json!({"hosts": [{
+                "name": "box", "kind": "ssh", "target": target, "port": port,
+                "identity": user_key, "known_hosts": known,
+            }]})
+            .to_string()
+        };
+        std::fs::create_dir_all(&laptop.home).expect("home");
+        let hosts = laptop.home.join("hosts.json");
+        std::fs::write(&hosts, record(format!("{}@127.0.0.1", user.trim()))).expect("write");
+
+        let (ok, _, err) = laptop.run(&["host", "probe", "box"]).await;
+        assert!(!ok && err.contains("fingerprint"), "{err}");
+
+        // The user accepts the key, as `ssh` would record it.
+        let public = std::fs::read_to_string(root.join("host_key.pub")).expect("read");
+        std::fs::write(&known, format!("[127.0.0.1]:{port} {public}")).expect("write");
+        let p = laptop.json(&["host", "probe", "box"]).await;
+        assert_eq!(p["user"], user.trim(), "{p}");
+        let out = laptop
+            .ok(&["host", "shell", "box", "--", "printf", "[%s]", "a 'b' $c"])
+            .await;
+        assert!(out.contains("[a 'b' $c]"), "{out:?}");
+
+        // A preview of what serves on the machine's loopback.
+        let web = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let there = web.local_addr().expect("addr").port();
+        tokio::spawn(async move {
+            let app = axum::Router::new().route("/", axum::routing::get(|| async { "preview" }));
+            axum::serve(web, app).await.expect("web");
+        });
+        let here = std::net::TcpListener::bind("127.0.0.1:0")
+            .expect("bind")
+            .local_addr()
+            .expect("addr")
+            .port();
+        let (t, l) = (there.to_string(), here.to_string());
+        let mut child = laptop
+            .command(&["host", "forward", "box", &t, "--local", &l])
+            .kill_on_drop(true)
+            .spawn()
+            .expect("forward");
+        let mut body = String::new();
+        for _ in 0..50 {
+            if let Ok(r) = reqwest::get(format!("http://127.0.0.1:{here}/")).await {
+                body = r.text().await.expect("body");
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        child.kill().await.expect("stop");
+        assert_eq!(body, "preview");
+
+        // Another key for the same address is refused, not accepted.
+        keygen(&root.join("other"));
+        let other = std::fs::read_to_string(root.join("other.pub")).expect("read");
+        std::fs::write(&known, format!("[127.0.0.1]:{port} {other}")).expect("write");
+        let (ok, _, err) = laptop.run(&["host", "probe", "box"]).await;
+        assert!(!ok && err.contains("changed"), "{err}");
+    }
+}
+
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread")]
+async fn s155_a_wsl_distribution_does_the_work() {
+    let (Ok(distro), Ok(bin)) = (
+        std::env::var("DIRECTOR_TEST_WSL"),
+        std::env::var("DIRECTOR_TEST_LINUX_BIN"),
+    ) else {
+        eprintln!("skipped: set DIRECTOR_TEST_WSL and DIRECTOR_TEST_LINUX_BIN");
+        return;
+    };
+    let tmp = tempfile::tempdir().expect("tmp");
+    let mut laptop = Laptop::new(tmp.path());
+    laptop
+        .ok(&["host", "add", "relaybox", "wsl", &distro])
+        .await;
+    laptop
+        .ok(&["host", "install", "relaybox", "--binary", &bin])
+        .await;
+    let p = laptop.json(&["host", "probe", "relaybox"]).await;
+    let home = p["home"].as_str().expect("home").to_owned();
+    let dir = format!("{home}/director-test-{}", std::process::id());
+    // The relay runs inside the distribution: its loopback is reachable
+    // from Windows, while Windows' is not from there.
+    let mut relay = laptop
+        .command(&[
+            "host",
+            "shell",
+            "relaybox",
+            "--",
+            &format!("{home}/.director/bin/director"),
+            "relay",
+            "serve",
+            "--dir",
+            &format!("{dir}/relay"),
+            "--bind",
+            "127.0.0.1:18787",
+        ])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("relay");
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    let mut err = BufReader::new(relay.stderr.take().expect("stderr")).lines();
+    let line = tokio::time::timeout(std::time::Duration::from_secs(30), err.next_line())
+        .await
+        .expect("the relay starts")
+        .expect("read")
+        .expect("line");
+    let admin = line.rsplit(' ').next().expect("token").trim().to_owned();
+    let url = "http://127.0.0.1:18787";
+    for _ in 0..50 {
+        if tokio::net::TcpStream::connect("127.0.0.1:18787")
+            .await
+            .is_ok()
+        {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+    let m = Machine {
+        add: vec!["wsl".into(), distro],
+        binary: Some(bin),
+        dir: format!("{dir}/my app"),
+    };
+    a_machine_does_the_work(&mut laptop, &m, url, &admin).await;
+    laptop
+        .ok(&[
+            "host",
+            "shell",
+            "relaybox",
+            "--",
+            "pkill",
+            "-f",
+            "relay serve --dir",
+        ])
+        .await;
+    let _ = relay.wait().await;
+    laptop
+        .ok(&["host", "shell", "relaybox", "--", "rm", "-rf", "--", &dir])
+        .await;
+}
+
+/// Hosts are kept by name, and nothing that could be read as an option of
+/// `ssh` is accepted as one.
+#[tokio::test(flavor = "multi_thread")]
+async fn hosts_are_added_listed_and_removed() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let laptop = Laptop::new(tmp.path());
+    laptop
+        .ok(&["host", "add", "box", "ssh", "me@example.invalid"])
+        .await;
+    for bad in ["-oProxyCommand=calc", "me@host;id"] {
+        let (ok, _, err) = laptop.run(&["host", "add", "bad", "ssh", "--", bad]).await;
+        assert!(!ok && err.contains("not user@host"), "{err}");
+    }
+    let l = laptop.json(&["host", "list"]).await;
+    assert_eq!(l["hosts"].as_array().map(Vec::len), Some(1), "{l}");
+    assert_eq!(l["hosts"][0]["target"], "me@example.invalid");
+    laptop.ok(&["host", "remove", "box"]).await;
+    let l = laptop.json(&["host", "list"]).await;
+    assert_eq!(l["hosts"].as_array().map(Vec::len), Some(0), "{l}");
+}

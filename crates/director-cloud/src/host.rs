@@ -1,0 +1,1122 @@
+//! Other machines as hosts (spec §67, §79, §155): a Linux or macOS machine
+//! over SSH, or a WSL distribution on this one. Director installs its own
+//! binary there, starts the headless runtime, and reads files, runs
+//! commands and opens previews.
+//!
+//! SSH goes through the system `ssh`, so the user's aliases, keys, agent,
+//! hardware keys and jump hosts work as they do in a terminal. An unknown
+//! or changed host key is always an error here: what Director sends next
+//! can include the project's key, so the first contact is the user's to
+//! confirm. The user's SSH agent is never forwarded, since commands a model
+//! chose run on the other side.
+//!
+//! Nothing secret is put on a command line, where other users of the
+//! machine could read it: secrets travel on standard input and are kept in
+//! a file only the owner can read.
+
+use std::{
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
+};
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+#[derive(Debug, thiserror::Error)]
+pub enum HostError {
+    #[error("{0}")]
+    Invalid(String),
+    #[error("cannot reach {host}: {why}")]
+    Unreachable { host: String, why: String },
+    #[error(
+        "{target} is not a host this machine knows. Connect once with `ssh {target}`, compare the \
+         fingerprint it shows with the machine's own, then try again"
+    )]
+    UnknownHostKey { target: String },
+    #[error(
+        "the host key of {target} has changed. Someone may be between you and it; find out why \
+         before removing the old key from known_hosts"
+    )]
+    ChangedHostKey { target: String },
+    #[error("on {host}: {why} (exit code {code})")]
+    Failed {
+        host: String,
+        code: i32,
+        why: String,
+    },
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+}
+
+/// How a host is reached.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Reach {
+    Ssh {
+        /// `user@host`, or an alias from the user's SSH configuration.
+        target: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        port: Option<u16>,
+        /// A private key to use instead of the user's own choice: machines
+        /// Director provisioned have one each.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        identity: Option<PathBuf>,
+        /// The host keys to accept instead of the user's `known_hosts`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        known_hosts: Option<PathBuf>,
+    },
+    Wsl {
+        distro: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Host {
+    pub name: String,
+    #[serde(flatten)]
+    pub reach: Reach,
+}
+
+/// What a host is, as [`Host::probe`] found it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Probe {
+    /// `Linux` or `Darwin`.
+    pub os: String,
+    /// `x86_64`, `aarch64`, ...
+    pub arch: String,
+    pub user: String,
+    pub home: String,
+    pub cpus: u32,
+    pub memory_mb: u64,
+    pub disk_free_mb: u64,
+    /// Development tools found on PATH.
+    pub tools: Vec<String>,
+    /// SHA-256 of the installed `director`, when there is one.
+    pub director: Option<String>,
+    /// A systemd user session is available, so the runtime can start at
+    /// boot and restart after a failure.
+    pub systemd: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteFile {
+    pub name: String,
+    /// `file`, `dir`, `link` or `other`.
+    pub kind: String,
+    pub size: u64,
+}
+
+/// What a command on a host gave back.
+#[derive(Debug, Clone, Default)]
+pub struct Output {
+    pub code: i32,
+    pub stdout: Vec<u8>,
+    pub stderr: String,
+}
+
+/// Where Director keeps its binary on a host, under the user's home.
+const BIN: &str = ".director/bin/director";
+/// Runtimes on a host: one folder per project copy, with its settings,
+/// secrets, log and process id.
+const RUNTIMES: &str = ".director/runtimes";
+/// Tools a probe looks for.
+const TOOLS: &str =
+    "git docker node npm python3 uv cargo go java gcc make tmux claude codex gemini";
+
+fn ssh_program() -> String {
+    std::env::var("DIRECTOR_SSH")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "ssh".to_owned())
+}
+
+/// `s` as one word for a POSIX shell.
+pub fn quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', r"'\''"))
+}
+
+/// A name for a host, a runtime or a machine: it becomes part of file and
+/// unit names.
+pub fn valid_name(n: &str) -> bool {
+    (1..=40).contains(&n.len())
+        && n.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && !n.starts_with('-')
+        && !n.ends_with('-')
+}
+
+/// A name an environment file may set.
+pub fn valid_env(n: &str) -> bool {
+    !n.is_empty()
+        && !n.starts_with(|c: char| c.is_ascii_digit())
+        && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+impl Host {
+    pub fn new(name: &str, reach: Reach) -> Result<Self, HostError> {
+        let h = Self {
+            name: name.to_owned(),
+            reach,
+        };
+        h.check()?;
+        Ok(h)
+    }
+
+    /// Refuses what could be read as an option of `ssh` or `wsl.exe`. A
+    /// record read from disk is checked again before each use.
+    fn check(&self) -> Result<(), HostError> {
+        let bad = |why: String| Err(HostError::Invalid(why));
+        if !valid_name(&self.name) {
+            return bad(format!(
+                "{:?} is not a host name: use lowercase letters, digits and -",
+                self.name
+            ));
+        }
+        match &self.reach {
+            Reach::Ssh { target, .. } => {
+                let ok = !target.is_empty()
+                    && !target.starts_with('-')
+                    && target.bytes().all(|b| {
+                        b.is_ascii_alphanumeric()
+                            || matches!(b, b'.' | b'_' | b'@' | b'-' | b':' | b'[' | b']' | b'%')
+                    });
+                if !ok {
+                    return bad(format!("{target:?} is not user@host or an SSH alias"));
+                }
+            }
+            Reach::Wsl { distro } => {
+                let ok = !distro.is_empty()
+                    && !distro.starts_with('-')
+                    && distro
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+                if !ok {
+                    return bad(format!("{distro:?} is not a WSL distribution"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// How the host is reached, for people.
+    pub fn describe(&self) -> String {
+        match &self.reach {
+            Reach::Ssh {
+                target,
+                port: Some(p),
+                ..
+            } => format!("ssh {target} (port {p})"),
+            Reach::Ssh { target, .. } => format!("ssh {target}"),
+            Reach::Wsl { distro } => format!("WSL {distro}"),
+        }
+    }
+
+    fn ssh_options(&self) -> Vec<String> {
+        let Reach::Ssh {
+            port,
+            identity,
+            known_hosts,
+            ..
+        } = &self.reach
+        else {
+            return Vec::new();
+        };
+        let mut a: Vec<String> = [
+            // Set here so a permissive user setting cannot turn it off.
+            "-oStrictHostKeyChecking=yes",
+            "-oConnectTimeout=15",
+            "-oServerAliveInterval=15",
+            "-oServerAliveCountMax=3",
+            // No agent and no display for what runs over there.
+            "-a",
+            "-x",
+        ]
+        .map(str::to_owned)
+        .into();
+        if let Some(p) = port {
+            a.extend(["-p".to_owned(), p.to_string()]);
+        }
+        if let Some(i) = identity {
+            a.extend([
+                "-i".to_owned(),
+                i.display().to_string(),
+                "-oIdentitiesOnly=yes".to_owned(),
+            ]);
+        }
+        if let Some(k) = known_hosts {
+            // OpenSSH splits this value at spaces unless it is quoted.
+            a.push(format!(
+                "-oUserKnownHostsFile=\"{}\"",
+                k.display().to_string().replace('\\', "/")
+            ));
+        }
+        a
+    }
+
+    /// The local command that runs `script` with `args` in a POSIX shell on
+    /// the host. `terminal` asks for one and leaves prompts to the user;
+    /// otherwise a prompt is an error.
+    fn command(
+        &self,
+        script: &str,
+        args: &[&str],
+        terminal: bool,
+    ) -> Result<tokio::process::Command, HostError> {
+        self.check()?;
+        Ok(match &self.reach {
+            Reach::Ssh { target, .. } => {
+                let mut c = tokio::process::Command::new(ssh_program());
+                c.args(self.ssh_options());
+                if terminal {
+                    c.arg("-t");
+                } else {
+                    c.args(["-T", "-oBatchMode=yes", "-oClearAllForwardings=yes"]);
+                }
+                // ssh joins its arguments with spaces and hands them to the
+                // user's login shell, so every word is quoted here.
+                let mut line = format!("sh -c {} sh", quote(script));
+                for a in args {
+                    line.push(' ');
+                    line.push_str(&quote(a));
+                }
+                c.arg("--").arg(target).arg(line);
+                c
+            }
+            Reach::Wsl { distro } => {
+                let mut c = tokio::process::Command::new("wsl.exe");
+                // `--exec` starts the program without a shell in between,
+                // so the arguments arrive as given.
+                c.env("WSL_UTF8", "1")
+                    .args([
+                        "-d", distro, "--cd", "~", "--exec", "sh", "-c", script, "sh",
+                    ])
+                    .args(args);
+                c
+            }
+        })
+    }
+
+    /// Runs `script` (POSIX sh) with `args` on the host, with `stdin` as its
+    /// input, and returns whatever it ended with. An error means the host
+    /// was not reached.
+    pub async fn run(
+        &self,
+        script: &str,
+        args: &[&str],
+        stdin: &[u8],
+        limit: Duration,
+    ) -> Result<Output, HostError> {
+        let mut cmd = self.command(script, args, false)?;
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        let mut child = cmd.spawn().map_err(|e| HostError::Unreachable {
+            host: self.name.clone(),
+            why: match &self.reach {
+                Reach::Ssh { .. } => format!("cannot start {}: {e}", ssh_program()),
+                Reach::Wsl { .. } => format!("cannot start wsl.exe: {e}"),
+            },
+        })?;
+        let (mut i, mut o, mut e) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
+        let mut out = Output::default();
+        let mut err = Vec::new();
+        let talk = async {
+            // All three at once: a command that answers before it has read
+            // its input must not block either side.
+            let feed = async {
+                if let Some(mut s) = i.take() {
+                    // A command that stops reading early is not a failure.
+                    let _ = s.write_all(stdin).await;
+                    let _ = s.shutdown().await;
+                }
+            };
+            let read_out = async {
+                if let Some(s) = o.as_mut() {
+                    let _ = s.read_to_end(&mut out.stdout).await;
+                }
+            };
+            let read_err = async {
+                if let Some(s) = e.as_mut() {
+                    let _ = s.read_to_end(&mut err).await;
+                }
+            };
+            tokio::join!(feed, read_out, read_err);
+            child.wait().await
+        };
+        let status =
+            tokio::time::timeout(limit, talk)
+                .await
+                .map_err(|_| HostError::Unreachable {
+                    host: self.name.clone(),
+                    why: format!("no answer within {} s", limit.as_secs()),
+                })??;
+        out.code = status.code().unwrap_or(-1);
+        out.stderr = String::from_utf8_lossy(&err).trim().to_owned();
+        self.transport_error(&out)?;
+        Ok(out)
+    }
+
+    /// Tells a failure to reach the host from a failure of the command.
+    fn transport_error(&self, out: &Output) -> Result<(), HostError> {
+        match &self.reach {
+            Reach::Ssh { target, .. } if out.code == 255 => {
+                let target = target.clone();
+                if out.stderr.contains("IDENTIFICATION HAS CHANGED") {
+                    return Err(HostError::ChangedHostKey { target });
+                }
+                if out.stderr.contains("Host key verification failed")
+                    || out.stderr.contains("host key is known")
+                {
+                    return Err(HostError::UnknownHostKey { target });
+                }
+                let mut why = out.stderr.lines().last().unwrap_or("ssh failed").to_owned();
+                if out.stderr.contains("Permission denied") {
+                    why.push_str(
+                        ". Director cannot answer password or code prompts: add the key to \
+                         ssh-agent, or keep a connection open with ControlMaster",
+                    );
+                }
+                Err(HostError::Unreachable {
+                    host: self.name.clone(),
+                    why,
+                })
+            }
+            // wsl.exe reports its own failures as -1, on standard output.
+            Reach::Wsl { .. } if out.code == -1 => Err(HostError::Unreachable {
+                host: self.name.clone(),
+                why: String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .next()
+                    .unwrap_or("WSL could not start the distribution")
+                    .trim()
+                    .to_owned(),
+            }),
+            _ => Ok(()),
+        }
+    }
+
+    /// [`Host::run`], where any exit code but 0 is an error.
+    pub async fn ok(
+        &self,
+        script: &str,
+        args: &[&str],
+        stdin: &[u8],
+        limit: Duration,
+    ) -> Result<Vec<u8>, HostError> {
+        let out = self.run(script, args, stdin, limit).await?;
+        if out.code != 0 {
+            let why = if out.stderr.is_empty() {
+                String::from_utf8_lossy(&out.stdout).trim().to_owned()
+            } else {
+                out.stderr
+            };
+            return Err(HostError::Failed {
+                host: self.name.clone(),
+                code: out.code,
+                why,
+            });
+        }
+        Ok(out.stdout)
+    }
+
+    /// A command on the host that uses this terminal: a shell, or an agent's
+    /// own interface.
+    pub fn terminal(
+        &self,
+        dir: Option<&str>,
+        argv: &[String],
+    ) -> Result<tokio::process::Command, HostError> {
+        const SCRIPT: &str = r#"
+[ -z "$1" ] || cd -- "$1" || exit 1
+shift
+[ $# -gt 0 ] || exec "${SHELL:-/bin/sh}" -l
+exec "$@"
+"#;
+        let mut args = vec![dir.unwrap_or("")];
+        args.extend(argv.iter().map(String::as_str));
+        self.command(SCRIPT, &args, true)
+    }
+
+    /// Makes `port` of the host's loopback reachable at `local` on this
+    /// machine, for previews (spec §155). WSL shares the loopback already.
+    pub fn forward(
+        &self,
+        port: u16,
+        local: u16,
+    ) -> Result<Option<tokio::process::Command>, HostError> {
+        self.check()?;
+        let Reach::Ssh { target, .. } = &self.reach else {
+            return Ok(None);
+        };
+        let mut c = tokio::process::Command::new(ssh_program());
+        c.args(self.ssh_options())
+            .args(["-N", "-oBatchMode=yes", "-oExitOnForwardFailure=yes"])
+            // Bound to loopback here too: a preview is for this machine.
+            .arg("-L")
+            .arg(format!("127.0.0.1:{local}:127.0.0.1:{port}"))
+            .arg("--")
+            .arg(target)
+            .stdin(Stdio::null())
+            .kill_on_drop(true);
+        Ok(Some(c))
+    }
+
+    pub async fn probe(&self) -> Result<Probe, HostError> {
+        const SCRIPT: &str = r#"
+echo "os=$(uname -s)"
+echo "arch=$(uname -m)"
+echo "user=$(id -un)"
+echo "home=$HOME"
+echo "cpus=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 0)"
+if [ -r /proc/meminfo ]; then
+  echo "memory_kb=$(sed -n 's/^MemTotal: *\([0-9]*\).*/\1/p' /proc/meminfo)"
+else
+  echo "memory_b=$(sysctl -n hw.memsize 2>/dev/null || echo 0)"
+fi
+echo "disk_kb=$(df -Pk "$HOME" | awk 'NR==2 {print $4}')"
+# WSL adds Windows' PATH to its own. Those are Windows programs, and
+# looking through them takes many seconds.
+p=; set -f; IFS=:
+for d in $PATH; do case "$d" in /mnt/[a-z]|/mnt/[a-z]/*) ;; *) p="$p:$d" ;; esac; done
+unset IFS; set +f
+PATH="${p#:}"
+for t in $1; do command -v "$t" >/dev/null 2>&1 && echo "tool=$t"; done
+b="$HOME/$2"
+if [ -x "$b" ]; then
+  echo "director=$( (sha256sum "$b" 2>/dev/null || shasum -a 256 "$b") | cut -d' ' -f1)"
+fi
+if systemctl --user show-environment >/dev/null 2>&1; then echo systemd=1; fi
+exit 0
+"#;
+        let out = self
+            .ok(SCRIPT, &[TOOLS, BIN], b"", Duration::from_secs(60))
+            .await?;
+        let mut p = Probe::default();
+        for (k, v) in String::from_utf8_lossy(&out)
+            .lines()
+            .filter_map(|l| l.split_once('='))
+        {
+            let n = || v.trim().parse::<u64>().unwrap_or(0);
+            match k {
+                "os" => p.os = v.to_owned(),
+                "arch" => p.arch = normal_arch(v).to_owned(),
+                "user" => p.user = v.to_owned(),
+                "home" => p.home = v.to_owned(),
+                "cpus" => p.cpus = u32::try_from(n()).unwrap_or(0),
+                "memory_kb" => p.memory_mb = n() / 1024,
+                "memory_b" => p.memory_mb = n() / (1024 * 1024),
+                "disk_kb" => p.disk_free_mb = n() / 1024,
+                "tool" => p.tools.push(v.to_owned()),
+                "director" => p.director = Some(v.trim().to_owned()),
+                "systemd" => p.systemd = true,
+                _ => {}
+            }
+        }
+        if p.os.is_empty() || p.home.is_empty() {
+            return Err(HostError::Invalid(format!(
+                "{} did not answer like a Linux or macOS machine; Windows machines work through \
+                 WSL on them",
+                self.name
+            )));
+        }
+        Ok(p)
+    }
+
+    /// Puts `binary` on the host as its `director`, unless the same one is
+    /// there. The upload is checked before it replaces anything, so an
+    /// interrupted one leaves the old binary. Returns whether it changed.
+    pub async fn install(&self, binary: &[u8], probe: &Probe) -> Result<bool, HostError> {
+        check_binary(binary, probe)?;
+        let sum = hex(&Sha256::digest(binary));
+        if probe.director.as_deref() == Some(sum.as_str()) {
+            return Ok(false);
+        }
+        const SCRIPT: &str = r#"
+set -eu
+b="$HOME/$1"
+mkdir -p "$(dirname "$b")"
+t="$b.new.$$"
+trap 'rm -f "$t"' EXIT
+cat > "$t"
+got=$( (sha256sum "$t" 2>/dev/null || shasum -a 256 "$t") | cut -d' ' -f1)
+[ "$got" = "$2" ] || { echo "the upload arrived damaged" >&2; exit 1; }
+chmod 755 "$t"
+"$t" --version >/dev/null || { echo "this director does not run here" >&2; exit 1; }
+mv -f "$t" "$b"
+"#;
+        self.ok(SCRIPT, &[BIN, &sum], binary, Duration::from_secs(900))
+            .await?;
+        Ok(true)
+    }
+
+    /// Entries of a folder on the host. A relative path starts at the
+    /// user's home.
+    pub async fn list(&self, path: &str) -> Result<Vec<RemoteFile>, HostError> {
+        // NUL between fields: names may hold anything else.
+        const SCRIPT: &str = r#"
+cd -- "$1" || exit 1
+for f in .* *; do
+  [ "$f" = . ] || [ "$f" = .. ] && continue
+  if [ -L "$f" ]; then k=link; s=0
+  elif [ -d "$f" ]; then k=dir; s=0
+  elif [ -f "$f" ]; then k=file; s=$(stat -c %s -- "$f" 2>/dev/null || stat -f %z -- "$f")
+  elif [ -e "$f" ]; then k=other; s=0
+  else continue; fi
+  printf '%s\0%s\0%s\0' "$k" "$s" "$f"
+done
+"#;
+        let out = self
+            .ok(SCRIPT, &[path], b"", Duration::from_secs(60))
+            .await?;
+        let text = String::from_utf8_lossy(&out);
+        let f: Vec<&str> = text.split('\0').collect();
+        Ok(f.chunks_exact(3)
+            .map(|c| RemoteFile {
+                kind: c[0].to_owned(),
+                size: c[1].parse().unwrap_or(0),
+                name: c[2].to_owned(),
+            })
+            .collect())
+    }
+
+    /// The contents of a file on the host, refused when larger than `max`.
+    pub async fn read(&self, path: &str, max: u64) -> Result<Vec<u8>, HostError> {
+        const SCRIPT: &str = r#"
+[ -f "$1" ] || { echo "$1 is not a file" >&2; exit 1; }
+n=$(wc -c < "$1")
+[ "$n" -le "$2" ] || { echo "$1 is larger than $2 bytes" >&2; exit 1; }
+cat -- "$1"
+"#;
+        self.ok(
+            SCRIPT,
+            &[path, &max.to_string()],
+            b"",
+            Duration::from_secs(600),
+        )
+        .await
+    }
+
+    /// Writes a file on the host. It replaces an existing one whole, and
+    /// only when all of it arrived.
+    pub async fn write(&self, path: &str, bytes: &[u8]) -> Result<(), HostError> {
+        const SCRIPT: &str = r#"
+set -eu
+[ ! -d "$1" ] || { echo "$1 is a folder" >&2; exit 1; }
+d=$(dirname -- "$1")
+mkdir -p -- "$d"
+t="$d/.director-upload.$$"
+trap 'rm -f -- "$t"' EXIT
+cat > "$t"
+[ "$(wc -c < "$t")" -eq "$2" ] || { echo "the upload was cut short" >&2; exit 1; }
+mv -f -- "$t" "$1"
+"#;
+        self.ok(
+            SCRIPT,
+            &[path, &bytes.len().to_string()],
+            bytes,
+            Duration::from_secs(600),
+        )
+        .await?;
+        Ok(())
+    }
+}
+
+/// The runtime of one project copy on a host.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Service {
+    /// Names its folder and unit; see [`valid_name`].
+    pub id: String,
+    /// The project copy on the host.
+    pub dir: String,
+    /// Arguments after `director runtime serve --repo <dir>`.
+    pub args: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServiceStatus {
+    pub running: bool,
+    /// systemd keeps it: it starts at boot and after a failure.
+    pub managed: bool,
+    /// The end of its log.
+    pub log: String,
+}
+
+impl Host {
+    /// Runs the installed `director` in a project copy, with the secrets
+    /// kept for `id` in its environment.
+    pub async fn director(
+        &self,
+        id: &str,
+        args: &[&str],
+        stdin: &[u8],
+        limit: Duration,
+    ) -> Result<Output, HostError> {
+        service_id(id)?;
+        const SCRIPT: &str = r#"
+e="$HOME/$1/$2/env"; b="$HOME/$3"
+shift 3
+[ ! -f "$e" ] || { set -a; . "$e"; set +a; }
+exec "$b" "$@"
+"#;
+        let mut a = vec![RUNTIMES, id, BIN];
+        a.extend(args);
+        self.run(SCRIPT, &a, stdin, limit).await
+    }
+
+    /// Keeps secrets for `id` on the host: a file only its owner can read,
+    /// outside the project. They replace the ones kept before. They arrive
+    /// on standard input, never as arguments.
+    pub async fn set_env(&self, id: &str, vars: &[(String, String)]) -> Result<(), HostError> {
+        service_id(id)?;
+        let mut text = String::new();
+        for (k, v) in vars {
+            if !valid_env(k) {
+                return Err(HostError::Invalid(format!("{k:?} is not a variable name")));
+            }
+            if v.contains(['\n', '\r', '\0']) {
+                return Err(HostError::Invalid(format!("{k} holds a line break")));
+            }
+            text.push_str(&format!("{k}={}\n", quote(v)));
+        }
+        const SCRIPT: &str = r#"
+set -eu
+umask 077
+d="$HOME/$1/$2"
+mkdir -p "$d"
+cat > "$d/env.new"
+mv -f "$d/env.new" "$d/env"
+"#;
+        self.ok(
+            SCRIPT,
+            &[RUNTIMES, id],
+            text.as_bytes(),
+            Duration::from_secs(60),
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Starts the runtime, replacing a running one for the same copy. With
+    /// systemd it also starts at boot (if the host allows lingering) and
+    /// after a failure; without, it is a background process that outlives
+    /// this connection but not a restart of the host.
+    pub async fn start(&self, s: &Service) -> Result<ServiceStatus, HostError> {
+        service_id(&s.id)?;
+        self.stop(&s.id).await?;
+        let mut line = format!(
+            "exec \"$HOME/{BIN}\" runtime serve --repo {}",
+            quote(&s.dir)
+        );
+        for a in &s.args {
+            line.push(' ');
+            line.push_str(&quote(a));
+        }
+        let run = format!(
+            "#!/bin/sh\n\
+             # Written by `director host deploy`; deploying again replaces it.\n\
+             d=\"$HOME/{RUNTIMES}/{id}\"\n\
+             [ ! -f \"$d/env\" ] || {{ set -a; . \"$d/env\"; set +a; }}\n\
+             cd \"$HOME\" || exit 1\n\
+             {line} >> \"$d/log\" 2>&1\n",
+            id = s.id
+        );
+        const SCRIPT: &str = r#"
+set -eu
+d="$HOME/$1/$2"; u="director-runtime-$2"
+mkdir -p "$d"
+cat > "$d/run.sh"
+chmod 700 "$d/run.sh"
+if systemctl --user show-environment >/dev/null 2>&1; then
+  mkdir -p "$HOME/.config/systemd/user"
+  cat > "$HOME/.config/systemd/user/$u.service" <<UNIT
+[Unit]
+Description=Director runtime $2
+
+[Service]
+ExecStart=/bin/sh "$d/run.sh"
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target
+UNIT
+  systemctl --user daemon-reload
+  systemctl --user enable --now "$u" >/dev/null 2>&1
+  loginctl enable-linger >/dev/null 2>&1 || true
+else
+  if command -v setsid >/dev/null 2>&1; then
+    setsid nohup /bin/sh "$d/run.sh" </dev/null >/dev/null 2>&1 &
+  else
+    nohup /bin/sh "$d/run.sh" </dev/null >/dev/null 2>&1 &
+  fi
+  echo $! > "$d/pid"
+fi
+sleep 1
+"#;
+        self.ok(
+            SCRIPT,
+            &[RUNTIMES, &s.id],
+            run.as_bytes(),
+            Duration::from_secs(90),
+        )
+        .await?;
+        self.status(&s.id).await
+    }
+
+    /// Stops the runtime. Work it was doing goes back to the queue when its
+    /// lease runs out.
+    pub async fn stop(&self, id: &str) -> Result<(), HostError> {
+        service_id(id)?;
+        const SCRIPT: &str = r#"
+d="$HOME/$1/$2"; u="director-runtime-$2"
+if [ -f "$HOME/.config/systemd/user/$u.service" ]; then
+  systemctl --user disable --now "$u" >/dev/null 2>&1
+  rm -f "$HOME/.config/systemd/user/$u.service"
+  systemctl --user daemon-reload >/dev/null 2>&1
+fi
+if [ -f "$d/pid" ]; then
+  p=$(cat "$d/pid")
+  # Only a process that is still this runtime: ids are reused.
+  alive() { ps -o args= -p "$p" 2>/dev/null | grep -F "runtime serve" >/dev/null; }
+  if alive; then
+    kill "$p" 2>/dev/null
+    i=0; while [ $i -lt 50 ] && alive; do sleep 0.2; i=$((i+1)); done
+    alive && kill -9 "$p" 2>/dev/null
+  fi
+  rm -f "$d/pid"
+fi
+exit 0
+"#;
+        self.ok(SCRIPT, &[RUNTIMES, id], b"", Duration::from_secs(60))
+            .await?;
+        Ok(())
+    }
+
+    pub async fn status(&self, id: &str) -> Result<ServiceStatus, HostError> {
+        service_id(id)?;
+        const SCRIPT: &str = r#"
+d="$HOME/$1/$2"; u="director-runtime-$2"
+r=0; m=0
+if [ -f "$HOME/.config/systemd/user/$u.service" ]; then
+  m=1
+  systemctl --user is-active --quiet "$u" && r=1
+elif [ -f "$d/pid" ]; then
+  ps -o args= -p "$(cat "$d/pid")" 2>/dev/null | grep -F "runtime serve" >/dev/null && r=1
+fi
+echo "$r $m"
+[ ! -f "$d/log" ] || tail -n 40 "$d/log"
+exit 0
+"#;
+        let out = self
+            .ok(SCRIPT, &[RUNTIMES, id], b"", Duration::from_secs(60))
+            .await?;
+        let text = String::from_utf8_lossy(&out);
+        let (flags, log) = text.split_once('\n').unwrap_or((&text, ""));
+        Ok(ServiceStatus {
+            running: flags.starts_with('1'),
+            managed: flags.ends_with('1'),
+            log: log.to_owned(),
+        })
+    }
+
+    /// Stops the runtime and removes its settings, secrets and log. The
+    /// project copy stays.
+    pub async fn forget(&self, id: &str) -> Result<(), HostError> {
+        self.stop(id).await?;
+        self.ok(
+            r#"rm -rf -- "$HOME/$1/$2""#,
+            &[RUNTIMES, id],
+            b"",
+            Duration::from_secs(60),
+        )
+        .await?;
+        Ok(())
+    }
+}
+
+/// `id` reaches `rm -rf` and unit names on the host.
+fn service_id(id: &str) -> Result<(), HostError> {
+    if valid_name(id) {
+        Ok(())
+    } else {
+        Err(HostError::Invalid(format!("{id:?} is not a runtime name")))
+    }
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// One name for each processor family, as Rust names them.
+pub fn normal_arch(a: &str) -> &str {
+    match a.trim() {
+        "arm64" | "aarch64" => "aarch64",
+        "amd64" | "x86_64" => "x86_64",
+        other => other,
+    }
+}
+
+/// Refuses a binary the host cannot run, before sending megabytes to it.
+fn check_binary(b: &[u8], p: &Probe) -> Result<(), HostError> {
+    let (os, arch) = match b {
+        [0x7f, b'E', b'L', b'F', ..] if b.len() > 20 => (
+            "Linux",
+            match u16::from_le_bytes([b[18], b[19]]) {
+                0x3e => "x86_64",
+                0xb7 => "aarch64",
+                _ => "another processor",
+            },
+        ),
+        [0xcf, 0xfa, 0xed, 0xfe, ..] if b.len() > 8 => (
+            "Darwin",
+            match u32::from_le_bytes([b[4], b[5], b[6], b[7]]) {
+                0x0100_0007 => "x86_64",
+                0x0100_000c => "aarch64",
+                _ => "another processor",
+            },
+        ),
+        [b'M', b'Z', ..] => ("Windows", "any"),
+        _ => return Err(HostError::Invalid("that file is not a program".into())),
+    };
+    if os != p.os || arch != p.arch {
+        return Err(HostError::Invalid(format!(
+            "this director is for {os} {arch}, the host is {} {}",
+            p.os, p.arch
+        )));
+    }
+    Ok(())
+}
+
+/// WSL distributions on this machine, the default one first. Empty when
+/// there is no WSL.
+pub async fn wsl_distros() -> Vec<String> {
+    if !cfg!(windows) {
+        return Vec::new();
+    }
+    let out = tokio::process::Command::new("wsl.exe")
+        .env("WSL_UTF8", "1")
+        .args(["-l", "-q"])
+        .stdin(Stdio::null())
+        .output()
+        .await;
+    out.ok()
+        .filter(|o| o.status.success())
+        .map(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .map(|l| l.trim().to_owned())
+                // Docker's own distribution has no shell worth using.
+                .filter(|l| !l.is_empty() && !l.starts_with("docker-desktop"))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Host aliases named in the user's SSH configuration (patterns and
+/// included files are left out).
+pub fn ssh_aliases(config: &Path) -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string(config) else {
+        return Vec::new();
+    };
+    let mut out: Vec<String> = Vec::new();
+    for l in text.lines() {
+        let mut w = l.split([' ', '\t', '=']).filter(|w| !w.is_empty());
+        if !w.next().is_some_and(|k| k.eq_ignore_ascii_case("host")) {
+            continue;
+        }
+        for a in w {
+            if !a.contains(['*', '?', '!', '"']) && !out.iter().any(|x| x == a) {
+                out.push(a.to_owned());
+            }
+        }
+    }
+    out
+}
+
+/// The hosts this machine knows, in `<Director home>/hosts.json`. It holds
+/// no secrets.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Hosts {
+    pub hosts: Vec<Host>,
+}
+
+impl Hosts {
+    fn path(home: &Path) -> PathBuf {
+        home.join("hosts.json")
+    }
+
+    pub fn load(home: &Path) -> Result<Self, HostError> {
+        match std::fs::read(Self::path(home)) {
+            Ok(b) => serde_json::from_slice(&b)
+                .map_err(|e| HostError::Invalid(format!("hosts.json: {e}"))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    pub fn save(&self, home: &Path) -> Result<(), HostError> {
+        std::fs::create_dir_all(home)?;
+        let tmp = home.join("hosts.json.tmp");
+        std::fs::write(
+            &tmp,
+            serde_json::to_vec_pretty(self).map_err(|e| HostError::Invalid(e.to_string()))?,
+        )?;
+        std::fs::rename(&tmp, Self::path(home))?;
+        Ok(())
+    }
+
+    pub fn get(&self, name: &str) -> Result<&Host, HostError> {
+        self.hosts
+            .iter()
+            .find(|h| h.name == name)
+            .ok_or_else(|| HostError::Invalid(format!("no host {name}; see `director host list`")))
+    }
+
+    /// Adds a host, replacing one of the same name.
+    pub fn put(&mut self, h: Host) {
+        self.hosts.retain(|x| x.name != h.name);
+        self.hosts.push(h);
+        self.hosts.sort_by(|a, b| a.name.cmp(&b.name));
+    }
+
+    pub fn remove(&mut self, name: &str) -> bool {
+        let n = self.hosts.len();
+        self.hosts.retain(|h| h.name != name);
+        self.hosts.len() != n
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ssh(target: &str) -> Reach {
+        Reach::Ssh {
+            target: target.into(),
+            port: None,
+            identity: None,
+            known_hosts: None,
+        }
+    }
+
+    fn argv(c: &tokio::process::Command) -> Vec<String> {
+        c.as_std()
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn nothing_given_becomes_an_option_of_ssh_or_wsl() {
+        for bad in [
+            "",
+            "-oProxyCommand=calc",
+            "a b",
+            "host;id",
+            "$(id)",
+            "h\nost",
+        ] {
+            assert!(Host::new("box", ssh(bad)).is_err(), "{bad:?}");
+            assert!(
+                Host::new("box", Reach::Wsl { distro: bad.into() }).is_err(),
+                "{bad:?}"
+            );
+        }
+        for bad in ["", "-x", "Box", "a/b", "..", "x-"] {
+            assert!(Host::new(bad, ssh("me@host")).is_err(), "{bad:?}");
+        }
+        assert!(Host::new("box", ssh("me@10.0.0.2")).is_ok());
+        // A record edited on disk is checked again when it is used.
+        let edited = Host {
+            name: "box".into(),
+            reach: ssh("-oProxyCommand=calc"),
+        };
+        assert!(edited.command("true", &[], false).is_err());
+        assert!(edited.forward(80, 80).is_err());
+    }
+
+    #[test]
+    fn ssh_always_checks_the_host_key_and_never_lends_the_agent() {
+        let h = Host::new("box", ssh("me@host")).expect("host");
+        let a = argv(&h.command("echo \"$1\"", &["it's"], false).expect("cmd"));
+        assert!(a.contains(&"-oStrictHostKeyChecking=yes".into()), "{a:?}");
+        assert!(a.contains(&"-a".into()) && a.contains(&"-oBatchMode=yes".into()));
+        let i = a.iter().position(|x| x == "--").expect("--");
+        assert_eq!(a[i + 1], "me@host");
+        assert_eq!(a[i + 2], r#"sh -c 'echo "$1"' sh 'it'\''s'"#);
+        assert_eq!(a.len(), i + 3);
+        let a = argv(&h.forward(3000, 4000).expect("ok").expect("cmd"));
+        assert!(a.contains(&"127.0.0.1:4000:127.0.0.1:3000".into()), "{a:?}");
+    }
+
+    #[test]
+    fn ssh_failures_say_what_to_do() {
+        let h = Host::new("box", ssh("me@host")).expect("host");
+        let err = |code, stderr: &str| {
+            h.transport_error(&Output {
+                code,
+                stdout: Vec::new(),
+                stderr: stderr.into(),
+            })
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default()
+        };
+        assert!(err(255, "Host key verification failed.").contains("fingerprint"));
+        assert!(
+            err(
+                255,
+                "WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!\nHost key verification failed."
+            )
+            .contains("has changed")
+        );
+        assert!(err(255, "me@host: Permission denied (publickey).").contains("ssh-agent"));
+        assert_eq!(err(1, "anything"), "");
+    }
+
+    #[test]
+    fn only_a_program_for_the_host_is_sent() {
+        let p = Probe {
+            os: "Linux".into(),
+            arch: "x86_64".into(),
+            ..Probe::default()
+        };
+        let mut elf = vec![0x7f, b'E', b'L', b'F'];
+        elf.resize(64, 0);
+        elf[18] = 0x3e;
+        assert!(check_binary(&elf, &p).is_ok());
+        elf[18] = 0xb7;
+        assert!(check_binary(&elf, &p).is_err());
+        assert!(check_binary(b"MZ......", &p).is_err());
+        assert!(check_binary(b"#!/bin/sh", &p).is_err());
+    }
+
+    #[test]
+    fn aliases_come_from_the_ssh_config() {
+        let d = tempfile::tempdir().expect("tmp");
+        let f = d.path().join("config");
+        std::fs::write(
+            &f,
+            "Host build  gpu\n  HostName 10.0.0.1\nhost=nas\nHost *\n  User me\nHost *.corp !x\n",
+        )
+        .expect("write");
+        assert_eq!(ssh_aliases(&f), ["build", "gpu", "nas"]);
+        assert!(ssh_aliases(&d.path().join("none")).is_empty());
+    }
+
+    #[test]
+    fn hosts_are_kept_by_name() {
+        let d = tempfile::tempdir().expect("tmp");
+        let mut h = Hosts::load(d.path()).expect("load");
+        h.put(Host::new("box", ssh("a@b")).expect("host"));
+        h.put(Host::new("box", ssh("c@d")).expect("host"));
+        h.save(d.path()).expect("save");
+        let h = Hosts::load(d.path()).expect("load");
+        assert_eq!(h.hosts.len(), 1);
+        assert_eq!(h.get("box").expect("box").describe(), "ssh c@d");
+        assert!(h.get("other").is_err());
+    }
+}

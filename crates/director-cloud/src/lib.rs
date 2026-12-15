@@ -8,6 +8,7 @@
 //! encrypted on the device before it leaves ([`seal`]).
 
 pub mod folder;
+pub mod host;
 pub mod jobs;
 pub mod relay;
 pub mod runtime;

@@ -13,8 +13,10 @@
 //! and a job may name a model only when the runtime allows it.
 
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
     process::Stdio,
+    sync::Mutex,
     time::{Duration, Instant},
 };
 
@@ -95,7 +97,17 @@ pub struct Runtime {
     cloud: Cloud,
     vcs: Vcs,
     cfg: RuntimeConfig,
+    /// How often each job failed here before its run could start or be
+    /// published.
+    broken: Mutex<HashMap<String, u32>>,
 }
+
+/// The longest pause between tries while storage cannot be reached.
+const MAX_WAIT: Duration = Duration::from_secs(300);
+
+/// A job that cannot be started or published this many times ends FAILED
+/// instead of being tried forever.
+const ATTEMPTS: u32 = 3;
 
 fn today() -> String {
     Utc::now().format("%Y-%m-%d").to_string()
@@ -103,7 +115,12 @@ fn today() -> String {
 
 impl Runtime {
     pub fn new(cloud: Cloud, vcs: Vcs, cfg: RuntimeConfig) -> Self {
-        Self { cloud, vcs, cfg }
+        Self {
+            cloud,
+            vcs,
+            cfg,
+            broken: Mutex::default(),
+        }
     }
 
     fn ledger_path(&self) -> PathBuf {
@@ -165,19 +182,37 @@ impl Runtime {
     }
 
     /// Runs until stopped: `once`, idle for `idle_exit`, or `stop` resolves.
+    /// Stopping ends the run in progress; its job goes back to the queue
+    /// when the lease runs out. Losing the storage for a while does not end
+    /// the runtime: it waits longer each time and tries again.
     pub async fn serve(
         &self,
         stop: impl std::future::Future<Output = ()>,
     ) -> Result<(), CloudError> {
         tokio::pin!(stop);
         let mut idle_since = Instant::now();
+        let mut wait = self.cfg.poll;
         loop {
-            let pass = self.pass().await?;
-            if !pass.ran.is_empty() {
-                idle_since = Instant::now();
-            }
+            let pass = tokio::select! {
+                biased;
+                () = &mut stop => break,
+                p = self.pass() => p,
+            };
             if self.cfg.once {
+                pass?;
                 break;
+            }
+            match pass {
+                Ok(p) => {
+                    wait = self.cfg.poll;
+                    if !p.ran.is_empty() {
+                        idle_since = Instant::now();
+                    }
+                }
+                Err(e) => {
+                    wait = (wait * 2).min(MAX_WAIT.max(self.cfg.poll));
+                    eprintln!("{} {e}; trying again in {} s", Utc::now(), wait.as_secs());
+                }
             }
             if self
                 .cfg
@@ -188,7 +223,7 @@ impl Runtime {
             }
             tokio::select! {
                 () = &mut stop => break,
-                () = tokio::time::sleep(self.cfg.poll) => {}
+                () = tokio::time::sleep(wait) => {}
             }
         }
         self.status("stopped", None).await;
@@ -243,13 +278,47 @@ impl Runtime {
                 Ok(()) => out.ran.push(id),
                 // Someone else holds the job now; their result counts.
                 Err(CloudError::Fenced { .. }) => {}
-                Err(e) => return Err(e),
+                // Storage is away: not the job's fault.
+                Err(e @ CloudError::Store(_)) => return Err(e),
+                Err(e) => {
+                    eprintln!("{} job {id}: {e}", Utc::now());
+                    if self.gave_up(&id) {
+                        self.fail(&id, &e.to_string()).await?;
+                        out.ran.push(id);
+                    }
+                }
             }
         }
         if !out.paused {
             self.status("idle", None).await;
         }
         Ok(out)
+    }
+
+    /// Counts one more failure of `id`; whether that was the last try.
+    fn gave_up(&self, id: &str) -> bool {
+        let Ok(mut b) = self.broken.lock() else {
+            return true;
+        };
+        let n = b.entry(id.to_owned()).or_default();
+        *n += 1;
+        *n >= ATTEMPTS
+    }
+
+    async fn fail(&self, id: &str, why: &str) -> Result<(), CloudError> {
+        let Some(lease) = self.cloud.acquire(id, &self.cfg.holder).await? else {
+            return Ok(());
+        };
+        let r = JobResult {
+            holder: self.cfg.holder.clone(),
+            token: lease.token,
+            state: "FAILED".into(),
+            summary: format!("the runtime could not run this job: {why}"),
+            version: None,
+            finished_at: Utc::now(),
+            cost_usd: None,
+        };
+        self.cloud.complete(id, &lease, &r).await
     }
 
     fn refusal(&self, job: &Job) -> Option<String> {

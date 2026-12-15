@@ -494,6 +494,38 @@ fn check_transport(base: &str) -> Result<(), StoreError> {
     Ok(())
 }
 
+/// Revokes a device on a relay, with its admin token. Whether the relay
+/// had it. See [`Relay::revoke`] for what this does not do.
+pub async fn revoke_device_remote(base: &str, admin: &str, name: &str) -> Result<bool, StoreError> {
+    check_transport(base)?;
+    // The name becomes part of the address.
+    if !valid_name(name) {
+        return Err(StoreError::BadKey(name.to_owned()));
+    }
+    let resp = admin_client()?
+        .delete(format!("{}/v1/devices/{name}", base.trim_end_matches('/')))
+        .bearer_auth(admin)
+        .send()
+        .await
+        .map_err(|e| StoreError::Io(e.to_string()))?;
+    if resp.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(false);
+    }
+    if !resp.status().is_success() {
+        return Err(RelayStore::fail(resp).await);
+    }
+    Ok(true)
+}
+
+/// A client for the admin token: it never follows a redirect with it.
+fn admin_client() -> Result<reqwest::Client, StoreError> {
+    reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| StoreError::Io(e.to_string()))
+}
+
 /// Storage through a relay, for devices.
 pub struct RelayStore {
     base: String,
@@ -721,12 +753,7 @@ pub async fn add_device_remote(
     project: &str,
 ) -> Result<String, StoreError> {
     check_transport(base)?;
-    let http = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|e| StoreError::Io(e.to_string()))?;
-    let resp = http
+    let resp = admin_client()?
         .post(format!("{}/v1/devices", base.trim_end_matches('/')))
         .bearer_auth(admin)
         .json(&serde_json::json!({ "name": name, "project": project }))
