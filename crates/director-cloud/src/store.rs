@@ -54,6 +54,12 @@ impl From<std::io::Error> for StoreError {
 
 #[async_trait]
 pub trait ObjectStore: Send + Sync {
+    /// Proves, when connecting, that the storage takes the credentials and
+    /// refuses a write whose condition fails, which Push to Cloud relies
+    /// on. Only storage Director does not implement itself needs this.
+    async fn check(&self) -> Result<(), StoreError> {
+        Ok(())
+    }
     /// The value and its tag, or `None` when nothing is stored.
     async fn get(&self, key: &str) -> Result<Option<(Vec<u8>, Etag)>, StoreError>;
     /// Writes `body` under `key` when `cond` holds, else [`StoreError::Conflict`].

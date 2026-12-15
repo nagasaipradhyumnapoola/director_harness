@@ -477,6 +477,7 @@ async fn connect(
         }
     };
     let store = store_for(&storage, keys.as_ref(), &project)?;
+    store.check().await?;
     // A round trip proves the storage answers and the credentials work.
     let cloud = Cloud::new(store, &vcs, device_name(device.clone()))?
         .remembering(p.state.join("cloud").join("seen"));

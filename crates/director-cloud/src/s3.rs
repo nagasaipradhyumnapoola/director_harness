@@ -105,26 +105,6 @@ impl S3Store {
         })
     }
 
-    /// Checks the credentials and that the store refuses a write whose
-    /// condition fails, which Push to Cloud relies on.
-    pub async fn check(&self) -> Result<(), StoreError> {
-        let key = format!("check/{}", hex(&random::<8>()?));
-        self.put(&key, b"1".to_vec(), Put::IfAbsent).await?;
-        let refused = matches!(
-            self.put(&key, b"2".to_vec(), Put::IfAbsent).await,
-            Err(StoreError::Conflict)
-        );
-        let _ = self.delete(&key).await;
-        if refused {
-            Ok(())
-        } else {
-            Err(StoreError::Protocol(format!(
-                "{} ignores conditional writes; two devices could overwrite each other's work",
-                self.describe()
-            )))
-        }
-    }
-
     async fn send(
         &self,
         method: Method,
@@ -219,6 +199,24 @@ fn etag_from(resp: &reqwest::Response) -> Result<Etag, StoreError> {
 
 #[async_trait]
 impl ObjectStore for S3Store {
+    async fn check(&self) -> Result<(), StoreError> {
+        let key = format!("check/{}", hex(&random::<8>()?));
+        self.put(&key, b"1".to_vec(), Put::IfAbsent).await?;
+        let refused = matches!(
+            self.put(&key, b"2".to_vec(), Put::IfAbsent).await,
+            Err(StoreError::Conflict)
+        );
+        let _ = self.delete(&key).await;
+        if refused {
+            Ok(())
+        } else {
+            Err(StoreError::Protocol(format!(
+                "{} ignores conditional writes; two devices could overwrite each other's work",
+                self.describe()
+            )))
+        }
+    }
+
     async fn get(&self, key: &str) -> Result<Option<(Vec<u8>, Etag)>, StoreError> {
         check_key(key)?;
         let resp = self.send(Method::GET, key, &[], Vec::new(), &[]).await?;
