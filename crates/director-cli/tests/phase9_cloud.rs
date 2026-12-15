@@ -342,3 +342,90 @@ async fn s150_work_continues_while_the_laptop_is_off() {
     let synced = laptop.json(&["cloud", "status"]).await;
     assert_eq!(synced["relation"], "in sync", "{synced}");
 }
+
+/// §154 with real processes: two runtimes look at the same queue at the
+/// same moment, and every job runs exactly once.
+#[tokio::test(flavor = "multi_thread")]
+async fn s154_two_runtimes_never_run_the_same_job() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let storage = tmp.path().join("storage");
+    let laptop = Device::new(tmp.path(), "laptop");
+    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let model = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let url = format!("http://{}/v1", model.local_addr().expect("addr"));
+    let seen = calls.clone();
+    tokio::spawn(async move {
+        let app = axum::Router::new().route(
+            "/v1/chat/completions",
+            post(move |Json(req): Json<Value>| async move {
+                let msgs = req["messages"].as_array().cloned().unwrap_or_default();
+                if !msgs.iter().any(|m| m["role"] == "tool") {
+                    // One first request for each run.
+                    seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                }
+                scripted(Json(req)).await
+            }),
+        );
+        axum::serve(model, app).await.expect("model");
+    });
+    std::fs::write(laptop.repo.join("notes.md"), "# Notes\n").expect("write");
+    laptop.ok(&["versions", "init"]).await;
+    laptop
+        .json(&[
+            "cloud",
+            "connect",
+            "--device",
+            "laptop",
+            "folder",
+            storage.to_str().expect("path"),
+        ])
+        .await;
+    laptop.json(&["cloud", "push"]).await;
+    let code = laptop.json(&["cloud", "invite"]).await["code"]
+        .as_str()
+        .expect("code")
+        .to_owned();
+    let (one, two) = (
+        Device::new(tmp.path(), "one"),
+        Device::new(tmp.path(), "two"),
+    );
+    for (d, name) in [(&one, "one"), (&two, "two")] {
+        d.json(&["cloud", "join", &code, "--device", name]).await;
+    }
+    let mut ids = Vec::new();
+    for task in ["Create remote.txt", "Create later.txt"] {
+        let q = laptop.json(&["cloud", "queue", "--task", task]).await;
+        ids.push(q["id"].as_str().expect("id").to_owned());
+    }
+    let serve = |holder: &'static str| {
+        [
+            "runtime",
+            "serve",
+            "--once",
+            "--holder",
+            holder,
+            "--model",
+            "ollama/scripted",
+            "--base-url",
+        ]
+    };
+    let (mut a, mut b) = (serve("one").to_vec(), serve("two").to_vec());
+    a.push(&url);
+    b.push(&url);
+    let (ra, rb) = tokio::join!(one.director(&a), two.director(&b));
+    assert!(ra.0 && rb.0, "{ra:?}\n{rb:?}");
+    let logs = format!("{}\n{}", ra.2, rb.2);
+    for id in &ids {
+        let j = laptop.json(&["cloud", "job", id]).await;
+        assert!(j["result"]["version"].is_string(), "{j}\n{logs}");
+    }
+    // One run for each job: when both finish at once, the second result is
+    // merged with the first, not thrown away and paid for again.
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), ids.len());
+    laptop.json(&["cloud", "catch-up"]).await;
+    assert_eq!(laptop.read("remote.txt").as_deref(), Some("hello\n"));
+    assert_eq!(laptop.read("later.txt").as_deref(), Some("hello\n"));
+}

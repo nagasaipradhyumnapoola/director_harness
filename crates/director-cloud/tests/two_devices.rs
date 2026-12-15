@@ -5,7 +5,8 @@ use std::{path::Path, sync::Arc, time::Duration};
 
 use chrono::Utc;
 use director_cloud::{
-    Cloud, CloudError, Fence, FolderStore, Job, JobResult, ObjectStore, Queued, new_id,
+    Cloud, CloudError, Etag, Fence, FolderStore, Job, JobResult, ObjectStore, Put, Queued,
+    StoreError, new_id,
 };
 use director_contracts::{EventId, EventKind, GoalContract, MemoryCategory, RunId, TaskId};
 use director_core::{
@@ -330,6 +331,101 @@ async fn interrupted_download_resumes_without_a_broken_version() {
         std::fs::read_to_string(b.repo.join("f7.txt")).expect("read"),
         "file 7\n"
     );
+}
+
+/// Storage whose connection drops after a number of writes.
+struct Dropping {
+    inner: Arc<dyn ObjectStore>,
+    left: std::sync::atomic::AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl ObjectStore for Dropping {
+    async fn get(&self, key: &str) -> Result<Option<(Vec<u8>, Etag)>, StoreError> {
+        self.inner.get(key).await
+    }
+    async fn put(&self, key: &str, body: Vec<u8>, cond: Put) -> Result<Etag, StoreError> {
+        use std::sync::atomic::Ordering::SeqCst;
+        let more = self
+            .left
+            .fetch_update(SeqCst, SeqCst, |n| n.checked_sub(1))
+            .is_ok();
+        if !more {
+            return Err(StoreError::Io("connection lost".into()));
+        }
+        self.inner.put(key, body, cond).await
+    }
+    async fn list(&self, prefix: &str) -> Result<Vec<String>, StoreError> {
+        self.inner.list(prefix).await
+    }
+    async fn delete(&self, key: &str) -> Result<(), StoreError> {
+        self.inner.delete(key).await
+    }
+    fn describe(&self) -> String {
+        self.inner.describe()
+    }
+}
+
+/// §153 for uploads, cut at every write: until the last one lands, the
+/// cloud still holds the previous version whole, for every device. A push
+/// after the cut sends only what is missing.
+#[tokio::test]
+async fn an_interrupted_upload_publishes_nothing_and_resumes() {
+    let mut cuts = 0;
+    for cut in 0.. {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let store: Arc<dyn ObjectStore> =
+            Arc::new(FolderStore::new(tmp.path().join("bucket")).expect("store"));
+        let a = device(tmp.path(), "a", &store, None);
+        std::fs::write(a.repo.join("old.txt"), "old\n").expect("write");
+        let first = a.save("first").await;
+        a.cloud.push(&a.vcs, &first, &[], None).await.expect("push");
+        for i in 0..4 {
+            std::fs::write(a.repo.join(format!("new{i}.txt")), format!("{i}\n")).expect("write");
+        }
+        let second = a.save("second").await;
+        let before = store.list("").await.expect("list").len();
+
+        let line: Arc<dyn ObjectStore> = Arc::new(Dropping {
+            inner: store.clone(),
+            left: cut.into(),
+        });
+        let flaky = Cloud::new(line, &a.vcs, "a").expect("cloud");
+        if flaky.push(&a.vcs, &second, &[], None).await.is_ok() {
+            // Every write was let through: all cuts were tried.
+            break;
+        }
+        cuts += 1;
+        let sent = store.list("").await.expect("list").len() - before;
+
+        let (head, _) = a.cloud.head().await.expect("head").expect("a head");
+        assert_eq!(head.version, Some(first.to_hex()), "cut at {cut}");
+        let (id, key) = a.vcs.identity().expect("identity");
+        let b = device(tmp.path(), "b", &store, Some((&id, &key)));
+        b.cloud
+            .catch_up(&b.vcs, &b.repo, &b.state, Strategy::Manual)
+            .await
+            .expect("the previous version is whole");
+        assert_eq!(b.vcs.head().expect("head"), Some(first));
+        assert!(!b.repo.join("new0.txt").exists());
+
+        let r = a
+            .cloud
+            .push(&a.vcs, &second, &[], None)
+            .await
+            .expect("resumed");
+        let total = store.list("").await.expect("list").len() - before;
+        assert_eq!(r.uploaded, total - sent, "only what was missing, cut {cut}");
+        b.cloud
+            .catch_up(&b.vcs, &b.repo, &b.state, Strategy::Manual)
+            .await
+            .expect("catch up");
+        assert_eq!(
+            std::fs::read_to_string(b.repo.join("new3.txt")).expect("read"),
+            "3\n"
+        );
+    }
+    assert!(cuts > 5, "only {cuts} cuts");
 }
 
 #[tokio::test]

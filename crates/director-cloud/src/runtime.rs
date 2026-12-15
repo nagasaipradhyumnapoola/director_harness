@@ -21,7 +21,7 @@ use std::{
 };
 
 use chrono::{DateTime, Utc};
-use director_vcs::{Strategy, Vcs};
+use director_vcs::{MergeOutcome, ObjectId, Strategy, Vcs};
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncReadExt;
 
@@ -343,7 +343,8 @@ impl Runtime {
     }
 
     async fn run_job(&self, job: &Job, mut lease: Lease) -> Result<(), CloudError> {
-        let fence = |l: &Lease| l.token;
+        // A merge left by a stopped attempt would block this one.
+        self.drop_merge()?;
         let caught = self
             .cloud
             .catch_up(&self.vcs, &self.cfg.repo, &self.cfg.state, Strategy::Theirs)
@@ -420,36 +421,39 @@ impl Runtime {
         let _ = std::fs::remove_file(&task_file);
         let out = reader.await.unwrap_or_default();
         let parsed = last_result(&out);
-        let state = match (&parsed, exit) {
+        // Recorded before anything else can fail: the money is spent whether
+        // or not the result gets published.
+        let cost = parsed.as_ref().map(|r| r.usage.cost_usd_estimate);
+        self.record(cost.unwrap_or(0.0))?;
+        let mut state = match (&parsed, exit) {
             (Some(r), _) => r.state.clone(),
             (None, None) => "STOPPED".into(),
             (None, Some(_)) => "FAILED".into(),
         };
-        let summary = parsed
+        let mut summary = parsed
             .as_ref()
             .map(|r| r.summary.clone())
             .unwrap_or_else(|| "the run ended without a result".into());
-        let cost = parsed.as_ref().map(|r| r.usage.cost_usd_estimate);
 
         // Publish what the run recorded, under this job's fence.
         let lease = self.cloud.renew(&job.id, &lease).await?;
         let after = self.vcs.head()?;
         let mut version = None;
         if let Some(v) = after.filter(|a| Some(*a) != before) {
-            self.cloud
-                .push(
-                    &self.vcs,
-                    &v,
-                    &[],
-                    Some(Fence {
-                        job: &job.id,
-                        token: fence(&lease),
-                    }),
-                )
-                .await?;
-            version = Some(v.to_hex());
+            let (published, merged) = self.publish(&job.id, &lease, v).await?;
+            version = Some(published.to_hex());
+            if merged {
+                // The checks ran on this job's version, not on the merged
+                // one, so they are no evidence for it.
+                if state == "VERIFIED" {
+                    state = "COMPLETED_WITH_LIMITATIONS".into();
+                }
+                summary.push_str(
+                    "\n\nOther work reached the cloud meanwhile and was merged in without \
+                     conflicts. The checks ran before that merge.",
+                );
+            }
         }
-        self.record(cost.unwrap_or(0.0))?;
         self.cloud
             .complete(
                 &job.id,
@@ -469,6 +473,61 @@ impl Runtime {
 }
 
 impl Runtime {
+    /// Pushes `v` as the result of a job. When the cloud moved on during
+    /// the job, the two are merged and the merge is pushed, rather than
+    /// paying for the work again; `true` says that happened. Overlapping
+    /// changes are an error: the job starts over from what is there now.
+    async fn publish(
+        &self,
+        job: &str,
+        lease: &Lease,
+        mut v: ObjectId,
+    ) -> Result<(ObjectId, bool), CloudError> {
+        let mut merged = false;
+        for _ in 0..10 {
+            let fence = Fence {
+                job,
+                token: lease.token,
+            };
+            match self.cloud.push(&self.vcs, &v, &[], Some(fence)).await {
+                Ok(_) => return Ok((v, merged)),
+                // The cloud moved on before this push, or during it.
+                Err(CloudError::Behind { .. } | CloudError::Raced) => {}
+                Err(e) => return Err(e),
+            }
+            let out = self
+                .cloud
+                .catch_up(&self.vcs, &self.cfg.repo, &self.cfg.state, Strategy::Manual)
+                .await?;
+            if let Some(MergeOutcome::Conflicts { conflicts, .. }) = out.outcome {
+                self.drop_merge()?;
+                return Err(CloudError::Invalid(format!(
+                    "its changes overlap with work that reached the cloud meanwhile, in {}",
+                    conflicts.join(", ")
+                )));
+            }
+            // Only another job's lease may have moved the head: then there was
+            // nothing to merge.
+            merged |= out.outcome.is_some();
+            v = self
+                .vcs
+                .head()?
+                .ok_or_else(|| CloudError::Invalid("the merge left no version".into()))?;
+        }
+        Err(CloudError::Invalid(
+            "the cloud kept moving on while publishing".into(),
+        ))
+    }
+
+    fn drop_merge(&self) -> Result<(), CloudError> {
+        if self.vcs.merge_state()?.is_some() {
+            let ws = director_tools::Workspace::new(&self.cfg.repo)
+                .map_err(|e| CloudError::Invalid(e.to_string()))?;
+            self.vcs.merge_abort(&ws)?;
+        }
+        Ok(())
+    }
+
     /// Makes the working copy's files exactly the cloud version's. Anything
     /// left from a job that was stopped or lost its lease stays in this
     /// copy's history only; its files never reach the next job.
