@@ -2,6 +2,7 @@
 
 mod advisor_cmd;
 mod cloud_cmd;
+mod costs_cmd;
 mod environment_cmd;
 mod eval_cmd;
 mod host_cmd;
@@ -134,6 +135,8 @@ enum Command {
     /// What the project needs from a machine: check this one or another,
     /// set it up, export it for containers.
     Environment(environment_cmd::EnvironmentArgs),
+    /// What this month costs so far, and is likely to cost by its end.
+    Costs(costs_cmd::CostsArgs),
     /// Machines in your own cloud account: sizes and prices, create, what
     /// they cost, delete.
     Machine(machine_cmd::MachineArgs),
@@ -394,6 +397,7 @@ async fn main() -> ExitCode {
         Command::Relay(args) => cloud_cmd::relay_cmd(args).await.map(|()| ExitCode::SUCCESS),
         Command::Secrets(args) => secrets_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
         Command::Environment(args) => environment_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
+        Command::Costs(args) => costs_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
         Command::Machine(args) => machine_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
         Command::Host(args) => host_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
         Command::Runtime(args) => cloud_cmd::runtime_cmd(args)

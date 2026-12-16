@@ -9,6 +9,7 @@
 
 pub mod catalog;
 pub mod folder;
+pub mod forecast;
 pub mod host;
 pub mod jobs;
 pub mod provision;

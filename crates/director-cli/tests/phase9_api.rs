@@ -242,6 +242,9 @@ async fn the_app_spends_nothing_that_was_not_accepted() {
         .get("/machines/sizes?provider=hetzner&min_memory_gb=4")
         .await;
     assert_eq!(sizes[0]["price"]["monthly"], 5.6, "{sizes}");
+    let (code, costs) = api.get("/costs").await;
+    assert_eq!(code, 200, "{costs}");
+    assert_eq!(costs["totals"], json!([]), "nothing was spent yet: {costs}");
 
     let (code, v) = api
         .post("/cloud/catalog/https%3A%2F%2Fexample.com/open", json!({}))

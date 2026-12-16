@@ -3,6 +3,7 @@ import {
   ArrowUpFromLine,
   Check,
   Cloud as CloudIcon,
+  ChartLine,
   ExternalLink,
   HardDrive,
   ListTodo,
@@ -15,8 +16,8 @@ import { useCallback, useEffect, useState } from "react";
 import { LiveDot, PixelGlyph } from "@/components/glyph";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import type { CloudJob, CloudView as View, Client, HostList, HostProbe, MachineRow, Project, PushPlan } from "@/lib/api";
-import { type StepId, jobLook, money, relationLook, setupSteps, shownPath, size } from "@/lib/cloud";
+import type { CloudJob, CloudView as View, Client, Costs, HostList, HostProbe, MachineRow, Project, PushPlan } from "@/lib/api";
+import { type StepId, heading, jobLook, money, relationLook, setupSteps, shownPath, size } from "@/lib/cloud";
 import { ago } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import {
@@ -45,6 +46,7 @@ export function CloudView({ client, project }: { client: Client; project: Projec
   const [v, setV] = useState<View | null>(null);
   const [hosts, setHosts] = useState<HostList | null>(null);
   const [machines, setMachines] = useState<MachineRow[]>([]);
+  const [costs, setCosts] = useState<Costs | null>(null);
   const [jobs, setJobs] = useState<CloudJob[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
@@ -65,6 +67,7 @@ export function CloudView({ client, project }: { client: Client; project: Projec
       const [h, m] = await Promise.all([client.hosts(), client.machines()]);
       setHosts(h);
       setMachines(m);
+      setCosts(await client.costs());
     } catch (e) {
       setError((e as Error).message);
     }
@@ -258,6 +261,8 @@ export function CloudView({ client, project }: { client: Client; project: Projec
           }
           onDelete={(machine) => setOpen({ what: "delete", machine })}
         />
+
+        {costs && costs.totals.length > 0 && <CostsPanel c={costs} />}
 
         {v.connected && (
           <JobsPanel
@@ -615,10 +620,55 @@ function MachinesPanel({
           {Object.entries(spent)
             .map(([c, n]) => money(n, c))
             .join(" and ")}{" "}
-          so far, estimated from hourly prices. Your provider&apos;s bill is what counts, and a machine that is switched
+          since they were created, estimated from hourly prices. Your provider&apos;s bill is what counts, and a machine that is switched
           off is still charged.
         </div>
       )}
+    </Panel>
+  );
+}
+
+/** This month over all projects and machines. Estimates, and said to be. */
+function CostsPanel({ c }: { c: Costs }) {
+  const rows = [
+    ...c.machines.map((m) => ({
+      key: `m:${m.name}:${m.so_far}`,
+      name: m.name,
+      what: `${m.provider} ${m.size}`,
+      so_far: money(m.so_far, m.currency),
+      next: m.deleted ? "deleted" : heading(m, m.currency),
+    })),
+    ...c.projects.map((p, i) => ({
+      key: `p:${i}`,
+      name: p.name,
+      what: `models, ${p.runs} ${p.runs === 1 ? "run" : "runs"}`,
+      so_far: p.without_cost === p.runs ? "not known" : money(p.so_far, "USD"),
+      next: "",
+    })),
+  ];
+  return (
+    <Panel icon={ChartLine} title="Costs this month" aside="Estimates, all projects">
+      <div className="flex flex-wrap gap-x-10 gap-y-3 px-3 pb-3 pt-1">
+        {c.totals.map((t) => (
+          <div key={t.currency}>
+            <div className="text-[20px] font-medium tabular-nums text-text-1">{money(t.so_far, t.currency)}</div>
+            <div className="text-[12px] text-text-3">so far, {heading(t, t.currency)}</div>
+          </div>
+        ))}
+      </div>
+      {rows.map((r) => (
+        <div key={r.key} className="flex flex-wrap items-baseline gap-x-3 px-3 py-1 text-[13px]">
+          <span className="text-text-1">{r.name}</span>
+          <span className="min-w-0 flex-1 text-[12px] text-text-3">{r.what}</span>
+          {r.next && <span className="text-[12px] text-text-3">{r.next}</span>}
+          <span className="tabular-nums text-text-2">{r.so_far}</span>
+        </div>
+      ))}
+      <ul className="m-0 list-none space-y-1 px-3 pb-2 pt-2 text-[12px] text-text-3">
+        {c.notes.map((n) => (
+          <li key={n}>{n}</li>
+        ))}
+      </ul>
     </Panel>
   );
 }

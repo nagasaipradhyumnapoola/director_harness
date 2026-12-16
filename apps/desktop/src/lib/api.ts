@@ -382,6 +382,17 @@ export type MachineRow = {
   price: Price;
   estimated_cost: number;
 };
+/** `by_end` is null when there is too little to tell. */
+export type Cost = { so_far: number; by_end: number | null };
+export type Costs = {
+  month: string;
+  ends: string;
+  machines: (Cost & { name: string; provider: string; size: string; currency: string; deleted: boolean })[];
+  models: Cost & { runs: number; without_cost: number; days: number };
+  projects: { name: string; so_far: number; runs: number; without_cost: number }[];
+  totals: (Cost & { currency: string })[];
+  notes: string[];
+};
 export type DeployOptions = {
   model?: string;
   base_url?: string;
@@ -608,6 +619,7 @@ export class Client {
     region: string;
     accept_monthly: number;
   }) => this.call<{ name: string; address: string }>("POST", "/machines", m);
+  costs = () => this.call<Costs>("GET", "/costs");
   deleteMachine = (name: string) =>
     this.call<{ estimated_cost: number; currency: string }>("POST", `/machines/${name}/delete`, { confirm: name });
   providers = () => this.call<{ presets: Preset[]; accounts: Account[]; keychain: string }>("GET", "/providers");

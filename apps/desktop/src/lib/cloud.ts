@@ -1,7 +1,7 @@
 // What the Cloud view decides from the API's answers, kept apart from the
 // components so it can be tested.
 
-import type { CloudJob, CloudView, Price } from "./api";
+import type { CloudJob, CloudView, Cost, Price } from "./api";
 import type { Tone } from "./format";
 import { stateLook } from "./format";
 
@@ -91,6 +91,10 @@ export function money(amount: number, currency: string): string {
   const s = SYMBOL[currency];
   return s ? `${s}${amount.toFixed(2)}` : `${amount.toFixed(2)} ${currency}`;
 }
+
+/** Where a cost is heading, in words. */
+export const heading = (c: Cost, currency: string) =>
+  c.by_end === null ? "too early to tell for the whole month" : `about ${money(c.by_end, currency)} by the end of the month`;
 
 export const monthly = (p: Price) => `${money(p.monthly, p.currency)} a month`;
 

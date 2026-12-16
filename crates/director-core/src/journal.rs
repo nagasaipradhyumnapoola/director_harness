@@ -501,6 +501,37 @@ impl Journal {
 }
 
 impl Journal {
+    /// The runs that ended since `since`: id, when, and the cost in USD,
+    /// which is 0 when it is not known.
+    pub async fn run_costs(
+        &self,
+        since: DateTime<Utc>,
+    ) -> Result<Vec<(String, DateTime<Utc>, f64)>, JournalError> {
+        // Times are stored as text. The day is enough for the query, since
+        // the fractions of a second vary in length.
+        let rows: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT run_id, at, payload FROM events \
+             WHERE kind = 'run_finished' AND at >= ? ORDER BY at, seq",
+        )
+        .bind(since.format("%Y-%m-%d").to_string())
+        .fetch_all(&self.pool)
+        .await?;
+        // A run that was taken up again ends more than once; the last end
+        // has the whole usage.
+        let mut out = std::collections::BTreeMap::new();
+        for (run, at, payload) in rows {
+            if let EventKind::RunFinished { usage, .. } = serde_json::from_str(&payload)? {
+                let at = DateTime::parse_from_rfc3339(&at)?.with_timezone(&Utc);
+                out.insert(run, (at, usage.cost_usd_estimate));
+            }
+        }
+        Ok(out
+            .into_iter()
+            .filter(|(_, (at, _))| *at >= since)
+            .map(|(run, (at, cost))| (run, at, cost))
+            .collect())
+    }
+
     /// Every run that recorded its profile, oldest first, with where it
     /// ended: escalations, final state and usage.
     pub async fn profile_runs(&self) -> Result<Vec<crate::profile::ProfileRun>, JournalError> {

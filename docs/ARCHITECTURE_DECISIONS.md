@@ -330,3 +330,15 @@ Format: context → decision → consequences. Status `accepted` unless noted. D
   - This computer must stay on. Work that should go on without it is what Push to Cloud and the runtime are for.
   - The worker's own journal goes with its folder; the board keeps its summary.
 
+## ADR-034 Forecasts come from records and say what they leave out
+- **Date:** 2026-12-16. **Context:** spec §69 (R-063) asks for spending forecasts, and for estimates to be told apart from limits and bills.
+- **Decision:**
+  - `director costs`, and the Cloud view, show the calendar month in UTC over all projects: so far, and by its end. Only records on this computer are read. No provider is asked and no token is needed.
+  - A machine is projected from the price the user accepted: started hours, up to the monthly price, if it is kept to the end of the month.
+  - Model spending is projected from its pace over the last 28 days, averaged over at least 7, and only once 3 days have a known cost. Before that the answer is that it is too early to tell.
+  - A run without a known cost is counted as unknown, never as free. A total with an unknown part has no forecast. Currencies are not added together.
+  - A run that two copies of a project both recorded, or that ended twice because it was taken up again, counts once.
+- **Consequences:**
+  - A forecast stops nothing. Limits are `--max-cost-usd` and a runtime's daily budget.
+  - What the Advisor, the Orchestrator and its workers spend is not in it yet: they record tokens, not prices.
+  - A machine deleted at the provider's own site goes on counting until it is deleted in Director too.

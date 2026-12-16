@@ -52,6 +52,7 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/cloud/catalog/{entry}/open", post(open_page))
         .route("/hosts", get(hosts).post(add_host))
         .route("/hosts/{host}/{action}", post(host_action))
+        .route("/costs", get(costs))
         .route("/machines", get(machines).post(create_machine))
         .route("/machines/connect", post(connect_provider_account))
         .route("/machines/sizes", get(sizes))
@@ -616,6 +617,11 @@ impl ProviderId {
             Self::Digitalocean => ("digitalocean", "DIGITALOCEAN_TOKEN"),
         }
     }
+}
+
+/// This month's costs and where they are heading, over all projects.
+async fn costs(State(s): State<AppState>) -> ApiResult {
+    director(&s, words(["costs", "--json"]), vec![]).await
 }
 
 async fn machines(State(s): State<AppState>) -> ApiResult {

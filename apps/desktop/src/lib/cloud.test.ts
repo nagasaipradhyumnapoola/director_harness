@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { CloudJob, CloudStatus, CloudView } from "./api";
-import { acceptable, jobLook, money, relationLook, setupSteps, shownPath, size, unsynced, validName } from "./cloud";
+import { acceptable, heading, jobLook, money, relationLook, setupSteps, shownPath, size, unsynced, validName } from "./cloud";
 
 type Connected = Extract<CloudView, { connected: true }>;
 
@@ -96,6 +96,10 @@ describe("prices and sizes", () => {
     expect(acceptable(p(4.35))).toBe(4.35);
     expect(money(5.6, "EUR")).toBe("€5.60");
     expect(money(5.6, "CHF")).toBe("5.60 CHF");
+  });
+  it("does not make up a forecast", () => {
+    expect(heading({ so_far: 1, by_end: 12.345 }, "USD")).toBe("about $12.35 by the end of the month");
+    expect(heading({ so_far: 1, by_end: null }, "USD")).toBe("too early to tell for the whole month");
   });
   it("reads bytes", () => {
     expect([0, 900, 2048, 5_000_000].map(size)).toEqual(["0 B", "900 B", "2.0 KB", "4.8 MB"]);
