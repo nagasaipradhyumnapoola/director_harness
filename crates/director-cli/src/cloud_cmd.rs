@@ -3,9 +3,10 @@
 //! work for remote compute, pair devices, serve a relay, and run the
 //! headless runtime.
 //!
-//! Sync is manual unless the user chooses an interval (spec §72): nothing
-//! here, and nothing in `director run`, uploads on its own. With an
-//! interval, the desktop app or `director serve` pushes while it runs.
+//! Sync is manual unless the user chooses otherwise (spec §72): until then
+//! nothing here, and nothing in `director run`, uploads on its own. With an
+//! interval, the desktop app or `director serve` pushes while it runs; after
+//! verified work, the run that did it does (`verified_sync.rs`).
 //! Secrets never go in the project's files: storage
 //! credentials and device tokens come from the environment or the OS
 //! keychain, and the cloud settings file holds only where storage is.
@@ -19,14 +20,16 @@ use std::{
 use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand, ValueEnum};
 use director_cloud::{
-    Budget, Cloud, CloudError, Credentials, FolderStore, Invite, Job, ObjectStore, Pairing, Relay,
-    RelayStore, Runtime, RuntimeConfig, S3Config, S3Store, new_id, relay,
+    Budget, Cloud, CloudError, Credentials, FolderStore, Invite, Job, ObjectStore, Pairing,
+    PushReport, Relay, RelayStore, Runtime, RuntimeConfig, S3Config, S3Store, new_id, relay,
 };
 use director_core::versions::{self, Options};
 use director_providers::keys::{KeyStore, default_store};
 use director_vcs::{CheckpointKind, MergeOutcome, ObjectId, Strategy, Vcs};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+
+use crate::verified_sync;
 
 /// Names, summaries and job text can come from another device, so control
 /// characters and bidi overrides are neutralised before printing.
@@ -94,6 +97,9 @@ pub enum CloudCommand {
         /// Show what would be uploaded, upload nothing.
         #[arg(long)]
         dry_run: bool,
+        /// Push the last version that verified, not what changed since.
+        #[arg(long, conflicts_with = "without_history")]
+        verified: bool,
         #[arg(long, short, default_value = "Push to Cloud")]
         message: String,
     },
@@ -103,8 +109,9 @@ pub enum CloudCommand {
         #[arg(long, value_enum, default_value = "manual")]
         strategy: StrategyArg,
     },
-    /// Choose when this project is pushed: only by hand, or also every so
-    /// many minutes while the desktop app or `director serve` runs.
+    /// Choose when this project is pushed: only by hand, also every so many
+    /// minutes while the desktop app or `director serve` runs, or also
+    /// whenever work verifies.
     Sync {
         #[command(subcommand)]
         when: SyncWhen,
@@ -166,6 +173,10 @@ pub enum SyncWhen {
         #[arg(value_parser = clap::value_parser!(u32).range(5..=10080))]
         minutes: u32,
     },
+    /// Push each version that Director verified: a run that ended VERIFIED,
+    /// or the Orchestrator's work that passed its checks in the project.
+    /// What changed since is not sent. Secret-looking files stop the push.
+    Verified,
 }
 
 #[derive(Subcommand)]
@@ -265,11 +276,12 @@ enum Storage {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-struct CloudConfig {
+pub(crate) struct CloudConfig {
     storage: Storage,
     device: String,
-    /// `manual`, or `interval` with [`Self::every_minutes`] (spec §72).
-    sync: String,
+    /// `manual`, `interval` with [`Self::every_minutes`], or `verified`
+    /// (spec §72).
+    pub(crate) sync: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     every_minutes: Option<u32>,
 }
@@ -278,7 +290,7 @@ fn config_path(state: &Path) -> PathBuf {
     state.join("cloud").join("config.json")
 }
 
-fn load_config(state: &Path) -> Result<CloudConfig> {
+pub(crate) fn load_config(state: &Path) -> Result<CloudConfig> {
     let p = config_path(state);
     let b = std::fs::read(&p).with_context(
         || "this project is not connected to a cloud; run `director cloud connect`",
@@ -363,9 +375,9 @@ fn store_for(
     })
 }
 
-struct Project {
-    repo: PathBuf,
-    state: PathBuf,
+pub(crate) struct Project {
+    pub(crate) repo: PathBuf,
+    pub(crate) state: PathBuf,
 }
 
 fn project(repo: &Path, state: Option<PathBuf>) -> Result<Project> {
@@ -376,12 +388,12 @@ fn project(repo: &Path, state: Option<PathBuf>) -> Result<Project> {
     Ok(Project { repo, state })
 }
 
-fn open_vcs(p: &Project) -> Result<Vcs> {
+pub(crate) fn open_vcs(p: &Project) -> Result<Vcs> {
     versions::open(&p.state)?
         .context("no version history for this project yet; run `director versions init`")
 }
 
-fn open_cloud(p: &Project, vcs: &Vcs) -> Result<(Cloud, CloudConfig)> {
+pub(crate) fn open_cloud(p: &Project, vcs: &Vcs) -> Result<(Cloud, CloudConfig)> {
     let cfg = load_config(&p.state)?;
     let keys = default_store();
     let (project, _) = vcs.identity()?;
@@ -417,22 +429,42 @@ pub async fn run(args: CloudArgs) -> Result<()> {
             if let CloudCommand::Sync { when } = command {
                 return sync(&p, &when, json);
             }
-            let (cloud, cfg) = open_cloud(&p, &vcs)?;
+            let verified = matches!(
+                &command,
+                CloudCommand::Push {
+                    verified: true,
+                    dry_run: false,
+                    ..
+                }
+            );
+            let opened = open_cloud(&p, &vcs);
+            let (cloud, cfg) = if verified {
+                verified_sync::noted(&p.state, opened)?
+            } else {
+                opened?
+            };
             match command {
                 CloudCommand::Status => status(&p, &vcs, &cloud, &cfg, json).await,
                 CloudCommand::Push {
                     allow_secrets,
                     without_history,
                     dry_run,
+                    verified,
                     message,
                 } => {
                     let o = PushOptions {
                         allow_secrets,
                         without_history,
                         dry_run,
+                        verified,
                         message,
                     };
-                    push(&p, &vcs, &cloud, &o, json).await
+                    let r = push(&p, &vcs, &cloud, &o, json).await;
+                    if o.verified && !dry_run {
+                        verified_sync::noted(&p.state, r)
+                    } else {
+                        r
+                    }
                 }
                 CloudCommand::CatchUp { strategy } => {
                     catch_up(&p, &vcs, &cloud, strategy, json).await
@@ -530,6 +562,7 @@ async fn connect(
         every_minutes: None,
     };
     save_config(&p.state, &cfg)?;
+    verified_sync::forget(&p.state);
     if json {
         return print_json(&json!({
             "connected": cfg.storage,
@@ -552,23 +585,27 @@ async fn connect(
 fn sync(p: &Project, when: &SyncWhen, json: bool) -> Result<()> {
     let mut cfg = load_config(&p.state)?;
     cfg.every_minutes = match when {
-        SyncWhen::Manual => None,
+        SyncWhen::Manual | SyncWhen::Verified => None,
         SyncWhen::Every { minutes } => Some(*minutes),
     };
-    cfg.sync = if cfg.every_minutes.is_some() {
-        "interval"
-    } else {
-        "manual"
+    cfg.sync = match when {
+        SyncWhen::Manual => "manual",
+        SyncWhen::Every { .. } => "interval",
+        SyncWhen::Verified => verified_sync::MODE,
     }
     .into();
     save_config(&p.state, &cfg)?;
     if json {
         return print_json(&json!({ "sync": cfg.sync, "every_minutes": cfg.every_minutes }));
     }
-    match cfg.every_minutes {
-        None => say!("Sync is manual: nothing is uploaded until you push."),
-        Some(m) => say!(
-            "This project is pushed every {m} minutes while the desktop app or `director serve` \
+    match when {
+        SyncWhen::Manual => say!("Sync is manual: nothing is uploaded until you push."),
+        SyncWhen::Verified => say!(
+            "From now on each version that verifies is pushed, with the versions before it. What \
+             changed since is not. Catch Up stays manual."
+        ),
+        SyncWhen::Every { minutes } => say!(
+            "This project is pushed every {minutes} minutes while the desktop app or `director serve` \
              runs. Catch Up stays manual."
         ),
     }
@@ -657,6 +694,7 @@ struct PushOptions {
     allow_secrets: Vec<String>,
     without_history: bool,
     dry_run: bool,
+    verified: bool,
     message: String,
 }
 
@@ -686,6 +724,28 @@ async fn without_history(
     Ok((id, Some(kept)))
 }
 
+/// Pushes `version`, saying what to do when it is refused.
+pub(crate) async fn send(
+    vcs: &Vcs,
+    cloud: &Cloud,
+    version: &ObjectId,
+    allow_secrets: &[String],
+) -> Result<PushReport> {
+    match cloud.push(vcs, version, allow_secrets, None).await {
+        Ok(r) => Ok(r),
+        Err(CloudError::Behind { cloud: c }) => {
+            bail!(
+                "the cloud has version {c}, which this copy has not caught up on: run `director cloud catch-up` first"
+            )
+        }
+        Err(e) if matches!(&e, CloudError::Secrets { earlier, .. } if !earlier.is_empty()) => {
+            bail!("{e} (--without-history, or --allow-secret <file>)")
+        }
+        Err(e @ CloudError::Secrets { .. }) => bail!("{e} (--allow-secret <file>)"),
+        Err(e) => Err(e.into()),
+    }
+}
+
 async fn push(p: &Project, vcs: &Vcs, cloud: &Cloud, o: &PushOptions, json: bool) -> Result<()> {
     let PushOptions {
         allow_secrets,
@@ -694,7 +754,9 @@ async fn push(p: &Project, vcs: &Vcs, cloud: &Cloud, o: &PushOptions, json: bool
         ..
     } = o;
     let dry_run = *dry_run;
-    let mut version = if dry_run {
+    let mut version = if o.verified {
+        verified_sync::latest(p, vcs)?
+    } else if dry_run {
         vcs.head()?.context("no version to push yet")?
     } else {
         let mut o = Options::new(CheckpointKind::CloudPush, message);
@@ -735,18 +797,10 @@ async fn push(p: &Project, vcs: &Vcs, cloud: &Cloud, o: &PushOptions, json: bool
         }
         return Ok(());
     }
-    let report = match cloud.push(vcs, &version, allow_secrets, None).await {
-        Ok(r) => r,
-        Err(CloudError::Behind { cloud: c }) => {
-            bail!(
-                "the cloud has version {c}, which this copy has not caught up on: run `director cloud catch-up` first"
-            )
-        }
-        Err(e) if matches!(&e, CloudError::Secrets { earlier, .. } if !earlier.is_empty()) => {
-            bail!("{e} (--without-history, or --allow-secret <file>)")
-        }
-        Err(e @ CloudError::Secrets { .. }) => bail!("{e} (--allow-secret <file>)"),
-        Err(e) => return Err(e.into()),
+    let report = if o.verified {
+        verified_sync::send(p, vcs, cloud, version, allow_secrets).await?
+    } else {
+        send(vcs, cloud, &version, allow_secrets).await?
     };
     if json {
         return print_json(&report);
@@ -1190,6 +1244,7 @@ fn disconnect(p: &Project, vcs: &Vcs, json: bool) -> Result<()> {
     }
     let existed = std::fs::remove_file(config_path(&p.state)).is_ok();
     let _ = std::fs::remove_file(p.state.join("cloud").join("seen"));
+    verified_sync::forget(&p.state);
     if json {
         return print_json(&json!({ "disconnected": existed }));
     }

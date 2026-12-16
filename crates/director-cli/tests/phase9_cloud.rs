@@ -429,3 +429,153 @@ async fn s154_two_runtimes_never_run_the_same_job() {
     assert_eq!(laptop.read("remote.txt").as_deref(), Some("hello\n"));
     assert_eq!(laptop.read("later.txt").as_deref(), Some("hello\n"));
 }
+
+/// The last verified version and how pushing it went, as noted on disk.
+fn verified(home: &Path) -> Option<Value> {
+    std::fs::read_dir(home.join("projects"))
+        .ok()?
+        .flatten()
+        .find_map(|e| std::fs::read(e.path().join("cloud").join("verified.json")).ok())
+        .map(|b| serde_json::from_slice(&b).expect("verified.json"))
+}
+
+/// §72 after successful verification, and §151 before it is chosen: what
+/// verified is pushed, what changed since is not, and work that did not
+/// verify, or must not leave, stays.
+#[tokio::test(flavor = "multi_thread")]
+async fn s72_verified_work_is_pushed_and_nothing_since() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let storage = tmp.path().join("storage");
+    let laptop = Device::new(tmp.path(), "laptop");
+    let model = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let url = format!("http://{}/v1", model.local_addr().expect("addr"));
+    tokio::spawn(async move {
+        let app = axum::Router::new().route("/v1/chat/completions", post(scripted));
+        axum::serve(model, app).await.expect("model");
+    });
+    let run = |task: &'static str, check: &'static str, more: &'static [&'static str]| {
+        let (laptop, url) = (&laptop, url.as_str());
+        async move {
+            // A check that already passes would prove nothing.
+            let _ = std::fs::remove_file(laptop.repo.join(check));
+            let check = format!("{} {check}", if cfg!(windows) { "type" } else { "cat" });
+            let mut a = vec!["run", "--task", task, "--model", "ollama/scripted"];
+            a.extend(["--base-url", url, "--max-repairs", "0", "--check", &check]);
+            a.extend(more);
+            laptop.director(&a).await
+        }
+    };
+    let cloud_version = || async {
+        let s = laptop.json(&["cloud", "status"]).await;
+        s["cloud_version"].as_str().map(str::to_owned)
+    };
+    let edit = |text: &str| std::fs::write(laptop.repo.join("notes.md"), text).expect("write");
+
+    edit("one\n");
+    laptop.ok(&["versions", "init"]).await;
+    let folder = storage.to_str().expect("path");
+    laptop
+        .json(&["cloud", "connect", "--device", "laptop", "folder", folder])
+        .await;
+
+    // Manual: verified work stays here, and so it does when the choice
+    // changes afterwards. It is sent when asked for.
+    let (ok, _, err) = run("Create greeting.txt", "greeting.txt", &[]).await;
+    assert!(ok, "{err}");
+    let set = laptop.json(&["cloud", "sync", "verified"]).await;
+    assert_eq!(set["sync"], "verified");
+    assert_eq!(stored(&storage), 0, "nothing was to be uploaded");
+    let first = verified(&laptop.home).expect("noted");
+    assert_eq!(first["automatic"], false, "{first}");
+    edit("two\n");
+    let pushed = laptop.json(&["cloud", "push", "--verified"]).await;
+    assert_eq!(pushed["version"], first["version"], "{pushed}");
+    let status = laptop.json(&["cloud", "status"]).await;
+    assert_eq!(
+        status["unsaved_changes"], 1,
+        "the edit is not in it: {status}"
+    );
+
+    // A run that verifies is pushed by itself.
+    let (ok, _, err) = run("Create remote.txt", "remote.txt", &["--json"]).await;
+    assert!(ok && err.contains("pushed the verified version"), "{err}");
+    let second = verified(&laptop.home).expect("noted");
+    assert_eq!(cloud_version().await.as_deref(), second["version"].as_str());
+    assert_eq!(second["tried"]["ok"], true, "{second}");
+    assert_ne!(first["version"], second["version"]);
+
+    // Edits since, work that fails its check, and a run told not to: none
+    // of them reach the cloud. Asking again finds it there.
+    edit("three, unchecked\n");
+    let (ok, _, _) = run("Create greeting.txt", "missing.txt", &[]).await;
+    assert!(!ok, "its check cannot pass");
+    let again = laptop.json(&["cloud", "push", "--verified"]).await;
+    assert_eq!(again["up_to_date"], true, "{again}");
+    let (ok, _, err) = run("Create later.txt", "later.txt", &["--no-sync"]).await;
+    assert!(ok, "{err}");
+    assert_eq!(cloud_version().await.as_deref(), second["version"].as_str());
+    let code = laptop.json(&["cloud", "invite"]).await["code"]
+        .as_str()
+        .expect("code")
+        .to_owned();
+    let phone = Device::new(tmp.path(), "phone");
+    phone
+        .json(&["cloud", "join", &code, "--device", "phone"])
+        .await;
+    assert_eq!(phone.read("notes.md").as_deref(), Some("two\n"));
+    assert_eq!(phone.read("remote.txt").as_deref(), Some("hello\n"));
+    assert_eq!(phone.read("later.txt"), None);
+
+    // Storage that is away does not fail the work, and the version that
+    // verified is the one sent later, not the folder as it is by then.
+    let away = tmp.path().join("unplugged");
+    std::fs::rename(&storage, &away).expect("unplug");
+    std::fs::write(&storage, "not a folder").expect("write");
+    let (ok, _, err) = run("Create later.txt", "later.txt", &[]).await;
+    assert!(ok && err.contains("was not pushed"), "{err}");
+    let third = verified(&laptop.home).expect("noted");
+    assert_eq!(third["tried"]["ok"], false, "{third}");
+    assert_eq!(third["automatic"], true, "{third}");
+    std::fs::remove_file(&storage).expect("remove");
+    std::fs::rename(&away, &storage).expect("plug in");
+    edit("four, unchecked\n");
+    laptop.json(&["cloud", "push", "--verified"]).await;
+    assert_eq!(cloud_version().await.as_deref(), third["version"].as_str());
+    phone.json(&["cloud", "catch-up"]).await;
+    assert_eq!(
+        phone.read("notes.md").as_deref(),
+        Some("three, unchecked\n")
+    );
+
+    // A push by hand puts a newer version there; the verified one is in it.
+    laptop.json(&["cloud", "push"]).await;
+    let by_hand = cloud_version().await;
+    let again = laptop.json(&["cloud", "push", "--verified"]).await;
+    assert_eq!(again["up_to_date"], true, "{again}");
+    assert_eq!(cloud_version().await, by_hand);
+
+    // A secret stops it, by name, until the user allows that file.
+    std::fs::write(laptop.repo.join(".env"), "KEY=1\n").expect("write");
+    let (ok, _, err) = run("Create greeting.txt", "greeting.txt", &[]).await;
+    assert!(
+        ok && err.contains("was not pushed") && err.contains(".env"),
+        "{err}"
+    );
+    assert_eq!(cloud_version().await, by_hand);
+    laptop
+        .json(&["cloud", "push", "--verified", "--allow-secret", ".env"])
+        .await;
+    assert_ne!(cloud_version().await, by_hand);
+
+    // Back to manual, nothing more goes; leaving the cloud forgets it all.
+    laptop.json(&["cloud", "sync", "manual"]).await;
+    let before = cloud_version().await;
+    edit("five\n");
+    let (ok, _, err) = run("Create later.txt", "later.txt", &[]).await;
+    assert!(ok, "{err}");
+    assert_eq!(cloud_version().await, before);
+    laptop.json(&["cloud", "disconnect"]).await;
+    assert!(verified(&laptop.home).is_none());
+}

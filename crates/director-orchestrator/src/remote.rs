@@ -1012,6 +1012,7 @@ mod tests {
             executor: Arc::new(Places::new(here, find, model(), s.board.clone())),
             brain: None,
             tick: Duration::from_millis(20),
+            verified: None,
         };
         let cancel = CancellationToken::new();
         let run = sup.run(None, &cancel);

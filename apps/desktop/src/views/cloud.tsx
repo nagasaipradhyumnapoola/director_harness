@@ -17,7 +17,7 @@ import { LiveDot, PixelGlyph } from "@/components/glyph";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import type { CloudJob, CloudView as View, Client, Costs, HostList, HostProbe, MachineRow, Project, PushPlan } from "@/lib/api";
-import { ending, heading, jobLook, money, relationLook, setupSteps, shownPath, size, split, type StepId } from "@/lib/cloud";
+import { ending, heading, jobLook, money, relationLook, setupSteps, shownPath, size, split, type StepId, syncChoice, syncValue } from "@/lib/cloud";
 import { ago } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import {
@@ -232,10 +232,11 @@ export function CloudView({ client, project }: { client: Client; project: Projec
           <StoragePanel
             v={v}
             busy={!!busy}
-            onSync={(m) =>
+            onSync={(value) =>
               void act("Saving", async () => {
-                await client.cloudSync(project.id, m);
-                return m ? `Pushed every ${m} minutes while Director runs.` : "Nothing is uploaded until you push.";
+                const { when, said } = syncChoice(value);
+                await client.cloudSync(project.id, when);
+                return said;
               })
             }
             onDevices={() => setOpen({ what: "devices" })}
@@ -451,6 +452,7 @@ function Panel({
 
 const INTERVALS: [string, string][] = [
   ["", "Only when I push"],
+  ["verified", "When work verifies"],
   ["5", "Every 5 minutes"],
   ["15", "Every 15 minutes"],
   ["30", "Every 30 minutes"],
@@ -466,13 +468,13 @@ function StoragePanel({
 }: {
   v: Extract<View, { connected: true }>;
   busy: boolean;
-  onSync: (minutes: number | null) => void;
+  onSync: (value: string) => void;
   onDevices: () => void;
   onDisconnect: () => void;
 }) {
   const s = v.config.storage;
   const where = s.kind === "folder" ? shownPath(s.path) : s.kind === "relay" ? s.url : `${s.bucket} at ${s.endpoint}`;
-  const every = v.config.every_minutes ? String(v.config.every_minutes) : "";
+  const every = syncValue(v.config);
   const known = INTERVALS.some(([m]) => m === every);
   const auto = v.last_auto_push;
   return (
@@ -511,7 +513,7 @@ function StoragePanel({
           <select
             value={every}
             disabled={busy}
-            onChange={(e) => onSync(e.target.value ? Number(e.target.value) : null)}
+            onChange={(e) => onSync(e.target.value)}
             className="h-7 rounded-[8px] border border-line bg-surface-3 px-2 text-[12px] text-text-1 outline-none focus-visible:ring-2 focus-visible:ring-info/60"
             aria-label="When this project is uploaded"
           >

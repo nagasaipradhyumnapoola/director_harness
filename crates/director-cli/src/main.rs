@@ -15,6 +15,7 @@ mod providers_cmd;
 mod secrets_cmd;
 mod sessions_cmd;
 mod skills_cmd;
+mod verified_sync;
 mod versions_cmd;
 mod worker_cmd;
 
@@ -296,6 +297,9 @@ struct RunArgs {
     /// or skills (for comparing what the context is worth).
     #[arg(long)]
     no_context: bool,
+    /// Push nothing, also when this project syncs after verified work.
+    #[arg(long)]
+    no_sync: bool,
     /// A skill for this task: a package folder written as a path (`./x`,
     /// `skills/x`; or a folder of packages), or the name of one in the
     /// library to activate by hand. Repeatable.
@@ -1000,13 +1004,13 @@ async fn run(args: RunArgs) -> Result<ExitCode> {
     }
     let version = kernel.snapshot().digest.map(str::to_owned);
     memory
-        .learn_from_run(kernel.failures(), kernel.resolutions(), version)
+        .learn_from_run(kernel.failures(), kernel.resolutions(), version.clone())
         .await?;
     let by = match &args.agent {
         Some(a) => format!("agent:{a}"),
         None => "director".to_owned(),
     };
-    if let Some(v) = versions_cmd::after_run(
+    let left = versions_cmd::after_run(
         &repo,
         &state,
         &objective,
@@ -1014,13 +1018,20 @@ async fn run(args: RunArgs) -> Result<ExitCode> {
         result.state == TaskState::Verified,
         by,
     )
-    .await
-    {
+    .await;
+    if let Some(v) = &left {
         eprintln!("version {}", v.short());
     }
     drop(kernel); // closes the event channel
     let _ = printer.await;
     print_result(&result, args.json)?;
+    if let Some(v) = left.filter(|_| result.state == TaskState::Verified && !args.no_sync) {
+        if verified_sync::holds(&state, &v, version.as_deref()) {
+            verified_sync::after(&repo, &state, v, cancel.cancelled()).await;
+        } else {
+            eprintln!("note: files changed after they verified, so this version is not synced");
+        }
+    }
 
     Ok(match result.state {
         TaskState::Verified => ExitCode::SUCCESS,

@@ -1,7 +1,7 @@
 // What the Cloud view decides from the API's answers, kept apart from the
 // components so it can be tested.
 
-import type { CloudJob, CloudView, Cost, MachineRow, Price } from "./api";
+import type { CloudJob, CloudView, Cost, MachineRow, Price, SyncWhen } from "./api";
 import type { Tone } from "./format";
 import { stateLook } from "./format";
 
@@ -30,6 +30,21 @@ export function relationLook(v: Connected): { tone: Tone; label: string; hint: s
         hint: "Catch Up merges them. Lines that clash are marked for you, never overwritten.",
       };
   }
+}
+
+/** When a project is uploaded, as the menu's value. */
+export function syncValue(c: Connected["config"]): string {
+  return c.sync === "verified" ? "verified" : c.every_minutes ? String(c.every_minutes) : "";
+}
+
+/** The choice behind a menu value, and what it means once it is made. */
+export function syncChoice(value: string): { when: SyncWhen; said: string } {
+  if (value === "verified")
+    return { when: "verified", said: "Work is uploaded when it verifies. Edits made since stay here until you push." };
+  const m = Number(value);
+  return m
+    ? { when: m, said: `Pushed every ${m} minutes while Director runs.` }
+    : { when: null, said: "Nothing is uploaded until you push." };
 }
 
 /** Work that exists only on this device. Storage that cannot be asked

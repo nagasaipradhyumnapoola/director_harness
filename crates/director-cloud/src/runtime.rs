@@ -372,6 +372,8 @@ impl Runtime {
             .arg(&self.cfg.repo)
             .arg("--state-dir")
             .arg(&self.cfg.state)
+            // This runtime pushes the result itself, fenced by its lease.
+            .arg("--no-sync")
             .arg("--json");
         for c in &job.checks {
             cmd.arg("--check").arg(c);

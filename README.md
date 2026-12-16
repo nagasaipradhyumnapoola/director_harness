@@ -211,6 +211,7 @@ Director syncs through storage you own. Nothing is uploaded until you push, and 
 ```bash
 director cloud connect folder /mnt/nas/director     # or: s3 --endpoint ... --bucket ..., or: relay https://...
 director cloud push
+director cloud sync verified                         # optional: push by itself whenever work verifies
 director cloud invite                               # holds the project key: use it only on your own devices
 
 # on the other machine, in an empty folder
@@ -283,7 +284,7 @@ Rust + Tokio, SQLite (SQLx, FTS5), Axum local API, Tauri 2 + React + TypeScript 
 |---|---|
 | [MASTER_REQUIREMENTS](docs/MASTER_REQUIREMENTS.md) | Requirements R-001…R-096 with phase and acceptance test |
 | [ARCHITECTURE](docs/ARCHITECTURE.md) | Process model, layers, storage |
-| [ARCHITECTURE_DECISIONS](docs/ARCHITECTURE_DECISIONS.md) | ADR-001…ADR-035 |
+| [ARCHITECTURE_DECISIONS](docs/ARCHITECTURE_DECISIONS.md) | ADR-001…ADR-036 |
 | [RUNTIME_CONTRACTS](docs/RUNTIME_CONTRACTS.md) | Records, state machine, local API draft |
 | [SECURITY_MODEL](docs/SECURITY_MODEL.md) | Trust boundaries, threats, defaults |
 | [HARNESS_RESEARCH](docs/HARNESS_RESEARCH.md) | Benchmarks and harness research with sources |

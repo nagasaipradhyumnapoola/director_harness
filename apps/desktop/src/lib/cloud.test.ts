@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { CloudJob, CloudStatus, CloudView, MachineRow } from "./api";
-import { acceptable, ending, forInput, heading, jobLook, money, relationLook, setupSteps, shownPath, size, split, unsynced, validName } from "./cloud";
+import { acceptable, ending, forInput, heading, jobLook, money, relationLook, setupSteps, shownPath, size, split, syncChoice, syncValue, unsynced, validName } from "./cloud";
 
 type Connected = Extract<CloudView, { connected: true }>;
 
@@ -22,6 +22,20 @@ const view = (s: Partial<CloudStatus> | null, more: Partial<Connected> = {}): Co
   deployments: [],
   last_auto_push: null,
   ...more,
+});
+
+describe("when a project is uploaded", () => {
+  const config = { storage: { kind: "folder", path: "/nas" }, device: "laptop", sync: "manual" } as const;
+  it("shows what is set", () => {
+    expect(syncValue(config)).toBe("");
+    expect(syncValue({ ...config, sync: "interval", every_minutes: 15 })).toBe("15");
+    expect(syncValue({ ...config, sync: "verified" })).toBe("verified");
+  });
+  it("sends what was chosen", () => {
+    expect(syncChoice("").when).toBe(null);
+    expect(syncChoice("30").when).toBe(30);
+    expect(syncChoice("verified").when).toBe("verified");
+  });
 });
 
 describe("unsynced", () => {

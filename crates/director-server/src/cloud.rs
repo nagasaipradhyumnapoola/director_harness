@@ -161,6 +161,28 @@ fn config(p: &Project) -> Option<Value> {
     serde_json::from_slice(&b).ok()
 }
 
+/// The last version that verified, and how pushing it went.
+fn verified(p: &Project) -> Option<Value> {
+    let b = std::fs::read(p.state_dir.join("cloud").join("verified.json")).ok()?;
+    serde_json::from_slice(&b).ok()
+}
+
+/// Whether a verified version is still to be pushed: it verified while the
+/// project synced after verified work, and the push failed, or was cut
+/// short, a while ago.
+fn unsent(v: &Value, now: DateTime<Utc>) -> bool {
+    let since = match &v["tried"] {
+        Value::Null => &v["at"],
+        t if t["ok"] == false => &t["at"],
+        _ => return false,
+    };
+    v["automatic"] == true
+        && since
+            .as_str()
+            .and_then(|t| t.parse::<DateTime<Utc>>().ok())
+            .is_some_and(|t| now - t >= chrono::Duration::minutes(AGAIN_MINUTES))
+}
+
 /// The machines this project is on, each with its folder there.
 pub(super) fn deployed(p: &Project) -> Value {
     std::fs::read(p.state_dir.join("cloud").join("hosts.json"))
@@ -191,7 +213,11 @@ async fn show(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> ApiRes
         Ok(Json(v)) => (v, None),
         Err(e) => (Value::Null, Some(e.1)),
     };
-    let auto = s.0.auto.lock().ok().and_then(|m| m.get(&id).cloned());
+    let auto = if cfg["sync"] == "verified" {
+        verified(&p).map_or(Value::Null, |v| v["tried"].clone())
+    } else {
+        json!(s.0.auto.lock().ok().and_then(|m| m.get(&id).cloned()))
+    };
     Ok(Json(json!({
         "connected": true, "config": cfg, "status": status, "error": error,
         "deployments": deployed, "last_auto_push": auto,
@@ -328,8 +354,11 @@ async fn catch_up(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> Ap
 
 #[derive(Deserialize)]
 struct Sync {
-    /// Minutes between automatic pushes; `null` is manual.
+    /// Minutes between automatic pushes.
     every_minutes: Option<u32>,
+    /// Push each version that verifies. With neither, sync is manual.
+    #[serde(default)]
+    after_verified: bool,
 }
 
 async fn sync(
@@ -338,9 +367,16 @@ async fn sync(
     Json(b): Json<Sync>,
 ) -> ApiResult {
     let p = project(&s, &id)?;
-    let args = match b.every_minutes {
-        None => words(["sync", "manual"]),
-        Some(m) => words(["sync", "every", &m.to_string()]),
+    let args = match (b.every_minutes, b.after_verified) {
+        (None, false) => words(["sync", "manual"]),
+        (None, true) => words(["sync", "verified"]),
+        (Some(m), false) => words(["sync", "every", &m.to_string()]),
+        (Some(_), true) => {
+            return Err(ApiError(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "choose an interval or after verified work, not both".into(),
+            ));
+        }
     };
     if let Ok(mut m) = s.0.auto.lock() {
         m.remove(&id);
@@ -807,8 +843,8 @@ fn changing(s: &AppState) -> Result<tokio::sync::OwnedMutexGuard<()>, ApiError> 
     })
 }
 
-/// Pushes the projects whose owner chose an interval, for as long as the
-/// server runs. A project with a run in progress waits for it, so half an
+/// Pushes the projects whose owner chose an interval, and the verified
+/// versions a run could not send itself, for as long as the server runs. A project with a run in progress waits for it, so half an
 /// edit is not published. A push that is refused (secret-looking files, a
 /// cloud that moved on) is reported, never forced, and Catch Up, which
 /// changes local files, is never automatic.
@@ -819,7 +855,17 @@ pub(super) async fn auto_sync(s: AppState) {
     loop {
         tick.tick().await;
         for p in projects(&s.0.home) {
-            let Some(every) = config(&p).and_then(|c| c["every_minutes"].as_i64()) else {
+            let Some(cfg) = config(&p) else {
+                continue;
+            };
+            if cfg["sync"] == "verified" {
+                if verified(&p).is_some_and(|v| unsent(&v, Utc::now())) {
+                    // The command notes how it went, for `show`.
+                    let _ = cloud(&s, &p, words(["push", "--verified"]), vec![]).await;
+                }
+                continue;
+            }
+            let Some(every) = cfg["every_minutes"].as_i64() else {
                 continue;
             };
             let id = project_id(&p);
@@ -878,6 +924,22 @@ mod tests {
         assert!(due(m.clone()));
         m["deleted_at"] = json!("2026-12-16T11:55:00Z");
         assert!(!due(m));
+    }
+
+    #[test]
+    fn a_verified_version_is_sent_again_until_it_arrives() {
+        let t: DateTime<Utc> = "2026-12-16T12:00:00Z".parse().expect("time");
+        let (now, before) = ("2026-12-16T11:55:00Z", "2026-12-16T11:50:00Z");
+        let v = |at: &str, tried: Value| json!({"automatic": true, "at": at, "tried": tried});
+        assert!(!unsent(&v(now, Value::Null), t), "its run may still push");
+        assert!(unsent(&v(before, Value::Null), t));
+        assert!(unsent(&v(before, json!({"at": before, "ok": false})), t));
+        assert!(!unsent(&v(before, json!({"at": now, "ok": false})), t));
+        assert!(!unsent(&v(before, json!({"at": before, "ok": true})), t));
+        // It verified while nothing was to be sent unasked.
+        let mut m = v(before, Value::Null);
+        m["automatic"] = json!(false);
+        assert!(!unsent(&m, t));
     }
 
     #[test]

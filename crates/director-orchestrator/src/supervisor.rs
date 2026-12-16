@@ -8,7 +8,7 @@ use chrono::Utc;
 use director_contracts::Usage;
 use director_providers::{Message, ModelProvider};
 use director_tools::Workspace;
-use director_vcs::{Checkpoint, CheckpointKind, Vcs};
+use director_vcs::{Checkpoint, CheckpointKind, ObjectId, Vcs};
 use serde::Serialize;
 use serde_json::json;
 use tokio::task::JoinSet;
@@ -84,9 +84,12 @@ pub struct Supervisor {
     pub brain: Option<Arc<dyn ModelProvider>>,
     /// How often the loop looks at the board when nothing finishes.
     pub tick: Duration,
+    /// Told each version of the project that holds integrated work and
+    /// passed that work's checks.
+    pub verified: Option<tokio::sync::mpsc::UnboundedSender<ObjectId>>,
 }
 
-fn short(id: &director_vcs::ObjectId) -> String {
+fn short(id: &ObjectId) -> String {
     id.to_string()
 }
 
@@ -309,6 +312,10 @@ impl Supervisor {
                 auto_merged,
                 ..
             }) => {
+                // Without checks, nothing was shown about the merged result.
+                if let Some(tell) = self.verified.as_ref().filter(|_| !checks.is_empty()) {
+                    let _ = tell.send(version);
+                }
                 self.board
                     .update(&item.id, None, Some(&short(&version)))
                     .await?;

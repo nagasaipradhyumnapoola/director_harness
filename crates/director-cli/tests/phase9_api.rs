@@ -185,6 +185,49 @@ async fn the_app_connects_pushes_and_catches_up() {
     api.ok(&sync, json!({"every_minutes": 15})).await;
     let (_, v) = api.get(&cloud).await;
     assert_eq!(v["config"]["every_minutes"], 15, "{v}");
+    // A version the cloud does not have yet.
+    std::fs::write(repo.join("main.rs"), "fn main() { run() }\n").expect("write");
+    let out = tokio::process::Command::new(director_bin())
+        .args(["versions", "checkpoint", "--repo"])
+        .arg(&repo)
+        .env("DIRECTOR_HOME", tmp.path().join("home"))
+        .output()
+        .await
+        .expect("director");
+    assert!(out.status.success(), "{out:?}");
+    let both = json!({"every_minutes": 15, "after_verified": true});
+    assert_eq!(api.post(&sync, both).await.0, 422);
+    api.ok(&sync, json!({"after_verified": true})).await;
+
+    // A verified version its run could not send is sent by the server, and
+    // the app sees how that went.
+    let (_, v) = api.get(&cloud).await;
+    assert_eq!(v["config"]["sync"], "verified", "{v}");
+    assert!(v["last_auto_push"].is_null(), "{v}");
+    let local = v["status"]["local_version"].clone();
+    assert_ne!(local, v["status"]["cloud_version"], "{v}");
+    let ago = chrono::Utc::now() - chrono::Duration::hours(1);
+    std::fs::write(
+        tmp.path()
+            .join("home/projects")
+            .join(&id)
+            .join("cloud/verified.json"),
+        json!({"version": local, "at": ago, "automatic": true,
+            "tried": {"at": ago, "ok": false, "message": "away"}})
+        .to_string(),
+    )
+    .expect("write");
+    let mut v = Value::Null;
+    for _ in 0..90 {
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        (_, v) = api.get(&cloud).await;
+        if v["last_auto_push"]["ok"] == true {
+            break;
+        }
+    }
+    assert_eq!(v["last_auto_push"]["ok"], true, "{v}");
+    assert_eq!(v["status"]["cloud_version"], local, "{v}");
+
     api.ok(&sync, json!({"every_minutes": null})).await;
     let (_, v) = api.get(&cloud).await;
     assert_eq!(v["config"]["sync"], "manual", "{v}");

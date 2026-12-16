@@ -331,6 +331,7 @@ async fn orchestrated_parallel_development_reaches_the_project_only_verified() {
         }),
         brain: Some(provider.clone()),
         tick: Duration::from_millis(50),
+        verified: None,
     };
     let report = tokio::time::timeout(
         Duration::from_secs(300),
@@ -550,6 +551,7 @@ async fn a_restarted_supervisor_recovers_lost_work() {
         executor: Arc::new(NativeExecutor { provider }),
         brain: None,
         tick: Duration::from_millis(50),
+        verified: None,
     };
     let report = tokio::time::timeout(
         Duration::from_secs(120),
@@ -619,6 +621,7 @@ async fn work_with_checks_the_user_does_not_allow_never_starts() {
         }),
         brain: None,
         tick: Duration::from_millis(50),
+        verified: None,
     };
     tokio::time::timeout(
         Duration::from_secs(60),

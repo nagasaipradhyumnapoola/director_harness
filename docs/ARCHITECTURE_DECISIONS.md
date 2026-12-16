@@ -356,3 +356,17 @@ Format: context → decision → consequences. Status `accepted` unless noted. D
   - If this computer is off at that time, the machine stays and is charged until Director runs again.
   - A program started by hand in the background there, and files outside the projects, are not noticed and go with the machine.
   - A machine that is kept goes on costing money. The forecast then counts it to the end of the month.
+
+## ADR-036 Sync after verified work sends the version that verified
+- **Date:** 2026-12-16. **Context:** spec §72 lists "after successful verification" among the times a project may be uploaded. An interval push saves the folder as it is at that moment, which may be half an edit. That is the opposite of what this setting is for.
+- **Decision:**
+  - The setting is `director cloud sync verified`, or "When work verifies" in the Cloud view. It replaces an interval rather than joining it, since an interval would send unverified work too. Manual stays the default.
+  - What is sent is one recorded version: the one a run left when it ended VERIFIED, and only if its files have the digest the checks passed on; or the one that holds the Orchestrator's integrated work, when checks passed on the merged result. Edits made since stay here.
+  - The process that did the work pushes it, so it works from a terminal without the app. The work stands whether or not the push does.
+  - The version is noted in `cloud/verified.json` before the push starts. If it does not arrive, the app or `director serve` sends that same version again every ten minutes, and `director cloud push --verified` does so by hand. Versions that verified while sync was manual are never sent unasked.
+  - A push is refused as always when a file looks like a secret or the cloud has work this copy lacks. The app shows the reason.
+  - A runtime passes `--no-sync` to the runs it starts: it publishes their result itself, fenced by its lease, and a push from inside the run would go around that.
+- **Consequences:**
+  - The versions before the verified one go with it, as with any push: history has no gaps. An unverified version can therefore be in the cloud's history, but this setting never makes it the cloud's current one.
+  - A run takes as long as its push. Ctrl-C ends the push, not the work.
+  - After a switch to other work, the verified version is no longer sent, so the cloud does not follow the work that was left.

@@ -359,6 +359,13 @@ pub async fn run(args: OrchestrateArgs) -> Result<std::process::ExitCode> {
                 let m = crate::worker_cmd::FarHost::new(name, &project);
                 Ok(Arc::new(m.map_err(|e| format!("{e:#}"))?))
             });
+            let (verified, versions) = tokio::sync::mpsc::unbounded_channel();
+            let syncing = tokio::spawn(crate::verified_sync::follow(
+                repo.clone(),
+                state.clone(),
+                versions,
+                cancel.clone(),
+            ));
             let sup = Supervisor {
                 repo: repo.clone(),
                 state_dir: state.clone(),
@@ -366,8 +373,13 @@ pub async fn run(args: OrchestrateArgs) -> Result<std::process::ExitCode> {
                 executor: Arc::new(Places::new(here, find, workers, board.clone())),
                 brain,
                 tick: Duration::from_millis(500),
+                verified: Some(verified),
             };
-            let report = sup.run(goal.as_deref(), &cancel).await?;
+            let report = sup.run(goal.as_deref(), &cancel).await;
+            // With the sender gone, the push under way is the last.
+            drop(sup);
+            let _ = syncing.await;
+            let report = report?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&report)?);
             } else {

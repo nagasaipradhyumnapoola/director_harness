@@ -43,6 +43,21 @@ impl Env {
         c
     }
 
+    /// Another `director` command on the same project, with JSON output.
+    async fn other(&self, args: &[&str]) -> Value {
+        let out = tokio::process::Command::new(env!("CARGO_BIN_EXE_director"))
+            .args(args)
+            .arg("--json")
+            .arg("--repo")
+            .arg(&self.repo)
+            .env("DIRECTOR_HOME", &self.home)
+            .output()
+            .await
+            .expect("director");
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        serde_json::from_slice(&out.stdout).unwrap_or(Value::Null)
+    }
+
     async fn director(&self, args: &[&str]) -> (bool, String, String) {
         let out = self.command(args).output().await.expect("director");
         (
@@ -149,6 +164,14 @@ async fn orchestrate_from_the_command_line() {
     let (ok, _, err) = env.director(&["approve", "t1"]).await;
     assert!(!ok && err.contains("not waiting"), "{err}");
 
+    // The project syncs after verified work.
+    let storage = tmp.path().join("storage");
+    env.other(&["versions", "init"]).await;
+    let folder = storage.to_str().expect("path");
+    env.other(&["cloud", "connect", "--device", "laptop", "folder", folder])
+        .await;
+    env.other(&["cloud", "sync", "verified"]).await;
+
     // The run waits for approval once the worker has verified its copy.
     let mut run = env.command(&["run"]).spawn().expect("run");
     let mut waited = 0;
@@ -161,7 +184,9 @@ async fn orchestrate_from_the_command_line() {
         waited += 1;
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    // Not yet in the project.
+    // Not yet in the project, nor in the cloud.
+    let cloud = env.other(&["cloud", "status"]).await;
+    assert!(cloud["cloud_version"].is_null(), "{cloud}");
     assert_eq!(
         std::fs::read_to_string(repo.join("notes.txt")).expect("read"),
         "draft\n"
@@ -180,6 +205,10 @@ async fn orchestrate_from_the_command_line() {
     );
     let st = env.status().await;
     assert_eq!(st["items"][0]["status"], "integrated");
+    // The version that holds it, and passed its check, was pushed.
+    let cloud = env.other(&["cloud", "status"]).await;
+    assert_eq!(cloud["cloud_version"], cloud["local_version"], "{cloud}");
+    assert!(cloud["cloud_version"].is_string(), "{cloud}");
     assert_eq!(st["workers"][0]["item"], "t1");
     let kinds: Vec<&str> = st["events"]
         .as_array()
