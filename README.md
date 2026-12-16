@@ -241,6 +241,15 @@ The app's Terminal view runs shells and agent CLIs in the project, on this compu
 
 The Files view shows the project's files here and on the machines it is on, and copies files both ways.
 
+What a project needs from a machine goes in `.director/environment.toml`. Director compares it with a machine before it sends the project there:
+
+```
+director environment init                # a first one, from the project's files
+director environment check --host box    # what that machine lacks
+director environment setup --host box    # its setup commands, after you have seen them
+director environment export devcontainer # or dockerfile, cloud-init
+```
+
 Keys a project needs go in its secrets, kept in the system keychain and not in the project:
 
 ```
@@ -271,7 +280,7 @@ Rust + Tokio, SQLite (SQLx, FTS5), Axum local API, Tauri 2 + React + TypeScript 
 |---|---|
 | [MASTER_REQUIREMENTS](docs/MASTER_REQUIREMENTS.md) | Requirements R-001…R-096 with phase and acceptance test |
 | [ARCHITECTURE](docs/ARCHITECTURE.md) | Process model, layers, storage |
-| [ARCHITECTURE_DECISIONS](docs/ARCHITECTURE_DECISIONS.md) | ADR-001…ADR-031 |
+| [ARCHITECTURE_DECISIONS](docs/ARCHITECTURE_DECISIONS.md) | ADR-001…ADR-032 |
 | [RUNTIME_CONTRACTS](docs/RUNTIME_CONTRACTS.md) | Records, state machine, local API draft |
 | [SECURITY_MODEL](docs/SECURITY_MODEL.md) | Trust boundaries, threats, defaults |
 | [HARNESS_RESEARCH](docs/HARNESS_RESEARCH.md) | Benchmarks and harness research with sources |

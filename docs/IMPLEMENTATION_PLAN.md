@@ -271,7 +271,7 @@ What is missing, and what the exit tests do not show:
 
 - §149 runs against stand-in provider APIs. No machine was created in a real Hetzner or DigitalOcean account, and no real S3 bucket was used.
 - §150 continues work between processes on one computer, not between two computers.
-- Environment recipes (§70, R-064) are not built.
+- Environment recipes (§70, R-064) are checked, set up and exported from the command line (`recipe.rs`, `director environment`). The app does not show them, and the exported Dockerfile was not built: Docker was not running here.
 - The setup checklist was checked by hand in the app; it has no automated end-to-end test.
 - §152 and §153 are tested at the level of the crate, not through the `director` binary.
 

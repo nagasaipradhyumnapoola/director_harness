@@ -229,3 +229,56 @@ async fn secrets_are_listed_by_name_and_a_command_keeps_its_exit_code() {
     assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&out.stderr).contains("GONE_9F2"));
 }
+
+/// A recipe comes with the repository, so what it asks for is not what it
+/// gets. The secret here has no value in the keychain: reaching for it is an
+/// error, which shows when it happens.
+#[tokio::test]
+async fn a_recipe_gets_only_the_secrets_the_user_names() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let (state, repo) = (tmp.path().join("state"), tmp.path().join("app"));
+    std::fs::create_dir_all(repo.join(".director")).expect("mkdir");
+    std::fs::create_dir_all(&state).expect("mkdir");
+    std::fs::write(state.join("secrets.json"), r#"[{"name":"GONE_9F2"}]"#).expect("write");
+    std::fs::write(
+        repo.join(".director").join("environment.toml"),
+        "secrets = [\"GONE_9F2\"]\nsetup = [\"echo ran> ran.txt\"]\n",
+    )
+    .expect("write");
+    let setup = async |more: &[&str]| {
+        let out = tokio::process::Command::new(
+            std::env::var_os("DIRECTOR_TEST_BIN")
+                .unwrap_or_else(|| env!("CARGO_BIN_EXE_director").into()),
+        )
+        .args(["environment", "setup", "--state-dir"])
+        .arg(&state)
+        .args(more)
+        .current_dir(&repo)
+        .env("DIRECTOR_HOME", tmp.path().join("home"))
+        .stdin(std::process::Stdio::null())
+        .output()
+        .await
+        .expect("setup");
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let ran = repo.join("ran.txt");
+
+    // Named by the user: it is looked up, and said before anything runs.
+    let (ok, out, err) = setup(&["--yes", "--secret", "GONE_9F2"]).await;
+    assert!(!ok && err.contains("GONE_9F2 has no value"), "{out} {err}");
+    assert!(out.contains("GONE_9F2=(your secret)"), "{out}");
+    assert!(!ran.exists());
+
+    // Asked for by the recipe only: not even looked up, and the user is told.
+    let (ok, out, err) = setup(&["--yes"]).await;
+    assert!(ok, "{out} {err}");
+    assert!(out.contains("asks for the secret GONE_9F2"), "{out}");
+    assert!(ran.exists());
+
+    let (ok, _, err) = setup(&["--yes", "--secret", "GONE_9F2", "--host", "box"]).await;
+    assert!(!ok && err.contains("cannot be used with"), "{err}");
+}

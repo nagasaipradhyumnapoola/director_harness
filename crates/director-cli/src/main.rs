@@ -2,6 +2,7 @@
 
 mod advisor_cmd;
 mod cloud_cmd;
+mod environment_cmd;
 mod eval_cmd;
 mod host_cmd;
 mod machine_cmd;
@@ -125,6 +126,9 @@ enum Command {
     /// The project's secrets: environment variables kept in the OS keychain
     /// and handed to the terminals and commands you start.
     Secrets(secrets_cmd::SecretsArgs),
+    /// What the project needs from a machine: check this one or another,
+    /// set it up, export it for containers.
+    Environment(environment_cmd::EnvironmentArgs),
     /// Machines in your own cloud account: sizes and prices, create, what
     /// they cost, delete.
     Machine(machine_cmd::MachineArgs),
@@ -383,6 +387,7 @@ async fn main() -> ExitCode {
         Command::Cloud(args) => cloud_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
         Command::Relay(args) => cloud_cmd::relay_cmd(args).await.map(|()| ExitCode::SUCCESS),
         Command::Secrets(args) => secrets_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
+        Command::Environment(args) => environment_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
         Command::Machine(args) => machine_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
         Command::Host(args) => host_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
         Command::Runtime(args) => cloud_cmd::runtime_cmd(args)

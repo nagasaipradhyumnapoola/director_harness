@@ -304,3 +304,15 @@ Format: context → decision → consequences. Status `accepted` unless noted. D
   - The keychain protects values at rest. A program that runs as the user, an agent with a shell included, can ask the keychain or `director secrets run` for them.
   - Windows keeps at most 2560 bytes for each entry, so a long private key does not fit and is refused.
 
+## ADR-032 An environment recipe describes a machine; it does not run by itself
+- **Date:** 2026-12-16. **Context:** spec §70 (R-064): recipes, and a check of compatibility before work moves between hosts.
+- **Decision:**
+  - A project's recipe is `.director/environment.toml`: system, processor, size, GPU, tools with versions, variables, names of secrets, ports, and the commands that set up and start the project.
+  - The file comes with the repository, so it is not trusted. Checking it asks only a fixed list of known tools for their version; any other name is only looked up on PATH. Its commands and variables run after the user has seen them, each time, with no remembered consent.
+  - `director host deploy` refuses a machine whose system, processor, size or GPU does not fit, before anything is sent. Missing tools are reported and do not stop it, since setup may install them. `--any-machine` goes on regardless.
+  - The recipe is exported as a Dockerfile, a `devcontainer.json` or cloud-init user data. Director does not build or run containers itself.
+- **Consequences:**
+  - What a machine does not say (memory and disk of this computer, for one) is not judged.
+  - Setup gets no secret because the recipe names it: the user names each one with `--secret`, also with `--yes`. The output says which were asked for and not given. Setup on another machine gets none.
+  - Cloud-init holds only packages: the project is not on a machine when it first starts.
+

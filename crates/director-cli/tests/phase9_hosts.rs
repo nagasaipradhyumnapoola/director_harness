@@ -178,6 +178,7 @@ async fn a_machine_does_the_work(laptop: &mut Laptop, m: &Machine, relay: &str, 
         .await;
     assert_eq!(std::fs::read(&here).expect("read"), bytes);
     stays_inside(laptop, m).await;
+    a_recipe_is_checked_and_set_up(laptop, m).await;
 
     // Terminal: a command runs in the project's folder, with its arguments
     // as given.
@@ -375,6 +376,54 @@ async fn stays_inside(laptop: &Laptop, m: &Machine) {
             "sub dir",
         ])
         .await;
+}
+
+/// Spec §70: what the project needs is compared with the machine before work
+/// moves there, and its setup runs only when the user said so.
+async fn a_recipe_is_checked_and_set_up(laptop: &Laptop, m: &Machine) {
+    let file = laptop.repo.join(".director").join("environment.toml");
+    std::fs::create_dir_all(file.parent().expect("parent")).expect("mkdir");
+    let recipe = |text: &str| std::fs::write(&file, text).expect("write");
+
+    recipe("os = [\"linux\"]\n[tools]\nsh = \"*\"\nno-such-tool-x = \"*\"\n");
+    let (ok, out, err) = laptop
+        .run(&["environment", "check", "--host", "box", "--json"])
+        .await;
+    assert!(!ok, "{err}");
+    let v: Value = serde_json::from_str(&out).expect("json");
+    assert_eq!(v["lacks"].as_array().map(Vec::len), Some(1), "{v}");
+    assert_eq!(v["lacks"][0]["what"], "no-such-tool-x");
+
+    // Refused before anything is sent.
+    recipe("os = [\"windows\"]\nmemory_mb = 900000000\n");
+    let (ok, _, err) = laptop.run(&["host", "deploy", "box"]).await;
+    assert!(!ok && err.contains("does not fit"), "{err}");
+    assert!(err.contains("system") && err.contains("memory"), "{err}");
+
+    recipe(
+        "setup = [\"printf '%s' \\\"$GREETING $(pwd)\\\" > made.txt\", \"exit 7\", \"touch never\"]\n\
+         [env]\nGREETING = \"it's $HOME\"\n",
+    );
+    let there = async |f: &str| {
+        let inside = format!("--inside={}", m.dir);
+        laptop.run(&["host", "get", &inside, "box", f, "-"]).await
+    };
+    let (ok, out, _) = laptop.run(&["environment", "setup", "--host", "box"]).await;
+    assert!(!ok && out.contains("GREETING="), "shown, not run: {out}");
+    assert!(!there("made.txt").await.0);
+    let (ok, _, err) = laptop
+        .run(&["environment", "setup", "--host", "box", "--yes"])
+        .await;
+    assert!(!ok && err.contains("exit code 7"), "{err}");
+    let (_, made, _) = there("made.txt").await;
+    assert!(made.starts_with("it's $HOME /"), "{made}");
+    assert!(!there("never").await.0, "stops at the first failure");
+    laptop
+        .ok(&[
+            "host", "shell", "box", "--dir", &m.dir, "--", "rm", "made.txt",
+        ])
+        .await;
+    std::fs::remove_file(&file).expect("remove");
 }
 
 /// The project's id, from the version store of the only project in `home`.

@@ -137,7 +137,7 @@ fn account(p: Provider) -> Result<Account> {
 }
 
 /// Asks on the terminal; without one the answer is no.
-fn confirm(question: &str) -> bool {
+pub(crate) fn confirm(question: &str) -> bool {
     use std::io::{BufRead, IsTerminal, Write};
     if !std::io::stdin().is_terminal() {
         return false;

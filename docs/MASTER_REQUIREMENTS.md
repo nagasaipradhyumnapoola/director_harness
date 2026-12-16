@@ -84,7 +84,7 @@ North-star goal (user): Director should top SWE-agent benchmarks (SWE-bench fami
 | R-061 | Local-first, BYOC compute/storage/connectivity adapters | §66–67 | 9 | §149 | in-progress |
 | R-062 | Cloud Setup Wizard with live, dated provider catalogue | §68 | 9 | wizard e2e | in-progress |
 | R-063 | Cloud cost governor | §69 | 9 | billing tests | in-progress |
-| R-064 | Reproducible environment recipes | §70 | 9 | recipe tests | planned |
+| R-064 | Reproducible environment recipes | §70 | 9 | recipe tests | in-progress |
 | R-065 | Push to Cloud, sync policies, departure reminders | §71–73 | 9 | §151, §153 | in-progress |
 | R-066 | Phone continuation and Catch Up into original folder | §74–75 | 9 | §150 | in-progress |
 | R-067 | Execution ownership: leases, fencing, three-way merge | §76 | 9 | §152, §154 | implemented |

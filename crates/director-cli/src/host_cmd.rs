@@ -178,6 +178,10 @@ pub struct DeployArgs {
     /// reaches it.
     #[arg(long)]
     pub base_url: Option<String>,
+    /// Deploy also when the machine does not fit the project's
+    /// `.director/environment.toml`.
+    #[arg(long)]
+    pub any_machine: bool,
     /// A check jobs may ask for, exactly as written (repeatable).
     #[arg(long = "allow-check")]
     pub allowed_checks: Vec<String>,
@@ -230,8 +234,16 @@ fn home() -> Result<PathBuf> {
     director_core::home::director_home().context("no home directory; set DIRECTOR_HOME")
 }
 
-fn find(name: &str) -> Result<Host> {
+pub(crate) fn find(name: &str) -> Result<Host> {
     Ok(Hosts::load(&home()?)?.get(name)?.clone())
+}
+
+/// The project's folder on one machine, when it is there.
+pub(crate) fn folder_on(state: &Path, host: &str) -> Result<Option<String>> {
+    Ok(deployments(state)?
+        .into_iter()
+        .find(|d| d.host == host)
+        .map(|d| d.dir))
 }
 
 /// The host, and this project's runtime on it.
@@ -664,6 +676,13 @@ async fn deploy(a: DeployArgs, json: bool) -> Result<()> {
         env.push((k.clone(), v));
     }
     let p = h.probe().await?;
+    // Before the machine gets anything: what does not run there should not
+    // go there.
+    let lacks = if a.any_machine {
+        Vec::new()
+    } else {
+        crate::environment_cmd::before_moving(&a.on.repo, &h, &p).await?
+    };
     let hand = cloud_cmd::handover(
         &a.on.repo,
         a.on.state_dir.clone(),
@@ -734,7 +753,7 @@ async fn deploy(a: DeployArgs, json: bool) -> Result<()> {
     if json {
         return print_json(&json!({
             "host": h.name, "dir": dir, "runtime": s, "sent": sent,
-            "cloud_version": joined["catch_up"]["cloud_version"],
+            "cloud_version": joined["catch_up"]["cloud_version"], "lacks": lacks,
         }));
     }
     say!("The project is in {dir} and its runtime is running.");
@@ -745,6 +764,9 @@ async fn deploy(a: DeployArgs, json: bool) -> Result<()> {
             p.user,
             sent.join(", ")
         );
+    }
+    for l in &lacks {
+        say!("It still lacks {l}.");
     }
     if a.allowed_checks.is_empty() {
         say!("No checks are allowed, so jobs that ask for one are refused (--allow-check).");

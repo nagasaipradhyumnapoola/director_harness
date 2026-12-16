@@ -589,6 +589,53 @@ exit 0
         Ok(p)
     }
 
+    /// Whether the host has an NVIDIA GPU, and which of `names` are on its
+    /// PATH, each with what it says about its version. Only the tools in
+    /// `asked` are run, with the argument given there.
+    pub async fn tools(
+        &self,
+        names: &[&str],
+        asked: &[(&str, &str)],
+    ) -> Result<(bool, std::collections::BTreeMap<String, String>), HostError> {
+        // Windows' PATH is left out, as in `probe`.
+        const SCRIPT: &str = r#"
+p=; set -f; IFS=:
+for d in $PATH; do case "$d" in /mnt/[a-z]|/mnt/[a-z]/*) ;; *) p="$p:$d" ;; esac; done
+unset IFS; set +f
+PATH="${p#:}"
+command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi -L 2>/dev/null | grep -q 'GPU ' && printf 'gpu\0\0'
+while [ $# -ge 2 ]; do
+  if command -v "$1" >/dev/null 2>&1; then
+    v=; [ -z "$2" ] || v=$("$1" "$2" 2>&1 </dev/null | head -c 2000)
+    printf 'tool:%s\0%s\0' "$1" "$v"
+  fi
+  shift 2
+done
+exit 0
+"#;
+        let args: Vec<&str> = names
+            .iter()
+            .flat_map(|n| {
+                let how = asked.iter().find(|(t, _)| t == n).map_or("", |(_, a)| a);
+                [*n, how]
+            })
+            .collect();
+        let out = self
+            .ok(SCRIPT, &args, b"", Duration::from_secs(120))
+            .await?;
+        let text = String::from_utf8_lossy(&out);
+        let f: Vec<&str> = text.split('\0').collect();
+        let mut found = std::collections::BTreeMap::new();
+        let mut gpu = false;
+        for c in f.chunks_exact(2) {
+            match c[0].strip_prefix("tool:") {
+                Some(t) => drop(found.insert(t.to_owned(), c[1].to_owned())),
+                None => gpu = true,
+            }
+        }
+        Ok((gpu, found))
+    }
+
     /// Puts `binary` on the host as its `director`, unless the same one is
     /// there. The upload is checked before it replaces anything, so an
     /// interrupted one leaves the old binary. Returns whether it changed.
