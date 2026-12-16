@@ -440,7 +440,10 @@ async fn secrets_stay_home_unless_named() {
     let plan = a.cloud.plan_push(&a.vcs, &v).await.expect("plan");
     assert_eq!(plan.secrets, [".env"]);
     match a.cloud.push(&a.vcs, &v, &[], None).await {
-        Err(CloudError::Secrets(s)) => assert_eq!(s, [".env"]),
+        Err(CloudError::Secrets { files, earlier }) => {
+            assert_eq!(files, [".env"]);
+            assert!(earlier.is_empty());
+        }
         other => panic!("{other:?}"),
     }
     assert!(a.cloud.head().await.expect("head").is_none());
@@ -673,5 +676,85 @@ async fn a_different_head_at_the_same_position_is_noticed() {
     assert!(matches!(
         cloud.head().await,
         Err(CloudError::Rollback { served: 1, seen: 1 })
+    ));
+}
+
+/// Deleting a secret does not take it out of earlier versions, which are
+/// uploaded with the newest one and which every joined device can read.
+#[tokio::test]
+async fn a_secret_in_an_earlier_version_stays_home() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let store: Arc<dyn ObjectStore> =
+        Arc::new(FolderStore::new(tmp.path().join("bucket")).expect("store"));
+    let a = device(tmp.path(), "a", &store, None);
+    std::fs::write(a.repo.join("main.rs"), "1").expect("write");
+    let first = a.save("first").await;
+    a.cloud.push(&a.vcs, &first, &[], None).await.expect("push");
+    std::fs::write(a.repo.join(".env"), "KEY=one").expect("write");
+    let held = a.save("holds a secret").await;
+    let secret = a.vcs.files(&held).expect("files")[".env"].id;
+    std::fs::remove_file(a.repo.join(".env")).expect("remove");
+    let clean = a.save("gone again").await;
+
+    let before = store.list("").await.expect("list");
+    match a.cloud.push(&a.vcs, &clean, &[], None).await {
+        Err(CloudError::Secrets { files, earlier }) => {
+            assert!(files.is_empty());
+            assert_eq!(earlier, [".env"]);
+        }
+        other => panic!("{other:?}"),
+    }
+    let plan = a.cloud.plan_push(&a.vcs, &clean).await.expect("plan");
+    assert_eq!(plan.secrets_earlier, [".env"]);
+    assert_eq!(store.list("").await.expect("list"), before, "nothing went");
+
+    // Without the versions in between, everything but the secret arrives.
+    let (one, kept) = a.vcs.squash(Some(first), "now".into()).expect("squash");
+    a.cloud.push(&a.vcs, &one, &[], None).await.expect("push");
+    let (id, key) = a.vcs.identity().expect("identity");
+    let b = device(tmp.path(), "b", &store, Some((&id, &key)));
+    b.cloud
+        .catch_up(&b.vcs, &b.repo, &b.state, Strategy::Manual)
+        .await
+        .expect("catch up");
+    assert_eq!(b.vcs.head().expect("head"), Some(one));
+    assert!(
+        b.vcs.store().raw(&secret).is_err(),
+        "the secret is not there"
+    );
+    assert!(
+        b.vcs.knows_version(&first).expect("knows"),
+        "history before is"
+    );
+    // Here the versions are still whole.
+    assert_eq!(a.vcs.resolve(&kept).expect("branch"), clean);
+    assert!(a.vcs.store().raw(&secret).is_ok());
+}
+
+/// Allowing a file is asked once for each content of it, so later pushes
+/// and runtimes, which have nobody to ask, are not stopped by it.
+#[tokio::test]
+async fn an_allowed_secret_is_asked_about_again_only_when_it_changes() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let store: Arc<dyn ObjectStore> =
+        Arc::new(FolderStore::new(tmp.path().join("bucket")).expect("store"));
+    let a = device(tmp.path(), "a", &store, None);
+    std::fs::write(a.repo.join(".env"), "KEY=test").expect("write");
+    let v = a.save("with it").await;
+    a.cloud
+        .push(&a.vcs, &v, &[".env".into()], None)
+        .await
+        .expect("allowed");
+    std::fs::write(a.repo.join("main.rs"), "2").expect("write");
+    let v = a.save("more work").await;
+    a.cloud
+        .push(&a.vcs, &v, &[], None)
+        .await
+        .expect("no new secret");
+    std::fs::write(a.repo.join(".env"), "KEY=live").expect("write");
+    let v = a.save("another key").await;
+    assert!(matches!(
+        a.cloud.push(&a.vcs, &v, &[], None).await,
+        Err(CloudError::Secrets { .. })
     ));
 }

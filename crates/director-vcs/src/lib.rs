@@ -930,6 +930,37 @@ impl Vcs {
         Ok(id)
     }
 
+    /// Replaces HEAD's line of versions with one version that has the same
+    /// files and state but descends only from `onto`, so it can be shared
+    /// without the versions in between. Those stay here, on a branch of
+    /// their own, whose name is returned with the new version.
+    pub fn squash(
+        &self,
+        onto: Option<ObjectId>,
+        description: String,
+    ) -> Result<(ObjectId, String), VcsError> {
+        let _lock = self.lock()?;
+        if self.merge_state()?.is_some() {
+            return Err(VcsError::MergeInProgress);
+        }
+        let mut refs = self.refs()?;
+        let old = refs
+            .head_version()
+            .ok_or_else(|| VcsError::Invalid("there is no version yet".into()))?;
+        let mut v = self.version(&old)?;
+        v.parents = onto.into_iter().collect();
+        v.description = description;
+        v.restored_from = None;
+        v.created_at = Utc::now();
+        let id = self.store.put(Kind::Version, &serde_json::to_vec(&v)?)?;
+        let kept = format!("local-history/{}", old.short());
+        refs.branches.insert(kept.clone(), old);
+        refs.advance(id);
+        refs.save(&self.refs_path())?;
+        self.append_log(id, v.created_at)?;
+        Ok((id, kept))
+    }
+
     /// Deletes a branch. Its versions stay until garbage collection.
     pub fn delete_branch(&self, name: &str) -> Result<ObjectId, VcsError> {
         let _lock = self.lock()?;

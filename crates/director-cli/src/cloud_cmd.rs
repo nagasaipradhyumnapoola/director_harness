@@ -3,8 +3,10 @@
 //! work for remote compute, pair devices, serve a relay, and run the
 //! headless runtime.
 //!
-//! Sync is manual (spec §72): nothing here, and nothing in `director run`,
-//! uploads on its own. Secrets never go in the project's files: storage
+//! Sync is manual unless the user chooses an interval (spec §72): nothing
+//! here, and nothing in `director run`, uploads on its own. With an
+//! interval, the desktop app or `director serve` pushes while it runs.
+//! Secrets never go in the project's files: storage
 //! credentials and device tokens come from the environment or the OS
 //! keychain, and the cloud settings file holds only where storage is.
 
@@ -22,7 +24,7 @@ use director_cloud::{
 };
 use director_core::versions::{self, Options};
 use director_providers::keys::{KeyStore, default_store};
-use director_vcs::{CheckpointKind, MergeOutcome, Strategy, Vcs};
+use director_vcs::{CheckpointKind, MergeOutcome, ObjectId, Strategy, Vcs};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -82,6 +84,11 @@ pub enum CloudCommand {
         /// Upload this secret-looking file anyway (repeatable).
         #[arg(long = "allow-secret")]
         allow_secrets: Vec<String>,
+        /// Upload the project as it is now, without the versions since the
+        /// cloud's. They stay on this device, on a branch of their own. Use
+        /// it when one of them holds a secret.
+        #[arg(long, conflicts_with = "dry_run")]
+        without_history: bool,
         /// Show what would be uploaded, upload nothing.
         #[arg(long)]
         dry_run: bool,
@@ -93,6 +100,12 @@ pub enum CloudCommand {
     CatchUp {
         #[arg(long, value_enum, default_value = "manual")]
         strategy: StrategyArg,
+    },
+    /// Choose when this project is pushed: only by hand, or also every so
+    /// many minutes while the desktop app or `director serve` runs.
+    Sync {
+        #[command(subcommand)]
+        when: SyncWhen,
     },
     /// Print a code another of your devices joins this project with. It
     /// holds the project key: show it only on a device you own.
@@ -140,6 +153,17 @@ pub enum CloudCommand {
     /// Forget the cloud settings and this device's saved credentials. The
     /// cloud copy is left as it is.
     Disconnect,
+}
+
+#[derive(Subcommand)]
+pub enum SyncWhen {
+    /// Nothing is uploaded until you push.
+    Manual,
+    /// Push at this interval. Secret-looking files stop the push.
+    Every {
+        #[arg(value_parser = clap::value_parser!(u32).range(5..=10080))]
+        minutes: u32,
+    },
 }
 
 #[derive(Subcommand)]
@@ -242,8 +266,10 @@ enum Storage {
 struct CloudConfig {
     storage: Storage,
     device: String,
-    /// Always `manual`: Director never uploads on its own (spec §72).
+    /// `manual`, or `interval` with [`Self::every_minutes`] (spec §72).
     sync: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    every_minutes: Option<u32>,
 }
 
 fn config_path(state: &Path) -> PathBuf {
@@ -386,14 +412,26 @@ pub async fn run(args: CloudArgs) -> Result<()> {
             if matches!(command, CloudCommand::Disconnect) {
                 return disconnect(&p, &vcs, json);
             }
+            if let CloudCommand::Sync { when } = command {
+                return sync(&p, &when, json);
+            }
             let (cloud, cfg) = open_cloud(&p, &vcs)?;
             match command {
                 CloudCommand::Status => status(&p, &vcs, &cloud, &cfg, json).await,
                 CloudCommand::Push {
                     allow_secrets,
+                    without_history,
                     dry_run,
                     message,
-                } => push(&p, &vcs, &cloud, &allow_secrets, dry_run, &message, json).await,
+                } => {
+                    let o = PushOptions {
+                        allow_secrets,
+                        without_history,
+                        dry_run,
+                        message,
+                    };
+                    push(&p, &vcs, &cloud, &o, json).await
+                }
                 CloudCommand::CatchUp { strategy } => {
                     catch_up(&p, &vcs, &cloud, strategy, json).await
                 }
@@ -419,6 +457,7 @@ pub async fn run(args: CloudArgs) -> Result<()> {
                 }
                 CloudCommand::Join { .. }
                 | CloudCommand::Connect { .. }
+                | CloudCommand::Sync { .. }
                 | CloudCommand::Disconnect => {
                     unreachable!("handled above")
                 }
@@ -486,6 +525,7 @@ async fn connect(
         storage,
         device: cloud.device().to_owned(),
         sync: "manual".into(),
+        every_minutes: None,
     };
     save_config(&p.state, &cfg)?;
     if json {
@@ -504,6 +544,32 @@ async fn connect(
         None => say!("The cloud is empty. Run `director cloud push` to send this project."),
     }
     say!("Sync is manual: nothing is uploaded until you push.");
+    Ok(())
+}
+
+fn sync(p: &Project, when: &SyncWhen, json: bool) -> Result<()> {
+    let mut cfg = load_config(&p.state)?;
+    cfg.every_minutes = match when {
+        SyncWhen::Manual => None,
+        SyncWhen::Every { minutes } => Some(*minutes),
+    };
+    cfg.sync = if cfg.every_minutes.is_some() {
+        "interval"
+    } else {
+        "manual"
+    }
+    .into();
+    save_config(&p.state, &cfg)?;
+    if json {
+        return print_json(&json!({ "sync": cfg.sync, "every_minutes": cfg.every_minutes }));
+    }
+    match cfg.every_minutes {
+        None => say!("Sync is manual: nothing is uploaded until you push."),
+        Some(m) => say!(
+            "This project is pushed every {m} minutes while the desktop app or `director serve` \
+             runs. Catch Up stays manual."
+        ),
+    }
     Ok(())
 }
 
@@ -542,6 +608,7 @@ async fn status(
             "storage": cfg.storage,
             "device": cfg.device,
             "sync": cfg.sync,
+            "every_minutes": cfg.every_minutes,
             "local_version": local,
             "cloud_version": cloud_v,
             "cloud_seq": head.as_ref().map(|h| h.seq),
@@ -584,22 +651,61 @@ async fn status(
     Ok(())
 }
 
-async fn push(
-    p: &Project,
+struct PushOptions {
+    allow_secrets: Vec<String>,
+    without_history: bool,
+    dry_run: bool,
+    message: String,
+}
+
+/// The current version as the cloud's next one, without those in between.
+async fn without_history(
     vcs: &Vcs,
     cloud: &Cloud,
-    allow_secrets: &[String],
-    dry_run: bool,
+    version: ObjectId,
     message: &str,
-    json: bool,
-) -> Result<()> {
-    let version = if dry_run {
+) -> Result<(ObjectId, Option<String>)> {
+    let onto = cloud
+        .head()
+        .await?
+        .and_then(|(h, _)| h.version)
+        .map(|v| v.parse::<ObjectId>())
+        .transpose()?;
+    if let Some(c) = onto
+        && (!vcs.knows_version(&c)? || vcs.merge_base(version, c)? != Some(c))
+    {
+        // Squashing would hide the cloud's work from the merge.
+        bail!("the cloud has work this copy does not: run `director cloud catch-up` first");
+    }
+    if onto == Some(version) {
+        return Ok((version, None));
+    }
+    let (id, kept) = vcs.squash(onto, message.to_owned())?;
+    Ok((id, Some(kept)))
+}
+
+async fn push(p: &Project, vcs: &Vcs, cloud: &Cloud, o: &PushOptions, json: bool) -> Result<()> {
+    let PushOptions {
+        allow_secrets,
+        dry_run,
+        message,
+        ..
+    } = o;
+    let dry_run = *dry_run;
+    let mut version = if dry_run {
         vcs.head()?.context("no version to push yet")?
     } else {
         let mut o = Options::new(CheckpointKind::CloudPush, message);
         o.created_by = "user".to_owned();
         versions::checkpoint(vcs, &p.repo, &p.state, o).await?.id
     };
+    if o.without_history {
+        let (id, kept) = without_history(vcs, cloud, version, message).await?;
+        version = id;
+        if let (Some(k), false) = (kept, json) {
+            say!("The versions in between stay on this device, on branch {k}.");
+        }
+    }
     let plan = cloud.plan_push(vcs, &version).await?;
     if dry_run {
         if json {
@@ -619,6 +725,12 @@ async fn push(
                 say!("  {s}");
             }
         }
+        if !plan.secrets_earlier.is_empty() {
+            say!("Earlier versions hold these; --without-history leaves those versions here:");
+            for s in &plan.secrets_earlier {
+                say!("  {s}");
+            }
+        }
         return Ok(());
     }
     let report = match cloud.push(vcs, &version, allow_secrets, None).await {
@@ -627,6 +739,9 @@ async fn push(
             bail!(
                 "the cloud has version {c}, which this copy has not caught up on: run `director cloud catch-up` first"
             )
+        }
+        Err(e @ CloudError::Secrets { .. }) => {
+            bail!("{e} (--without-history, --allow-secret <file>)")
         }
         Err(e) => return Err(e.into()),
     };
@@ -933,6 +1048,7 @@ async fn join(
         storage,
         device,
         sync: "manual".into(),
+        every_minutes: None,
     };
     save_config(&p.state, &cfg)?;
     let (cloud, _) = open_cloud(&p, &vcs)?;

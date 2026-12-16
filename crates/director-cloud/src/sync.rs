@@ -42,11 +42,13 @@ pub enum CloudError {
     Behind { cloud: String },
     #[error("another device moved the cloud head during this push: run Catch Up, then push again")]
     Raced,
-    #[error(
-        "these look like secrets and are not uploaded unless named: {}",
-        .0.join(", ")
-    )]
-    Secrets(Vec<String>),
+    #[error("{}", secrets_text(files, earlier))]
+    Secrets {
+        /// In the project now.
+        files: Vec<String>,
+        /// Only in versions before it, which are uploaded with it.
+        earlier: Vec<String>,
+    },
     #[error(
         "job {job}: this worker's lease ({token}) was taken over ({current}); its work is not published"
     )]
@@ -109,8 +111,10 @@ pub struct PushPlan {
     pub objects_missing: usize,
     pub bytes_missing: u64,
     pub versions_missing: usize,
-    /// Secret-looking files in the version.
+    /// Secret-looking files in the version that the cloud does not have.
     pub secrets: Vec<String>,
+    /// Those only in the versions before it that would go up with it.
+    pub secrets_earlier: Vec<String>,
     pub up_to_date: bool,
 }
 
@@ -142,6 +146,58 @@ pub struct Cloud {
     device: String,
     /// Where this device remembers the newest head it has seen.
     seen: Option<std::path::PathBuf>,
+}
+
+fn secrets_text(files: &[String], earlier: &[String]) -> String {
+    let mut t = String::new();
+    if !files.is_empty() {
+        t.push_str(&format!(
+            "these look like secrets and are not uploaded unless named: {}",
+            files.join(", ")
+        ));
+    }
+    if !earlier.is_empty() {
+        if !t.is_empty() {
+            t.push_str(". ");
+        }
+        t.push_str(&format!(
+            "earlier versions, which are uploaded too, hold files that look like secrets: {}. \
+             Push without the earlier versions, or name the files",
+            earlier.join(", ")
+        ));
+    }
+    t
+}
+
+/// Secret-looking files that pushing `version` would upload for the first
+/// time: those in `version` itself, and those only in the versions before
+/// it. Deleting a file does not take it out of earlier versions, and every
+/// device that joins can read them. A file whose exact content the cloud
+/// already has was allowed before and is not asked about again.
+fn new_secrets(
+    vcs: &Vcs,
+    version: &ObjectId,
+    closure: &director_vcs::Closure,
+    remote: &HashSet<String>,
+) -> Result<(Vec<String>, Vec<String>), CloudError> {
+    let mut now = std::collections::BTreeSet::new();
+    let mut earlier = std::collections::BTreeSet::new();
+    for v in &closure.versions {
+        if remote.contains(&v.to_hex()) {
+            continue;
+        }
+        for (path, f) in vcs.files(v)? {
+            if director_tools::is_secret_path(&path) && !remote.contains(&f.id.to_hex()) {
+                if v == version {
+                    now.insert(path);
+                } else {
+                    earlier.insert(path);
+                }
+            }
+        }
+    }
+    let earlier = earlier.difference(&now).cloned().collect();
+    Ok((now.into_iter().collect(), earlier))
 }
 
 impl Cloud {
@@ -295,14 +351,9 @@ impl Cloud {
             up_to_date: cloud_version.as_deref() == Some(&version.to_hex()),
             cloud_version,
             objects_needed: closure.objects.len() + closure.versions.len(),
-            secrets: vcs
-                .files(version)?
-                .keys()
-                .filter(|p| director_tools::is_secret_path(p))
-                .cloned()
-                .collect(),
             ..PushPlan::default()
         };
+        (plan.secrets, plan.secrets_earlier) = new_secrets(vcs, version, &closure, &remote)?;
         for id in closure.objects.iter().chain(&closure.versions) {
             if !remote.contains(&id.to_hex()) {
                 plan.objects_missing += 1;
@@ -318,9 +369,9 @@ impl Cloud {
     }
 
     /// Push to Cloud (spec §71): makes `version` the cloud head. Refused
-    /// when the cloud holds work this device has not caught up on, when the
-    /// version holds secret-looking files not named in `allow_secrets`, and
-    /// when `fence` is older than the newest lease of its job.
+    /// when the cloud holds work this device has not caught up on, when any
+    /// version that would be uploaded holds secret-looking files not named in
+    /// `allow_secrets` (see [`new_secrets`]), and when `fence` is older than the newest lease of its job.
     pub async fn push(
         &self,
         vcs: &Vcs,
@@ -376,17 +427,14 @@ impl Cloud {
                 });
             }
         }
-        let secrets: Vec<String> = vcs
-            .files(version)?
-            .keys()
-            .filter(|p| director_tools::is_secret_path(p) && !allow_secrets.contains(p))
-            .cloned()
-            .collect();
-        if !secrets.is_empty() {
-            return Err(CloudError::Secrets(secrets));
-        }
         let closure = vcs.closure(&[*version])?;
         let remote = self.remote_objects().await?;
+        let (mut files, mut earlier) = new_secrets(vcs, version, &closure, &remote)?;
+        files.retain(|p| !allow_secrets.contains(p));
+        earlier.retain(|p| !allow_secrets.contains(p));
+        if !files.is_empty() || !earlier.is_empty() {
+            return Err(CloudError::Secrets { files, earlier });
+        }
         let mut uploaded = 0;
         let mut bytes = 0;
         // Files and state in parallel, then the versions, oldest first.
