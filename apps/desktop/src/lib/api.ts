@@ -455,6 +455,10 @@ export type NewTerminal = {
   rows: number;
 };
 
+/** A project's environment variable, kept in the OS keychain. Its value
+ *  cannot be read back. */
+export type Secret = { name: string; agents: boolean };
+
 export class Client {
   constructor(readonly conn: Connection) {}
 
@@ -585,6 +589,13 @@ export class Client {
   importSession = (ref: string) => this.call<{ path: string }>("POST", `/sessions/${encodeURIComponent(ref)}/import`);
 
   /** A stream that reconnects and resumes after the last cursor it saw. */
+  secrets = (project: string) =>
+    this.call<{ secrets: Secret[]; keychain: string }>("GET", `/projects/${project}/secrets`);
+  /** Without a value, only who gets it changes. */
+  setSecret = (project: string, s: Secret & { value?: string }) =>
+    this.call<unknown>("POST", `/projects/${project}/secrets`, s);
+  removeSecret = (project: string, name: string) =>
+    this.call<unknown>("POST", `/projects/${project}/secrets/${name}/remove`, {});
   launchers = () => this.call<Launchers>("GET", "/terminals/launchers");
   allTerminals = () => this.call<TerminalInfo[]>("GET", "/terminals");
   terminals = (project: string) => this.call<TerminalInfo[]>("GET", `/projects/${project}/terminals`);

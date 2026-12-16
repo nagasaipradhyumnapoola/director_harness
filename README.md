@@ -239,6 +239,15 @@ A push is refused while any version it would upload holds files that look like s
 
 The app's Terminal view runs shells and agent CLIs in the project, on this computer or on a connected machine. A terminal keeps running while you are in another view, and ends when you quit Director.
 
+Keys a project needs go in its secrets, kept in the system keychain and not in the project:
+
+```
+director secrets set DATABASE_URL        # asks for the value
+director secrets run -- npm test         # has DATABASE_URL in its environment
+```
+
+Shells in the Terminal view get them too. Agents get only the ones you mark for agents.
+
 `director relay serve` runs a small relay for devices without shared storage; `director cloud pair phone` prints a link that opens its web client on a phone.
 
 Other commands: `director agents`, `director providers`, `director status <task>`, `director failures [task]`, `director doctor`. Add `--json` to `run` for machine-readable events and results. SWE-bench tooling lives in [benchmarks/](benchmarks/README.md).
@@ -260,7 +269,7 @@ Rust + Tokio, SQLite (SQLx, FTS5), Axum local API, Tauri 2 + React + TypeScript 
 |---|---|
 | [MASTER_REQUIREMENTS](docs/MASTER_REQUIREMENTS.md) | Requirements R-001…R-096 with phase and acceptance test |
 | [ARCHITECTURE](docs/ARCHITECTURE.md) | Process model, layers, storage |
-| [ARCHITECTURE_DECISIONS](docs/ARCHITECTURE_DECISIONS.md) | ADR-001…ADR-030 |
+| [ARCHITECTURE_DECISIONS](docs/ARCHITECTURE_DECISIONS.md) | ADR-001…ADR-031 |
 | [RUNTIME_CONTRACTS](docs/RUNTIME_CONTRACTS.md) | Records, state machine, local API draft |
 | [SECURITY_MODEL](docs/SECURITY_MODEL.md) | Trust boundaries, threats, defaults |
 | [HARNESS_RESEARCH](docs/HARNESS_RESEARCH.md) | Benchmarks and harness research with sources |

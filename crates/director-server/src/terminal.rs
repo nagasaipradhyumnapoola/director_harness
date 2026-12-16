@@ -14,6 +14,7 @@ use axum::{Json, Router};
 use director_agents::registry::{AGENTS, AgentSpec, find};
 use director_agents::{detect, shim};
 use director_core::home::Project;
+use director_core::secrets::{self, For};
 use director_terminal::{Attached, Event, Info, Size, Spec, TerminalError};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -28,6 +29,8 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/projects/{id}/terminals", get(list).post(open))
         .route("/projects/{id}/terminals/{terminal}/close", post(close))
         .route("/projects/{id}/terminals/{terminal}/attach", get(attach))
+        .route("/projects/{id}/secrets", get(list_secrets).post(set_secret))
+        .route("/projects/{id}/secrets/{name}/remove", post(remove_secret))
 }
 
 impl From<TerminalError> for ApiError {
@@ -155,9 +158,63 @@ async fn open(
     let p = project(&s, &id)?;
     let spec = match &b.host {
         Some(h) => on_host(&s, &p, h, &b)?,
-        None => here(&p, &b)?,
+        None => {
+            let mut spec = here(&p, &b)?;
+            let who = if b.agent.is_some() {
+                For::Agent
+            } else {
+                For::User
+            };
+            spec.env = secrets::env(&p.state_dir, s.0.keys.as_ref(), who)
+                .map_err(ApiError::bad)?
+                .into_iter()
+                .map(|(k, v)| (k, v.into()))
+                .collect();
+            spec
+        }
     };
     Ok(Json(s.0.terminals.open(spec)?))
+}
+
+/// Names only. There is no way to read a value back.
+async fn list_secrets(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> ApiResult {
+    let p = project(&s, &id)?;
+    let all = secrets::list(&p.state_dir).map_err(ApiError::internal)?;
+    Ok(Json(
+        json!({"secrets": all, "keychain": s.0.keys.describe()}),
+    ))
+}
+
+#[derive(Deserialize)]
+struct SetSecret {
+    name: String,
+    /// Without it, one that exists keeps its value.
+    value: Option<String>,
+    #[serde(default)]
+    agents: bool,
+}
+
+async fn set_secret(
+    State(s): State<AppState>,
+    UrlPath(id): UrlPath<String>,
+    Json(b): Json<SetSecret>,
+) -> ApiResult {
+    let p = project(&s, &id)?;
+    let (keys, value) = (s.0.keys.as_ref(), b.value.as_deref());
+    secrets::set(&p.state_dir, keys, &b.name, value, b.agents).map_err(ApiError::bad)?;
+    Ok(Json(json!({"saved": true})))
+}
+
+async fn remove_secret(
+    State(s): State<AppState>,
+    UrlPath((id, name)): UrlPath<(String, String)>,
+) -> ApiResult {
+    let p = project(&s, &id)?;
+    if secrets::remove(&p.state_dir, s.0.keys.as_ref(), &name).map_err(ApiError::internal)? {
+        Ok(Json(json!({"removed": true})))
+    } else {
+        Err(ApiError::missing(format!("no secret called {name}")))
+    }
 }
 
 fn agent(id: &str) -> Result<&'static AgentSpec, ApiError> {

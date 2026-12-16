@@ -2,7 +2,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
-import { Bot, Plus, SquareTerminal, X } from "lucide-react";
+import { Bot, KeyRound, Plus, SquareTerminal, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Field, Segments, Shell, useRequest } from "@/components/form";
 import { LiveDot } from "@/components/glyph";
@@ -11,6 +11,7 @@ import { Input } from "@/components/ui/input";
 import type { Client, HostRow, Launchers, Project, TerminalInfo } from "@/lib/api";
 import { type LinkState, TerminalLink } from "@/lib/terminal";
 import { cn } from "@/lib/utils";
+import { SecretsDialog } from "@/views/secrets";
 
 /** The size a program starts with; the view sends its own at once. */
 const START = { cols: 100, rows: 30 };
@@ -45,6 +46,7 @@ export function TerminalsView({ client, project }: { client: Client; project: Pr
   const [tabs, setTabs] = useState<TerminalInfo[] | null>(null);
   const [current, setCurrent] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
+  const [secrets, setSecrets] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const refresh = useCallback(
@@ -105,6 +107,9 @@ export function TerminalsView({ client, project }: { client: Client; project: Pr
         >
           <Plus className="size-4" />
         </button>
+        <Button variant="ghost" className="ml-auto h-8 shrink-0" onClick={() => setSecrets(true)}>
+          <KeyRound /> Secrets
+        </Button>
       </div>
       {error && (
         <div role="alert" className="border-b border-line px-5 py-2 text-danger">
@@ -130,6 +135,7 @@ export function TerminalsView({ client, project }: { client: Client; project: Pr
           )
         )}
       </div>
+      {secrets && <SecretsDialog client={client} project={project} onClose={() => setSecrets(false)} />}
       {adding && (
         <NewTerminalDialog
           client={client}

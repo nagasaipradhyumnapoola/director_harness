@@ -51,6 +51,12 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+/* Checkboxes, lists and scrollbars the browser draws. The island's window is
+   see-through, and a scheme would give it a background. */
+html:not(.island) {
+  color-scheme: dark;
+}
+
 html.island,
 html.island body {
   background: transparent;

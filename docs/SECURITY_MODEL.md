@@ -31,6 +31,7 @@ User source code · API keys and OAuth sessions · cloud credentials · project 
 | A host or provider answers with hostile text | escape sequences in a name, log or error | treated as untrusted, control characters removed before printing | 9 |
 | Money is spent unnoticed | the price rose, or the answer to a create request was lost | accepted price checked again before creating; a machine is recorded before it is requested and kept until deleted | 9 |
 | A prompt runs as a command | `& del ...` in an agent's first prompt, or an escape sequence that presses Enter | passed as one argument, or typed without control characters and without Enter; never on a batch file's command line | 9 |
+| A project secret leaks | it is written to the project, synced to another device, or read by an agent nobody meant to have it | values only in the OS keychain, names kept out of checkpoints and sync, agents get only what is marked for them, values never returned by the API; not protected from programs that run as the user | 9 |
 | Supply chain | compromised crate/npm package | minimal deps, `cargo audit`/`cargo deny`, lockfiles, pinned CI | 1 |
 | Benchmark integrity | reading hidden tests | gate restricted to developer-visible signals (ADR-007) | 1 |
 

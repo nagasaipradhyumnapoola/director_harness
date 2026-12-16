@@ -649,3 +649,62 @@ async fn a_terminal_goes_on_without_its_client() {
     );
     assert_eq!(s.get(&path).await.1, json!([]));
 }
+
+#[tokio::test]
+async fn a_secret_reaches_the_terminal_and_nothing_else() {
+    use futures_util::SinkExt;
+    use tokio_tungstenite::tungstenite::Message;
+    let s = start().await;
+    let repo = tempfile::tempdir().expect("repo");
+    let id = s.add_project(repo.path()).await;
+    let path = format!("/projects/{id}/secrets");
+    let value = "not-for-anyone-else";
+
+    let (code, v) = s.post(&path, json!({"name": "A B", "value": "x"})).await;
+    assert_eq!(code, 400, "{v}");
+    let body = json!({"name": "MY_TOKEN", "value": value});
+    assert_eq!(s.post(&path, body).await.0, 200);
+    let (_, listed) = s.get(&path).await;
+    assert_eq!(
+        listed["secrets"],
+        json!([{"name": "MY_TOKEN", "agents": false}])
+    );
+
+    let sh = if cfg!(windows) { "cmd" } else { "sh" };
+    let terminals = format!("/projects/{id}/terminals");
+    let shell = json!({"shell": sh, "cols": 100, "rows": 30});
+    let (code, t) = s.post(&terminals, shell.clone()).await;
+    assert_eq!(code, 200, "{t}");
+    let term = t["id"].as_str().expect("id").to_owned();
+    let mut ws = s.terminal(&id, &term, 0).await.expect("attach");
+    let show: &[u8] = if cfg!(windows) {
+        b"echo [%MY_TOKEN%]\r"
+    } else {
+        b"echo [$MY_TOKEN]\r"
+    };
+    ws.send(Message::Binary(show.to_vec().into()))
+        .await
+        .expect("type");
+    let want = format!("[{value}]");
+    read_terminal(&mut ws, |out, _| out.contains(&want)).await;
+    s.post(&format!("{terminals}/{term}/close"), json!({}))
+        .await;
+
+    // Not in any file, the project's or Director's.
+    let mut dirs = vec![repo.path().to_path_buf(), s.home.clone()];
+    while let Some(d) = dirs.pop() {
+        for e in std::fs::read_dir(d).expect("read").flatten() {
+            if e.path().is_dir() {
+                dirs.push(e.path());
+            } else if let Ok(b) = std::fs::read(e.path()) {
+                let held = b.windows(value.len()).any(|w| w == value.as_bytes());
+                assert!(!held, "{} holds it", e.path().display());
+            }
+        }
+    }
+
+    let remove = format!("{path}/MY_TOKEN/remove");
+    assert_eq!(s.post(&remove, json!({})).await.0, 200);
+    assert_eq!(s.post(&remove, json!({})).await.0, 404);
+    assert_eq!(s.get(&path).await.1["secrets"], json!([]));
+}

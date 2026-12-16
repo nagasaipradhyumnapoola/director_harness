@@ -11,6 +11,8 @@ export function Shell(p: {
   text: string;
   error?: string | null;
   action: string;
+  /** What leaves the dialog: "Cancel" unless each action is done at once. */
+  leave?: string;
   danger?: boolean;
   busy?: boolean;
   disabled?: boolean;
@@ -39,7 +41,7 @@ export function Shell(p: {
           <div className="flex items-center justify-end gap-2">
             {p.busy && <PixelGlyph tone="shipping" size={12} />}
             <Button type="button" variant="ghost" onClick={p.onClose} disabled={p.busy}>
-              Cancel
+              {p.leave ?? "Cancel"}
             </Button>
             <Button type="submit" variant={p.danger ? "danger" : "default"} disabled={p.busy || p.disabled}>
               {p.action}

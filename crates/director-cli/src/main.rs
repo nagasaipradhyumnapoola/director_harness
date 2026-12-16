@@ -9,6 +9,7 @@ mod memory_cmd;
 mod orchestrate_cmd;
 mod profiles_cmd;
 mod providers_cmd;
+mod secrets_cmd;
 mod sessions_cmd;
 mod skills_cmd;
 mod versions_cmd;
@@ -121,6 +122,9 @@ enum Command {
     Runtime(cloud_cmd::RuntimeArgs),
     /// Other machines that run this project's work: SSH hosts and WSL.
     Host(host_cmd::HostArgs),
+    /// The project's secrets: environment variables kept in the OS keychain
+    /// and handed to the terminals and commands you start.
+    Secrets(secrets_cmd::SecretsArgs),
     /// Machines in your own cloud account: sizes and prices, create, what
     /// they cost, delete.
     Machine(machine_cmd::MachineArgs),
@@ -378,6 +382,7 @@ async fn main() -> ExitCode {
         Command::Orchestrate(args) => orchestrate_cmd::run(args).await,
         Command::Cloud(args) => cloud_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
         Command::Relay(args) => cloud_cmd::relay_cmd(args).await.map(|()| ExitCode::SUCCESS),
+        Command::Secrets(args) => secrets_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
         Command::Machine(args) => machine_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
         Command::Host(args) => host_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
         Command::Runtime(args) => cloud_cmd::runtime_cmd(args)

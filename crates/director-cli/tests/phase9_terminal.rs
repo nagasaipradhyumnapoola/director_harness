@@ -176,3 +176,56 @@ async fn agents_get_their_first_prompt_and_nothing_is_sent_for_the_user() {
     assert!(!out.contains("got=["), "{out:?}");
     assert!(!trace.exists(), "the prompt ran as a command");
 }
+
+/// Only what needs no keychain: the tests leave the user's own alone.
+#[tokio::test]
+async fn secrets_are_listed_by_name_and_a_command_keeps_its_exit_code() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let (state, repo) = (tmp.path().join("state"), tmp.path().join("app"));
+    std::fs::create_dir(&repo).expect("mkdir");
+    let director = |args: &[&str]| {
+        let mut c = tokio::process::Command::new(
+            std::env::var_os("DIRECTOR_TEST_BIN")
+                .unwrap_or_else(|| env!("CARGO_BIN_EXE_director").into()),
+        );
+        c.arg("secrets")
+            .args(args)
+            .current_dir(&repo)
+            .env("DIRECTOR_HOME", tmp.path().join("home"))
+            .stdin(std::process::Stdio::null());
+        c
+    };
+    let at = state.to_str().expect("utf-8");
+    let out = director(&["list", "--json", "--state-dir", at])
+        .output()
+        .await
+        .expect("list");
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "[]");
+
+    // Refused before the keychain is asked for anything.
+    let out = director(&["set", "DIRECTOR_HOME", "--state-dir", at])
+        .output()
+        .await
+        .expect("set");
+    let why = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(
+        !out.status.success() && why.contains("own settings"),
+        "{why}"
+    );
+
+    let exit: &[&str] = if cfg!(windows) {
+        &["cmd", "/c", "exit 5"]
+    } else {
+        &["sh", "-c", "exit 5"]
+    };
+    let mut args = vec!["run", "--state-dir", at, "--"];
+    args.extend(exit);
+    let status = director(&args).status().await.expect("run");
+    assert_eq!(status.code(), Some(5));
+
+    // A name without a value stops the command, and says which.
+    std::fs::write(state.join("secrets.json"), r#"[{"name":"GONE_9F2"}]"#).expect("write");
+    let out = director(&args).output().await.expect("run");
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("GONE_9F2"));
+}

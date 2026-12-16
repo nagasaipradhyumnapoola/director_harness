@@ -32,9 +32,9 @@ use crate::Journal;
 /// store itself, run logs, scratch space, worktrees (copies of the project,
 /// which the file tree already holds), the file naming the project's folder
 /// (its identity, see `home`), and what belongs to this one device: its
-/// cloud connection and what it has seen there, and its runtime's spending
-/// ledger. Never captured, never restored.
-const NOT_STATE: [&str; 7] = [
+/// cloud connection and what it has seen there, its runtime's spending
+/// ledger, and the names of its secrets. Never captured, never restored.
+const NOT_STATE: [&str; 8] = [
     "vcs",
     "runs",
     "tmp",
@@ -42,6 +42,7 @@ const NOT_STATE: [&str; 7] = [
     "repo.txt",
     "cloud",
     "runtime",
+    crate::secrets::FILE,
 ];
 
 /// State files another copy of the project may write here unasked when this
@@ -596,6 +597,7 @@ mod tests {
             ),
             ("cloud/seen", b"9 abc"),
             ("runtime/ledger.json", b"{}"),
+            ("secrets.json", b"[]"),
         ]
         .into_iter()
         .map(|(k, v)| (k.to_owned(), v.to_vec()))
@@ -609,6 +611,13 @@ mod tests {
         assert!(!state.join("orchestrator/settings.json").exists());
         assert!(apart.join("orchestrator/settings.json").exists());
         assert!(!state.join("cloud").exists() && !state.join("runtime").exists());
+        assert!(!state.join("secrets.json").exists());
+
+        // Nor do the names of this side's secrets leave with a snapshot.
+        std::fs::write(state.join("secrets.json"), b"[]").expect("write");
+        let mine = snapshot_state(&state).await.expect("snapshot");
+        assert!(mine.files.contains_key("advisor/threads/t1.json"));
+        assert!(!mine.files.contains_key("secrets.json"));
     }
 
     #[tokio::test]

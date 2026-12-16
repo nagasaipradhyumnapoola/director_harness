@@ -19,6 +19,7 @@ pub mod prompt;
 pub mod requirements;
 pub mod review;
 pub mod runner;
+pub mod secrets;
 pub mod skill_assist;
 pub mod skills;
 pub mod state_machine;

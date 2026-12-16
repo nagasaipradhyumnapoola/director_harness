@@ -293,3 +293,14 @@ Format: context → decision → consequences. Status `accepted` unless noted. D
   - Terminals end when Director quits, the remote ones too. Closing the window says so when an agent is still open.
   - A program may wait for an answer that the terminal gave while nobody was attached, and that was lost.
 
+## ADR-031 A project's secrets are handed out where the user starts something
+- **Date:** 2026-12-16. **Context:** parity row O-B06, spec §70 and the security section (scoped secrets, least privilege, no secrets in snapshots or exports).
+- **Decision:**
+  - A secret is an environment variable whose value is in the OS keychain. The project's state folder has only its name, in `secrets.json`. That file is in no checkpoint and no sync: another device or an imported bundle cannot decide what is handed out here.
+  - Shells opened in the app and `director secrets run -- <command>` get all of them. An agent in a terminal gets only those marked for agents, because it may send what it reads to its model's provider.
+  - The API and the CLI never return a value. A secret whose value is missing stops the start and is named.
+- **Consequences:**
+  - Unattended runs, the Orchestrator's workers and terminals on other machines get none. Each would need its own consent, and a way to the other machine that is not a command line.
+  - The keychain protects values at rest. A program that runs as the user, an agent with a shell included, can ask the keychain or `director secrets run` for them.
+  - Windows keeps at most 2560 bytes for each entry, so a long private key does not fit and is refused.
+
