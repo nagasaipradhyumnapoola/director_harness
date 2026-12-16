@@ -267,9 +267,10 @@ async fn a_recipe_gets_only_the_secrets_the_user_names() {
     };
     let ran = repo.join("ran.txt");
 
-    // Named by the user: it is looked up, and said before anything runs.
+    // Named by the user: it is looked up, and said before anything runs. What
+    // the error says depends on whether the machine has a keychain.
     let (ok, out, err) = setup(&["--yes", "--secret", "GONE_9F2"]).await;
-    assert!(!ok && err.contains("GONE_9F2 has no value"), "{out} {err}");
+    assert!(!ok && err.contains("the secret GONE_9F2"), "{out} {err}");
     assert!(out.contains("GONE_9F2=(your secret)"), "{out}");
     assert!(!ran.exists());
 
