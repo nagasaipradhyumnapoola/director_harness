@@ -14,6 +14,7 @@
 //!   and echoes the SHA-256 of the exact task text it showed.
 
 mod cloud;
+mod terminal;
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -82,6 +83,7 @@ struct Inner {
     machines: Arc<tokio::sync::Mutex<()>>,
     /// The last automatic push of each project, by project id.
     auto: std::sync::Mutex<HashMap<String, cloud::AutoPush>>,
+    terminals: director_terminal::Terminals,
 }
 
 /// A `director run` started through the API.
@@ -182,6 +184,7 @@ pub async fn bind(cfg: Config) -> std::io::Result<(TcpListener, AppState)> {
         runs: std::sync::Mutex::default(),
         machines: Arc::default(),
         auto: std::sync::Mutex::default(),
+        terminals: director_terminal::Terminals::default(),
     }));
     Ok((listener, state))
 }
@@ -204,10 +207,18 @@ pub async fn serve(
         }))?,
     )?;
     let auto = tokio::spawn(cloud::auto_sync(state.clone()));
+    let terminals = state.0.terminals.clone();
+    let ending = terminals.clone();
+    let shutdown = async move {
+        shutdown.await;
+        // An open terminal is an open connection, which is waited for.
+        ending.close_all();
+    };
     let r = axum::serve(listener, router(state))
         .with_graceful_shutdown(shutdown)
         .await;
     auto.abort();
+    terminals.close_all();
     let _ = std::fs::remove_file(info);
     r
 }
@@ -284,6 +295,7 @@ pub fn router(state: AppState) -> Router {
         .route("/sessions/{reference}/import", post(import_session))
         .route("/stream", get(stream))
         .merge(cloud::routes())
+        .merge(terminal::routes())
         .layer(middleware::from_fn_with_state(state.clone(), require_token));
     Router::new()
         .route("/api/v1/health", get(health))

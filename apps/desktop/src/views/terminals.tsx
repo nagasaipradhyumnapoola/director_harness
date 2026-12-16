@@ -1,0 +1,399 @@
+import { FitAddon } from "@xterm/addon-fit";
+import { SearchAddon } from "@xterm/addon-search";
+import { Terminal } from "@xterm/xterm";
+import "@xterm/xterm/css/xterm.css";
+import { Bot, Plus, SquareTerminal, X } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Field, Segments, Shell, useRequest } from "@/components/form";
+import { LiveDot } from "@/components/glyph";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import type { Client, HostRow, Launchers, Project, TerminalInfo } from "@/lib/api";
+import { type LinkState, TerminalLink } from "@/lib/terminal";
+import { cn } from "@/lib/utils";
+
+/** The size a program starts with; the view sends its own at once. */
+const START = { cols: 100, rows: 30 };
+
+const THEME = {
+  background: "#0a0a0b",
+  foreground: "#f4f4f5",
+  cursor: "#f4f4f5",
+  cursorAccent: "#0a0a0b",
+  selectionBackground: "rgba(59,130,246,0.35)",
+  black: "#1f1f23",
+  red: "#f87171",
+  green: "#34d399",
+  yellow: "#fbbf24",
+  blue: "#60a5fa",
+  magenta: "#f472b6",
+  cyan: "#22d3ee",
+  white: "#d4d4d8",
+  brightBlack: "#71717a",
+  brightRed: "#fca5a5",
+  brightGreen: "#6ee7b7",
+  brightYellow: "#fde68a",
+  brightBlue: "#93c5fd",
+  brightMagenta: "#f9a8d4",
+  brightCyan: "#67e8f9",
+  brightWhite: "#fafafa",
+};
+
+/** Shells and agents, here and on the user's machines. They belong to the
+ *  server: leaving this view ends nothing. */
+export function TerminalsView({ client, project }: { client: Client; project: Project }) {
+  const [tabs, setTabs] = useState<TerminalInfo[] | null>(null);
+  const [current, setCurrent] = useState<string | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const refresh = useCallback(
+    () =>
+      client
+        .terminals(project.id)
+        .then(setTabs)
+        .catch((e: Error) => setError(e.message)),
+    [client, project.id],
+  );
+  useEffect(() => void refresh(), [refresh]);
+
+  const shown = tabs?.find((t) => t.id === current) ?? tabs?.at(-1) ?? null;
+  const close = (t: TerminalInfo) =>
+    client
+      .closeTerminal(project.id, t.id)
+      .catch((e: Error) => setError(e.message))
+      .then(refresh);
+
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      <div className="flex h-12 shrink-0 items-center gap-1 border-b border-line px-3">
+        <div role="tablist" aria-label="Terminals" className="flex min-w-0 items-center gap-1 overflow-x-auto">
+          {tabs?.map((t) => (
+            <div
+              key={t.id}
+              className={cn(
+                "flex h-8 shrink-0 items-center rounded-[8px] text-text-2 hover:bg-surface-2 hover:text-text-1",
+                t.id === shown?.id && "bg-surface-3 text-text-1",
+              )}
+            >
+              <button
+                role="tab"
+                aria-selected={t.id === shown?.id}
+                onClick={() => setCurrent(t.id)}
+                className="flex h-full items-center gap-2 rounded-[8px] pl-2.5 pr-1 text-[12px] outline-none focus-visible:ring-2 focus-visible:ring-info/60"
+              >
+                {t.kind === "agent" ? <Bot className="size-3.5" /> : <SquareTerminal className="size-3.5" />}
+                {t.title}
+                {!t.running && <span className="text-text-3">ended</span>}
+              </button>
+              <button
+                aria-label={t.running ? `End ${t.title}` : `Close ${t.title}`}
+                title={t.running ? "End it and close" : "Close"}
+                onClick={() => void close(t)}
+                className="mr-1 rounded-full p-1 text-text-3 hover:bg-surface-3 hover:text-text-1"
+              >
+                <X className="size-3" />
+              </button>
+            </div>
+          ))}
+        </div>
+        <button
+          aria-label="New terminal"
+          title="New terminal"
+          onClick={() => setAdding(true)}
+          className="rounded-full p-1.5 text-text-3 hover:bg-surface-3 hover:text-text-1"
+        >
+          <Plus className="size-4" />
+        </button>
+      </div>
+      {error && (
+        <div role="alert" className="border-b border-line px-5 py-2 text-danger">
+          {error}
+        </div>
+      )}
+      <div className="min-h-0 flex-1">
+        {shown ? (
+          <Screen key={shown.id} client={client} project={project.id} terminal={shown} onEnded={refresh} />
+        ) : (
+          tabs && (
+            <div className="grid h-full place-items-center">
+              <div className="text-center">
+                <div className="text-[15px] font-semibold text-text-1">No terminal open</div>
+                <p className="mt-1 max-w-80 text-text-2">
+                  Run a shell or an agent in this project. It keeps running while you are in another view.
+                </p>
+                <Button variant="default" className="mt-4" onClick={() => setAdding(true)}>
+                  <Plus /> New terminal
+                </Button>
+              </div>
+            </div>
+          )
+        )}
+      </div>
+      {adding && (
+        <NewTerminalDialog
+          client={client}
+          project={project}
+          onClose={() => setAdding(false)}
+          onOpened={(t) => {
+            setAdding(false);
+            setError(null);
+            setCurrent(t.id);
+            void refresh();
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+function Screen({
+  client,
+  project,
+  terminal,
+  onEnded,
+}: {
+  client: Client;
+  project: string;
+  terminal: TerminalInfo;
+  onEnded: () => void;
+}) {
+  const box = useRef<HTMLDivElement>(null);
+  const search = useRef<SearchAddon | null>(null);
+  const term = useRef<Terminal | null>(null);
+  const [state, setState] = useState<LinkState>("connecting");
+  const [code, setCode] = useState<number | null>(null);
+  const [finding, setFinding] = useState(false);
+  const [round, setRound] = useState(0);
+  const ended = useRef(onEnded);
+  useEffect(() => {
+    ended.current = onEnded;
+  }, [onEnded]);
+
+  useEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    let gone = false;
+    let stop = () => {};
+    const font = getComputedStyle(document.documentElement).getPropertyValue("--font-mono");
+    // Cells are measured once, so the font has to be there first.
+    void document.fonts.load('13px "Geist Mono Variable"').finally(() => {
+      if (gone) return;
+      const t = new Terminal({ fontFamily: font, fontSize: 13, lineHeight: 1.2, scrollback: 10_000, theme: THEME });
+      const fit = new FitAddon();
+      const find = new SearchAddon();
+      t.loadAddon(fit);
+      t.loadAddon(find);
+      t.open(el);
+      term.current = t;
+      search.current = find;
+      const link = new TerminalLink(client, project, terminal.id, {
+        write: (b, done) => t.write(b, done),
+        clear: () => t.reset(),
+        state: (s, c) => {
+          setState(s);
+          if (s === "ended") {
+            setCode(c ?? null);
+            ended.current();
+          }
+        },
+      });
+      t.onData((d) => link.type(d));
+      t.onResize(({ cols, rows }) => link.resize(cols, rows));
+      t.attachCustomKeyEventHandler((e) => {
+        if (e.type !== "keydown" || !e.ctrlKey || e.altKey) return true;
+        const key = e.key.toLowerCase();
+        // Left to the browser, which copies the selection and pastes.
+        if (key === "v" || (key === "c" && (t.hasSelection() || e.shiftKey))) return false;
+        if (key === "f" && e.shiftKey) {
+          setFinding(true);
+          return false;
+        }
+        return true;
+      });
+      const size = () => {
+        // Hidden or not laid out yet: there is nothing to fit.
+        if (el.clientWidth > 40 && el.clientHeight > 40) fit.fit();
+      };
+      const watch = new ResizeObserver(size);
+      watch.observe(el);
+      size();
+      link.resize(t.cols, t.rows);
+      link.open();
+      t.focus();
+      stop = () => {
+        watch.disconnect();
+        link.close();
+        t.dispose();
+      };
+    });
+    return () => {
+      gone = true;
+      stop();
+      term.current = null;
+      search.current = null;
+    };
+  }, [client, project, terminal.id, round]);
+
+  return (
+    <div className="relative flex h-full flex-col bg-bg">
+      {finding && (
+        <div className="absolute right-4 top-3 z-10 w-64">
+          <Input
+            autoFocus
+            aria-label="Find in this terminal"
+            placeholder="Find"
+            onChange={(e) => search.current?.findPrevious(e.target.value, { incremental: true })}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                if (e.shiftKey) search.current?.findNext(e.currentTarget.value);
+                else search.current?.findPrevious(e.currentTarget.value);
+              }
+              if (e.key === "Escape") {
+                setFinding(false);
+                term.current?.focus();
+              }
+            }}
+          />
+        </div>
+      )}
+      <div ref={box} className="mx-3 mt-3 min-h-0 flex-1 overflow-hidden" />
+      {(state === "lost" || state === "ended" || state === "taken_over") && (
+        <div role="status" className="flex h-9 shrink-0 items-center gap-2 border-t border-line px-4 text-[12px]">
+          <LiveDot tone={state === "lost" ? "analyzing" : "idle"} />
+          {state === "lost" && "Connection lost. Trying again."}
+          {state === "ended" && `Ended${code === null ? "" : ` with exit code ${code}`}.`}
+          {state === "taken_over" && (
+            <>
+              Open in another window.
+              <Button variant="ghost" className="h-7" onClick={() => setRound((n) => n + 1)}>
+                Use it here
+              </Button>
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+const HERE = "";
+
+function NewTerminalDialog({
+  client,
+  project,
+  onClose,
+  onOpened,
+}: {
+  client: Client;
+  project: Project;
+  onClose: () => void;
+  onOpened: (t: TerminalInfo) => void;
+}) {
+  const [found, setFound] = useState<Launchers | null>(null);
+  const [hosts, setHosts] = useState<HostRow[]>([]);
+  const [host, setHost] = useState(HERE);
+  const [kind, setKind] = useState<"shell" | "agent">("shell");
+  const [shell, setShell] = useState("");
+  const [agent, setAgent] = useState("");
+  const [prompt, setPrompt] = useState("");
+  const { busy, error, run } = useRequest();
+
+  useEffect(() => {
+    void client
+      .launchers()
+      .then(setFound)
+      .catch(() => setFound({ shells: [], agents: [] }));
+    // Without them there is still this computer.
+    void client
+      .hosts()
+      .then((h) => setHosts(h.hosts))
+      .catch(() => {});
+  }, [client]);
+
+  // What a machine has is not known until it is tried.
+  const agents = found?.agents.filter((a) => host !== HERE || a.installed) ?? [];
+  const chosen = agents.some((a) => a.id === agent) ? agent : (agents[0]?.id ?? "");
+  const pick =
+    "mt-1 block h-8 w-full rounded-[8px] border border-line bg-surface-3 px-2 text-[13px] text-text-1 outline-none focus-visible:ring-2 focus-visible:ring-info/60";
+  return (
+    <Shell
+      title="New terminal"
+      text={`${
+        host === HERE
+          ? "It starts in this project's folder, with your own permissions,"
+          : `It starts in this project's folder on ${host}, or your home folder if the project is not there,`
+      } and keeps running until you end it or quit Director.`}
+      error={error}
+      busy={busy}
+      disabled={!found || (kind === "agent" && !chosen)}
+      action="Open"
+      onClose={onClose}
+      onAction={() =>
+        void run(async () => {
+          const what =
+            kind === "agent"
+              ? { agent: chosen, prompt: prompt.trim() || undefined }
+              : { shell: host === HERE ? shell || undefined : undefined };
+          onOpened(await client.openTerminal(project.id, { ...what, host: host || undefined, ...START }));
+        })
+      }
+    >
+      <Segments
+        label="What to run"
+        value={kind}
+        onChange={setKind}
+        options={[
+          ["shell", "Shell"],
+          ["agent", "Agent"],
+        ]}
+      />
+      {hosts.length > 0 && (
+        <label className="block text-[12px] text-text-2">
+          Where
+          <select value={host} onChange={(e) => setHost(e.target.value)} className={pick}>
+            <option value={HERE}>This computer</option>
+            {hosts.map((h) => (
+              <option key={h.name}>{h.name}</option>
+            ))}
+          </select>
+        </label>
+      )}
+      {kind === "shell" && host === HERE && (
+        <label className="block text-[12px] text-text-2">
+          Shell
+          <select value={shell} onChange={(e) => setShell(e.target.value)} className={pick}>
+            {found?.shells.map((s, i) => (
+              <option key={s.id} value={i === 0 ? "" : s.id}>
+                {s.name}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      {kind === "agent" &&
+        (agents.length > 0 ? (
+          <>
+            <label className="block text-[12px] text-text-2">
+              Agent
+              <select value={chosen} onChange={(e) => setAgent(e.target.value)} className={pick}>
+                {agents.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <Field
+              label="First prompt (optional)"
+              value={prompt}
+              onChange={(e) => setPrompt(e.target.value)}
+              hint="Some agents start on it at once. Others get it typed in, and you press Enter."
+            />
+          </>
+        ) : (
+          found && <div className="text-text-2">None of the agents Director knows is installed on this computer.</div>
+        ))}
+    </Shell>
+  );
+}

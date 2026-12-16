@@ -1,0 +1,113 @@
+import type { Client } from "./api";
+
+/** What the server says about a terminal, besides its output. */
+export type Told =
+  | { type: "start"; at: number; live: number }
+  | { type: "gap"; at: number }
+  | { type: "ended"; code: number | null }
+  | { type: "taken_over" };
+
+export type LinkState = "connecting" | "open" | "lost" | "ended" | "taken_over";
+
+/** Where a client is in a terminal's output. Programs ask the terminal
+ *  questions in their output, and it answers as if typing. On a replay those
+ *  questions are old, and an answer would land in whatever runs now. */
+class Position {
+  /** After the last output received. */
+  at = 0;
+  private live = 0;
+  private drawn = 0;
+
+  /** Returns whether what is on screen no longer fits and must go. */
+  start(at: number, live: number): boolean {
+    const fresh = at !== this.at;
+    this.at = at;
+    this.drawn = at;
+    this.live = live;
+    return fresh;
+  }
+  got(bytes: number): number {
+    return (this.at += bytes);
+  }
+  drew(at: number) {
+    this.drawn = Math.max(this.drawn, at);
+  }
+  /** Whether what the terminal sends now is the user's, or an answer to a
+   *  question just asked. */
+  get current(): boolean {
+    return this.drawn >= this.live;
+  }
+}
+
+export type Screen = {
+  write: (bytes: Uint8Array, done: () => void) => void;
+  clear: () => void;
+  state: (s: LinkState, code?: number | null) => void;
+};
+
+/** Keeps a screen attached to a terminal, reconnecting where it left off. */
+export class TerminalLink {
+  private ws: WebSocket | null = null;
+  private pos = new Position();
+  private closed = false;
+  private retry = 500;
+  private size: { cols: number; rows: number } | null = null;
+
+  constructor(
+    private client: Pick<Client, "terminalSocket">,
+    private project: string,
+    private id: string,
+    private screen: Screen,
+  ) {}
+
+  open() {
+    if (this.closed) return;
+    this.screen.state("connecting");
+    const ws = this.client.terminalSocket(this.project, this.id, this.pos.at);
+    this.ws = ws;
+    let last = false;
+    ws.onmessage = (m: MessageEvent<ArrayBuffer | string>) => {
+      if (this.closed) return;
+      if (typeof m.data !== "string") {
+        const bytes = new Uint8Array(m.data);
+        const at = this.pos.got(bytes.length);
+        this.screen.write(bytes, () => this.pos.drew(at));
+        return;
+      }
+      const told = JSON.parse(m.data) as Told;
+      if (told.type === "start") {
+        this.retry = 500;
+        if (this.pos.start(told.at, told.live)) this.screen.clear();
+        this.screen.state("open");
+        if (this.size) this.resize(this.size.cols, this.size.rows);
+      } else if (told.type === "gap") {
+        this.pos.at = told.at;
+        this.screen.clear();
+      } else {
+        last = true;
+        if (told.type === "ended") this.screen.state("ended", told.code);
+        else this.screen.state("taken_over");
+      }
+    };
+    ws.onclose = () => {
+      if (this.closed || last || this.ws !== ws) return;
+      this.screen.state("lost");
+      setTimeout(() => this.open(), (this.retry = Math.min(this.retry * 2, 8000)));
+    };
+  }
+
+  type(text: string) {
+    if (this.pos.current) this.send(new TextEncoder().encode(text));
+  }
+  resize(cols: number, rows: number) {
+    this.size = { cols, rows };
+    this.send(JSON.stringify(this.size));
+  }
+  private send(data: string | Uint8Array<ArrayBuffer>) {
+    if (this.ws?.readyState === 1) this.ws.send(data);
+  }
+  close() {
+    this.closed = true;
+    this.ws?.close();
+  }
+}

@@ -281,3 +281,15 @@ Format: context → decision → consequences. Status `accepted` unless noted. D
   - Costs shown are estimates from hourly prices. The provider's bill is what counts, and a machine that is switched off is still charged.
   - Secret-looking files are recognised by their names. A secret inside an ordinary source file is not noticed.
   - Closing the window asks about unsynced work; closing it a second time always quits.
+
+## ADR-030 A terminal belongs to the server, and one client at a time uses it
+- **Date:** 2026-12-16. **Context:** spec §86, parity rows O-A01, O-C01, O-I03. Most agent CLIs Orca supports run only in their own interface, and a terminal has to outlive the view that shows it.
+- **Decision:**
+  - A new crate, `director-terminal`, runs a program in a PTY (ConPTY on Windows) through `portable-pty`. It keeps the newest 2 MiB of output with the position of every byte, so a client that returns asks for what came after the last byte it saw.
+  - Attaching takes the terminal over from the client before. Programs ask the terminal questions, and two clients answering would type the second answer into the program. For the same reason a client answers nothing while old output is drawn again.
+  - Terminals on the user's machines run `director host shell` in a local terminal, so the rules for SSH and WSL exist once.
+  - An agent gets its first prompt as an argument where it takes one, and otherwise typed on its input line without Enter: the program may be showing a question, such as whether to trust the folder. Control characters are removed. A prompt is never put on the command line of a batch file, where cmd.exe would read it as commands.
+- **Consequences:**
+  - Terminals end when Director quits, the remote ones too. Closing the window says so when an agent is still open.
+  - A program may wait for an answer that the terminal gave while nobody was attached, and that was lost.
+

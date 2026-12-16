@@ -96,7 +96,7 @@ North-star goal (user): Director should top SWE-agent benchmarks (SWE-bench fami
 | ID | Requirement | Spec | Phase | Acceptance test | Status |
 |---|---|---|---|---|---|
 | R-070 | Project-centric sidebar, conversation workspace, task panel, status area, panes | §81–85 | 6 | §161 | planned |
-| R-071 | Terminal engine (PTY/ConPTY, shells, SSH, WSL) | §86 | 10 | terminal suite | planned |
+| R-071 | Terminal engine (PTY/ConPTY, shells, SSH, WSL) | §86 | 10 | terminal suite | in-progress |
 | R-072 | Editor and file management | §87 | 10 | editor suite | planned |
 | R-073 | Browser and Design Mode | §88 | 10 | design-mode e2e | planned |
 | R-074 | Computer use, mobile emulators | §89–90 | 10 | permission tests | planned |

@@ -20,7 +20,7 @@ Orca read: 2026-12-10. Director's column last updated: 2026-12-15.
 
 | ID | Orca feature (source) | Director today | Gap and plan | Phase | Acceptance test |
 |---|---|---|---|---|---|
-| O-A01 | Preconfigured catalogue of agent CLIs with auto-setup: 46 launch commands in Orca's catalogue (agents/supported; `tui-agent-config`) | Partial: every Orca agent is in the `director-agents` registry with its detection names and interactive launch (command, arguments, how the first prompt is given: argument, flag or paste); 15 also run headless or over ACP | The other 31 run only through their own interface, which needs the runtime terminal (O-C01) | 9 | `every_orca_agent_is_in_the_registry`, `every_agent_can_be_started_some_way`; a TUI-only agent receives its prompt in a PTY |
+| O-A01 | Preconfigured catalogue of agent CLIs with auto-setup: 46 launch commands in Orca's catalogue (agents/supported; `tui-agent-config`) | Partial: every Orca agent is in the `director-agents` registry and starts in its own interface in a terminal, here or on a connected machine, with its first prompt; 15 also run headless or over ACP | Each agent tried for real: the launch is tested with stand-ins | 9 | `every_orca_agent_is_in_the_registry`, `agents_get_their_first_prompt_and_nothing_is_sent_for_the_user` |
 | O-A02 | Claude Agent Teams launch with native panes (agents/supported) | Missing | Launch Claude Code team mode in split terminal panes once the terminal exists | 10 | team launch opens one pane per member |
 | O-A03 | Permissions default per agent, autonomous launch defaults (agents/supported, model/agents-sessions) | Partial: Director's own runs have permission policies; external agents run headless with their own flags | Per-agent permission default in settings, passed as the CLI's own flag | 10 | launching each agent uses the chosen mode |
 | O-A04 | Claude Code: auto `~/.claude` setup, usage, subagent transcript navigation (agents/claude-code) | Partial: sessions import and resume with the original model; subagent transcripts read | Usage panel and subagent navigation in the app | 10 | subagent transcript opens from its parent |
@@ -57,13 +57,13 @@ Orca read: 2026-12-10. Director's column last updated: 2026-12-15.
 
 | ID | Orca feature (source) | Director today | Gap and plan | Phase | Acceptance test |
 |---|---|---|---|---|---|
-| O-C01 | xterm.js terminal with panes, tabs, search, link actions, copy context, reset (terminal) | Missing | PTY in the runtime (ConPTY on Windows), streamed over the local API, xterm.js in the app | 9 (remote) / 10 (app) | type, resize, scroll back |
+| O-C01 | xterm.js terminal with panes, tabs, search, link actions, copy context, reset (terminal) | Partial: shells and agents in tabs, local, over SSH and in WSL, with search, copy, replay after a lost connection and resizing | Split panes; links; copying a selection as context for a chat | 9 (remote) / 10 (app) | `a_terminal_goes_on_without_its_client`, `crates/director-terminal/tests/terminal.rs` |
 | O-C02 | Agent launch commands, Quick Commands (terminal) | Missing | Saved commands per project | 10 | Quick Command runs in the workspace |
 | O-C03 | OSC 52 clipboard, inline images, kitty keyboard protocol (terminal) | Missing | xterm.js addons | 10 | TUI copy reaches the clipboard |
 | O-C04 | Drop files and screenshots into the terminal (terminal) | Missing | Paste path or upload to remote host | 10 | dropped image path appears |
 | O-C05 | Themes, Ghostty and Warp theme import, contrast (terminal) | Missing | Theme import into the dark style | 10 | Ghostty theme imports |
 | O-C06 | Shell choice, Windows admin mode, native key bindings, floating terminal (terminal) | Missing | Shell settings; floating terminal window | 10 | PowerShell and WSL shells selectable |
-| O-C07 | Resource Manager terminals, memory limits (terminal, remote-servers) | Missing | List and stop runtime processes; per-terminal memory cap on Linux servers | 9 | stop a runaway terminal |
+| O-C07 | Resource Manager terminals, memory limits (terminal, remote-servers) | Partial: open terminals are listed and ended in the app | Memory and processor use; per-terminal memory cap on Linux | 9 | `closing_ends_the_program` |
 
 ## D. Editing
 
@@ -126,7 +126,7 @@ Orca read: 2026-12-10. Director's column last updated: 2026-12-15.
 |---|---|---|---|---|---|
 | O-I01 | Four ways to run: local, SSH, Remote Server, per-workspace Cloud VM (ways-to-run) | Partial: this computer, SSH hosts, WSL, and machines in the user's Hetzner or DigitalOcean account (tested against stand-in APIs only) | A machine per workspace; a run on a real account | 9 | §149 and §155 in `phase9_hosts.rs` |
 | O-I02 | SSH targets: host-key check, passphrases, MFA, Kerberos, FIDO2, port forwarding, managed server, Windows hosts (ssh) | Partial: `director host` uses the system `ssh`, so the user's keys, agent, configuration and host-key checks apply; installs Director, deploys, forwards ports, copies files | Windows as an SSH host; MFA and hardware keys are left to `ssh` and untested | 9 | §155 SSH in `phase9_hosts.rs` |
-| O-I03 | Sessions survive app close; reconnect and restart (ssh, remote-servers) | Partial: a runtime on a host keeps working when the app closes, and jobs survive a lost runtime | Reattaching to a live agent terminal needs the terminal (O-C01) | 9 | `s154_two_runtimes_never_run_the_same_job` |
+| O-I03 | Sessions survive app close; reconnect and restart (ssh, remote-servers) | Partial: a runtime on a host keeps working when the app closes, and jobs survive a lost runtime; a terminal survives its view and a lost connection to it | Terminals that survive quitting the app | 9 | `s154_two_runtimes_never_run_the_same_job`, `a_terminal_goes_on_without_its_client` |
 | O-I04 | Remote Orca Server, `orca serve`, as a service, GPU, machine images (remote-servers) | Partial: `director runtime serve` runs queued jobs headless with daily caps and idle exit; `director host deploy` installs and starts it | systemd / service install; GPU; machine images | 9 | `s150_work_continues_while_the_laptop_is_off`; §149 |
 | O-I05 | WSL hosts on Windows (wsl-hosts) | Implemented: `director host add <name> wsl <distribution>`, and the app's Cloud view | none | 9 | `s155_a_wsl_distribution_does_the_work` |
 | O-I06 | Device pairing with access links, trust, revoke a lost phone (mobile, remote-servers) | Implemented: `director cloud pair` makes a per-device token and link; the relay revokes it at once | Revoking does not rotate the project key (ADR-028) | 9 | `devices_share_a_project_through_the_relay` |
@@ -157,4 +157,4 @@ Orca read: 2026-12-10. Director's column last updated: 2026-12-15.
 
 ## Totals
 
-Rows: 89. Implemented 4, Exceeds 5, Equivalent 3, Partial 32, Missing 44, Blocked 1. Phase 9 closes the remote, cloud, mobile-web, SSH, WSL, relay and agent-catalogue rows; Phase 10 the rest except installers, managed configuration and localization (Phase 12).
+Rows: 89. Implemented 4, Exceeds 5, Equivalent 3, Partial 34, Missing 42, Blocked 1. Phase 9 closes the remote, cloud, mobile-web, SSH, WSL, relay and agent-catalogue rows; Phase 10 the rest except installers, managed configuration and localization (Phase 12).

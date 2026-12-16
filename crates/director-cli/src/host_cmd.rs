@@ -349,10 +349,9 @@ pub async fn run(args: HostArgs) -> Result<()> {
                 .status()
                 .await?;
             if !status.success() {
-                bail!(
-                    "the command ended with exit code {}",
-                    status.code().unwrap_or(-1)
-                );
+                // As `ssh` does, so that a script or a terminal learns how
+                // the command ended.
+                std::process::exit(status.code().unwrap_or(255));
             }
             Ok(())
         }

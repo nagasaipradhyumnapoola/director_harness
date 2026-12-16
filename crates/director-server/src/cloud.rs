@@ -114,15 +114,20 @@ fn config(p: &Project) -> Option<Value> {
     serde_json::from_slice(&b).ok()
 }
 
+/// The machines this project is on, each with its folder there.
+pub(super) fn deployed(p: &Project) -> Value {
+    std::fs::read(p.state_dir.join("cloud").join("hosts.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_else(|| json!([]))
+}
+
 async fn show(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> ApiResult {
     let p = project(&s, &id)?;
     let Some(cfg) = config(&p) else {
         return Ok(Json(json!({ "connected": false })));
     };
-    let deployed = std::fs::read(p.state_dir.join("cloud").join("hosts.json"))
-        .ok()
-        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-        .unwrap_or_else(|| json!([]));
+    let deployed = deployed(&p);
     // Storage that is away is something to show, not a failed request.
     let (status, error) = match cloud(&s, &p, words(["status"]), vec![]).await {
         Ok(Json(v)) => (v, None),

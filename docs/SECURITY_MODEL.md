@@ -30,6 +30,7 @@ User source code · API keys and OAuth sessions · cloud credentials · project 
 | A secret leaves with the project | a `.env` in the project, or an earlier content of it in an older version | every version a push would upload is checked by file name; each content has to be named, or `--without-history`; secrets inside ordinary files are not noticed | 9 |
 | A host or provider answers with hostile text | escape sequences in a name, log or error | treated as untrusted, control characters removed before printing | 9 |
 | Money is spent unnoticed | the price rose, or the answer to a create request was lost | accepted price checked again before creating; a machine is recorded before it is requested and kept until deleted | 9 |
+| A prompt runs as a command | `& del ...` in an agent's first prompt, or an escape sequence that presses Enter | passed as one argument, or typed without control characters and without Enter; never on a batch file's command line | 9 |
 | Supply chain | compromised crate/npm package | minimal deps, `cargo audit`/`cargo deny`, lockfiles, pinned CI | 1 |
 | Benchmark integrity | reading hidden tests | gate restricted to developer-visible signals (ADR-007) | 1 |
 

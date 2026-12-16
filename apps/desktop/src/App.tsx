@@ -1,5 +1,5 @@
-import { Clock, Cloud, FolderPlus, History, MessageSquare, Network, PlugZap } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { Clock, Cloud, FolderPlus, History, MessageSquare, Network, PlugZap, SquareTerminal } from "lucide-react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from "react";
 import { LiveDot, PixelGlyph } from "@/components/glyph";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -15,7 +15,10 @@ import { SessionsView } from "@/views/sessions";
 import { TaskPanel } from "@/views/tasks";
 import { VersionsView } from "@/views/versions";
 
-type View = "chat" | "orchestrator" | "versions" | "cloud" | "sessions" | "providers";
+// The terminal emulator is as big as the rest of the app.
+const TerminalsView = lazy(() => import("@/views/terminals").then((m) => ({ default: m.TerminalsView })));
+
+type View = "chat" | "orchestrator" | "terminals" | "versions" | "cloud" | "sessions" | "providers";
 const PROJECT_KEY = "director.project";
 
 export function App() {
@@ -99,6 +102,7 @@ function Shell({ conn }: { conn: Connection }) {
   const nav: { id: View; label: string; icon: typeof MessageSquare }[] = [
     { id: "chat", label: "Advisor", icon: MessageSquare },
     { id: "orchestrator", label: "Orchestrator", icon: Network },
+    { id: "terminals", label: "Terminal", icon: SquareTerminal },
     { id: "versions", label: "Time Machine", icon: Clock },
     { id: "cloud", label: "Cloud", icon: Cloud },
     { id: "sessions", label: "Sessions", icon: History },
@@ -179,6 +183,10 @@ function Shell({ conn }: { conn: Connection }) {
           <ProvidersView client={client} />
         ) : view === "orchestrator" && project ? (
           <OrchestratorView client={client} project={project} />
+        ) : view === "terminals" && project ? (
+          <Suspense fallback={null}>
+            <TerminalsView key={project.id} client={client} project={project} />
+          </Suspense>
         ) : view === "versions" && project ? (
           <VersionsView client={client} project={project} />
         ) : view === "cloud" && project ? (

@@ -430,6 +430,31 @@ export function saveManualConnection(port: number, token: string): Connection {
   return c;
 }
 
+/** A terminal of the server (spec §86). It goes on when its view closes. */
+export type TerminalInfo = {
+  id: string;
+  /** The project it belongs to. */
+  owner: string;
+  title: string;
+  kind: "shell" | "agent";
+  started_at: string;
+  running: boolean;
+  exit_code: number | null;
+};
+export type Launchers = {
+  shells: { id: string; name: string }[];
+  agents: { id: string; name: string; installed: boolean }[];
+};
+export type NewTerminal = {
+  shell?: string;
+  agent?: string;
+  prompt?: string;
+  /** A machine's name; this computer without it. */
+  host?: string;
+  cols: number;
+  rows: number;
+};
+
 export class Client {
   constructor(readonly conn: Connection) {}
 
@@ -560,6 +585,21 @@ export class Client {
   importSession = (ref: string) => this.call<{ path: string }>("POST", `/sessions/${encodeURIComponent(ref)}/import`);
 
   /** A stream that reconnects and resumes after the last cursor it saw. */
+  launchers = () => this.call<Launchers>("GET", "/terminals/launchers");
+  allTerminals = () => this.call<TerminalInfo[]>("GET", "/terminals");
+  terminals = (project: string) => this.call<TerminalInfo[]>("GET", `/projects/${project}/terminals`);
+  openTerminal = (project: string, t: NewTerminal) =>
+    this.call<TerminalInfo>("POST", `/projects/${project}/terminals`, t);
+  closeTerminal = (project: string, id: string) =>
+    this.call<unknown>("POST", `/projects/${project}/terminals/${id}/close`, {});
+  /** Takes the terminal over, from its output after position `after`. */
+  terminalSocket(project: string, id: string, after: number): WebSocket {
+    const url = `${this.conn.base.replace(/^http/, "ws")}/projects/${project}/terminals/${id}/attach?after=${after}`;
+    const ws = new WebSocket(url, ["director.v1", `director-token.${this.conn.token}`]);
+    ws.binaryType = "arraybuffer";
+    return ws;
+  }
+
   stream(
     project: string | null,
     on: { event?: (cursor: number, e: DirectorEvent) => void; status?: (s: Island) => void; open?: (up: boolean) => void },

@@ -1,0 +1,178 @@
+//! Agents in terminals through `director serve` (O-A01, O-C01): a stand-in
+//! for an agent's own interface is started with its first prompt.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+/// Prints its arguments, then each line it is given.
+fn install(bin: &Path, name: &str) {
+    if cfg!(windows) {
+        std::fs::write(
+            bin.join(format!("{name}.cmd")),
+            "@echo off\r\necho args=[%*]\r\n:more\r\nset line=\r\nset /p line=ready:\r\n\
+             echo got=[%line%]\r\ngoto more\r\n",
+        )
+        .expect("write");
+    } else {
+        let p = bin.join(name);
+        std::fs::write(
+            &p,
+            "#!/bin/sh\nprintf 'args=['; printf '%s|' \"$@\"; echo ']'\n\
+             printf 'ready:'; while read -r line; do echo \"got=[$line]\"; done\n",
+        )
+        .expect("write");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        }
+    }
+}
+
+struct Api {
+    base: String,
+    token: String,
+    project: String,
+    _serve: tokio::process::Child,
+}
+
+impl Api {
+    async fn start(tmp: &Path) -> Self {
+        let (home, repo, bin) = (tmp.join("home"), tmp.join("my app"), tmp.join("bin"));
+        for d in [&home, &repo, &bin] {
+            std::fs::create_dir_all(d).expect("mkdir");
+        }
+        // One takes its prompt as an argument, the other only typed.
+        install(&bin, "claude");
+        install(&bin, "aider");
+        let mut path = vec![bin];
+        path.extend(std::env::split_paths(
+            &std::env::var_os("PATH").unwrap_or_default(),
+        ));
+        let serve = tokio::process::Command::new(
+            // Set when the tests run on another machine than they were built on.
+            std::env::var_os("DIRECTOR_TEST_BIN")
+                .unwrap_or_else(|| env!("CARGO_BIN_EXE_director").into()),
+        )
+        .args(["serve", "--port", "0"])
+        .env("DIRECTOR_HOME", &home)
+        .env("PATH", std::env::join_paths(path).expect("path"))
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("serve");
+        let info = home.join("server").join("server.json");
+        let mut port = None;
+        for _ in 0..150 {
+            port = std::fs::read(&info)
+                .ok()
+                .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+                .and_then(|v| v["port"].as_u64());
+            if port.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        let mut api = Self {
+            base: format!("http://127.0.0.1:{}/api/v1", port.expect("it serves")),
+            token: std::fs::read_to_string(home.join("server").join("token")).expect("token"),
+            project: String::new(),
+            _serve: serve,
+        };
+        let p = api.post("/projects", json!({"repo": repo})).await;
+        api.project = p["id"].as_str().expect("id").to_owned();
+        api
+    }
+
+    async fn post(&self, path: &str, body: Value) -> Value {
+        let r = reqwest::Client::new()
+            .post(format!("{}{path}", self.base))
+            .bearer_auth(&self.token)
+            .json(&body)
+            .send()
+            .await
+            .expect("post");
+        let ok = r.status().is_success();
+        let v: Value = r.json().await.expect("json");
+        assert!(ok, "{path}: {v}");
+        v
+    }
+
+    /// Starts an agent and returns what its terminal shows once `done`.
+    async fn run(&self, agent: &str, prompt: &str, done: &str) -> String {
+        let path = format!("/projects/{}/terminals", self.project);
+        let t = self
+            .post(
+                &path,
+                json!({"agent": agent, "prompt": prompt, "cols": 200, "rows": 30}),
+            )
+            .await;
+        assert_eq!(t["kind"], "agent", "{t}");
+        let id = t["id"].as_str().expect("id");
+        let url = format!(
+            "{}{path}/{id}/attach?after=0",
+            self.base.replacen("http", "ws", 1)
+        );
+        let seen = read(&url, &self.token, done).await;
+        self.post(&format!("{path}/{id}/close"), json!({})).await;
+        seen
+    }
+}
+
+async fn read(url: &str, token: &str, done: &str) -> String {
+    use futures_util::StreamExt;
+    use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
+    let mut req = url.into_client_request().expect("request");
+    req.headers_mut().insert(
+        "Sec-WebSocket-Protocol",
+        format!("director.v1, director-token.{token}")
+            .parse()
+            .expect("header"),
+    );
+    let (mut ws, _) = tokio_tungstenite::connect_async(req).await.expect("attach");
+    let mut out = String::new();
+    let r = tokio::time::timeout(Duration::from_secs(40), async {
+        while !out.contains(done) {
+            match ws.next().await {
+                Some(Ok(Message::Binary(b))) => out.push_str(&String::from_utf8_lossy(&b)),
+                Some(Ok(_)) => {}
+                e => panic!("{e:?} after {out:?}"),
+            }
+        }
+        // A little longer, for what should not come.
+        while let Ok(Some(Ok(m))) = tokio::time::timeout(Duration::from_secs(1), ws.next()).await {
+            if let Message::Binary(b) = m {
+                out.push_str(&String::from_utf8_lossy(&b));
+            }
+        }
+    })
+    .await;
+    assert!(r.is_ok(), "never saw {done:?} in {out:?}");
+    out
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agents_get_their_first_prompt_and_nothing_is_sent_for_the_user() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let api = Api::start(tmp.path()).await;
+    let trace: PathBuf = tmp.path().join("my app").join("ran.txt");
+
+    // Typed, whole, on its input line: the agent has not been given it yet.
+    let out = api.run("aider", "fix the\nparser", "fix the parser").await;
+    assert!(!out.contains("got=[fix"), "{out:?}");
+
+    // What looks like a second command stays text, however it is passed.
+    let evil = "a & echo x> ran.txt";
+    let out = api.run("claude", evil, "ran.txt").await;
+    if cfg!(windows) {
+        // A batch file's arguments are read by cmd.exe, so it is typed.
+        assert!(out.contains("args=[]"), "{out:?}");
+    } else {
+        assert!(out.contains("args=[") && out.contains(evil), "{out:?}");
+    }
+    assert!(!out.contains("got=["), "{out:?}");
+    assert!(!trace.exists(), "the prompt ran as a command");
+}

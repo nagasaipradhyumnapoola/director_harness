@@ -521,3 +521,131 @@ async fn the_orchestrator_board_is_read_and_steered_without_writing_code() {
         .collect();
     assert!(kinds.contains(&"user_intervention") && kinds.contains(&"user_message"));
 }
+
+type Socket =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+impl Running {
+    async fn terminal(&self, project: &str, id: &str, after: u64) -> Option<Socket> {
+        let url = format!(
+            "ws://127.0.0.1:{}/api/v1/projects/{project}/terminals/{id}/attach?after={after}",
+            self.port
+        );
+        let mut req = url.into_client_request().expect("request");
+        req.headers_mut().insert(
+            "Sec-WebSocket-Protocol",
+            format!("{PROTOCOL}, {TOKEN_PROTOCOL}{}", self.token)
+                .parse()
+                .expect("header"),
+        );
+        tokio_tungstenite::connect_async(req)
+            .await
+            .ok()
+            .map(|c| c.0)
+    }
+}
+
+/// Reads a terminal until `done`, given its output and the last JSON message.
+async fn read_terminal(
+    ws: &mut Socket,
+    done: impl Fn(&str, &Value) -> bool,
+) -> (String, u64, Value) {
+    use tokio_tungstenite::tungstenite::Message;
+    let (mut out, mut bytes, mut told) = (String::new(), 0, Value::Null);
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        while !done(&out, &told) {
+            match ws.next().await {
+                Some(Ok(Message::Binary(b))) => {
+                    bytes += b.len() as u64;
+                    out.push_str(&String::from_utf8_lossy(&b));
+                }
+                Some(Ok(Message::Text(t))) => told = serde_json::from_str(&t).expect("json"),
+                Some(Ok(_)) => {}
+                e => panic!("{e:?} after {out:?} and {told}"),
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("waited for more than {out:?} and {told}"));
+    (out, bytes, told)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_terminal_goes_on_without_its_client() {
+    use futures_util::SinkExt;
+    use tokio_tungstenite::tungstenite::Message;
+    let s = start().await;
+    let repo = tempfile::tempdir().expect("repo");
+    let other = tempfile::tempdir().expect("other");
+    std::fs::write(repo.path().join("kept-here.txt"), "x").expect("write");
+    let id = s.add_project(repo.path()).await;
+    let elsewhere = s.add_project(other.path()).await;
+
+    let (code, l) = s.get("/terminals/launchers").await;
+    assert_eq!(code, 200, "{l}");
+    assert!(!l["shells"].as_array().expect("shells").is_empty());
+    let sh = if cfg!(windows) { "cmd" } else { "sh" };
+    let size = |v: Value| {
+        let mut v = v;
+        v["cols"] = json!(100);
+        v["rows"] = json!(30);
+        v
+    };
+    let path = format!("/projects/{id}/terminals");
+    for bad in [
+        json!({"shell": "C:/evil.exe"}),
+        json!({"agent": "no-such-agent"}),
+        json!({"host": "--help"}),
+    ] {
+        let (code, v) = s.post(&path, size(bad)).await;
+        assert_eq!(code, 400, "{v}");
+    }
+    let (code, t) = s.post(&path, size(json!({"shell": sh}))).await;
+    assert_eq!(code, 200, "{t}");
+    let term = t["id"].as_str().expect("id").to_owned();
+
+    // It starts in the project's folder.
+    let mut ws = s.terminal(&id, &term, 0).await.expect("attach");
+    let list: &[u8] = if cfg!(windows) { b"dir /b\r" } else { b"ls\r" };
+    ws.send(Message::Binary(list.to_vec().into()))
+        .await
+        .expect("type");
+    ws.send(Message::Text(
+        json!({"cols": 90, "rows": 20}).to_string().into(),
+    ))
+    .await
+    .expect("resize");
+    let (_, seen, _) = read_terminal(&mut ws, |out, _| out.contains("kept-here.txt")).await;
+    ws.send(Message::Binary(b"echo while-away\r".to_vec().into()))
+        .await
+        .expect("type");
+    drop(ws);
+
+    // Another project does not see it, and coming back shows what was missed.
+    assert_eq!(
+        s.get(&format!("/projects/{elsewhere}/terminals")).await.1,
+        json!([])
+    );
+    assert!(s.terminal(&elsewhere, &term, 0).await.is_none());
+    let close = format!("/projects/{elsewhere}/terminals/{term}/close");
+    assert_eq!(s.post(&close, json!({})).await.0, 404);
+    let mut ws = s.terminal(&id, &term, seen).await.expect("attach again");
+    read_terminal(&mut ws, |out, _| out.contains("while-away")).await;
+
+    // A second window takes it over, and the first is told.
+    let mut second = s.terminal(&id, &term, 0).await.expect("second");
+    read_terminal(&mut ws, |_, told| told["type"] == "taken_over").await;
+    second
+        .send(Message::Binary(b"exit 3\r".to_vec().into()))
+        .await
+        .expect("type");
+    let (_, _, told) = read_terminal(&mut second, |_, told| told["type"] == "ended").await;
+    assert_eq!(told["code"], 3, "{told}");
+    let (_, all) = s.get("/terminals").await;
+    assert_eq!(all[0]["running"], false, "{all}");
+    assert_eq!(
+        s.post(&format!("{path}/{term}/close"), json!({})).await.0,
+        200
+    );
+    assert_eq!(s.get(&path).await.1, json!([]));
+}
