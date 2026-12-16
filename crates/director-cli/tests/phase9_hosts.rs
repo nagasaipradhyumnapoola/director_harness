@@ -328,6 +328,24 @@ async fn stays_inside(laptop: &Laptop, m: &Machine) {
         ])
         .await;
     assert!(mode.contains("runs"), "{mode}");
+    // A new one is as readable as any other new file there.
+    let (ok, _, err) = run(&["put", "--new", "box", file, "sub dir/new.txt"]).await;
+    assert!(ok, "{err}");
+    let modes = laptop
+        .ok(&[
+            "host",
+            "shell",
+            "box",
+            "--dir",
+            &m.dir,
+            "--",
+            "sh",
+            "-c",
+            "cd 'sub dir' && touch other && ls -l new.txt other | cut -c1-10 | sort -u | wc -l; ls -A | wc -l",
+        ])
+        .await;
+    let modes: Vec<&str> = modes.split_whitespace().collect();
+    assert_eq!(modes, ["1", "3"], "the same mode, and nothing left over");
 
     let (ok, _, err) = run(&["ls", "box", "no such"]).await;
     assert!(!ok && err.contains("there is no folder no such"), "{err}");

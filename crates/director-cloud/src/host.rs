@@ -162,9 +162,12 @@ set -eu
 [ "$3" != new ] || [ ! -e "$1" ] || { echo "$1 already exists" >&2; exit 1; }
 d=$(dirname -- "$1")
 mkdir -p -- "$d"
-t="$d/.director-upload.$$"
+# A new file with a name nobody can guess: a link waiting under a known one
+# would lead the upload somewhere else.
+t=$(mktemp "$d/.director-upload.XXXXXXXXXX")
 trap 'rm -f -- "$t"' EXIT
-[ ! -f "$1" ] || cp -p -- "$1" "$t"
+if [ -f "$1" ]; then cp -p -- "$1" "$t"
+else chmod "$(printf %o $((0666 & ~$(umask))))" "$t"; fi
 cat > "$t"
 [ "$(wc -c < "$t")" -eq "$2" ] || { echo "the upload was cut short" >&2; exit 1; }
 mv -f -- "$t" "$1"

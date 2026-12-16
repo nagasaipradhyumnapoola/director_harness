@@ -775,6 +775,21 @@ async fn files_are_read_and_written_inside_the_project_only() {
     if cfg!(windows) {
         assert_eq!(put("Readme.md:hidden", "true", vec![1]).await, 400);
     }
+    // Links that came with the repository, one where an upload once put its
+    // temporary file.
+    #[cfg(unix)]
+    {
+        let private = tmp.path().join("private.txt");
+        for link in ["leak", ".director-upload.notes.txt"] {
+            std::os::unix::fs::symlink(&private, repo.join(link)).expect("link");
+        }
+        assert_eq!(put("notes.txt", "true", b"mine".to_vec()).await, 200);
+        assert_eq!(get("notes.txt").await.1.as_ref(), b"mine");
+        assert_eq!(put("leak", "true", b"mine".to_vec()).await, 400);
+        assert_eq!(get("leak").await.0, 400);
+        let kept = std::fs::read_to_string(&private).expect("read");
+        assert_eq!(kept, "private");
+    }
     // A machine the project is not on.
     let (code, v) = s.get(&format!("{files}?host=box")).await;
     assert_eq!(code, 404, "{v}");

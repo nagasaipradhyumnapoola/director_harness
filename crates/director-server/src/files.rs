@@ -3,6 +3,7 @@
 //! Nothing outside that folder is listed, read or written, also when a link
 //! in the project leads there.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
@@ -207,19 +208,26 @@ fn put(file: &Path, bytes: &[u8], replace: bool) -> Result<(), ApiError> {
     if old.is_some() && !replace {
         return Err(ApiError::bad(format!("{} already exists", file.display())));
     }
-    let name = file
-        .file_name()
-        .ok_or_else(|| ApiError::bad("that is not a file's name"))?;
-    let mut tmp = std::ffi::OsString::from(".director-upload.");
-    tmp.push(name);
-    let tmp = file.with_file_name(tmp);
-    let done = std::fs::write(&tmp, bytes)
-        .and_then(|()| match &old {
-            // A script stays one that can be run.
-            Some(m) => std::fs::set_permissions(&tmp, m.permissions()),
-            None => Ok(()),
-        })
-        .and_then(|()| std::fs::rename(&tmp, file));
+    let mut random = [0u8; 8];
+    getrandom::fill(&mut random).map_err(ApiError::internal)?;
+    let tmp = file.with_file_name(format!(
+        ".director-upload.{:016x}",
+        u64::from_ne_bytes(random)
+    ));
+    // Only a file that was not there: the repository may have a link of
+    // that name, and writing would follow it out of the project.
+    let mut f = std::fs::File::options()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .map_err(|e| failed(file, &e))?;
+    let written = f.write_all(bytes).and_then(|()| match &old {
+        // A script stays one that can be run.
+        Some(m) => f.set_permissions(m.permissions()),
+        None => Ok(()),
+    });
+    drop(f);
+    let done = written.and_then(|()| std::fs::rename(&tmp, file));
     done.map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         failed(file, &e)
