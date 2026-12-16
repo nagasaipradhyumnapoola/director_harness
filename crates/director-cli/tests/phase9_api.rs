@@ -200,6 +200,119 @@ async fn the_app_connects_pushes_and_catches_up() {
     assert_eq!(v["connected"], false, "{v}");
 }
 
+/// While the server runs, machines are deleted at the time the user chose,
+/// first those whose time came while it did not.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_machine_is_deleted_at_its_time_by_the_server() {
+    use std::sync::{Arc, Mutex};
+    let tmp = tempfile::tempdir().expect("tmp");
+    let home = tmp.path().join("home");
+    let labels = |names: &[&str]| -> Arc<Mutex<Vec<String>>> {
+        Arc::new(Mutex::new(names.iter().map(|n| (*n).to_owned()).collect()))
+    };
+    let there = labels(&["l-over", "l-later", "l-busy"]);
+    let (t1, t2) = (there.clone(), there.clone());
+    let app = Router::new()
+        .route(
+            "/servers",
+            get(
+                move |axum::extract::Query(q): axum::extract::Query<
+                    std::collections::BTreeMap<String, String>,
+                >| async move {
+                    let want = q["label_selector"]
+                        .trim_start_matches("director=")
+                        .to_owned();
+                    let t = t1.lock().expect("lock");
+                    let found = t.iter().position(|l| *l == want);
+                    axum::Json(json!({"servers": found.map(|i| json!({
+                        "id": i, "status": "running"})).into_iter().collect::<Vec<_>>()}))
+                },
+            ),
+        )
+        .route(
+            "/servers/{id}",
+            axum::routing::delete(
+                move |axum::extract::Path(i): axum::extract::Path<usize>| async move {
+                    t2.lock().expect("lock")[i] = "deleted".into();
+                    axum::http::StatusCode::NO_CONTENT
+                },
+            ),
+        );
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let url = format!("http://{}", l.local_addr().expect("addr"));
+    tokio::spawn(async move { axum::serve(l, app).await.expect("provider") });
+
+    // None of them was ever set up, so no work can be there; the busy one
+    // was requested just now, so it may be about to be.
+    let now = chrono::Utc::now();
+    let ago = |h: i64| (now - chrono::Duration::hours(h)).to_rfc3339();
+    let machine = |name: &str, requested: i64, ends: i64| {
+        json!({"name": name, "label": format!("l-{name}"), "id": null, "address": null,
+            "requested_at": ago(requested), "deleted_at": null, "ends": {"at": ago(ends)},
+            "offer": {"provider": "hetzner", "size": "cx23", "region": "fsn1", "cpus": 2,
+                "memory_mb": 4096, "disk_gb": 40, "arch": "x86_64",
+                "price": {"hourly": 0.01, "monthly": 5.0, "currency": "EUR"}}})
+    };
+    std::fs::create_dir_all(&home).expect("home");
+    std::fs::write(
+        home.join("machines.json"),
+        json!({"machines": [
+            machine("over", 50, 2), machine("later", 50, -2), machine("busy", 0, 0)]})
+        .to_string(),
+    )
+    .expect("write");
+
+    let api = Api::start(
+        &home,
+        &[("DIRECTOR_COMPUTE_API", &url), ("HCLOUD_TOKEN", "t")],
+    )
+    .await;
+    let mut list = Value::Null;
+    for _ in 0..60 {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        (_, list) = api.get("/machines").await;
+        if list[2]["note"].is_string() {
+            break;
+        }
+    }
+    assert!(list[0]["deleted_at"].is_string(), "{list}");
+    assert!(
+        list[1]["deleted_at"].is_null() && list[1]["note"].is_null(),
+        "{list}"
+    );
+    assert!(list[2]["deleted_at"].is_null(), "{list}");
+    assert!(
+        list[2]["note"]
+            .as_str()
+            .expect("note")
+            .contains("being set up"),
+        "{list}"
+    );
+    assert_eq!(
+        *there.lock().expect("lock"),
+        ["deleted", "l-later", "l-busy"]
+    );
+
+    // The app sets and clears the time.
+    let at = now + chrono::Duration::hours(30);
+    let set = "/machines/later/schedule";
+    api.ok(set, json!({"delete_at": at, "anyway": true})).await;
+    let (_, list) = api.get("/machines").await;
+    assert_eq!(list[1]["delete_anyway"], true, "{list}");
+    assert!(list[1]["delete_at"].is_string(), "{list}");
+    let (code, v) = api.post(set, json!({"delete_at": ago(1)})).await;
+    assert_eq!(code, 422, "{v}");
+    api.ok(set, json!({"delete_at": null})).await;
+    let (_, list) = api.get("/machines").await;
+    assert!(list[1]["delete_at"].is_null(), "{list}");
+    let (code, _) = api
+        .post("/machines/over/schedule", json!({"delete_at": at}))
+        .await;
+    assert_eq!(code, 422, "it is gone");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_app_spends_nothing_that_was_not_accepted() {
     let tmp = tempfile::tempdir().expect("tmp");

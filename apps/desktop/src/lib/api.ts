@@ -379,8 +379,15 @@ export type MachineRow = {
   address: string | null;
   state: string;
   requested_at: string;
+  deleted_at: string | null;
   price: Price;
   estimated_cost: number;
+  /** When Director deletes it, if the user chose a time. */
+  delete_at: string | null;
+  /** Also with unfinished work on it. */
+  delete_anyway: boolean;
+  /** Why it was kept after that time, or what deleting it left to do. */
+  note: string | null;
 };
 /** `by_end` is null when there is too little to tell. */
 export type Cost = { so_far: number; by_end: number | null };
@@ -618,8 +625,12 @@ export class Client {
     size: string;
     region: string;
     accept_monthly: number;
+    delete_in_hours?: number;
   }) => this.call<{ name: string; address: string }>("POST", "/machines", m);
   costs = () => this.call<Costs>("GET", "/costs");
+  /** `at` null: it stays until the user deletes it. */
+  scheduleMachine = (name: string, at: Date | null, anyway: boolean) =>
+    this.call<{ delete_at: string | null }>("POST", `/machines/${name}/schedule`, { delete_at: at, anyway });
   deleteMachine = (name: string) =>
     this.call<{ estimated_cost: number; currency: string }>("POST", `/machines/${name}/delete`, { confirm: name });
   providers = () => this.call<{ presets: Preset[]; accounts: Account[]; keychain: string }>("GET", "/providers");

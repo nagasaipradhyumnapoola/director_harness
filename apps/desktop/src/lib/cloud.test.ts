@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { CloudJob, CloudStatus, CloudView } from "./api";
-import { acceptable, heading, jobLook, money, relationLook, setupSteps, shownPath, size, unsynced, validName } from "./cloud";
+import type { CloudJob, CloudStatus, CloudView, MachineRow } from "./api";
+import { acceptable, ending, forInput, heading, jobLook, money, relationLook, setupSteps, shownPath, size, split, unsynced, validName } from "./cloud";
 
 type Connected = Extract<CloudView, { connected: true }>;
 
@@ -112,5 +112,36 @@ describe("prices and sizes", () => {
   it("knows a usable machine name", () => {
     expect(["box", "a", "my-box-2"].every(validName)).toBe(true);
     expect(["", "-a", "a-", "Box", "a b", "x".repeat(41)].some(validName)).toBe(false);
+  });
+});
+
+describe("a machine that is deleted at a chosen time", () => {
+  const now = new Date("2026-12-16T12:00:00Z");
+  const row = (o: Partial<MachineRow>): MachineRow => ({
+    name: "box", provider: "hetzner", size: "cx23", region: "fsn1", address: null, state: "running",
+    requested_at: "2026-12-16T00:00:00Z", deleted_at: null, price: { hourly: 0.01, monthly: 5, currency: "EUR" },
+    estimated_cost: 0.12, delete_at: null, delete_anyway: false, note: null, ...o,
+  });
+  it("says when, and warns near the end", () => {
+    expect(ending(row({}), now)).toBeNull();
+    expect(ending(row({ delete_at: "2026-12-17T12:00:00Z" }), now)?.tone).toBe("idle");
+    expect(ending(row({ delete_at: "2026-12-16T12:39:30Z" }), now)).toEqual({ tone: "warning", text: "Will be deleted in 40 min" });
+    expect(ending(row({ delete_at: "2026-12-16T11:59:00Z" }), now)?.tone).toBe("warning");
+  });
+  it("says why it was kept", () => {
+    const e = ending(row({ delete_at: "2026-12-16T11:00:00Z", note: "a runtime's task is running there" }), now);
+    expect(e?.tone).toBe("warning");
+    expect(e?.text).toContain("still charged: a runtime's task");
+  });
+  it("shows one that went at its time for two days", () => {
+    const ended = row({ delete_at: "2026-12-16T10:00:00Z", deleted_at: "2026-12-16T10:00:20Z" });
+    const old = row({ delete_at: "2026-12-13T10:00:00Z", deleted_at: "2026-12-13T10:00:20Z" });
+    const byHand = row({ deleted_at: "2026-12-16T10:00:00Z" });
+    const live = row({});
+    expect(split([ended, old, byHand, live], now)).toEqual({ live: [live], ended: [ended] });
+  });
+  it("gives an input the time on this clock", () => {
+    expect(forInput(new Date(2026, 0, 5, 7, 3))).toBe("2026-01-05T07:03");
+    expect(new Date(forInput(new Date(2026, 0, 5, 7, 3)))).toEqual(new Date(2026, 0, 5, 7, 3));
   });
 });

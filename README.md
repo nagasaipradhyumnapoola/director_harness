@@ -232,6 +232,7 @@ director host deploy box --model <preset/model> --env ANTHROPIC_API_KEY --allow-
 director machine sizes hetzner
 director machine create box --provider hetzner --size <size> --region <region>
 director machine delete box                         # a machine costs money until it is deleted
+director machine schedule box --in 8h               # delete it later; kept while work on it is unfinished
 director costs                                      # this month so far, and where it is heading
 ```
 
@@ -282,7 +283,7 @@ Rust + Tokio, SQLite (SQLx, FTS5), Axum local API, Tauri 2 + React + TypeScript 
 |---|---|
 | [MASTER_REQUIREMENTS](docs/MASTER_REQUIREMENTS.md) | Requirements R-001…R-096 with phase and acceptance test |
 | [ARCHITECTURE](docs/ARCHITECTURE.md) | Process model, layers, storage |
-| [ARCHITECTURE_DECISIONS](docs/ARCHITECTURE_DECISIONS.md) | ADR-001…ADR-034 |
+| [ARCHITECTURE_DECISIONS](docs/ARCHITECTURE_DECISIONS.md) | ADR-001…ADR-035 |
 | [RUNTIME_CONTRACTS](docs/RUNTIME_CONTRACTS.md) | Records, state machine, local API draft |
 | [SECURITY_MODEL](docs/SECURITY_MODEL.md) | Trust boundaries, threats, defaults |
 | [HARNESS_RESEARCH](docs/HARNESS_RESEARCH.md) | Benchmarks and harness research with sources |

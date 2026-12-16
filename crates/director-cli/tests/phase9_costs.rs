@@ -135,12 +135,9 @@ async fn costs_come_from_the_records_and_unknown_ones_are_said() {
         address: None,
         requested_at: now - Duration::days(400),
         deleted_at: None,
+        ends: None,
     };
-    Machines {
-        machines: vec![box_],
-    }
-    .save(home)
-    .expect("save");
+    Machines::update(home, |all| all.machines = vec![box_]).expect("save");
     let v: Value = serde_json::from_str(&costs(home, true)).expect("json");
     // Every month has at least 672 hours, so a kept machine costs its
     // monthly price. Currencies stay apart.

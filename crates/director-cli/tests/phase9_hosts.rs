@@ -611,12 +611,8 @@ mod linux {
         fake.display().to_string()
     }
 
-    /// §149 on a stand-in for Hetzner's API: a price is shown and accepted,
-    /// the machine is created and set up over a checked connection, the
-    /// project is installed and works there, the cost is visible, and
-    /// deleting the machine ends it.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn s149_a_machine_is_created_used_paid_for_and_deleted() {
+    /// A stand-in for Hetzner's API, and the machines it has.
+    async fn fake_hetzner() -> (std::sync::Arc<std::sync::Mutex<Vec<Value>>>, String) {
         use axum::{
             Json, Router,
             routing::{delete, get},
@@ -624,9 +620,6 @@ mod linux {
         use serde_json::json;
         use std::sync::{Arc, Mutex};
 
-        let tmp = tempfile::tempdir().expect("tmp");
-        let root = tmp.path().canonicalize().expect("root");
-        let there = root.join("machine");
         let servers: Arc<Mutex<Vec<Value>>> = Arc::default();
         let (s1, s2, s3) = (servers.clone(), servers.clone(), servers.clone());
         let price = |h: &str, m: &str| {
@@ -664,7 +657,19 @@ mod linux {
             .expect("bind");
         let api = format!("http://{}", l.local_addr().expect("addr"));
         tokio::spawn(async move { axum::serve(l, app).await.expect("api") });
+        (servers, api)
+    }
 
+    /// §149 on a stand-in for Hetzner's API: a price is shown and accepted,
+    /// the machine is created and set up over a checked connection, the
+    /// project is installed and works there, the cost is visible, and
+    /// deleting the machine ends it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn s149_a_machine_is_created_used_paid_for_and_deleted() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let root = tmp.path().canonicalize().expect("root");
+        let there = root.join("machine");
+        let (servers, api) = fake_hetzner().await;
         let mut laptop = Laptop::new(&root);
         laptop.env.extend([
             ("DIRECTOR_SSH".to_owned(), fake_ssh(&root, &there)),
@@ -733,6 +738,188 @@ mod linux {
         // What it cost stays on record.
         let all = laptop.json(&["machine", "list", "--all"]).await;
         assert_eq!(all[0]["state"], "deleted", "{all}");
+    }
+
+    /// Moves the time `box` is to be deleted at into the past.
+    fn its_time_comes(laptop: &Laptop) {
+        let f = laptop.home.join("machines.json");
+        let mut v: Value =
+            serde_json::from_slice(&std::fs::read(&f).expect("machines")).expect("json");
+        for m in v["machines"].as_array_mut().expect("list") {
+            if m["deleted_at"].is_null() {
+                m["ends"]["at"] = "2026-01-01T00:00:00Z".into();
+            }
+        }
+        std::fs::write(&f, v.to_string()).expect("write");
+    }
+
+    /// Scheduled shutdown (§69): the machine is deleted at the time the
+    /// user chose, but not while work there is unfinished, is only there,
+    /// or cannot be checked, unless the user said so.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn s69_a_machine_is_deleted_at_its_time_and_not_with_work_on_it() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let root = tmp.path().canonicalize().expect("root");
+        let there = root.join("machine");
+        let (servers, api) = fake_hetzner().await;
+        let (relay, admin) = start_relay(&root.join("relay")).await;
+        let mut laptop = Laptop::new(&root);
+        laptop.env.extend([
+            ("DIRECTOR_SSH".to_owned(), fake_ssh(&root, &there)),
+            ("DIRECTOR_COMPUTE_API".to_owned(), api),
+            ("HCLOUD_TOKEN".to_owned(), "test-token".to_owned()),
+            ("DIRECTOR_RELAY_ADMIN".to_owned(), admin.clone()),
+        ]);
+        let create = |more: &[&'static str]| {
+            let mut a = "machine create box --provider hetzner --size cx23 --region fsn1 \
+                         --accept-monthly 5.60"
+                .split_whitespace()
+                .collect::<Vec<_>>();
+            a.extend(more);
+            a
+        };
+        let there_are = |n: usize| assert_eq!(servers.lock().expect("lock").len(), n);
+        // One answer of `machine due`, about one machine.
+        async fn due(laptop: &Laptop) -> (bool, String) {
+            let v = laptop.json(&["machine", "due"]).await;
+            assert_eq!(v.as_array().map(Vec::len), Some(1), "{v}");
+            (
+                v[0]["deleted"] == true,
+                v[0]["note"].as_str().unwrap_or_default().to_owned(),
+            )
+        }
+
+        let (ok, _, err) = laptop.run(&create(&["--delete-in", "soon"])).await;
+        assert!(!ok && err.contains("8h"), "{err}");
+        there_are(0);
+        let made = laptop.json(&create(&["--delete-in", "8h"])).await;
+        assert!(made["delete_at"].is_string(), "{made}");
+        let v = laptop.json(&["machine", "due"]).await;
+        assert_eq!(v, serde_json::json!([]), "its time has not come");
+
+        // The project runs there.
+        std::fs::write(laptop.repo.join("notes.md"), "# Notes\n").expect("write");
+        laptop.ok(&["versions", "init"]).await;
+        let project = project_id(&laptop.home);
+        let token = director_cloud::relay::add_device_remote(&relay, &admin, "laptop", &project)
+            .await
+            .expect("token");
+        laptop.env.push(("DIRECTOR_RELAY_TOKEN".into(), token));
+        laptop
+            .ok(&["cloud", "connect", "--device", "laptop", "relay", &relay])
+            .await;
+        laptop.ok(&["cloud", "push"]).await;
+        let dir = there.join("work");
+        let dir = dir.to_str().expect("path");
+        laptop.ok(&["host", "deploy", "box", "--dir", dir]).await;
+
+        // A file that is only there keeps it.
+        its_time_comes(&laptop);
+        std::fs::write(there.join("work/only-there.txt"), "x").expect("write");
+        let (gone, why) = due(&laptop).await;
+        assert!(
+            !gone && why.contains("1 changed file(s) only there"),
+            "{why}"
+        );
+        let list = laptop.json(&["machine", "list"]).await;
+        assert_eq!(list[0]["note"], why.as_str(), "{list}");
+        std::fs::remove_file(there.join("work/only-there.txt")).expect("remove");
+
+        // So does a version that never reached the cloud.
+        let far = |args: &'static str| {
+            let mut a = vec!["host", "shell", "box", "--dir", dir, "--", "sh", "-c"];
+            a.push(args);
+            a
+        };
+        std::fs::write(there.join("work/notes.md"), "# Changed there\n").expect("write");
+        laptop
+            .ok(&far(
+                "\"$HOME/.director/bin/director\" versions checkpoint --message there",
+            ))
+            .await;
+        let (gone, why) = due(&laptop).await;
+        assert!(!gone && why.contains("not in the cloud"), "{why}");
+        laptop
+            .ok(&far("set -a; . \"$HOME\"/.director/runtimes/*/env; \
+                 \"$HOME/.director/bin/director\" cloud push"))
+            .await;
+
+        // So does a worker of an Orchestrator.
+        let mut worker = laptop
+            .command(&far("exec \"$HOME/.director/bin/director\" worker"))
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .expect("worker");
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        let (gone, why) = due(&laptop).await;
+        assert!(!gone && why.contains("worker"), "{why}");
+        drop(worker.stdin.take());
+        worker.wait().await.expect("worker ends");
+
+        // So does a machine that does not answer.
+        let ssh = laptop.env[0].1.clone();
+        laptop.env[0].1 = "/bin/false".into();
+        let (gone, why) = due(&laptop).await;
+        assert!(!gone && why.contains("could not be checked"), "{why}");
+        laptop.env[0].1 = ssh;
+
+        // The list of hosts may name another machine by now. What is looked
+        // at, and deleted, is the one that was created.
+        laptop.ok(&["host", "stop", "box"]).await;
+        laptop
+            .ok(&["host", "add", "box", "ssh", "other@elsewhere"])
+            .await;
+        there_are(1);
+        let (gone, why) = due(&laptop).await;
+        assert!(gone && why.is_empty(), "{why}");
+        there_are(0);
+        assert!(!laptop.home.join("machines").join("box").exists());
+        let r = laptop.json(&["cloud", "unpair", "box"]).await;
+        assert_eq!(r["revoked"], false, "its relay token went with it");
+        let (ok, _, err) = laptop.run(&["host", "status", "box"]).await;
+        assert!(!ok, "the project is on it no longer: {err}");
+
+        // The user may say that it goes whatever is there. Nothing is set
+        // without a yes, or for a time that has passed, and it can be
+        // called off.
+        laptop.ok(&create(&[])).await;
+        let set = [
+            "machine",
+            "schedule",
+            "box",
+            "--in",
+            "1h",
+            "--even-with-work",
+        ];
+        let (ok, _, err) = laptop.run(&set).await;
+        assert!(!ok && err.contains("--yes"), "{err}");
+        let (ok, _, err) = laptop
+            .run(&[
+                "machine",
+                "schedule",
+                "box",
+                "--at",
+                "2026-01-01 10:00",
+                "--yes",
+            ])
+            .await;
+        assert!(!ok && err.contains("has passed"), "{err}");
+        let (ok, _, _) = laptop.run(&["machine", "schedule", "box", "--yes"]).await;
+        assert!(!ok, "a time, or --off");
+        let mut set = set.to_vec();
+        set.push("--yes");
+        laptop.ok(&set).await;
+        laptop.ok(&["machine", "schedule", "box", "--off"]).await;
+        let list = laptop.json(&["machine", "list"]).await;
+        assert!(list[0]["delete_at"].is_null(), "{list}");
+        laptop.ok(&set).await;
+        its_time_comes(&laptop);
+        laptop.env[0].1 = "/bin/false".into();
+        let (gone, why) = due(&laptop).await;
+        assert!(gone && why.is_empty(), "{why}");
+        there_are(0);
     }
 
     #[tokio::test(flavor = "multi_thread")]

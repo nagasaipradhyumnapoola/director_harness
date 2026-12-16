@@ -202,17 +202,17 @@ pub struct DeployArgs {
 /// Where this project runs on one host: `<state>/cloud/hosts.json`. The
 /// `cloud` folder never leaves this device.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-struct Deployed {
-    host: String,
-    id: String,
-    dir: String,
+pub(crate) struct Deployed {
+    pub host: String,
+    pub id: String,
+    pub dir: String,
 }
 
 fn deployed_path(state: &Path) -> PathBuf {
     state.join("cloud").join("hosts.json")
 }
 
-fn deployments(state: &Path) -> Result<Vec<Deployed>> {
+pub(crate) fn deployments(state: &Path) -> Result<Vec<Deployed>> {
     match std::fs::read(deployed_path(state)) {
         Ok(b) => Ok(serde_json::from_slice(&b)?),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
@@ -223,6 +223,38 @@ fn deployments(state: &Path) -> Result<Vec<Deployed>> {
 fn save_deployments(state: &Path, d: &[Deployed]) -> Result<()> {
     std::fs::write(deployed_path(state), serde_json::to_vec_pretty(d)?)?;
     Ok(())
+}
+
+/// Projects whose runtime is on this host: their state folders and names.
+pub(crate) fn projects_on(home: &Path, host: &str) -> Result<Vec<(PathBuf, String)>> {
+    let known = director_core::home::projects(home);
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(home.join("projects"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let state = e.path();
+        let on = deployments(&state)
+            .with_context(|| format!("{}", deployed_path(&state).display()))?
+            .iter()
+            .any(|d| d.host == host);
+        if on {
+            let name = known.iter().find(|p| p.state_dir == state).map_or_else(
+                || e.file_name().to_string_lossy().into_owned(),
+                |p| p.name.clone(),
+            );
+            out.push((state, name));
+        }
+    }
+    Ok(out)
+}
+
+/// The project is no longer on `host`.
+pub(crate) fn forget_deployment(state: &Path, host: &str) -> Result<()> {
+    let mut all = deployments(state)?;
+    all.retain(|d| d.host != host);
+    save_deployments(state, &all)
 }
 
 fn print_json(v: &impl Serialize) -> Result<()> {
@@ -434,9 +466,7 @@ fn add(name: &str, to: AddTarget, json: bool) -> Result<()> {
     };
     let h = Host::new(name, reach)?;
     let dir = home()?;
-    let mut all = Hosts::load(&dir)?;
-    all.put(h.clone());
-    all.save(&dir)?;
+    Hosts::update(&dir, |all| all.put(h.clone()))?;
     if json {
         return print_json(&h);
     }
@@ -449,9 +479,7 @@ fn add(name: &str, to: AddTarget, json: bool) -> Result<()> {
 
 fn remove(name: &str, json: bool) -> Result<()> {
     let dir = home()?;
-    let mut h = Hosts::load(&dir)?;
-    let removed = h.remove(name);
-    h.save(&dir)?;
+    let removed = Hosts::update(&dir, |h| h.remove(name))?;
     if json {
         return print_json(&json!({ "removed": removed }));
     }
@@ -558,9 +586,7 @@ async fn undeploy(on: OnHost, json: bool) -> Result<()> {
             still_valid.unwrap_or_else(|| "It can no longer use the relay.".into())
         );
     }
-    let mut all = deployments(&state)?;
-    all.retain(|x| x.host != d.host);
-    save_deployments(&state, &all)?;
+    forget_deployment(&state, &d.host)?;
     if json {
         return print_json(&json!({
             "undeployed": d.id,

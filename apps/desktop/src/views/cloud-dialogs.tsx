@@ -8,12 +8,13 @@ import type {
   ComputeProvider,
   DeployOptions,
   HostList,
+  MachineRow,
   Offer,
   Project,
   StorageRequest,
 } from "@/lib/api";
 import { Field, Segments, Shell, useRequest } from "@/components/form";
-import { acceptable, money, monthly, validName } from "@/lib/cloud";
+import { acceptable, forInput, money, monthly, validName } from "@/lib/cloud";
 
 const opt = (s: string) => s.trim() || undefined;
 
@@ -316,6 +317,86 @@ const PROVIDERS: [ComputeProvider, string][] = [
   ["digitalocean", "DigitalOcean"],
 ];
 
+type Hours = "" | "8" | "24" | "168";
+const SOON: [Exclude<Hours, "">, string][] = [
+  ["8", "8 hours"],
+  ["24", "a day"],
+  ["168", "a week"],
+];
+const ENDING =
+  "Director does this while it runs on this computer. If this computer is off then, the machine stays, and is charged, until Director runs again.";
+
+/** When a machine is deleted by itself. */
+export function ScheduleDialog({
+  machine,
+  onClose,
+  onSet,
+}: {
+  machine: MachineRow;
+  onClose: () => void;
+  onSet: (at: Date | null, anyway: boolean) => void;
+}) {
+  const [at, setAt] = useState(() => {
+    const set = machine.delete_at ? new Date(machine.delete_at) : null;
+    return forInput(set && set > new Date() ? set : new Date(Date.now() + 8 * 3_600_000));
+  });
+  const [anyway, setAnyway] = useState(machine.delete_anyway);
+  const when = new Date(at);
+  const good = !Number.isNaN(when.getTime()) && when > new Date();
+  return (
+    <Shell
+      title={`Delete ${machine.name} later`}
+      text={`The machine and its disk at ${machine.provider} are deleted at the time you choose, which ends its charges. It cannot be undone then. Until then you can change or clear the time.`}
+      action="Set time"
+      disabled={!good}
+      onAction={() => onSet(when, anyway)}
+      onClose={onClose}
+    >
+      <Field
+        label="Delete it at"
+        type="datetime-local"
+        value={at}
+        onChange={(e) => setAt(e.target.value)}
+        hint={good ? undefined : "Choose a time that has not passed."}
+        autoFocus
+      />
+      <div className="flex flex-wrap gap-1">
+        {SOON.map(([h, text]) => (
+          <Button
+            key={h}
+            type="button"
+            size="sm"
+            variant="ghost"
+            onClick={() => setAt(forInput(new Date(Date.now() + Number(h) * 3_600_000)))}
+          >
+            In {text}
+          </Button>
+        ))}
+      </div>
+      <label className="flex items-start gap-2 text-[12px] text-text-2">
+        <input type="checkbox" className="mt-0.5" checked={anyway} onChange={(e) => setAnyway(e.target.checked)} />
+        <span>
+          Delete it even with work on it
+          <span className="block text-[11px] text-text-3">
+            Otherwise it is kept, and you are told here, while a task, worker or terminal is running there, a project has
+            changes that are not in the cloud, or it cannot be checked. Other programs you started there do not keep it.
+          </span>
+        </span>
+      </label>
+      <div className="text-[11px] text-text-3">{ENDING}</div>
+      {machine.delete_at && (
+        <button
+          type="button"
+          className="self-start text-[12px] text-text-3 hover:text-text-1"
+          onClick={() => onSet(null, false)}
+        >
+          Clear the time and keep it
+        </button>
+      )}
+    </Shell>
+  );
+}
+
 /** Account, size, then the price in full before anything is created. */
 export function MachineDialog({
   client,
@@ -330,6 +411,7 @@ export function MachineDialog({
     size: string;
     region: string;
     accept_monthly: number;
+    delete_in_hours?: number;
   }) => void;
 }) {
   const [provider, setProvider] = useState<ComputeProvider>("hetzner");
@@ -337,6 +419,7 @@ export function MachineDialog({
   const [offers, setOffers] = useState<Offer[] | null>(null);
   const [chosen, setChosen] = useState<Offer | null>(null);
   const [name, setName] = useState("director-box");
+  const [hours, setHours] = useState<Hours>("");
   const { busy, error, run } = useRequest();
   const reset = (p: ComputeProvider) => {
     setProvider(p);
@@ -355,7 +438,7 @@ export function MachineDialog({
     return (
       <Shell
         title={`Create ${chosen.size} in ${chosen.region}`}
-        text={`${label} charges your account ${monthly(chosen.price)} (${chosen.price.hourly.toFixed(4)} ${chosen.price.currency} an hour) from now until you delete the machine, also while it is switched off. Extra traffic, backups and taxes can add to it.`}
+        text={`${label} charges your account ${monthly(chosen.price)} (${chosen.price.hourly.toFixed(4)} ${chosen.price.currency} an hour) from now until the machine is deleted, also while it is switched off. Extra traffic, backups and taxes can add to it.`}
         action={`Create for ${money(chosen.price.monthly, chosen.price.currency)} a month`}
         disabled={!validName(name)}
         onAction={() =>
@@ -365,6 +448,7 @@ export function MachineDialog({
             size: chosen.size,
             region: chosen.region,
             accept_monthly: acceptable(chosen.price),
+            delete_in_hours: hours ? Number(hours) : undefined,
           })
         }
         onClose={onClose}
@@ -376,6 +460,16 @@ export function MachineDialog({
           hint="Lowercase letters, digits and -."
           autoFocus
         />
+        <div>
+          <div className="mb-1 text-[12px] text-text-2">Delete it again</div>
+          <Segments
+            label="Delete it again"
+            value={hours}
+            onChange={setHours}
+            options={[["", "When I say so"], ...SOON.map(([h, t]): [Hours, string] => [h, `In ${t}`])]}
+          />
+          {hours && <div className="mt-1 text-[11px] text-text-3">{ENDING}</div>}
+        </div>
         <div className="text-[12px] text-text-2">
           {chosen.cpus} cpu · {(chosen.memory_mb / 1024).toFixed(0)} GB memory · {chosen.disk_gb} GB disk · {chosen.arch}
         </div>

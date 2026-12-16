@@ -20,6 +20,24 @@ pub mod seal;
 pub mod store;
 pub mod sync;
 
+/// Runs `f` while no other program of this user is in the same part for the
+/// same `name`, for files that are read, changed and written back.
+pub(crate) fn alone<T>(
+    home: &std::path::Path,
+    name: &str,
+    f: impl FnOnce() -> T,
+) -> std::io::Result<T> {
+    std::fs::create_dir_all(home)?;
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(home.join(format!("{name}.lock")))?;
+    lock.lock()?;
+    // Closing the file ends the lock, also when this program dies.
+    Ok(f())
+}
+
 pub use folder::FolderStore;
 pub use jobs::{Job, JobResult, JobView, Lease, Message, Queued, new_id};
 pub use relay::{Invite, Pairing, Relay, RelayStore};

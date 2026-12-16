@@ -17,7 +17,7 @@ import { LiveDot, PixelGlyph } from "@/components/glyph";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import type { CloudJob, CloudView as View, Client, Costs, HostList, HostProbe, MachineRow, Project, PushPlan } from "@/lib/api";
-import { type StepId, heading, jobLook, money, relationLook, setupSteps, shownPath, size } from "@/lib/cloud";
+import { ending, heading, jobLook, money, relationLook, setupSteps, shownPath, size, split, type StepId } from "@/lib/cloud";
 import { ago } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import {
@@ -27,6 +27,7 @@ import {
   DevicesDialog,
   HostDialog,
   MachineDialog,
+  ScheduleDialog,
   SecretsDialog,
   StorageDialog,
 } from "@/views/cloud-dialogs";
@@ -36,6 +37,7 @@ type Open =
   | { what: "deploy"; host: string }
   | { what: "secrets"; files: string[]; earlier: string[] }
   | { what: "delete"; machine: MachineRow }
+  | { what: "schedule"; machine: MachineRow }
   | { what: "undeploy"; host: string }
   | { what: "disconnect" };
 
@@ -79,7 +81,12 @@ export function CloudView({ client, project }: { client: Client; project: Projec
     void load();
     void loadMachines();
     const i = setInterval(() => void load(), 15_000);
-    return () => clearInterval(i);
+    // A machine can be deleted at its time while this is open.
+    const j = setInterval(() => void loadMachines(), 60_000);
+    return () => {
+      clearInterval(i);
+      clearInterval(j);
+    };
   }, [load, loadMachines]);
 
   /** One action at a time, with its result or its error in words. */
@@ -260,6 +267,7 @@ export function CloudView({ client, project }: { client: Client; project: Projec
             })
           }
           onDelete={(machine) => setOpen({ what: "delete", machine })}
+          onSchedule={(machine) => setOpen({ what: "schedule", machine })}
         />
 
         {costs && costs.totals.length > 0 && <CostsPanel c={costs} />}
@@ -321,7 +329,7 @@ export function CloudView({ client, project }: { client: Client; project: Projec
             setOpen(null);
             void act(`Creating ${m.name}`, async () => {
               const r = await client.createMachine(m);
-              return `${r.name} is ready at ${r.address}. It is charged until you delete it.`;
+              return `${r.name} is ready at ${r.address}. It is charged until ${m.delete_in_hours ? "Director deletes it" : "you delete it"}.`;
             });
           }}
         />
@@ -350,6 +358,20 @@ export function CloudView({ client, project }: { client: Client; project: Projec
         />
       )}
       {open?.what === "catalog" && <CatalogDialog client={client} onClose={() => setOpen(null)} />}
+      {open?.what === "schedule" && (
+        <ScheduleDialog
+          machine={open.machine}
+          onClose={() => setOpen(null)}
+          onSet={(at, anyway) => {
+            const { name } = open.machine;
+            setOpen(null);
+            void act("Setting the time", async () => {
+              await client.scheduleMachine(name, at, anyway);
+              return at ? `${name} will be deleted ${at.toLocaleString()}.` : `${name} stays until you delete it.`;
+            });
+          }}
+        />
+      )}
       {open?.what === "delete" && (
         <ConfirmDialog
           title={`Delete ${open.machine.name}`}
@@ -523,7 +545,7 @@ function Fact({ label, children }: { label: string; children: React.ReactNode })
 function MachinesPanel({
   v,
   hosts,
-  machines,
+  machines: all,
   busy,
   client,
   project,
@@ -534,6 +556,7 @@ function MachinesPanel({
   onStop,
   onForget,
   onDelete,
+  onSchedule,
 }: {
   v: View;
   hosts: HostList | null;
@@ -548,7 +571,9 @@ function MachinesPanel({
   onStop: (host: string) => void;
   onForget: (host: string) => void;
   onDelete: (m: MachineRow) => void;
+  onSchedule: (m: MachineRow) => void;
 }) {
+  const { live: machines, ended } = split(all);
   const ready = v.connected && !!v.status?.cloud_version;
   const runtimes = (v.connected && v.status?.runtimes) || [];
   // A machine that failed half-way has no host, and must still be deletable.
@@ -597,6 +622,7 @@ function MachinesPanel({
             onStop={() => onStop(h.name)}
             onForget={() => onForget(h.name)}
             onDelete={m && (() => onDelete(m))}
+            onSchedule={m && (() => onSchedule(m))}
           />
         );
       })}
@@ -608,10 +634,22 @@ function MachinesPanel({
             <div className="text-[11px] text-text-3">
               {m.provider}: {m.state}. It was not set up; delete it unless you still need it · {money(m.price.monthly, m.price.currency)} a month
             </div>
+            <Ends m={m} busy={busy} onSchedule={() => onSchedule(m)} />
           </div>
           <Button size="sm" variant="danger" onClick={() => onDelete(m)} disabled={busy}>
             Delete
           </Button>
+        </div>
+      ))}
+      {ended.map((m) => (
+        <div key={`${m.name} ${m.requested_at}`} className="flex items-center gap-3 px-3 py-2">
+          <LiveDot tone={m.note ? "warning" : "idle"} />
+          <div className="min-w-0 flex-1 text-text-3">
+            {m.name}
+            <div className="text-[11px]">
+              Deleted at the time you chose; it cost about {money(m.estimated_cost, m.price.currency)}.{m.note && ` ${m.note}`}
+            </div>
+          </div>
         </div>
       ))}
       {machines.length > 0 && (
@@ -625,6 +663,25 @@ function MachinesPanel({
         </div>
       )}
     </Panel>
+  );
+}
+
+/** When this machine is deleted by itself, and the way to choose it. */
+function Ends({ m, busy, onSchedule }: { m: MachineRow; busy: boolean; onSchedule: () => void }) {
+  const e = ending(m);
+  return (
+    <div className="text-[11px] text-text-3">
+      {e && <span className={e.tone === "warning" ? "text-warning" : undefined}>{e.text} · </span>}
+      <button
+        type="button"
+        onClick={onSchedule}
+        disabled={busy}
+        aria-label={e ? `Change when ${m.name} is deleted` : `Delete ${m.name} later`}
+        className="rounded text-text-2 outline-none hover:text-text-1 focus-visible:ring-2 focus-visible:ring-info/60 disabled:opacity-50"
+      >
+        {e ? "Change" : "Delete it later"}
+      </button>
+    </div>
   );
 }
 
@@ -688,6 +745,7 @@ function HostCard(p: {
   onStop: () => void;
   onForget: () => void;
   onDelete: (() => void) | undefined;
+  onSchedule: (() => void) | undefined;
 }) {
   const [probe, setProbe] = useState<HostProbe | string | null>(null);
   const [checking, setChecking] = useState(false);
@@ -717,6 +775,7 @@ function HostCard(p: {
             {p.runtime ? ` · ${p.runtime.state}, ${p.runtime.jobs_today} job(s) and $${p.runtime.usd_today.toFixed(2)} today` : ""}
             {p.machine ? ` · ${money(p.machine.price.monthly, p.machine.price.currency)} a month` : ""}
           </div>
+          {p.machine && p.onSchedule && <Ends m={p.machine} busy={p.busy} onSchedule={p.onSchedule} />}
         </div>
         <Button size="sm" variant="ghost" onClick={() => void check()} disabled={checking}>
           {checking ? "Checking" : "Check"}

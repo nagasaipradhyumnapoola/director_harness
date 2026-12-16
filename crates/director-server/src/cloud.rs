@@ -18,6 +18,8 @@ use super::*;
 /// How often the interval is checked, and the shortest one allowed.
 const TICK: Duration = Duration::from_secs(30);
 const MIN_MINUTES: i64 = 5;
+/// A machine that was kept after its time is looked at again after this.
+const AGAIN_MINUTES: i64 = 10;
 
 /// What the last automatic push of a project did.
 #[derive(Debug, Clone, Serialize)]
@@ -57,6 +59,7 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/machines/connect", post(connect_provider_account))
         .route("/machines/sizes", get(sizes))
         .route("/machines/{name}/delete", post(delete_machine))
+        .route("/machines/{name}/schedule", post(schedule_machine))
 }
 
 /// Runs `director <args>` and returns the JSON it printed.
@@ -625,7 +628,7 @@ async fn costs(State(s): State<AppState>) -> ApiResult {
 }
 
 async fn machines(State(s): State<AppState>) -> ApiResult {
-    director(&s, words(["machine", "--json", "list"]), vec![]).await
+    director(&s, words(["machine", "--json", "list", "--all"]), vec![]).await
 }
 
 #[derive(Deserialize)]
@@ -678,6 +681,8 @@ struct NewMachine {
     /// The monthly price the user was shown and accepted. The provider is
     /// asked again, and a higher price creates nothing.
     accept_monthly: f64,
+    /// Delete it again after this long.
+    delete_in_hours: Option<u32>,
 }
 
 async fn create_machine(State(s): State<AppState>, Json(b): Json<NewMachine>) -> ApiResult {
@@ -685,7 +690,7 @@ async fn create_machine(State(s): State<AppState>, Json(b): Json<NewMachine>) ->
         return Err(ApiError::bad("accept the monthly price you were shown"));
     }
     let _one = changing(&s)?;
-    let args = vec![
+    let mut args = vec![
         "machine".into(),
         "--json".into(),
         "create".into(),
@@ -693,9 +698,11 @@ async fn create_machine(State(s): State<AppState>, Json(b): Json<NewMachine>) ->
         format!("--size={}", b.size),
         format!("--region={}", b.region),
         format!("--accept-monthly={}", b.accept_monthly),
-        "--".into(),
-        b.name.trim().to_owned(),
     ];
+    if let Some(h) = b.delete_in_hours {
+        args.push(format!("--delete-in={h}h"));
+    }
+    args.extend(["--".into(), b.name.trim().to_owned()]);
     director(&s, args, vec![]).await
 }
 
@@ -722,6 +729,72 @@ async fn delete_machine(
         vec![],
     )
     .await
+}
+
+#[derive(Deserialize)]
+struct Schedule {
+    /// Null keeps the machine until the user deletes it.
+    delete_at: Option<DateTime<Utc>>,
+    /// Also when work there is unfinished or it cannot be checked.
+    #[serde(default)]
+    anyway: bool,
+}
+
+async fn schedule_machine(
+    State(s): State<AppState>,
+    UrlPath(name): UrlPath<String>,
+    Json(b): Json<Schedule>,
+) -> ApiResult {
+    let _one = changing(&s)?;
+    let mut args = words(["machine", "--json", "schedule", "--yes"]);
+    match b.delete_at {
+        Some(t) => {
+            args.push(format!("--at={}", t.to_rfc3339()));
+            if b.anyway {
+                args.push("--even-with-work".into());
+            }
+        }
+        None => args.push("--off".into()),
+    }
+    args.extend(["--".into(), name]);
+    director(&s, args, vec![]).await
+}
+
+/// Deletes machines at the time the user chose, for as long as the server
+/// runs; first those whose time came while it did not. What may be deleted
+/// is decided by `director machine due`, and why one was kept is on its
+/// record, which the app shows.
+pub(super) async fn end_machines(s: AppState) {
+    let mut tick = tokio::time::interval(TICK);
+    loop {
+        tick.tick().await;
+        let due = std::fs::read(s.0.home.join("machines.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .is_some_and(|v| machine_due(&v, Utc::now()));
+        // A machine that is being created or deleted goes first.
+        let Some(_one) = due.then(|| changing(&s).ok()).flatten() else {
+            continue;
+        };
+        if let Err(e) = director(&s, words(["machine", "--json", "due"]), vec![]).await {
+            eprintln!("{} machines that are due: {}", Utc::now(), e.1);
+        }
+    }
+}
+
+/// Whether the records hold a machine to delete now.
+fn machine_due(records: &Value, now: DateTime<Utc>) -> bool {
+    let time = |v: &Value| v.as_str().and_then(|t| t.parse::<DateTime<Utc>>().ok());
+    records["machines"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|m| {
+            m["deleted_at"].is_null()
+                && time(&m["ends"]["at"]).is_some_and(|t| t <= now)
+                && time(&m["ends"]["note"]["at"])
+                    .is_none_or(|t| now - t >= chrono::Duration::minutes(AGAIN_MINUTES))
+        })
 }
 
 /// Hosts and machines are kept in files one command rewrites at a time.
@@ -790,6 +863,22 @@ fn running(s: &AppState, p: &Project) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_machine_is_due_once_and_then_now_and_again() {
+        let t: DateTime<Utc> = "2026-12-16T12:00:00Z".parse().expect("time");
+        let due = |m: Value| machine_due(&json!({ "machines": [m] }), t);
+        let at = |s: &str| json!({"deleted_at": null, "ends": {"at": s}});
+        assert!(!due(json!({"deleted_at": null})));
+        assert!(!due(at("2026-12-16T12:00:01Z")) && due(at("2026-12-16T12:00:00Z")));
+        let mut m = at("2026-12-16T11:00:00Z");
+        m["ends"]["note"] = json!({"at": "2026-12-16T11:51:00Z", "why": "busy"});
+        assert!(!due(m.clone()), "it was looked at nine minutes ago");
+        m["ends"]["note"]["at"] = json!("2026-12-16T11:50:00Z");
+        assert!(due(m.clone()));
+        m["deleted_at"] = json!("2026-12-16T11:55:00Z");
+        assert!(!due(m));
+    }
 
     #[test]
     fn an_interval_is_never_shorter_than_allowed() {

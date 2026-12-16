@@ -41,8 +41,9 @@ pub struct Cost {
 }
 
 /// `m` in the month of `now`: started hours, up to the monthly price. By
-/// the end means if it is kept until then, switched on or off. `None` when
-/// it was deleted before the month began.
+/// the end means if it is kept until then, switched on or off, or until the
+/// time the user chose to delete it. `None` when it was deleted before the
+/// month began.
 pub fn machine(m: &Machine, now: DateTime<Utc>) -> Option<Cost> {
     let (start, end) = month(now);
     let from = m.requested_at.max(start);
@@ -57,7 +58,12 @@ pub fn machine(m: &Machine, now: DateTime<Utc>) -> Option<Cost> {
     };
     Some(Cost {
         so_far: until(m.deleted_at.unwrap_or(now).min(now)),
-        by_end: Some(until(m.deleted_at.unwrap_or(end))),
+        // One that is still there after its time may stay: count all of it.
+        by_end: Some(until(
+            m.deleted_at
+                .or(m.ends.as_ref().map(|e| e.at).filter(|t| *t > now))
+                .map_or(end, |t| t.min(end)),
+        )),
     })
 }
 
@@ -137,6 +143,7 @@ mod tests {
             address: None,
             requested_at: at(from),
             deleted_at: deleted.map(at),
+            ends: None,
         }
     }
 
@@ -168,6 +175,21 @@ mod tests {
         let c = machine(&box_("2026-12-15T22:30:00Z", None), now).expect("cost");
         near(c.so_far, 0.02);
         near(c.by_end.expect("end"), (16.0 * 24.0 + 2.0) * 0.01);
+        // With a time to be deleted at, only until then; once that has
+        // passed and it is still there, there is no telling.
+        let mut m = box_("2026-12-15T00:00:00Z", None);
+        for (t, want) in [
+            ("2026-12-16T12:00:00Z", 0.36),
+            ("2027-02-01T00:00:00Z", 17.0 * 24.0 * 0.01),
+            ("2026-12-15T12:00:00Z", 17.0 * 24.0 * 0.01),
+        ] {
+            m.ends = Some(crate::provision::Ending {
+                at: at(t),
+                anyway: false,
+                note: None,
+            });
+            near(machine(&m, now).and_then(|c| c.by_end).expect("end"), want);
+        }
         // Deleted this month: it costs no more than it did.
         let m = box_("2026-12-02T00:00:00Z", Some("2026-12-03T00:00:00Z"));
         let c = machine(&m, now).expect("cost");

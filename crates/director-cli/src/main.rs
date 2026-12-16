@@ -7,6 +7,7 @@ mod environment_cmd;
 mod eval_cmd;
 mod host_cmd;
 mod machine_cmd;
+mod machine_ends;
 mod memory_cmd;
 mod orchestrate_cmd;
 mod profiles_cmd;

@@ -152,9 +152,37 @@ pub struct Machine {
     pub address: Option<String>,
     pub requested_at: DateTime<Utc>,
     pub deleted_at: Option<DateTime<Utc>>,
+    /// When the user wants it deleted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ends: Option<Ending>,
+}
+
+/// A time to delete a machine at.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Ending {
+    pub at: DateTime<Utc>,
+    /// Delete it also when work there is unfinished or it cannot be looked
+    /// at.
+    #[serde(default)]
+    pub anyway: bool,
+    /// Why it is still there after that time, or what is left to do after
+    /// it was deleted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<Note>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Note {
+    pub at: DateTime<Utc>,
+    pub why: String,
 }
 
 impl Machine {
+    /// Whether the time the user chose to delete it has come.
+    pub fn due(&self, now: DateTime<Utc>) -> bool {
+        self.deleted_at.is_none() && self.ends.as_ref().is_some_and(|e| e.at <= now)
+    }
+
     /// What it has cost so far by the provider's hourly price. Started
     /// hours count whole, as Hetzner bills them; DigitalOcean bills by the
     /// second, so there this is up to an hour too high.
@@ -673,6 +701,12 @@ impl Keys {
         Ok(format!("#cloud-config\n{v}\n"))
     }
 
+    /// Whether [`Self::finish`] got far enough for the user's work to be
+    /// there.
+    pub fn set_up(&self) -> bool {
+        self.known_hosts().exists() && !self.dir.join("first_host_key").exists()
+    }
+
     /// Records `public` as the only host key accepted for `address`.
     pub fn trust(&self, address: &str, public: &str) -> Result<(), ProvisionError> {
         let mut w = public.split_whitespace();
@@ -785,7 +819,19 @@ impl Machines {
         }
     }
 
-    pub fn save(&self, home: &Path) -> Result<(), ProvisionError> {
+    /// Changes the list as it is now, while nothing else changes it. The
+    /// app deletes machines at their time while a command may be creating
+    /// another, so a list read earlier must not be written back.
+    pub fn update<T>(home: &Path, f: impl FnOnce(&mut Self) -> T) -> Result<T, ProvisionError> {
+        crate::alone(home, "machines", || {
+            let mut all = Self::load(home)?;
+            let out = f(&mut all);
+            all.save(home)?;
+            Ok(out)
+        })?
+    }
+
+    fn save(&self, home: &Path) -> Result<(), ProvisionError> {
         std::fs::create_dir_all(home)?;
         let tmp = home.join("machines.json.tmp");
         let b =
@@ -793,6 +839,11 @@ impl Machines {
         std::fs::write(&tmp, b)?;
         std::fs::rename(&tmp, home.join("machines.json"))?;
         Ok(())
+    }
+
+    /// The one machine with this label.
+    pub fn labelled(&mut self, label: &str) -> Option<&mut Machine> {
+        self.machines.iter_mut().find(|m| m.label == label)
     }
 
     /// The machine called `name` that has not been deleted.
@@ -833,6 +884,7 @@ mod tests {
             address: None,
             requested_at: Utc::now() - chrono::Duration::hours(hours_ago),
             deleted_at: None,
+            ends: None,
         }
     }
 
@@ -846,6 +898,50 @@ mod tests {
         let mut m = machine(1000);
         m.deleted_at = Some(m.requested_at + chrono::Duration::minutes(30));
         assert!((m.estimated_cost(now) - 0.01).abs() < 1e-9);
+    }
+
+    #[test]
+    fn changes_at_the_same_time_are_all_kept() {
+        let d = tempfile::tempdir().expect("tmp");
+        // A record from before machines could have a time to end.
+        let mut old = serde_json::to_value(machine(1)).expect("json");
+        assert!(old.get("ends").is_none());
+        old["label"] = "old".into();
+        std::fs::write(
+            d.path().join("machines.json"),
+            json!({ "machines": [old] }).to_string(),
+        )
+        .expect("write");
+        std::thread::scope(|s| {
+            for i in 0..8 {
+                let home = d.path();
+                s.spawn(move || {
+                    Machines::update(home, |all| {
+                        let mut m = machine(0);
+                        m.label = format!("m{i}");
+                        all.machines.push(m);
+                    })
+                    .expect("update");
+                });
+            }
+        });
+        let all = Machines::load(d.path()).expect("load");
+        assert_eq!(all.machines.len(), 9);
+    }
+
+    #[test]
+    fn a_machine_is_due_from_its_time_until_it_is_deleted() {
+        let now = Utc::now();
+        let mut m = machine(1);
+        assert!(!m.due(now));
+        m.ends = Some(Ending {
+            at: now,
+            anyway: false,
+            note: None,
+        });
+        assert!(m.due(now) && !m.due(now - chrono::Duration::seconds(1)));
+        m.deleted_at = Some(now);
+        assert!(!m.due(now));
     }
 
     #[test]

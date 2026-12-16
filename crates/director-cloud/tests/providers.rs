@@ -184,6 +184,7 @@ fn machine(offer: &Offer) -> Machine {
         address: None,
         requested_at: chrono::Utc::now(),
         deleted_at: None,
+        ends: None,
     }
 }
 

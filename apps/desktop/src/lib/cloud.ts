@@ -1,7 +1,7 @@
 // What the Cloud view decides from the API's answers, kept apart from the
 // components so it can be tested.
 
-import type { CloudJob, CloudView, Cost, Price } from "./api";
+import type { CloudJob, CloudView, Cost, MachineRow, Price } from "./api";
 import type { Tone } from "./format";
 import { stateLook } from "./format";
 
@@ -95,6 +95,40 @@ export function money(amount: number, currency: string): string {
 /** Where a cost is heading, in words. */
 export const heading = (c: Cost, currency: string) =>
   c.by_end === null ? "too early to tell for the whole month" : `about ${money(c.by_end, currency)} by the end of the month`;
+
+const HOUR = 3_600_000;
+const clock = (t: Date) =>
+  t.toLocaleString(undefined, { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+
+/** When a machine is deleted, or why it was not, in words. Null when the
+ *  user chose no time. */
+export function ending(m: MachineRow, now = new Date()): { tone: Tone; text: string } | null {
+  if (!m.delete_at) return null;
+  const at = new Date(m.delete_at);
+  const left = at.getTime() - now.getTime();
+  if (m.deleted_at) return { tone: m.note ? "warning" : "idle", text: m.note ?? `Deleted ${clock(new Date(m.deleted_at))}` };
+  if (m.note) return { tone: "warning", text: `Kept after its time, and still charged: ${m.note}` };
+  if (left <= 0) return { tone: "warning", text: "Its time has come. Director is about to delete it" };
+  if (left < HOUR) return { tone: "warning", text: `Will be deleted in ${Math.ceil(left / 60_000)} min` };
+  return { tone: "idle", text: `Will be deleted ${clock(at)}` };
+}
+
+/** Machines that are there, and those their time ended in the last two
+ *  days, so that none is missing without a word. */
+export function split(all: MachineRow[], now = new Date()): { live: MachineRow[]; ended: MachineRow[] } {
+  return {
+    live: all.filter((m) => !m.deleted_at),
+    ended: all.filter(
+      (m) => m.deleted_at && m.delete_at && now.getTime() - new Date(m.deleted_at).getTime() < 48 * HOUR,
+    ),
+  };
+}
+
+/** A time as a `datetime-local` input wants it. */
+export function forInput(t: Date): string {
+  const two = (n: number) => String(n).padStart(2, "0");
+  return `${t.getFullYear()}-${two(t.getMonth() + 1)}-${two(t.getDate())}T${two(t.getHours())}:${two(t.getMinutes())}`;
+}
 
 export const monthly = (p: Price) => `${money(p.monthly, p.currency)} a month`;
 

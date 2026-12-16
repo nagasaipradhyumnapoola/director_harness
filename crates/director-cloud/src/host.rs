@@ -771,6 +771,45 @@ exec "$b" "$@"
         self.run(SCRIPT, &a, stdin, limit).await
     }
 
+    /// Work that is going on there now, in words: a task of a runtime, an
+    /// Orchestrator's worker, somebody's terminal. A program started by
+    /// hand and left behind is not noticed.
+    pub async fn going_on(&self) -> Result<Vec<String>, HostError> {
+        // The brackets keep this script's own command line, which `ps`
+        // lists too, from matching. Without `ps` there is no answer, which
+        // is not the answer "nothing".
+        const SCRIPT: &str = r#"
+set -eu
+command -v ps >/dev/null || { echo "ps is not there" >&2; exit 1; }
+b="/$1"; h=$(cd && pwd -P)
+all=$(ps -u "$(id -u)" -o args=)
+printf '%s\n' "$all" | while IFS= read -r a; do
+  case "$a" in
+    "$HOME$b "[w]orker*|"$h$b "[w]orker*) echo worker ;;
+    "$HOME$b run "[-]-task-file*|"$h$b run "[-]-task-file*) echo task ;;
+  esac
+done
+# Logins from elsewhere have where from in brackets at the end.
+{ who 2>/dev/null || true; } | while IFS= read -r a; do
+  case "$a" in *"(:"*) ;; *"("*")") echo terminal ;; esac
+done
+"#;
+        let out = self
+            .ok(SCRIPT, &[BIN], b"", Duration::from_secs(60))
+            .await?;
+        let text = String::from_utf8_lossy(&out);
+        let n = |w: &str| text.lines().filter(|l| l.trim() == w).count();
+        Ok([
+            ("task", "a runtime's task is running there"),
+            ("worker", "an Orchestrator's worker is working there"),
+            ("terminal", "somebody has a terminal open there"),
+        ]
+        .into_iter()
+        .filter(|(w, _)| n(w) > 0)
+        .map(|(_, t)| t.to_owned())
+        .collect())
+    }
+
     /// Starts `director worker` there, which talks on its standard streams.
     /// Dropping the child ends the connection, and with it the worker.
     pub fn worker(&self) -> Result<tokio::process::Child, HostError> {
@@ -1145,7 +1184,17 @@ impl Hosts {
         }
     }
 
-    pub fn save(&self, home: &Path) -> Result<(), HostError> {
+    /// Changes the list as it is now, while nothing else changes it.
+    pub fn update<T>(home: &Path, f: impl FnOnce(&mut Self) -> T) -> Result<T, HostError> {
+        crate::alone(home, "hosts", || {
+            let mut all = Self::load(home)?;
+            let out = f(&mut all);
+            all.save(home)?;
+            Ok(out)
+        })?
+    }
+
+    fn save(&self, home: &Path) -> Result<(), HostError> {
         std::fs::create_dir_all(home)?;
         let tmp = home.join("hosts.json.tmp");
         std::fs::write(

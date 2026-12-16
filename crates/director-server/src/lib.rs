@@ -208,6 +208,7 @@ pub async fn serve(
         }))?,
     )?;
     let auto = tokio::spawn(cloud::auto_sync(state.clone()));
+    let ends = tokio::spawn(cloud::end_machines(state.clone()));
     let terminals = state.0.terminals.clone();
     let ending = terminals.clone();
     let shutdown = async move {
@@ -219,6 +220,7 @@ pub async fn serve(
         .with_graceful_shutdown(shutdown)
         .await;
     auto.abort();
+    ends.abort();
     terminals.close_all();
     let _ = std::fs::remove_file(info);
     r

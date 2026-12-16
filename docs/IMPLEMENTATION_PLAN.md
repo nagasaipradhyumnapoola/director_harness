@@ -261,7 +261,7 @@ Status as of 2026-12-16 (steps refer to the list below):
 | 4 Jobs, leases, fencing | built | `jobs.rs` |
 | 5 Headless runtime and compute | built | `runtime.rs`, `host.rs`; `director runtime serve`, `director host` |
 | 6 Relay and pairing | built | `relay.rs`, `app/`; `director relay serve`, `director cloud pair` |
-| 7 Sync policy and cost governor | manual and interval sync, the reminder on closing, daily job and spend caps, idle exit, machine cost and spending forecasts (`director costs`, ADR-034) built; sync after verification and scheduled shutdown are not | `cloud_cmd.rs`, `provision.rs`, `forecast.rs`, `costs_cmd.rs`, `director-server` `cloud.rs` |
+| 7 Sync policy and cost governor | manual and interval sync, the reminder on closing, daily job and spend caps, idle exit, machine cost and spending forecasts (`director costs`, ADR-034), scheduled deletion of machines (`director machine schedule`, ADR-035) built; sync after verification is not | `cloud_cmd.rs`, `provision.rs`, `forecast.rs`, `costs_cmd.rs`, `machine_ends.rs`, `director-server` `cloud.rs` |
 | 8 Parity rows | agent catalogue, relay, pairing, mobile web client, SSH, WSL, machines, terminals (`director-terminal`, `terminal.rs`, `views/terminals.tsx`), project secrets (`secrets.rs`, `views/secrets.tsx`) and files here and there (`files.rs`, `views/files.tsx`) built; what each still lacks is in its row; the Orchestrator's workers run on other machines (`remote.rs`, `director worker`, ADR-033) | `docs/ORCA_PARITY_MATRIX.md` |
 | 9 Setup | built | `catalog.rs`; `director machine catalog`; the Cloud view's checklist |
 | 10 Surfaces | built | `cloud_cmd.rs`, `host_cmd.rs`, `machine_cmd.rs`, `director-server` `cloud.rs`, `views/cloud.tsx` |

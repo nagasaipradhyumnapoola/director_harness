@@ -10,11 +10,13 @@ use clap::{Args, Subcommand, ValueEnum};
 use director_cloud::{
     catalog::{CATALOG, Support, Use},
     host::Hosts,
-    provision::{Account, Keys, Machine, Machines, Offer, Provider},
+    provision::{Account, Ending, Keys, Machine, Machines, Offer, Provider},
 };
 use director_providers::keys::default_store;
 use serde::Serialize;
 use serde_json::json;
+
+use crate::{host_cmd, machine_ends};
 
 /// Names and messages come from a provider.
 macro_rules! say {
@@ -91,7 +93,38 @@ pub enum MachineCommand {
         /// Without it you are shown the price and asked.
         #[arg(long)]
         accept_monthly: Option<f64>,
+        /// Delete it again after this long, such as 8h or 3d. See
+        /// `director machine schedule`.
+        #[arg(long)]
+        delete_in: Option<String>,
     },
+    /// Delete a machine at a later time, which ends its charges. This
+    /// computer does it, while the app or `director serve` runs. Work there
+    /// that is unfinished or not in the cloud keeps the machine, and you
+    /// are told.
+    #[command(group = clap::ArgGroup::new("when").required(true))]
+    Schedule {
+        name: String,
+        /// After this long: 90m, 8h, 3d.
+        #[arg(long = "in", group = "when")]
+        after: Option<String>,
+        /// At this time: "2026-12-17 22:00" on this computer's clock, or a
+        /// full time with its zone.
+        #[arg(long, group = "when")]
+        at: Option<String>,
+        /// Keep it until you delete it yourself.
+        #[arg(long, group = "when")]
+        off: bool,
+        /// Delete it also when work there is unfinished, or when it cannot
+        /// be checked.
+        #[arg(long, conflicts_with = "off")]
+        even_with_work: bool,
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Delete the machines whose time has come. The app does this by
+    /// itself; without it, run this from a scheduler.
+    Due,
     /// Machines Director created, what they are doing and have cost.
     List {
         /// Deleted ones too.
@@ -119,7 +152,7 @@ fn entry(p: Provider) -> String {
     format!("compute:{}", p.token_env())
 }
 
-fn account(p: Provider) -> Result<Account> {
+pub(crate) fn account(p: Provider) -> Result<Account> {
     let env = p.token_env();
     let token = match std::env::var(env) {
         Ok(t) if !t.trim().is_empty() => t,
@@ -214,7 +247,11 @@ pub async fn run(args: MachineArgs) -> Result<()> {
             size,
             region,
             accept_monthly,
+            delete_in,
         } => {
+            let ends = delete_in
+                .map(|t| machine_ends::after(&t, Utc::now()))
+                .transpose()?;
             create(
                 &home,
                 &name,
@@ -222,10 +259,27 @@ pub async fn run(args: MachineArgs) -> Result<()> {
                 &size,
                 &region,
                 accept_monthly,
+                ends,
                 json,
             )
             .await
         }
+        MachineCommand::Schedule {
+            name,
+            after,
+            at,
+            off: _,
+            even_with_work,
+            yes,
+        } => {
+            let when = match (after, at) {
+                (Some(t), _) => Some(machine_ends::after(&t, Utc::now())?),
+                (_, Some(t)) => Some(machine_ends::at(&t)?),
+                _ => None,
+            };
+            machine_ends::schedule(&home, &name, when, even_with_work, yes, json)
+        }
+        MachineCommand::Due => machine_ends::due(&home, json).await,
         MachineCommand::List { all } => list(&home, all, json).await,
         MachineCommand::Delete { name, yes, force } => delete(&home, &name, yes, force, json).await,
     }
@@ -273,6 +327,7 @@ fn catalog(json: bool) -> Result<()> {
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn create(
     home: &Path,
     name: &str,
@@ -280,15 +335,14 @@ async fn create(
     size: &str,
     region: &str,
     accept_monthly: Option<f64>,
+    ends: Option<chrono::DateTime<Utc>>,
     json: bool,
 ) -> Result<()> {
     let keys = Keys::of(home, name)?;
-    let mut all = Machines::load(home)?;
-    if all.live(name).is_some() {
+    if Machines::load(home)?.live(name).is_some() {
         bail!("there is a machine called {name} already");
     }
-    let mut hosts = Hosts::load(home)?;
-    if hosts.get(name).is_ok() {
+    if Hosts::load(home)?.get(name).is_ok() {
         bail!("there is a host called {name} already");
     }
     let account = account(provider)?;
@@ -308,9 +362,10 @@ async fn create(
         Some(_) => {}
         None => {
             let q = format!(
-                "{}\nIt is charged to your {provider} account until you delete it, also while it \
-                 is switched off. Create it?",
-                describe(&offer)
+                "{}\nIt is charged to your {provider} account until {}, also while it is switched \
+                 off. Create it?",
+                describe(&offer),
+                until(ends)
             );
             if !confirm(&q) {
                 bail!(
@@ -330,7 +385,7 @@ async fn create(
     );
     // Saved before it is asked for, so it can be found and deleted even if
     // this stops half-way.
-    all.machines.push(Machine {
+    let machine = Machine {
         name: name.to_owned(),
         offer,
         label: label.clone(),
@@ -338,37 +393,41 @@ async fn create(
         address: None,
         requested_at: Utc::now(),
         deleted_at: None,
-    });
-    all.save(home)?;
-    let machine = all.live(name).context("just added")?.clone();
+        ends: ends.map(|at| Ending {
+            at,
+            anyway: false,
+            note: None,
+        }),
+    };
+    Machines::update(home, |all| all.machines.push(machine.clone()))?;
     let id = match account.create(&machine, &user_data).await {
         Ok(id) => id,
         Err(e @ director_cloud::provision::ProvisionError::Unknown { .. }) => return Err(e.into()),
         Err(e) => {
             // Refused for certain: there is nothing to keep track of.
-            all.machines.retain(|m| m.label != label);
-            all.save(home)?;
+            Machines::update(home, |all| all.machines.retain(|m| m.label != label))?;
             keys.remove()?;
             return Err(e.into());
         }
     };
-    if let Some(m) = all.live(name) {
-        m.id = Some(id);
-    }
-    all.save(home)?;
+    Machines::update(home, |all| {
+        if let Some(m) = all.labelled(&label) {
+            m.id = Some(id);
+        }
+    })?;
     if !json {
         say!("{provider} is creating {name}. Waiting for it to start.");
     }
     let ready = async {
         let address = wait_for_address(&account, &label).await?;
-        if let Some(m) = all.live(name) {
-            m.address = Some(address.clone());
-        }
-        all.save(home)?;
+        Machines::update(home, |all| {
+            if let Some(m) = all.labelled(&label) {
+                m.address = Some(address.clone());
+            }
+        })?;
         let host = keys.finish(name, &address).await?;
         let probe = host.probe().await?;
-        hosts.put(host);
-        hosts.save(home)?;
+        Hosts::update(home, |all| all.put(host))?;
         anyhow::Ok((address, probe))
     };
     let (address, probe) = ready.await.map_err(|e| {
@@ -380,6 +439,7 @@ async fn create(
     if json {
         return print_json(&json!({
             "name": name, "address": address, "price": machine.offer.price, "probe": probe,
+            "delete_at": ends,
         }));
     }
     say!(
@@ -387,9 +447,19 @@ async fn create(
         probe.cpus,
         probe.memory_mb
     );
-    say!("It costs {} until you delete it.", machine.offer.price);
+    say!("It costs {} until {}.", machine.offer.price, until(ends));
+    if ends.is_some() {
+        say!("{}", machine_ends::WHO_DOES_IT);
+    }
     say!("Put a project on it with `director host deploy {name}`.");
     Ok(())
+}
+
+fn until(ends: Option<chrono::DateTime<Utc>>) -> String {
+    ends.map_or_else(
+        || "you delete it".into(),
+        |t| format!("Director deletes it on {}", machine_ends::shown(t)),
+    )
 }
 
 /// Part of a name that leaves room for the rest of a label.
@@ -442,6 +512,9 @@ async fn list(home: &Path, all: bool, json: bool) -> Result<()> {
                         "region": m.offer.region, "address": m.address, "state": state,
                         "requested_at": m.requested_at, "deleted_at": m.deleted_at,
                         "price": m.offer.price, "estimated_cost": cost,
+                        "delete_at": m.ends.as_ref().map(|e| e.at),
+                        "delete_anyway": m.ends.as_ref().is_some_and(|e| e.anyway),
+                        "note": m.ends.as_ref().and_then(|e| e.note.as_ref()).map(|n| &n.why),
                     })
                 })
                 .collect::<Vec<_>>(),
@@ -461,6 +534,13 @@ async fn list(home: &Path, all: bool, json: bool) -> Result<()> {
             m.offer.price.currency,
             m.offer.price
         );
+        let Some(e) = &m.ends else { continue };
+        match (&e.note, m.deleted_at) {
+            (Some(n), None) => say!("  Kept after {}: {}.", machine_ends::shown(e.at), n.why),
+            (Some(n), Some(_)) => say!("  {}", n.why),
+            (None, None) => say!("  It will be deleted on {}.", machine_ends::shown(e.at)),
+            (None, Some(_)) => {}
+        }
     }
     say!(
         "Costs are estimates from the hourly price. Your provider's bill counts, and a machine \
@@ -469,34 +549,20 @@ async fn list(home: &Path, all: bool, json: bool) -> Result<()> {
     Ok(())
 }
 
-/// Projects whose runtime is on this host, by their state folders.
-fn projects_on(home: &Path, host: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    for e in std::fs::read_dir(home.join("projects"))
-        .into_iter()
-        .flatten()
-        .flatten()
-    {
-        let on = std::fs::read(e.path().join("cloud").join("hosts.json"))
-            .ok()
-            .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
-            .and_then(|v| v.as_array().cloned())
-            .unwrap_or_default();
-        if on.iter().any(|d| d["host"] == host) {
-            out.push(e.file_name().to_string_lossy().into_owned());
-        }
-    }
-    out
-}
-
 async fn delete(home: &Path, name: &str, yes: bool, force: bool, json: bool) -> Result<()> {
-    let mut all = Machines::load(home)?;
-    let m = all
+    let m = Machines::load(home)?
         .live(name)
         .with_context(|| format!("no machine {name}; see `director machine list`"))?
         .clone();
-    let projects = projects_on(home, name);
-    if !projects.is_empty() && !force {
+    let projects: Vec<String> = if force {
+        Vec::new()
+    } else {
+        host_cmd::projects_on(home, name)?
+            .into_iter()
+            .map(|(_, n)| n)
+            .collect()
+    };
+    if !projects.is_empty() {
         bail!(
             "a project still runs on {name} ({}). Run `director host undeploy {name}` in it, \
              which also revokes the machine's relay token, or pass --force",
@@ -511,27 +577,22 @@ async fn delete(home: &Path, name: &str, yes: bool, force: bool, json: bool) -> 
     {
         bail!("nothing was deleted (pass --yes to delete without being asked)");
     }
-    account(m.offer.provider)?.delete(&m).await?;
+    let left = machine_ends::remove(home, &m).await?;
     let now = Utc::now();
-    if let Some(r) = all.live(name) {
-        r.deleted_at = Some(now);
-    }
-    all.save(home)?;
-    let mut hosts = Hosts::load(home)?;
-    hosts.remove(name);
-    hosts.save(home)?;
-    Keys::of(home, name)?.remove()?;
     let mut ended = m.clone();
     ended.deleted_at = Some(now);
     let cost = ended.estimated_cost(now);
     if json {
         return print_json(&json!({ "deleted": name, "estimated_cost": cost,
-            "currency": m.offer.price.currency }));
+            "currency": m.offer.price.currency, "left": left }));
     }
     say!(
         "{name} is deleted; {} no longer lists it. It cost about {cost:.2} {}.",
         m.offer.provider,
         m.offer.price.currency
     );
+    if let Some(l) = left {
+        say!("{l}");
+    }
     Ok(())
 }

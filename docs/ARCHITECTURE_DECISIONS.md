@@ -342,3 +342,17 @@ Format: context → decision → consequences. Status `accepted` unless noted. D
   - A forecast stops nothing. Limits are `--max-cost-usd` and a runtime's daily budget.
   - What the Advisor, the Orchestrator and its workers spend is not in it yet: they record tokens, not prices.
   - A machine deleted at the provider's own site goes on counting until it is deleted in Director too.
+
+## ADR-035 A machine's scheduled shutdown is its deletion, done from here
+- **Date:** 2026-12-16. **Context:** spec §69 asks for scheduled shutdown. At both providers a machine that is switched off is still charged, and a machine cannot delete itself, because the provider's token never leaves this computer (ADR-029).
+- **Decision:**
+  - The user gives a machine a time to be deleted at: when creating it, with `director machine schedule`, or in the Cloud view. Until then the time can be moved or cleared.
+  - `director serve`, which the app runs, looks every half minute, and first at what came due while it did not run. `director machine due` does the same once, for a scheduler.
+  - The machine is looked at before it is deleted. It is kept when a runtime's task, an Orchestrator's worker or a terminal from elsewhere is running there, when a project's copy has changes or versions the cloud does not have, and when any of this cannot be found out. The reason is on its record and in the app, and it is looked at again every ten minutes. `--even-with-work` deletes it regardless.
+  - It is looked at through the address and key it was created with, not through the list of hosts, where the same name may by now be another machine. It is deleted by its label, as always.
+  - Deleting also revokes the machine's relay tokens where the admin token is at hand, and otherwise says which still work.
+  - `machines.json` and `hosts.json` are changed under a file lock, from what they hold at that moment. Creating a machine takes minutes, and writing back what it read before would bring a machine deleted meanwhile back onto the list.
+- **Consequences:**
+  - If this computer is off at that time, the machine stays and is charged until Director runs again.
+  - A program started by hand in the background there, and files outside the projects, are not noticed and go with the machine.
+  - A machine that is kept goes on costing money. The forecast then counts it to the end of the month.
