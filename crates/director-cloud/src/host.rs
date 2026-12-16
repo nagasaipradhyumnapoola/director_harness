@@ -132,6 +132,67 @@ fn ssh_program() -> String {
         .unwrap_or_else(|| "ssh".to_owned())
 }
 
+/// Lists the folder `$1`. NUL between fields: names may hold anything else.
+const LIST: &str = r#"
+cd -- "$1" || exit 1
+for f in .* *; do
+  [ "$f" = . ] || [ "$f" = .. ] && continue
+  if [ -L "$f" ]; then k=link; s=0
+  elif [ -d "$f" ]; then k=dir; s=0
+  elif [ -f "$f" ]; then k=file; s=$(stat -c %s -- "$f" 2>/dev/null || stat -f %z -- "$f")
+  elif [ -e "$f" ]; then k=other; s=0
+  else continue; fi
+  printf '%s\0%s\0%s\0' "$k" "$s" "$f"
+done
+"#;
+
+/// Prints the file `$1` unless it is larger than `$2`.
+const READ: &str = r#"
+[ -f "$1" ] || { echo "$1 is not a file" >&2; exit 1; }
+n=$(wc -c < "$1")
+[ "$n" -le "$2" ] || { echo "$1 is larger than $2 bytes" >&2; exit 1; }
+cat -- "$1"
+"#;
+
+/// Writes `$2` bytes of input to the file `$1`, which keeps its mode.
+/// Refuses one that exists when `$3` is `new`.
+const WRITE: &str = r#"
+set -eu
+[ ! -d "$1" ] || { echo "$1 is a folder" >&2; exit 1; }
+[ "$3" != new ] || [ ! -e "$1" ] || { echo "$1 already exists" >&2; exit 1; }
+d=$(dirname -- "$1")
+mkdir -p -- "$d"
+t="$d/.director-upload.$$"
+trap 'rm -f -- "$t"' EXIT
+[ ! -f "$1" ] || cp -p -- "$1" "$t"
+cat > "$t"
+[ "$(wc -c < "$t")" -eq "$2" ] || { echo "the upload was cut short" >&2; exit 1; }
+mv -f -- "$t" "$1"
+"#;
+
+/// Goes before one of the above to keep it inside the folder `$1`: turns
+/// `$1` and the path `$2` in it into one absolute path. It is checked on the
+/// host, with links followed, because only the host knows where they lead.
+const INSIDE: &str = r#"
+no() { echo "there is no folder $1" >&2; exit 1; }
+root=$(cd -P -- "$1" 2>/dev/null && pwd -P) || no "$1"
+out() { echo "$1 is outside the project's folder" >&2; exit 1; }
+case "/$2/" in */../*) out "$2" ;; esac
+within() { case "$2/" in "${root%/}"/*) ;; *) out "$1" ;; esac; }
+"#;
+const INSIDE_FOLDER: &str = r#"
+p=$(cd -P -- "$root/$2" 2>/dev/null && pwd -P) || no "$2"
+within "$2" "$p"
+shift 2; set -- "$p" "$@"
+"#;
+const INSIDE_FILE: &str = r#"
+p=$(cd -P -- "$(dirname -- "$root/$2")" 2>/dev/null && pwd -P) || no "$(dirname -- "$2")"
+within "$2" "$p"
+p="$p/$(basename -- "$2")"
+[ ! -L "$p" ] || { echo "$2 is a link" >&2; exit 1; }
+shift 2; set -- "$p" "$@"
+"#;
+
 /// `s` as one word for a POSIX shell.
 pub fn quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
@@ -552,24 +613,29 @@ mv -f "$t" "$b"
         Ok(true)
     }
 
+    /// Runs one of the file scripts, kept inside the folder `root` when
+    /// there is one.
+    async fn files(
+        &self,
+        (body, locate): (&str, &str),
+        root: Option<&str>,
+        args: &[&str],
+        stdin: &[u8],
+    ) -> Result<Vec<u8>, HostError> {
+        let limit = Duration::from_secs(600);
+        let Some(root) = root else {
+            return self.ok(body, args, stdin, limit).await;
+        };
+        let script = format!("{INSIDE}{locate}{body}");
+        let args: Vec<&str> = std::iter::once(root).chain(args.iter().copied()).collect();
+        self.ok(&script, &args, stdin, limit).await
+    }
+
     /// Entries of a folder on the host. A relative path starts at the
-    /// user's home.
-    pub async fn list(&self, path: &str) -> Result<Vec<RemoteFile>, HostError> {
-        // NUL between fields: names may hold anything else.
-        const SCRIPT: &str = r#"
-cd -- "$1" || exit 1
-for f in .* *; do
-  [ "$f" = . ] || [ "$f" = .. ] && continue
-  if [ -L "$f" ]; then k=link; s=0
-  elif [ -d "$f" ]; then k=dir; s=0
-  elif [ -f "$f" ]; then k=file; s=$(stat -c %s -- "$f" 2>/dev/null || stat -f %z -- "$f")
-  elif [ -e "$f" ]; then k=other; s=0
-  else continue; fi
-  printf '%s\0%s\0%s\0' "$k" "$s" "$f"
-done
-"#;
+    /// user's home, or at `root`, which it then cannot leave.
+    pub async fn list(&self, root: Option<&str>, path: &str) -> Result<Vec<RemoteFile>, HostError> {
         let out = self
-            .ok(SCRIPT, &[path], b"", Duration::from_secs(60))
+            .files((LIST, INSIDE_FOLDER), root, &[path], b"")
             .await?;
         let text = String::from_utf8_lossy(&out);
         let f: Vec<&str> = text.split('\0').collect();
@@ -583,43 +649,32 @@ done
     }
 
     /// The contents of a file on the host, refused when larger than `max`.
-    pub async fn read(&self, path: &str, max: u64) -> Result<Vec<u8>, HostError> {
-        const SCRIPT: &str = r#"
-[ -f "$1" ] || { echo "$1 is not a file" >&2; exit 1; }
-n=$(wc -c < "$1")
-[ "$n" -le "$2" ] || { echo "$1 is larger than $2 bytes" >&2; exit 1; }
-cat -- "$1"
-"#;
-        self.ok(
-            SCRIPT,
-            &[path, &max.to_string()],
-            b"",
-            Duration::from_secs(600),
-        )
-        .await
+    /// `root` is as in [`Host::list`].
+    pub async fn read(
+        &self,
+        root: Option<&str>,
+        path: &str,
+        max: u64,
+    ) -> Result<Vec<u8>, HostError> {
+        let max = max.to_string();
+        self.files((READ, INSIDE_FILE), root, &[path, &max], b"")
+            .await
     }
 
-    /// Writes a file on the host. It replaces an existing one whole, and
-    /// only when all of it arrived.
-    pub async fn write(&self, path: &str, bytes: &[u8]) -> Result<(), HostError> {
-        const SCRIPT: &str = r#"
-set -eu
-[ ! -d "$1" ] || { echo "$1 is a folder" >&2; exit 1; }
-d=$(dirname -- "$1")
-mkdir -p -- "$d"
-t="$d/.director-upload.$$"
-trap 'rm -f -- "$t"' EXIT
-cat > "$t"
-[ "$(wc -c < "$t")" -eq "$2" ] || { echo "the upload was cut short" >&2; exit 1; }
-mv -f -- "$t" "$1"
-"#;
-        self.ok(
-            SCRIPT,
-            &[path, &bytes.len().to_string()],
-            bytes,
-            Duration::from_secs(600),
-        )
-        .await?;
+    /// Writes a file on the host, only when all of it arrived. One that
+    /// exists is replaced whole, or refused without `replace`. `root` is as
+    /// in [`Host::list`].
+    pub async fn write(
+        &self,
+        root: Option<&str>,
+        path: &str,
+        bytes: &[u8],
+        replace: bool,
+    ) -> Result<(), HostError> {
+        let size = bytes.len().to_string();
+        let how = if replace { "replace" } else { "new" };
+        self.files((WRITE, INSIDE_FILE), root, &[path, &size, how], bytes)
+            .await?;
         Ok(())
     }
 }

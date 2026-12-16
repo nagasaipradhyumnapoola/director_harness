@@ -30,6 +30,7 @@ pub(super) struct AutoPush {
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route("/projects/{id}/cloud", get(show))
+        .route("/projects/{id}/deployments", get(deployments))
         .route("/projects/{id}/cloud/connect", post(connect))
         .route("/projects/{id}/cloud/disconnect", post(disconnect))
         .route("/projects/{id}/cloud/plan", get(plan))
@@ -71,16 +72,21 @@ async fn director(s: &AppState, args: Vec<String>, env: Vec<(&'static str, Strin
         .map_err(ApiError::internal)?
         .map_err(|e| ApiError::internal(format!("starting {}: {e}", s.0.exe.display())))?;
     if !out.status.success() {
-        let why = String::from_utf8_lossy(&out.stderr);
-        let why = why.trim();
-        return Err(ApiError(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            why.strip_prefix("error: ").unwrap_or(why).to_owned(),
-        ));
+        return Err(refused(&out.stderr));
     }
     serde_json::from_slice(&out.stdout)
         .map(Json)
         .map_err(|e| ApiError::internal(format!("director answered something unexpected: {e}")))
+}
+
+/// What `director` said when it ended with an error.
+pub(super) fn refused(stderr: &[u8]) -> ApiError {
+    let why = String::from_utf8_lossy(stderr);
+    let why = why.trim();
+    ApiError(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        why.strip_prefix("error: ").unwrap_or(why).to_owned(),
+    )
 }
 
 /// `director cloud` for one project.
@@ -120,6 +126,17 @@ pub(super) fn deployed(p: &Project) -> Value {
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_else(|| json!([]))
+}
+
+/// The project's folder on one machine, when it is there.
+pub(super) fn folder_on(p: &Project, host: &str) -> Option<String> {
+    deployed(p).as_array()?.iter().find(|d| d["host"] == host)?["dir"]
+        .as_str()
+        .map(str::to_owned)
+}
+
+async fn deployments(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> ApiResult {
+    Ok(Json(deployed(&project(&s, &id)?)))
 }
 
 async fn show(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> ApiResult {

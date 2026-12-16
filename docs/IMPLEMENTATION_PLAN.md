@@ -262,7 +262,7 @@ Status as of 2026-12-16 (steps refer to the list below):
 | 5 Headless runtime and compute | built | `runtime.rs`, `host.rs`; `director runtime serve`, `director host` |
 | 6 Relay and pairing | built | `relay.rs`, `app/`; `director relay serve`, `director cloud pair` |
 | 7 Sync policy and cost governor | manual and interval sync, the reminder on closing, daily job and spend caps, idle exit and machine cost built; sync after verification, spending forecasts and scheduled shutdown are not | `cloud_cmd.rs`, `provision.rs`, `director-server` `cloud.rs` |
-| 8 Parity rows | agent catalogue, relay, pairing, mobile web client, SSH, WSL, machines and terminals built (`director-terminal`, `director-server` `terminal.rs`, `views/terminals.tsx`); remote file views in the app (O-C07, O-D01), federated workers (O-G02) and project secrets (O-B06) open | `docs/ORCA_PARITY_MATRIX.md` |
+| 8 Parity rows | agent catalogue, relay, pairing, mobile web client, SSH, WSL, machines, terminals (`director-terminal`, `terminal.rs`, `views/terminals.tsx`), project secrets (`secrets.rs`, `views/secrets.tsx`) and files here and there (`files.rs`, `views/files.tsx`) built; what each still lacks is in its row; federated workers (O-G02) open | `docs/ORCA_PARITY_MATRIX.md` |
 | 9 Setup | built | `catalog.rs`; `director machine catalog`; the Cloud view's checklist |
 | 10 Surfaces | built | `cloud_cmd.rs`, `host_cmd.rs`, `machine_cmd.rs`, `director-server` `cloud.rs`, `views/cloud.tsx` |
 | 11 Exit tests | all pass against stand-ins; see the limits below | `phase9_cloud.rs`, `phase9_hosts.rs`, `phase9_api.rs`, `two_devices.rs`, `providers.rs`, `relay.rs` |

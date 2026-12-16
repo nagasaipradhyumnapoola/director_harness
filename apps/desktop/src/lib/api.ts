@@ -455,12 +455,45 @@ export type NewTerminal = {
   rows: number;
 };
 
+/** What a folder of a project holds. A link is not followed. */
+export type FileEntry = { name: string; kind: "dir" | "file" | "link" | "other"; size: number };
+
 /** A project's environment variable, kept in the OS keychain. Its value
  *  cannot be read back. */
 export type Secret = { name: string; agents: boolean };
 
 export class Client {
   constructor(readonly conn: Connection) {}
+
+  /** A file's bytes, out or in. `host` is empty for this computer. */
+  private async content(project: string, at: Record<string, string>, body?: Blob): Promise<Response> {
+    const query = new URLSearchParams(at);
+    const r = await fetch(`${this.conn.base}/projects/${project}/files/content?${query}`, {
+      method: body ? "POST" : "GET",
+      headers: {
+        Authorization: `Bearer ${this.conn.token}`,
+        ...(body ? { "Content-Type": "application/octet-stream" } : {}),
+      },
+      body,
+    });
+    if (!r.ok) {
+      const json = (await r.json().catch(() => ({}))) as { error?: string };
+      const large = r.status === 413 ? "That file is larger than 64 MB." : undefined;
+      throw new ApiError(r.status, json.error ?? large ?? r.statusText);
+    }
+    return r;
+  }
+  files = (project: string, path: string, host: string) =>
+    this.call<FileEntry[]>(
+      "GET",
+      `/projects/${project}/files?${new URLSearchParams({ path, ...(host && { host }) })}`,
+    );
+  readFile = async (project: string, path: string, host: string) =>
+    new Uint8Array(await (await this.content(project, { path, ...(host && { host }) })).arrayBuffer());
+  writeFile = async (project: string, path: string, host: string, body: Blob, replace: boolean) => {
+    await this.content(project, { path, ...(host && { host }), replace: String(replace) }, body);
+  };
+  deployments = (project: string) => this.call<{ host: string }[]>("GET", `/projects/${project}/deployments`);
 
   private async call<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
     const r = await fetch(this.conn.base + path, {

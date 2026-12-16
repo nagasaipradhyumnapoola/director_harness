@@ -177,6 +177,7 @@ async fn a_machine_does_the_work(laptop: &mut Laptop, m: &Machine, relay: &str, 
         .ok(&["host", "get", "box", &there, here.to_str().expect("path")])
         .await;
     assert_eq!(std::fs::read(&here).expect("read"), bytes);
+    stays_inside(laptop, m).await;
 
     // Terminal: a command runs in the project's folder, with its arguments
     // as given.
@@ -262,6 +263,100 @@ async fn a_machine_does_the_work(laptop: &mut Laptop, m: &Machine, relay: &str, 
         .await;
     assert!(!ok && err.contains("title"), "{err:?}");
     assert!(!err.contains(['\u{1b}', '\u{7}']), "{err:?}");
+}
+
+/// What the app's Files view asks for: files of the project's folder on the
+/// machine, and nothing else there, whatever the path or a link says.
+async fn stays_inside(laptop: &Laptop, m: &Machine) {
+    let inside = format!("--inside={}", m.dir);
+    let host = |rest: &[&str]| -> Vec<String> {
+        let (what, rest) = rest.split_first().expect("a command");
+        ["host", what, &inside]
+            .iter()
+            .chain(rest)
+            .map(|s| (*s).to_owned())
+            .collect()
+    };
+    let run = async |rest: &[&str]| {
+        let args = host(rest);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        laptop.run(&args).await
+    };
+    let here = laptop.home.join("inside.txt");
+    let file = here.to_str().expect("path");
+    std::fs::write(&here, "new text").expect("write");
+
+    // Folders and links made on the machine itself.
+    laptop
+        .ok(&[
+            "host",
+            "shell",
+            "box",
+            "--dir",
+            &m.dir,
+            "--",
+            "sh",
+            "-c",
+            "mkdir -p 'sub dir' && printf old > 'sub dir/run.sh' && chmod 755 'sub dir/run.sh' \
+             && ln -s / away && ln -s /etc/passwd leak && ln -s 'sub dir' near",
+        ])
+        .await;
+
+    let (ok, out, err) = run(&["get", "box", "sub dir/run.sh", "-"]).await;
+    assert!(ok && out == "old", "{out} {err}");
+    // A link that stays in the project is followed.
+    let (ok, out, err) = run(&["get", "box", "near/run.sh", "-"]).await;
+    assert!(ok && out == "old", "{out} {err}");
+
+    let (ok, _, err) = run(&["put", "--new", "box", file, "sub dir/run.sh"]).await;
+    assert!(!ok && err.contains("already exists"), "{err}");
+    let (ok, _, err) = run(&["put", "box", file, "sub dir/run.sh"]).await;
+    assert!(ok, "{err}");
+    let (ok, out, err) = run(&["get", "box", "sub dir/run.sh", "-"]).await;
+    assert!(ok && out == "new text", "{out} {err}");
+    let mode = laptop
+        .ok(&[
+            "host",
+            "shell",
+            "box",
+            "--dir",
+            &m.dir,
+            "--",
+            "sh",
+            "-c",
+            "test -x 'sub dir/run.sh' && echo runs",
+        ])
+        .await;
+    assert!(mode.contains("runs"), "{mode}");
+
+    let (ok, _, err) = run(&["ls", "box", "no such"]).await;
+    assert!(!ok && err.contains("there is no folder no such"), "{err}");
+
+    for bad in [
+        &["ls", "box", ".."][..],
+        &["ls", "box", "sub dir/../.."],
+        &["ls", "box", "away"],
+        &["ls", "box", "away/etc"],
+        &["get", "box", "away/etc/passwd", "-"],
+        &["get", "box", "leak", "-"],
+        &["get", "box", "../../../../../../etc/passwd", "-"],
+        &["put", "box", file, "../outside.txt"],
+        &["put", "box", file, "away/tmp/outside.txt"],
+        &["put", "box", file, "leak"],
+    ] {
+        let (ok, out, err) = run(bad).await;
+        assert!(!ok && out.is_empty(), "{bad:?}: {out}");
+        assert!(
+            err.contains("outside the project") || err.contains("is a link"),
+            "{bad:?}: {err}"
+        );
+    }
+    laptop
+        .ok(&[
+            "host", "shell", "box", "--dir", &m.dir, "--", "rm", "-rf", "away", "leak", "near",
+            "sub dir",
+        ])
+        .await;
 }
 
 /// The project's id, from the version store of the only project in `home`.

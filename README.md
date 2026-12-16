@@ -239,6 +239,8 @@ A push is refused while any version it would upload holds files that look like s
 
 The app's Terminal view runs shells and agent CLIs in the project, on this computer or on a connected machine. A terminal keeps running while you are in another view, and ends when you quit Director.
 
+The Files view shows the project's files here and on the machines it is on, and copies files both ways.
+
 Keys a project needs go in its secrets, kept in the system keychain and not in the project:
 
 ```

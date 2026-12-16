@@ -708,3 +708,74 @@ async fn a_secret_reaches_the_terminal_and_nothing_else() {
     assert_eq!(s.post(&remove, json!({})).await.0, 404);
     assert_eq!(s.get(&path).await.1["secrets"], json!([]));
 }
+
+#[tokio::test]
+async fn files_are_read_and_written_inside_the_project_only() {
+    let s = start().await;
+    let tmp = tempfile::tempdir().expect("tmp");
+    let repo = tmp.path().join("app");
+    std::fs::create_dir_all(repo.join("src")).expect("mkdir");
+    std::fs::write(tmp.path().join("private.txt"), "private").expect("write");
+    std::fs::write(repo.join("Readme.md"), "# hi").expect("write");
+    let id = s.add_project(&repo).await;
+    let files = format!("/projects/{id}/files");
+    let content = format!("{}{files}/content", s.base);
+    let client = reqwest::Client::new();
+    let get = async |path: &str| {
+        let r = client
+            .get(&content)
+            .query(&[("path", path)])
+            .bearer_auth(&s.token)
+            .send()
+            .await
+            .expect("get");
+        (r.status().as_u16(), r.bytes().await.expect("bytes"))
+    };
+    let put = async |path: &str, replace: &str, bytes: Vec<u8>| {
+        let r = client
+            .post(&content)
+            .query(&[("path", path), ("replace", replace)])
+            .bearer_auth(&s.token)
+            .body(bytes)
+            .send()
+            .await
+            .expect("post");
+        r.status().as_u16()
+    };
+
+    let (code, v) = s.get(&files).await;
+    assert_eq!(code, 200, "{v}");
+    assert_eq!(v[0], json!({"name": "src", "kind": "dir", "size": 0}));
+    assert_eq!(
+        v[1],
+        json!({"name": "Readme.md", "kind": "file", "size": 4})
+    );
+
+    // More than the usual limit of a request, and not text.
+    let bytes: Vec<u8> = (0..=255u8).cycle().take(3_000_000).collect();
+    assert_eq!(put("src/a b.bin", "false", bytes.clone()).await, 200);
+    assert_eq!(get("src/a b.bin").await, (200, bytes.into()));
+    assert_eq!(put("src/a b.bin", "false", vec![1]).await, 400);
+    assert_eq!(get("src/a b.bin").await.1.len(), 3_000_000);
+    assert_eq!(put("src/a b.bin", "true", vec![1]).await, 200);
+    assert_eq!(get("src/a b.bin").await.1.as_ref(), [1]);
+    let (_, v) = s.get(&format!("{files}?path=src")).await;
+    assert_eq!(
+        v.as_array().map(Vec::len),
+        Some(1),
+        "nothing left over: {v}"
+    );
+
+    for bad in ["../private.txt", "src/../../private.txt", "src", ""] {
+        assert_eq!(get(bad).await.0, 400, "{bad}");
+    }
+    assert_eq!(get("none.txt").await.0, 404);
+    assert_eq!(put("../new.txt", "true", vec![1]).await, 400);
+    assert!(!tmp.path().join("new.txt").exists());
+    if cfg!(windows) {
+        assert_eq!(put("Readme.md:hidden", "true", vec![1]).await, 400);
+    }
+    // A machine the project is not on.
+    let (code, v) = s.get(&format!("{files}?host=box")).await;
+    assert_eq!(code, 404, "{v}");
+}

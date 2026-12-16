@@ -4,6 +4,7 @@
 //! at its files, changes, logs and running servers.
 
 use std::{
+    io::{Read, Write},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -74,18 +75,38 @@ pub enum HostCommand {
         file: Option<String>,
     },
     /// List a folder on the machine (default: the home folder).
-    Ls { name: String, path: Option<String> },
+    Ls {
+        name: String,
+        path: Option<String>,
+        /// The path is in this folder, and nothing outside it is shown.
+        #[arg(long)]
+        inside: Option<String>,
+    },
     /// Copy a file from the machine.
     Get {
         name: String,
         remote: String,
+        /// `-` for standard output.
         local: PathBuf,
+        /// The path is in this folder, and nothing outside it is read.
+        #[arg(long)]
+        inside: Option<String>,
+        /// Refuse a larger file.
+        #[arg(long, default_value_t = MAX_COPY)]
+        max_bytes: u64,
     },
     /// Copy a file to the machine.
     Put {
         name: String,
+        /// `-` for standard input.
         local: PathBuf,
         remote: String,
+        /// The path is in this folder, and nothing outside it is written.
+        #[arg(long)]
+        inside: Option<String>,
+        /// Refuse to replace a file.
+        #[arg(long)]
+        new: bool,
     },
     /// Run a command on the machine, or open a shell there.
     Shell {
@@ -303,8 +324,10 @@ pub async fn run(args: HostArgs) -> Result<()> {
             say!("{}", String::from_utf8_lossy(&out.stdout).trim_end());
             Ok(())
         }
-        HostCommand::Ls { name, path } => {
-            let files = find(&name)?.list(path.as_deref().unwrap_or(".")).await?;
+        HostCommand::Ls { name, path, inside } => {
+            let files = find(&name)?
+                .list(inside.as_deref(), path.as_deref().unwrap_or("."))
+                .await?;
             if json {
                 return print_json(&files);
             }
@@ -321,8 +344,16 @@ pub async fn run(args: HostArgs) -> Result<()> {
             name,
             remote,
             local,
+            inside,
+            max_bytes,
         } => {
-            let b = find(&name)?.read(&remote, MAX_COPY).await?;
+            let b = find(&name)?
+                .read(inside.as_deref(), &remote, max_bytes)
+                .await?;
+            if local.as_os_str() == "-" {
+                std::io::stdout().lock().write_all(&b)?;
+                return Ok(());
+            }
             std::fs::write(&local, &b).with_context(|| format!("{}", local.display()))?;
             if json {
                 return print_json(&json!({ "bytes": b.len(), "to": local }));
@@ -334,9 +365,19 @@ pub async fn run(args: HostArgs) -> Result<()> {
             name,
             local,
             remote,
+            inside,
+            new,
         } => {
-            let b = std::fs::read(&local).with_context(|| format!("{}", local.display()))?;
-            find(&name)?.write(&remote, &b).await?;
+            let b = if local.as_os_str() == "-" {
+                let mut b = Vec::new();
+                std::io::stdin().lock().read_to_end(&mut b)?;
+                b
+            } else {
+                std::fs::read(&local).with_context(|| format!("{}", local.display()))?
+            };
+            find(&name)?
+                .write(inside.as_deref(), &remote, &b, !new)
+                .await?;
             if json {
                 return print_json(&json!({ "bytes": b.len(), "to": remote }));
             }

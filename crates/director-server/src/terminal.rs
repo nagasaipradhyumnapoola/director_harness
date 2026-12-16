@@ -295,13 +295,7 @@ fn on_host(s: &AppState, p: &Project, host: &str, b: &Open) -> Result<Spec, ApiE
         return Err(ApiError::bad("that is not a machine's name"));
     }
     let mut args = vec!["host".to_owned(), "shell".into(), host.to_owned()];
-    let there = super::cloud::deployed(p)
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|d| d["host"] == host)
-        .and_then(|d| d["dir"].as_str().map(str::to_owned));
-    if let Some(d) = there {
+    if let Some(d) = super::cloud::folder_on(p, host) {
         args.push(format!("--dir={d}"));
     }
     let (mut title, mut kind, mut prefill) = (host.to_owned(), "shell", None);
