@@ -1,0 +1,291 @@
+//! What the desktop app does with the cloud, through the real `director
+//! serve`: connect storage, see and push a version, refuse a secret, catch
+//! up, choose when to sync, and manage machines at a stand-in provider.
+//!
+//! No keychain is touched: folder storage needs no secret, and the
+//! provider's token comes from the environment.
+
+use std::path::PathBuf;
+
+use axum::{Router, routing::get};
+use serde_json::{Value, json};
+
+fn director_bin() -> PathBuf {
+    std::env::var_os("DIRECTOR_TEST_BIN")
+        .map_or_else(|| env!("CARGO_BIN_EXE_director").into(), PathBuf::from)
+}
+
+struct Api {
+    base: String,
+    token: String,
+    http: reqwest::Client,
+    _child: tokio::process::Child,
+}
+
+impl Api {
+    async fn start(home: &std::path::Path, env: &[(&str, &str)]) -> Self {
+        let child = tokio::process::Command::new(director_bin())
+            .args(["serve", "--port", "0"])
+            .env("DIRECTOR_HOME", home)
+            .env_remove("HCLOUD_TOKEN")
+            .env_remove("DIGITALOCEAN_TOKEN")
+            .envs(env.iter().copied())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .expect("serve");
+        let info = home.join("server").join("server.json");
+        for _ in 0..200 {
+            if let Some(v) = std::fs::read(&info)
+                .ok()
+                .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+            {
+                return Self {
+                    base: format!("http://127.0.0.1:{}/api/v1", v["port"]),
+                    token: std::fs::read_to_string(home.join("server").join("token"))
+                        .expect("token"),
+                    http: reqwest::Client::new(),
+                    _child: child,
+                };
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        panic!("the server did not start");
+    }
+
+    async fn send(&self, r: reqwest::RequestBuilder) -> (u16, Value) {
+        let r = r.bearer_auth(&self.token).send().await.expect("request");
+        (r.status().as_u16(), r.json().await.unwrap_or(Value::Null))
+    }
+
+    async fn get(&self, path: &str) -> (u16, Value) {
+        self.send(self.http.get(format!("{}{path}", self.base)))
+            .await
+    }
+
+    async fn post(&self, path: &str, body: Value) -> (u16, Value) {
+        self.send(self.http.post(format!("{}{path}", self.base)).json(&body))
+            .await
+    }
+
+    async fn ok(&self, path: &str, body: Value) -> Value {
+        let (code, v) = self.post(path, body).await;
+        assert_eq!(code, 200, "{path}: {v}");
+        v
+    }
+
+    async fn project(&self, repo: &std::path::Path) -> String {
+        std::fs::create_dir_all(repo).expect("repo");
+        self.ok("/projects", json!({ "repo": repo })).await["id"]
+            .as_str()
+            .expect("id")
+            .to_owned()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_app_connects_pushes_and_catches_up() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let repo = tmp.path().join("app");
+    let api = Api::start(&tmp.path().join("home"), &[]).await;
+    let id = api.project(&repo).await;
+    std::fs::write(repo.join("main.rs"), "fn main() {}\n").expect("write");
+    let cloud = format!("/projects/{id}/cloud");
+
+    let (code, v) = api.get(&cloud).await;
+    assert_eq!((code, &v["connected"]), (200, &json!(false)), "{v}");
+    // A name that looks like an option stays a value, and a relative folder
+    // is refused rather than made wherever the server runs.
+    let (code, v) = api
+        .post(
+            &format!("{cloud}/connect"),
+            json!({"kind": "folder", "path": "--help"}),
+        )
+        .await;
+    assert_eq!(code, 400, "{v}");
+
+    let storage = tmp.path().join("storage");
+    api.ok(
+        &format!("{cloud}/connect"),
+        json!({"kind": "folder", "path": storage}),
+    )
+    .await;
+    let (_, v) = api.get(&cloud).await;
+    assert_eq!(v["status"]["relation"], "cloud empty", "{v}");
+    assert_eq!(v["config"]["sync"], "manual", "{v}");
+
+    // A secret stops the push, by name, until the user allows that file.
+    std::fs::write(repo.join(".env"), "KEY=1\n").expect("write");
+    let (code, v) = api.post(&format!("{cloud}/push"), json!({})).await;
+    let said = v["error"].as_str().unwrap_or_default().to_owned();
+    assert!(code == 422 && said.contains(".env"), "{code} {v}");
+    let (_, v) = api.get(&format!("{cloud}/plan")).await;
+    assert_eq!(v["secrets"], json!([".env"]), "{v}");
+    std::fs::remove_file(repo.join(".env")).expect("remove");
+    // It is still in the version that was saved, which would go up too.
+    let (code, v) = api.post(&format!("{cloud}/push"), json!({})).await;
+    let said = v["error"].as_str().unwrap_or_default().to_owned();
+    assert!(code == 422 && said.contains("earlier versions"), "{v}");
+    let pushed = api
+        .ok(
+            &format!("{cloud}/push"),
+            json!({"message": "--json", "without_history": true}),
+        )
+        .await;
+    assert!(pushed["uploaded"].as_u64() > Some(0), "{pushed}");
+
+    // Another device joins with the code, changes a file and pushes.
+    let code = api.ok(&format!("{cloud}/invite"), json!({})).await["code"]
+        .as_str()
+        .expect("code")
+        .to_owned();
+    let other = tmp.path().join("other");
+    for (args, file) in [
+        (vec!["join", &code, "--device", "other"], None),
+        (vec!["push"], Some("extra.rs")),
+    ] {
+        if let Some(f) = file {
+            std::fs::write(other.join(f), "// more\n").expect("write");
+        }
+        let out = tokio::process::Command::new(director_bin())
+            .arg("cloud")
+            .args(&args)
+            .arg("--repo")
+            .arg(&other)
+            .env("DIRECTOR_HOME", tmp.path().join("other-home"))
+            .output()
+            .await
+            .expect("director");
+        assert!(out.status.success(), "{out:?}");
+    }
+    let (_, v) = api.get(&cloud).await;
+    assert_eq!(v["status"]["relation"], "behind", "{v}");
+    let up = api.ok(&format!("{cloud}/catch-up"), json!({})).await;
+    assert_eq!(up["up_to_date"], false, "{up}");
+    assert!(repo.join("extra.rs").is_file());
+
+    // Work for remote compute.
+    let q = api
+        .ok(
+            &format!("{cloud}/jobs"),
+            json!({"task": "--task-file=/etc/passwd"}),
+        )
+        .await;
+    assert!(q["id"].is_string(), "{q}");
+    let (_, jobs) = api.get(&format!("{cloud}/jobs")).await;
+    assert_eq!(
+        jobs[0]["job"]["objective"], "--task-file=/etc/passwd",
+        "{jobs}"
+    );
+
+    // Intervals are opt-in, bounded, and go back to manual.
+    let sync = format!("{cloud}/sync");
+    let (code, _) = api.post(&sync, json!({"every_minutes": 1})).await;
+    assert_eq!(code, 422);
+    api.ok(&sync, json!({"every_minutes": 15})).await;
+    let (_, v) = api.get(&cloud).await;
+    assert_eq!(v["config"]["every_minutes"], 15, "{v}");
+    api.ok(&sync, json!({"every_minutes": null})).await;
+    let (_, v) = api.get(&cloud).await;
+    assert_eq!(v["config"]["sync"], "manual", "{v}");
+
+    // Storage that is away is shown, and the project keeps working.
+    std::fs::rename(&storage, tmp.path().join("unplugged")).expect("rename");
+    std::fs::write(&storage, "not a folder").expect("write");
+    let (code, v) = api.get(&cloud).await;
+    assert_eq!(code, 200, "{v}");
+    assert!(v["error"].is_string() && v["connected"] == true, "{v}");
+    api.ok(&format!("{cloud}/disconnect"), json!({})).await;
+    let (_, v) = api.get(&cloud).await;
+    assert_eq!(v["connected"], false, "{v}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_app_spends_nothing_that_was_not_accepted() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let price = |h: &str, m: &str| {
+        json!([{"location": "fsn1", "price_hourly": {"gross": h},
+            "price_monthly": {"gross": m}}])
+    };
+    let pricing = json!({"pricing": {"currency": "EUR",
+        "primary_ips": [{"type": "ipv4", "prices": price("0.001", "0.60")}]}});
+    let types = json!({"server_types": [{"name": "cx23", "cores": 2, "memory": 4,
+        "disk": 40, "architecture": "x86", "prices": price("0.01", "5.00"),
+        "locations": [{"name": "fsn1", "available": true, "deprecation": null}]}]});
+    let created = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = created.clone();
+    let app = Router::new()
+        .route("/pricing", get(|| async { axum::Json(pricing) }))
+        .route("/server_types", get(|| async { axum::Json(types) }))
+        .route(
+            "/servers",
+            axum::routing::post(move || async move {
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR
+            }),
+        );
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let url = format!("http://{}", l.local_addr().expect("addr"));
+    tokio::spawn(async move { axum::serve(l, app).await.expect("provider") });
+
+    let api = Api::start(
+        &tmp.path().join("home"),
+        &[("DIRECTOR_COMPUTE_API", &url), ("HCLOUD_TOKEN", "t")],
+    )
+    .await;
+    let (code, list) = api.get("/cloud/catalog").await;
+    assert_eq!(code, 200, "{list}");
+    assert!(list.as_array().is_some_and(|l| l.len() > 5), "{list}");
+    let (_, sizes) = api
+        .get("/machines/sizes?provider=hetzner&min_memory_gb=4")
+        .await;
+    assert_eq!(sizes[0]["price"]["monthly"], 5.6, "{sizes}");
+
+    let (code, v) = api
+        .post("/cloud/catalog/https%3A%2F%2Fexample.com/open", json!({}))
+        .await;
+    assert_eq!(code, 404, "only catalogue pages open: {v}");
+
+    let body = |max: Value| {
+        json!({"name": "box", "provider": "hetzner", "size": "cx23", "region": "fsn1",
+            "accept_monthly": max})
+    };
+    for (max, want) in [(json!(null), 422), (json!(0), 400), (json!(5.59), 422)] {
+        let (code, v) = api.post("/machines", body(max)).await;
+        assert_eq!(code, want, "{v}");
+    }
+    assert_eq!(created.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+    let (code, v) = api
+        .post("/machines/box/delete", json!({"confirm": "bxo"}))
+        .await;
+    assert_eq!(code, 400, "{v}");
+
+    // Hosts: what the user typed never becomes an option.
+    let (code, _) = api
+        .post(
+            "/hosts",
+            json!({"kind": "ssh", "name": "--json", "target": "a@b"}),
+        )
+        .await;
+    assert_eq!(code, 400);
+    let (code, v) = api
+        .post(
+            "/hosts",
+            json!({"kind": "ssh", "name": "box", "target": "-oProxyCommand=calc"}),
+        )
+        .await;
+    assert_eq!(code, 422, "{v}");
+    api.ok(
+        "/hosts",
+        json!({"kind": "ssh", "name": "box", "target": "me@192.0.2.9", "port": 2222}),
+    )
+    .await;
+    let (_, v) = api.get("/hosts").await;
+    assert_eq!(v["hosts"][0]["name"], "box", "{v}");
+    api.ok("/hosts/box/remove", json!({})).await;
+    let (_, v) = api.get("/hosts").await;
+    assert_eq!(v["hosts"], json!([]), "{v}");
+}

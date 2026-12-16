@@ -13,6 +13,8 @@
 //! - Nothing proposed by the Advisor runs unless the request confirms it
 //!   and echoes the SHA-256 of the exact task text it showed.
 
+mod cloud;
+
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -76,6 +78,10 @@ struct Inner {
     accounts: tokio::sync::Mutex<()>,
     /// Runs this server started, by id, for listing and cancelling.
     runs: std::sync::Mutex<HashMap<String, RunEntry>>,
+    /// Held while a command changes the hosts or machines files.
+    machines: Arc<tokio::sync::Mutex<()>>,
+    /// The last automatic push of each project, by project id.
+    auto: std::sync::Mutex<HashMap<String, cloud::AutoPush>>,
 }
 
 /// A `director run` started through the API.
@@ -174,6 +180,8 @@ pub async fn bind(cfg: Config) -> std::io::Result<(TcpListener, AppState)> {
         journals: tokio::sync::Mutex::default(),
         accounts: tokio::sync::Mutex::default(),
         runs: std::sync::Mutex::default(),
+        machines: Arc::default(),
+        auto: std::sync::Mutex::default(),
     }));
     Ok((listener, state))
 }
@@ -195,9 +203,11 @@ pub async fn serve(
             "started_at": chrono::Utc::now(),
         }))?,
     )?;
+    let auto = tokio::spawn(cloud::auto_sync(state.clone()));
     let r = axum::serve(listener, router(state))
         .with_graceful_shutdown(shutdown)
         .await;
+    auto.abort();
     let _ = std::fs::remove_file(info);
     r
 }
@@ -273,6 +283,7 @@ pub fn router(state: AppState) -> Router {
         .route("/sessions/{reference}", get(session))
         .route("/sessions/{reference}/import", post(import_session))
         .route("/stream", get(stream))
+        .merge(cloud::routes())
         .layer(middleware::from_fn_with_state(state.clone(), require_token));
     Router::new()
         .route("/api/v1/health", get(health))
@@ -634,6 +645,15 @@ fn target_arg(flag: &str, v: &str) -> Result<String, ApiError> {
 
 /// Starts `director run` in `repo` as a child process, its output in
 /// `<state>/runs/<id>.log`, and tracks it until it exits.
+/// Keeps a console program from opening a window when the desktop app, which
+/// has no console, starts it.
+fn hide_window(cmd: &mut tokio::process::Command) {
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    #[cfg(not(windows))]
+    let _ = cmd;
+}
+
 async fn spawn_run(
     s: &AppState,
     repo: &Path,
@@ -673,7 +693,9 @@ async fn spawn_run(
     let log = logs.join(format!("{id}.log"));
     let out = std::fs::File::create(&log).map_err(ApiError::internal)?;
     let err = out.try_clone().map_err(ApiError::internal)?;
-    let mut child = tokio::process::Command::new(&s.0.exe)
+    let mut cmd = tokio::process::Command::new(&s.0.exe);
+    hide_window(&mut cmd);
+    let mut child = cmd
         .args(&args)
         .env("DIRECTOR_HOME", &s.0.home)
         .current_dir(repo)

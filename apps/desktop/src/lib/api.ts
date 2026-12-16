@@ -266,6 +266,142 @@ export type OrchestratorBoard = {
   messages: BoardMessage[];
 };
 
+/** Cloud, hosts and machines (spec Part X). */
+export type CloudStorage =
+  | { kind: "folder"; path: string }
+  | { kind: "relay"; url: string }
+  | { kind: "s3"; endpoint: string; bucket: string; region: string; path_style: boolean };
+export type CloudRelation = "cloud empty" | "in sync" | "ahead" | "behind" | "diverged";
+export type CloudRuntime = {
+  holder: string;
+  state: string;
+  job: string | null;
+  jobs_today: number;
+  usd_today: number;
+  at?: string;
+};
+export type CloudStatus = {
+  local_version: string | null;
+  cloud_version: string | null;
+  cloud_seq: number | null;
+  cloud_pushed_by: string | null;
+  relation: CloudRelation;
+  unsaved_changes: number;
+  jobs: number;
+  runtimes: CloudRuntime[];
+};
+export type Deployment = { host: string; id: string; dir: string };
+export type CloudView =
+  | { connected: false }
+  | {
+      connected: true;
+      config: { storage: CloudStorage; device: string; sync: string; every_minutes?: number };
+      status: CloudStatus | null;
+      error: string | null;
+      deployments: Deployment[];
+      last_auto_push: { at: string; ok: boolean; message: string } | null;
+    };
+export type PushPlan = {
+  version: string;
+  objects_needed: number;
+  objects_missing: number;
+  bytes_missing: number;
+  versions_missing: number;
+  secrets: string[];
+  /** Only in the versions before it, which would go up with it. */
+  secrets_earlier: string[];
+};
+export type PushReport = { version: string; uploaded: number; bytes: number; head_seq: number; up_to_date: boolean };
+export type CatchUpReport = {
+  cloud_version: string | null;
+  fetched: number;
+  up_to_date: boolean;
+  outcome: { result: string; conflicts?: string[]; auto_merged?: string[] } | null;
+};
+export type CloudJob = {
+  job: { id: string; objective: string; created_by: string; created_at: string };
+  lease: { holder: string; expires_at: string } | null;
+  result: {
+    holder: string;
+    state: string;
+    summary: string;
+    version: string | null;
+    finished_at: string;
+    cost_usd: number | null;
+  } | null;
+};
+export type CatalogEntry = {
+  id: string;
+  name: string;
+  uses: ("compute" | "storage")[];
+  support: "provisioned" | "over_ssh" | "s3";
+  url: string;
+  page_said: string;
+  check: string;
+  read_on: string;
+};
+export type HostReach =
+  | { kind: "ssh"; target: string; port?: number | null }
+  | { kind: "wsl"; distro: string };
+export type HostRow = { name: string } & HostReach;
+export type HostList = { hosts: HostRow[]; wsl: string[]; ssh_aliases: string[] };
+export type HostProbe = {
+  os: string;
+  arch: string;
+  cpus: number;
+  memory_mb: number;
+  disk_free_mb: number;
+  director: string | null;
+  tools: string[];
+};
+export type RuntimeOnHost = { host: string; dir: string; runtime: { running: boolean; managed: boolean; log: string } };
+export type ComputeProvider = "hetzner" | "digitalocean";
+export type Price = { hourly: number; monthly: number; currency: string };
+export type Offer = {
+  provider: string;
+  size: string;
+  region: string;
+  cpus: number;
+  memory_mb: number;
+  disk_gb: number;
+  arch: string;
+  price: Price;
+};
+export type MachineRow = {
+  name: string;
+  provider: string;
+  size: string;
+  region: string;
+  address: string | null;
+  state: string;
+  requested_at: string;
+  price: Price;
+  estimated_cost: number;
+};
+export type DeployOptions = {
+  model?: string;
+  base_url?: string;
+  binary?: string;
+  storage_path?: string;
+  env?: string[];
+  allowed_checks?: string[];
+  max_usd_per_day?: number;
+  idle_exit_minutes?: number;
+  relay_admin?: string;
+};
+export type StorageRequest =
+  | { kind: "folder"; path: string }
+  | { kind: "relay"; url: string; token?: string }
+  | {
+      kind: "s3";
+      endpoint: string;
+      bucket: string;
+      region?: string;
+      path_style?: boolean;
+      access_key?: string;
+      secret_key?: string;
+    };
+
 export class ApiError extends Error {
   constructor(
     readonly status: number,
@@ -358,6 +494,51 @@ export class Client {
       `/projects/${project}/advisor/threads/${thread}/handoffs/${n}/apply`,
       body,
     );
+  private cloudCall = <T>(project: string, what: string, body?: unknown) =>
+    this.call<T>(body === undefined ? "GET" : "POST", `/projects/${project}/cloud${what}`, body);
+  cloud = (project: string) => this.cloudCall<CloudView>(project, "");
+  cloudConnect = (project: string, to: StorageRequest) => this.cloudCall<unknown>(project, "/connect", to);
+  cloudDisconnect = (project: string) => this.cloudCall<unknown>(project, "/disconnect", {});
+  cloudPlan = (project: string) => this.cloudCall<PushPlan>(project, "/plan");
+  cloudPush = (project: string, o: { allow_secrets?: string[]; without_history?: boolean } = {}) =>
+    this.cloudCall<PushReport>(project, "/push", o);
+  cloudCatchUp = (project: string) => this.cloudCall<CatchUpReport>(project, "/catch-up", {});
+  cloudSync = (project: string, every_minutes: number | null) =>
+    this.cloudCall<unknown>(project, "/sync", { every_minutes });
+  cloudInvite = (project: string) => this.cloudCall<{ code: string }>(project, "/invite", {});
+  cloudPair = (project: string, device: string, relay_admin: string) =>
+    this.cloudCall<{ device: string; link: string }>(project, "/pair", { device, relay_admin });
+  cloudJobs = (project: string) => this.cloudCall<CloudJob[]>(project, "/jobs");
+  cloudQueue = (project: string, task: string) => this.cloudCall<{ id: string }>(project, "/jobs", { task });
+  catalog = () => this.call<CatalogEntry[]>("GET", "/cloud/catalog");
+  openCatalogPage = (id: string) => this.call<{ opened: string }>("POST", `/cloud/catalog/${id}/open`, {});
+  hosts = () => this.call<HostList>("GET", "/hosts");
+  addHost = (h: { kind: "ssh"; name: string; target: string; port?: number } | { kind: "wsl"; name: string; distro: string }) =>
+    this.call<unknown>("POST", "/hosts", h);
+  probeHost = (name: string) => this.call<HostProbe>("POST", `/hosts/${name}/probe`, {});
+  removeHost = (name: string) => this.call<unknown>("POST", `/hosts/${name}/remove`, {});
+  runtimeOn = (project: string, host: string) =>
+    this.call<RuntimeOnHost>("GET", `/projects/${project}/hosts/${host}`);
+  deploy = (project: string, host: string, o: DeployOptions) =>
+    this.call<{ host: string; dir: string; sent: string[] }>("POST", `/projects/${project}/hosts/${host}/deploy`, o);
+  stopRuntime = (project: string, host: string) =>
+    this.call<unknown>("POST", `/projects/${project}/hosts/${host}/stop`, {});
+  undeploy = (project: string, host: string, relay_admin?: string) =>
+    this.call<{ token_still_valid: boolean }>("POST", `/projects/${project}/hosts/${host}/undeploy`, { relay_admin });
+  machines = () => this.call<MachineRow[]>("GET", "/machines");
+  connectCompute = (provider: ComputeProvider, token: string) =>
+    this.call<{ offers: number }>("POST", "/machines/connect", { provider, token });
+  machineSizes = (provider: ComputeProvider, min_memory_gb: number) =>
+    this.call<Offer[]>("GET", `/machines/sizes?provider=${provider}&min_memory_gb=${min_memory_gb}`);
+  createMachine = (m: {
+    name: string;
+    provider: ComputeProvider;
+    size: string;
+    region: string;
+    accept_monthly: number;
+  }) => this.call<{ name: string; address: string }>("POST", "/machines", m);
+  deleteMachine = (name: string) =>
+    this.call<{ estimated_cost: number; currency: string }>("POST", `/machines/${name}/delete`, { confirm: name });
   providers = () => this.call<{ presets: Preset[]; accounts: Account[]; keychain: string }>("GET", "/providers");
   /** Creates or updates an account; the key goes to the keychain and is
    *  never sent back. */

@@ -1,4 +1,4 @@
-import { Clock, FolderPlus, History, MessageSquare, Network, PlugZap } from "lucide-react";
+import { Clock, Cloud, FolderPlus, History, MessageSquare, Network, PlugZap } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { LiveDot, PixelGlyph } from "@/components/glyph";
 import { Button } from "@/components/ui/button";
@@ -7,13 +7,15 @@ import { Client, type Connection, type Island, type Project, connect, saveManual
 import { ISLAND_MODE_KEY, type IslandMode, bucketLook, islandLines, readIslandMode } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { ChatView } from "@/views/chat";
+import { CloudView } from "@/views/cloud";
+import { LeaveReminder } from "@/views/leave";
 import { OrchestratorView } from "@/views/orchestrator";
 import { ProvidersView } from "@/views/providers";
 import { SessionsView } from "@/views/sessions";
 import { TaskPanel } from "@/views/tasks";
 import { VersionsView } from "@/views/versions";
 
-type View = "chat" | "orchestrator" | "versions" | "sessions" | "providers";
+type View = "chat" | "orchestrator" | "versions" | "cloud" | "sessions" | "providers";
 const PROJECT_KEY = "director.project";
 
 export function App() {
@@ -98,6 +100,7 @@ function Shell({ conn }: { conn: Connection }) {
     { id: "chat", label: "Advisor", icon: MessageSquare },
     { id: "orchestrator", label: "Orchestrator", icon: Network },
     { id: "versions", label: "Time Machine", icon: Clock },
+    { id: "cloud", label: "Cloud", icon: Cloud },
     { id: "sessions", label: "Sessions", icon: History },
     { id: "providers", label: "Providers", icon: PlugZap },
   ];
@@ -178,6 +181,8 @@ function Shell({ conn }: { conn: Connection }) {
           <OrchestratorView client={client} project={project} />
         ) : view === "versions" && project ? (
           <VersionsView client={client} project={project} />
+        ) : view === "cloud" && project ? (
+          <CloudView client={client} project={project} />
         ) : project ? (
           <ChatView client={client} project={project} attach={attach} onAttachUsed={() => setAttach(null)} />
         ) : (
@@ -188,6 +193,7 @@ function Shell({ conn }: { conn: Connection }) {
       </main>
 
       {project && view === "chat" && <TaskPanel client={client} project={project} />}
+      <LeaveReminder client={client} />
     </div>
   );
 }

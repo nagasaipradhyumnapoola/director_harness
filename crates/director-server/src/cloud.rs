@@ -1,0 +1,738 @@
+//! Cloud, hosts and machines over the local API (spec Part X).
+//!
+//! Each route runs one fixed `director` subcommand and returns its JSON, so
+//! the rules for uploading, secrets and spending live in one place. Values
+//! from a request are always `--name=value` or come after `--`, so none can
+//! become an option. Credentials go to the child's environment, never to
+//! its arguments, and from there to the OS keychain.
+//!
+//! Nothing here uploads on its own unless the user chose an interval for
+//! that project (§72); see [`auto_sync`].
+
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+
+use super::*;
+
+/// How often the interval is checked, and the shortest one allowed.
+const TICK: Duration = Duration::from_secs(30);
+const MIN_MINUTES: i64 = 5;
+
+/// What the last automatic push of a project did.
+#[derive(Debug, Clone, Serialize)]
+pub(super) struct AutoPush {
+    at: DateTime<Utc>,
+    ok: bool,
+    message: String,
+}
+
+pub(super) fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/projects/{id}/cloud", get(show))
+        .route("/projects/{id}/cloud/connect", post(connect))
+        .route("/projects/{id}/cloud/disconnect", post(disconnect))
+        .route("/projects/{id}/cloud/plan", get(plan))
+        .route("/projects/{id}/cloud/push", post(push))
+        .route("/projects/{id}/cloud/catch-up", post(catch_up))
+        .route("/projects/{id}/cloud/sync", post(sync))
+        .route("/projects/{id}/cloud/invite", post(invite))
+        .route("/projects/{id}/cloud/pair", post(pair))
+        .route("/projects/{id}/cloud/unpair", post(unpair))
+        .route("/projects/{id}/cloud/jobs", get(jobs).post(queue))
+        .route("/projects/{id}/hosts/{host}", get(runtime))
+        .route("/projects/{id}/hosts/{host}/deploy", post(deploy))
+        .route("/projects/{id}/hosts/{host}/{action}", post(on_host))
+        .route("/cloud/catalog", get(catalog))
+        .route("/cloud/catalog/{entry}/open", post(open_page))
+        .route("/hosts", get(hosts).post(add_host))
+        .route("/hosts/{host}/{action}", post(host_action))
+        .route("/machines", get(machines).post(create_machine))
+        .route("/machines/connect", post(connect_provider_account))
+        .route("/machines/sizes", get(sizes))
+        .route("/machines/{name}/delete", post(delete_machine))
+}
+
+/// Runs `director <args>` and returns the JSON it printed.
+///
+/// It runs to its end even when the client goes away: half a deployment, or
+/// a machine that is paid for but not recorded, is worse than a late answer.
+async fn director(s: &AppState, args: Vec<String>, env: Vec<(&'static str, String)>) -> ApiResult {
+    let mut cmd = tokio::process::Command::new(&s.0.exe);
+    cmd.args(&args)
+        .envs(env)
+        .env("DIRECTOR_HOME", &s.0.home)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    hide_window(&mut cmd);
+    let out = tokio::spawn(async move { cmd.output().await })
+        .await
+        .map_err(ApiError::internal)?
+        .map_err(|e| ApiError::internal(format!("starting {}: {e}", s.0.exe.display())))?;
+    if !out.status.success() {
+        let why = String::from_utf8_lossy(&out.stderr);
+        let why = why.trim();
+        return Err(ApiError(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            why.strip_prefix("error: ").unwrap_or(why).to_owned(),
+        ));
+    }
+    serde_json::from_slice(&out.stdout)
+        .map(Json)
+        .map_err(|e| ApiError::internal(format!("director answered something unexpected: {e}")))
+}
+
+/// `director cloud` for one project.
+async fn cloud(
+    s: &AppState,
+    p: &Project,
+    rest: impl IntoIterator<Item = String>,
+    env: Vec<(&'static str, String)>,
+) -> ApiResult {
+    let mut args = vec![
+        "cloud".to_owned(),
+        "--json".to_owned(),
+        format!("--repo={}", p.repo.display()),
+        format!("--state-dir={}", p.state_dir.display()),
+    ];
+    args.extend(rest);
+    director(s, args, env).await
+}
+
+fn words<const N: usize>(w: [&str; N]) -> Vec<String> {
+    w.map(str::to_owned).to_vec()
+}
+
+/// A text the user typed, or nothing when it is blank.
+fn given(v: &Option<String>) -> Option<&str> {
+    v.as_deref().map(str::trim).filter(|v| !v.is_empty())
+}
+
+fn config(p: &Project) -> Option<Value> {
+    let b = std::fs::read(p.state_dir.join("cloud").join("config.json")).ok()?;
+    serde_json::from_slice(&b).ok()
+}
+
+async fn show(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> ApiResult {
+    let p = project(&s, &id)?;
+    let Some(cfg) = config(&p) else {
+        return Ok(Json(json!({ "connected": false })));
+    };
+    let deployed = std::fs::read(p.state_dir.join("cloud").join("hosts.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .unwrap_or_else(|| json!([]));
+    // Storage that is away is something to show, not a failed request.
+    let (status, error) = match cloud(&s, &p, words(["status"]), vec![]).await {
+        Ok(Json(v)) => (v, None),
+        Err(e) => (Value::Null, Some(e.1)),
+    };
+    let auto = s.0.auto.lock().ok().and_then(|m| m.get(&id).cloned());
+    Ok(Json(json!({
+        "connected": true, "config": cfg, "status": status, "error": error,
+        "deployments": deployed, "last_auto_push": auto,
+    })))
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum Storage {
+    Folder {
+        path: String,
+    },
+    Relay {
+        url: String,
+        token: Option<String>,
+    },
+    S3 {
+        endpoint: String,
+        bucket: String,
+        region: Option<String>,
+        #[serde(default)]
+        path_style: bool,
+        access_key: Option<String>,
+        secret_key: Option<String>,
+    },
+}
+
+async fn connect(
+    State(s): State<AppState>,
+    UrlPath(id): UrlPath<String>,
+    Json(b): Json<Storage>,
+) -> ApiResult {
+    let p = project(&s, &id)?;
+    if versions::open(&p.state_dir)
+        .map_err(ApiError::internal)?
+        .is_none()
+    {
+        director_vcs::Vcs::init(&versions::vcs_dir(&p.state_dir)).map_err(ApiError::internal)?;
+    }
+    let mut args = words(["connect"]);
+    let mut env = Vec::new();
+    match &b {
+        Storage::Folder { path } => {
+            if !Path::new(path.trim()).is_absolute() {
+                return Err(ApiError::bad("give the folder's full path"));
+            }
+            args.extend(words(["folder", "--", path.trim()]));
+        }
+        Storage::Relay { url, token } => {
+            if let Some(t) = given(token) {
+                env.push(("DIRECTOR_RELAY_TOKEN", t.to_owned()));
+                args.push("--save".into());
+            }
+            args.extend(words(["relay", "--", url.trim()]));
+        }
+        Storage::S3 {
+            endpoint,
+            bucket,
+            region,
+            path_style,
+            access_key,
+            secret_key,
+        } => {
+            match (given(access_key), given(secret_key)) {
+                (Some(a), Some(k)) => {
+                    env.push(("DIRECTOR_S3_ACCESS_KEY_ID", a.to_owned()));
+                    env.push(("DIRECTOR_S3_SECRET_ACCESS_KEY", k.to_owned()));
+                    args.push("--save".into());
+                }
+                (None, None) => {}
+                _ => return Err(ApiError::bad("give both the access key and the secret key")),
+            }
+            args.push("s3".into());
+            args.push(format!("--endpoint={}", endpoint.trim()));
+            args.push(format!("--bucket={}", bucket.trim()));
+            if let Some(r) = given(region) {
+                args.push(format!("--region={r}"));
+            }
+            if *path_style {
+                args.push("--path-style".into());
+            }
+        }
+    }
+    cloud(&s, &p, args, env).await
+}
+
+async fn disconnect(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> ApiResult {
+    let p = project(&s, &id)?;
+    cloud(&s, &p, words(["disconnect"]), vec![]).await
+}
+
+/// What a push would upload (§72: inspect before uploading).
+async fn plan(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> ApiResult {
+    let p = project(&s, &id)?;
+    cloud(&s, &p, words(["push", "--dry-run"]), vec![]).await
+}
+
+#[derive(Deserialize, Default)]
+struct Push {
+    message: Option<String>,
+    /// Secret-looking files the user chose to upload, by name.
+    #[serde(default)]
+    allow_secrets: Vec<String>,
+    /// Leave the versions since the cloud's on this device.
+    #[serde(default)]
+    without_history: bool,
+}
+
+async fn push(
+    State(s): State<AppState>,
+    UrlPath(id): UrlPath<String>,
+    Json(b): Json<Push>,
+) -> ApiResult {
+    let p = project(&s, &id)?;
+    let mut args = words(["push"]);
+    if let Some(m) = given(&b.message) {
+        args.push(format!("--message={m}"));
+    }
+    args.extend(
+        b.allow_secrets
+            .iter()
+            .map(|f| format!("--allow-secret={f}")),
+    );
+    if b.without_history {
+        args.push("--without-history".into());
+    }
+    cloud(&s, &p, args, vec![]).await
+}
+
+async fn catch_up(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> ApiResult {
+    let p = project(&s, &id)?;
+    cloud(&s, &p, words(["catch-up"]), vec![]).await
+}
+
+#[derive(Deserialize)]
+struct Sync {
+    /// Minutes between automatic pushes; `null` is manual.
+    every_minutes: Option<u32>,
+}
+
+async fn sync(
+    State(s): State<AppState>,
+    UrlPath(id): UrlPath<String>,
+    Json(b): Json<Sync>,
+) -> ApiResult {
+    let p = project(&s, &id)?;
+    let args = match b.every_minutes {
+        None => words(["sync", "manual"]),
+        Some(m) => words(["sync", "every", &m.to_string()]),
+    };
+    if let Ok(mut m) = s.0.auto.lock() {
+        m.remove(&id);
+    }
+    cloud(&s, &p, args, vec![]).await
+}
+
+/// A join code. It holds the project key, so it is made only on request.
+async fn invite(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> ApiResult {
+    let p = project(&s, &id)?;
+    cloud(&s, &p, words(["invite"]), vec![]).await
+}
+
+#[derive(Deserialize)]
+struct Device {
+    device: String,
+    relay_admin: Option<String>,
+}
+
+/// The relay's admin token for one command. It is never saved: it can add
+/// and remove every device.
+fn admin(v: &Option<String>) -> Vec<(&'static str, String)> {
+    given(v)
+        .map(|t| ("DIRECTOR_RELAY_ADMIN", t.to_owned()))
+        .into_iter()
+        .collect()
+}
+
+/// A pairing link for a phone. It holds the project key and a token.
+async fn pair(
+    State(s): State<AppState>,
+    UrlPath(id): UrlPath<String>,
+    Json(b): Json<Device>,
+) -> ApiResult {
+    let p = project(&s, &id)?;
+    let args = words(["pair", "--", b.device.trim()]);
+    cloud(&s, &p, args, admin(&b.relay_admin)).await
+}
+
+async fn unpair(
+    State(s): State<AppState>,
+    UrlPath(id): UrlPath<String>,
+    Json(b): Json<Device>,
+) -> ApiResult {
+    let p = project(&s, &id)?;
+    let args = words(["unpair", "--", b.device.trim()]);
+    cloud(&s, &p, args, admin(&b.relay_admin)).await
+}
+
+async fn jobs(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> ApiResult {
+    let p = project(&s, &id)?;
+    cloud(&s, &p, words(["jobs"]), vec![]).await
+}
+
+#[derive(Deserialize)]
+struct Queue {
+    task: String,
+    #[serde(default)]
+    checks: Vec<String>,
+}
+
+async fn queue(
+    State(s): State<AppState>,
+    UrlPath(id): UrlPath<String>,
+    Json(b): Json<Queue>,
+) -> ApiResult {
+    let p = project(&s, &id)?;
+    if b.task.trim().is_empty() {
+        return Err(ApiError::bad("the task is empty"));
+    }
+    let mut args = words(["queue"]);
+    args.push(format!("--task={}", b.task.trim()));
+    args.extend(b.checks.iter().map(|c| format!("--check={c}")));
+    cloud(&s, &p, args, vec![]).await
+}
+
+fn on(p: &Project) -> [String; 2] {
+    [
+        format!("--repo={}", p.repo.display()),
+        format!("--state-dir={}", p.state_dir.display()),
+    ]
+}
+
+async fn runtime(
+    State(s): State<AppState>,
+    UrlPath((id, host)): UrlPath<(String, String)>,
+) -> ApiResult {
+    let p = project(&s, &id)?;
+    let mut args = words(["host", "--json", "status"]);
+    args.extend(on(&p));
+    args.extend(words(["--", &host]));
+    director(&s, args, vec![]).await
+}
+
+#[derive(Deserialize)]
+struct OnHost {
+    /// Lets `undeploy` revoke the machine's relay token.
+    relay_admin: Option<String>,
+}
+
+async fn on_host(
+    State(s): State<AppState>,
+    UrlPath((id, host, action)): UrlPath<(String, String, String)>,
+    Json(b): Json<OnHost>,
+) -> ApiResult {
+    let p = project(&s, &id)?;
+    let action = match action.as_str() {
+        "stop" => "stop",
+        "undeploy" => "undeploy",
+        _ => return Err(ApiError::missing("no such action")),
+    };
+    let _one = changing(&s)?;
+    let mut args = words(["host", "--json", action]);
+    args.extend(on(&p));
+    args.extend(words(["--", &host]));
+    director(&s, args, admin(&b.relay_admin)).await
+}
+
+#[derive(Deserialize)]
+struct Deploy {
+    relay_admin: Option<String>,
+    model: Option<String>,
+    base_url: Option<String>,
+    binary: Option<String>,
+    storage_path: Option<String>,
+    /// Names of variables of this device's environment to send there.
+    #[serde(default)]
+    env: Vec<String>,
+    #[serde(default)]
+    allowed_checks: Vec<String>,
+    max_usd_per_day: Option<f64>,
+    max_jobs_per_day: Option<u32>,
+    idle_exit_minutes: Option<u64>,
+}
+
+async fn deploy(
+    State(s): State<AppState>,
+    UrlPath((id, host)): UrlPath<(String, String)>,
+    Json(b): Json<Deploy>,
+) -> ApiResult {
+    let p = project(&s, &id)?;
+    let _one = changing(&s)?;
+    let mut args = words(["host", "--json", "deploy"]);
+    args.extend(on(&p));
+    for (name, v) in [
+        ("model", &b.model),
+        ("base-url", &b.base_url),
+        ("binary", &b.binary),
+        ("storage-path", &b.storage_path),
+    ] {
+        if let Some(v) = given(v) {
+            args.push(format!("--{name}={v}"));
+        }
+    }
+    args.extend(b.env.iter().map(|e| format!("--env={e}")));
+    args.extend(
+        b.allowed_checks
+            .iter()
+            .map(|c| format!("--allow-check={c}")),
+    );
+    if let Some(v) = b.max_usd_per_day {
+        args.push(format!("--max-usd-per-day={v}"));
+    }
+    if let Some(v) = b.max_jobs_per_day {
+        args.push(format!("--max-jobs-per-day={v}"));
+    }
+    if let Some(v) = b.idle_exit_minutes {
+        args.push(format!("--idle-exit-minutes={v}"));
+    }
+    args.extend(words(["--", &host]));
+    director(&s, args, admin(&b.relay_admin)).await
+}
+
+async fn catalog(State(s): State<AppState>) -> ApiResult {
+    director(&s, words(["machine", "--json", "catalog"]), vec![]).await
+}
+
+/// Opens a provider's official page in the user's browser. Only pages of
+/// the catalogue can be opened, by name: the address never comes from the
+/// request.
+async fn open_page(State(s): State<AppState>, UrlPath(entry): UrlPath<String>) -> ApiResult {
+    let Json(list) = catalog(State(s)).await?;
+    let url = list
+        .as_array()
+        .and_then(|l| l.iter().find(|e| e["id"] == entry.as_str()))
+        .and_then(|e| e["url"].as_str())
+        .filter(|u| u.starts_with("https://"))
+        .ok_or_else(|| ApiError::missing("no such provider"))?
+        .to_owned();
+    let program = if cfg!(windows) {
+        "explorer"
+    } else if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    tokio::process::Command::new(program)
+        .arg(&url)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| ApiError::internal(format!("opening {url}: {e}")))?;
+    Ok(Json(json!({ "opened": url })))
+}
+
+async fn hosts(State(s): State<AppState>) -> ApiResult {
+    director(&s, words(["host", "--json", "list"]), vec![]).await
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum NewHost {
+    Ssh {
+        name: String,
+        target: String,
+        port: Option<u16>,
+    },
+    Wsl {
+        name: String,
+        distro: String,
+    },
+}
+
+async fn add_host(State(s): State<AppState>, Json(b): Json<NewHost>) -> ApiResult {
+    let _one = changing(&s)?;
+    let mut args = words(["host", "--json", "add"]);
+    // A name that could be an option is refused by its own rule: names
+    // start with a letter or digit.
+    let plain = |n: &str| -> Result<String, ApiError> {
+        if n.starts_with(|c: char| c.is_ascii_alphanumeric()) {
+            Ok(n.to_owned())
+        } else {
+            Err(ApiError::bad("names start with a letter or a digit"))
+        }
+    };
+    match &b {
+        NewHost::Ssh { name, target, port } => {
+            args.extend([plain(name.trim())?, "ssh".into()]);
+            if let Some(p) = port {
+                args.push(format!("--port={p}"));
+            }
+            args.extend(words(["--", target.trim()]));
+        }
+        NewHost::Wsl { name, distro } => {
+            args.extend([plain(name.trim())?, "wsl".into()]);
+            args.extend(words(["--", distro.trim()]));
+        }
+    }
+    director(&s, args, vec![]).await
+}
+
+async fn host_action(
+    State(s): State<AppState>,
+    UrlPath((host, action)): UrlPath<(String, String)>,
+) -> ApiResult {
+    let (action, _one) = match action.as_str() {
+        "probe" => ("probe", None),
+        "remove" => ("remove", Some(changing(&s)?)),
+        _ => return Err(ApiError::missing("no such action")),
+    };
+    director(&s, words(["host", "--json", action, "--", &host]), vec![]).await
+}
+
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+enum ProviderId {
+    Hetzner,
+    Digitalocean,
+}
+
+impl ProviderId {
+    /// Its name on the command line and its token's variable.
+    fn names(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Hetzner => ("hetzner", "HCLOUD_TOKEN"),
+            Self::Digitalocean => ("digitalocean", "DIGITALOCEAN_TOKEN"),
+        }
+    }
+}
+
+async fn machines(State(s): State<AppState>) -> ApiResult {
+    director(&s, words(["machine", "--json", "list"]), vec![]).await
+}
+
+#[derive(Deserialize)]
+struct ProviderToken {
+    provider: ProviderId,
+    token: String,
+}
+
+async fn connect_provider_account(
+    State(s): State<AppState>,
+    Json(b): Json<ProviderToken>,
+) -> ApiResult {
+    let token = b.token.trim();
+    if token.is_empty() || token.len() > 4096 || token.chars().any(char::is_control) {
+        return Err(ApiError::bad("that does not look like an API token"));
+    }
+    let (name, env) = b.provider.names();
+    director(
+        &s,
+        words(["machine", "--json", "connect", name]),
+        vec![(env, token.to_owned())],
+    )
+    .await
+}
+
+#[derive(Deserialize)]
+struct SizesQuery {
+    provider: ProviderId,
+    min_memory_gb: Option<u64>,
+    region: Option<String>,
+}
+
+async fn sizes(State(s): State<AppState>, Query(q): Query<SizesQuery>) -> ApiResult {
+    let mut args = words(["machine", "--json", "sizes", q.provider.names().0]);
+    if let Some(m) = q.min_memory_gb {
+        args.push(format!("--min-memory-gb={m}"));
+    }
+    if let Some(r) = given(&q.region) {
+        args.push(format!("--region={r}"));
+    }
+    director(&s, args, vec![]).await
+}
+
+#[derive(Deserialize)]
+struct NewMachine {
+    name: String,
+    provider: ProviderId,
+    size: String,
+    region: String,
+    /// The monthly price the user was shown and accepted. The provider is
+    /// asked again, and a higher price creates nothing.
+    accept_monthly: f64,
+}
+
+async fn create_machine(State(s): State<AppState>, Json(b): Json<NewMachine>) -> ApiResult {
+    if !b.accept_monthly.is_finite() || b.accept_monthly <= 0.0 {
+        return Err(ApiError::bad("accept the monthly price you were shown"));
+    }
+    let _one = changing(&s)?;
+    let args = vec![
+        "machine".into(),
+        "--json".into(),
+        "create".into(),
+        format!("--provider={}", b.provider.names().0),
+        format!("--size={}", b.size),
+        format!("--region={}", b.region),
+        format!("--accept-monthly={}", b.accept_monthly),
+        "--".into(),
+        b.name.trim().to_owned(),
+    ];
+    director(&s, args, vec![]).await
+}
+
+#[derive(Deserialize)]
+struct DeleteMachine {
+    /// The machine's name, typed again.
+    confirm: String,
+}
+
+async fn delete_machine(
+    State(s): State<AppState>,
+    UrlPath(name): UrlPath<String>,
+    Json(b): Json<DeleteMachine>,
+) -> ApiResult {
+    if b.confirm != name {
+        return Err(ApiError::bad(
+            "type the machine's name to delete it and its disk",
+        ));
+    }
+    let _one = changing(&s)?;
+    director(
+        &s,
+        words(["machine", "--json", "delete", "--yes", "--", &name]),
+        vec![],
+    )
+    .await
+}
+
+/// Hosts and machines are kept in files one command rewrites at a time.
+fn changing(s: &AppState) -> Result<tokio::sync::OwnedMutexGuard<()>, ApiError> {
+    s.0.machines.clone().try_lock_owned().map_err(|_| {
+        ApiError(
+            StatusCode::CONFLICT,
+            "another change to your machines is still running".into(),
+        )
+    })
+}
+
+/// Pushes the projects whose owner chose an interval, for as long as the
+/// server runs. A project with a run in progress waits for it, so half an
+/// edit is not published. A push that is refused (secret-looking files, a
+/// cloud that moved on) is reported, never forced, and Catch Up, which
+/// changes local files, is never automatic.
+pub(super) async fn auto_sync(s: AppState) {
+    let mut tick = tokio::time::interval(TICK);
+    tick.tick().await;
+    let started = Utc::now();
+    loop {
+        tick.tick().await;
+        for p in projects(&s.0.home) {
+            let Some(every) = config(&p).and_then(|c| c["every_minutes"].as_i64()) else {
+                continue;
+            };
+            let id = project_id(&p);
+            let last = s.0.auto.lock().ok().and_then(|m| m.get(&id).map(|a| a.at));
+            let due = due(last.unwrap_or(started), every, Utc::now());
+            if !due || running(&s, &p) {
+                continue;
+            }
+            let r = cloud(&s, &p, words(["push", "--message=Automatic push"]), vec![]).await;
+            let (ok, message) = match r {
+                Ok(Json(v)) if v["up_to_date"] == true => (true, "nothing new".to_owned()),
+                Ok(Json(v)) => (true, format!("pushed #{}", v["head_seq"])),
+                Err(e) => (false, e.1),
+            };
+            if let Ok(mut m) = s.0.auto.lock() {
+                m.insert(
+                    id,
+                    AutoPush {
+                        at: Utc::now(),
+                        ok,
+                        message,
+                    },
+                );
+            }
+        }
+    }
+}
+
+fn due(last: DateTime<Utc>, every: i64, now: DateTime<Utc>) -> bool {
+    now - last >= chrono::Duration::minutes(every.clamp(MIN_MINUTES, 60 * 24 * 30))
+}
+
+fn running(s: &AppState, p: &Project) -> bool {
+    let name = p.state_dir.file_name().map(|n| n.to_string_lossy());
+    s.0.runs.lock().is_ok_and(|r| {
+        r.values()
+            .any(|r| r.info.status == "running" && name.as_deref() == Some(r.info.project.as_str()))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_interval_is_never_shorter_than_allowed() {
+        let t = Utc::now();
+        let after = |m| t + chrono::Duration::minutes(m);
+        assert!(!due(t, 15, after(14)) && due(t, 15, after(15)));
+        // A hand-edited file cannot make it push all the time.
+        assert!(!due(t, 0, after(4)) && due(t, -3, after(5)));
+        assert!(!due(t, i64::MAX, after(60)));
+    }
+}

@@ -1,0 +1,112 @@
+import { describe, expect, it } from "vitest";
+import type { CloudJob, CloudStatus, CloudView } from "./api";
+import { acceptable, jobLook, money, relationLook, setupSteps, shownPath, size, unsynced, validName } from "./cloud";
+
+type Connected = Extract<CloudView, { connected: true }>;
+
+const view = (s: Partial<CloudStatus> | null, more: Partial<Connected> = {}): Connected => ({
+  connected: true,
+  config: { storage: { kind: "folder", path: "/nas" }, device: "laptop", sync: "manual" },
+  status: s && {
+    local_version: "a",
+    cloud_version: "a",
+    cloud_seq: 1,
+    cloud_pushed_by: "laptop",
+    relation: "in sync",
+    unsaved_changes: 0,
+    jobs: 0,
+    runtimes: [],
+    ...s,
+  },
+  error: null,
+  deployments: [],
+  last_auto_push: null,
+  ...more,
+});
+
+describe("unsynced", () => {
+  it("reminds only about work the cloud does not have", () => {
+    expect(unsynced({ connected: false })).toBe(false);
+    expect(unsynced(view({}))).toBe(false);
+    expect(unsynced(view({ relation: "behind" }))).toBe(false);
+    expect(unsynced(view({ unsaved_changes: 1 }))).toBe(true);
+    expect(unsynced(view({ relation: "behind", unsaved_changes: 1 }))).toBe(true);
+    for (const relation of ["cloud empty", "ahead", "diverged"] as const)
+      expect(unsynced(view({ relation }))).toBe(true);
+  });
+  it("does not call work safe when the storage did not answer", () => {
+    expect(unsynced(view(null))).toBe(true);
+    expect(relationLook(view(null, { error: "no route" })).hint).toBe("no route");
+  });
+});
+
+describe("relationLook", () => {
+  it("is green only when nothing is waiting", () => {
+    expect(relationLook(view({})).tone).toBe("success");
+    expect(relationLook(view({ unsaved_changes: 2 })).tone).toBe("warning");
+    expect(relationLook(view({ unsaved_changes: 1 })).hint).toContain("1 file changed");
+  });
+});
+
+describe("setupSteps", () => {
+  const done = (v: CloudView) => setupSteps(v).map((s) => s.done);
+  it("follows what exists", () => {
+    expect(done({ connected: false })).toEqual([false, false, false, false]);
+    expect(done(view({ cloud_version: null, relation: "cloud empty" }))).toEqual([true, false, false, false]);
+    expect(done(view({ jobs: 1 }, { deployments: [{ host: "box", id: "x", dir: "/w" }] }))).toEqual([
+      true,
+      true,
+      true,
+      true,
+    ]);
+  });
+});
+
+describe("jobLook", () => {
+  const job = (more: Partial<CloudJob>): CloudJob => ({
+    job: { id: "1", objective: "x", created_by: "phone", created_at: "" },
+    lease: null,
+    result: null,
+    ...more,
+  });
+  const at = Date.parse("2026-12-16T12:00:00Z");
+  it("does not show an expired lease as working", () => {
+    const lease = { holder: "box", expires_at: "2026-12-16T12:01:00Z" };
+    expect(jobLook(job({ lease }), at).label).toBe("Working on box");
+    expect(jobLook(job({ lease }), at + 120_000).label).toBe("Waiting for a machine");
+  });
+  it("shows a limited result as limited", () => {
+    const result = {
+      holder: "box",
+      state: "COMPLETED_WITH_LIMITATIONS",
+      summary: "",
+      version: null,
+      finished_at: "",
+      cost_usd: null,
+    };
+    expect(jobLook(job({ result }), at).tone).toBe("warning");
+  });
+});
+
+describe("prices and sizes", () => {
+  it("accepts exactly what was shown", () => {
+    const p = (monthly: number) => ({ hourly: 0, monthly, currency: "EUR" });
+    expect(acceptable(p(5.6))).toBe(5.6);
+    expect(acceptable(p(5.601))).toBe(5.61);
+    expect(acceptable(p(4.35))).toBe(4.35);
+    expect(money(5.6, "EUR")).toBe("€5.60");
+    expect(money(5.6, "CHF")).toBe("5.60 CHF");
+  });
+  it("reads bytes", () => {
+    expect([0, 900, 2048, 5_000_000].map(size)).toEqual(["0 B", "900 B", "2.0 KB", "4.8 MB"]);
+  });
+  it("shows Windows paths the way people write them", () => {
+    expect(shownPath(String.raw`\\?\C:\work`)).toBe(String.raw`C:\work`);
+    expect(shownPath(String.raw`\\?\UNC\nas\share`)).toBe(String.raw`\\nas\share`);
+    expect(shownPath("/mnt/nas")).toBe("/mnt/nas");
+  });
+  it("knows a usable machine name", () => {
+    expect(["box", "a", "my-box-2"].every(validName)).toBe(true);
+    expect(["", "-a", "a-", "Box", "a b", "x".repeat(41)].some(validName)).toBe(false);
+  });
+});
