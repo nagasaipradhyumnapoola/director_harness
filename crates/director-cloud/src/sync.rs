@@ -12,7 +12,11 @@
 //! still missing, and two devices pushing at once cannot overwrite each
 //! other: the second is told to Catch Up first. Nothing is last-write-wins.
 
-use std::{collections::BTreeMap, collections::HashSet, path::Path, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashSet},
+    path::Path,
+    sync::Arc,
+};
 
 use chrono::{DateTime, Utc};
 use director_core::versions::{Options, StateMerge, checkpoint, merge_state, state_tree};
@@ -46,7 +50,8 @@ pub enum CloudError {
     Secrets {
         /// In the project now.
         files: Vec<String>,
-        /// Only in versions before it, which are uploaded with it.
+        /// What versions before it hold besides, as `path@content`. They
+        /// are uploaded with it.
         earlier: Vec<String>,
     },
     #[error(
@@ -113,7 +118,7 @@ pub struct PushPlan {
     pub versions_missing: usize,
     /// Secret-looking files in the version that the cloud does not have.
     pub secrets: Vec<String>,
-    /// Those only in the versions before it that would go up with it.
+    /// What the versions before it hold besides, as `path@content`.
     pub secrets_earlier: Vec<String>,
     pub up_to_date: bool,
 }
@@ -162,7 +167,7 @@ fn secrets_text(files: &[String], earlier: &[String]) -> String {
         }
         t.push_str(&format!(
             "earlier versions, which are uploaded too, hold files that look like secrets: {}. \
-             Push without the earlier versions, or name the files",
+             Push without the earlier versions, or name each one as written here",
             earlier.join(", ")
         ));
     }
@@ -170,34 +175,41 @@ fn secrets_text(files: &[String], earlier: &[String]) -> String {
 }
 
 /// Secret-looking files that pushing `version` would upload for the first
-/// time: those in `version` itself, and those only in the versions before
-/// it. Deleting a file does not take it out of earlier versions, and every
-/// device that joins can read them. A file whose exact content the cloud
-/// already has was allowed before and is not asked about again.
+/// time: those in `version` itself, by path, and what the versions before
+/// it hold besides, as `path@content`. Deleting or changing a file does not
+/// take it out of earlier versions, and every device that joins can read
+/// them. Each earlier content is named on its own, so that allowing a
+/// harmless file of today does not also allow the key it once held. Content
+/// the cloud already has was allowed before and is not asked about again.
 fn new_secrets(
     vcs: &Vcs,
     version: &ObjectId,
     closure: &director_vcs::Closure,
     remote: &HashSet<String>,
 ) -> Result<(Vec<String>, Vec<String>), CloudError> {
-    let mut now = std::collections::BTreeSet::new();
-    let mut earlier = std::collections::BTreeSet::new();
-    for v in &closure.versions {
+    let new_in = |v: &ObjectId| -> Result<BTreeSet<(String, ObjectId)>, CloudError> {
         if remote.contains(&v.to_hex()) {
-            continue;
+            return Ok(BTreeSet::new());
         }
-        for (path, f) in vcs.files(v)? {
-            if director_tools::is_secret_path(&path) && !remote.contains(&f.id.to_hex()) {
-                if v == version {
-                    now.insert(path);
-                } else {
-                    earlier.insert(path);
-                }
-            }
-        }
+        Ok(vcs
+            .files(v)?
+            .into_iter()
+            .filter(|(path, f)| {
+                director_tools::is_secret_path(path) && !remote.contains(&f.id.to_hex())
+            })
+            .map(|(path, f)| (path, f.id))
+            .collect())
+    };
+    let now = new_in(version)?;
+    let mut earlier = BTreeSet::new();
+    for v in closure.versions.iter().filter(|v| *v != version) {
+        earlier.extend(new_in(v)?);
     }
-    let earlier = earlier.difference(&now).cloned().collect();
-    Ok((now.into_iter().collect(), earlier))
+    let earlier = earlier
+        .difference(&now)
+        .map(|(path, id)| format!("{path}@{}", id.short()))
+        .collect();
+    Ok((now.into_iter().map(|(path, _)| path).collect(), earlier))
 }
 
 impl Cloud {

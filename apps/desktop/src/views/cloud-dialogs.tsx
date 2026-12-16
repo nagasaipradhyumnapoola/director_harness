@@ -302,7 +302,8 @@ export function SecretsDialog({
       {earlier.length > 0 && (
         <>
           <div className="text-[12px] text-text-2">
-            Gone from the project, but still in earlier versions: <span className="font-mono">{earlier.join(", ")}</span>
+            Deleted or changed since, but still in earlier versions:{" "}
+            <span className="font-mono">{earlier.join(", ")}</span>. The part after @ tells different contents apart.
           </div>
           <Segments
             label="Earlier versions"

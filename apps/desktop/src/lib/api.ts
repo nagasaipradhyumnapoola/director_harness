@@ -308,7 +308,7 @@ export type PushPlan = {
   bytes_missing: number;
   versions_missing: number;
   secrets: string[];
-  /** Only in the versions before it, which would go up with it. */
+  /** What the versions before it hold besides, as `path@content`. */
   secrets_earlier: string[];
 };
 export type PushReport = { version: string; uploaded: number; bytes: number; head_seq: number; up_to_date: boolean };

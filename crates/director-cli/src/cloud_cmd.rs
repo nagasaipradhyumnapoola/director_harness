@@ -81,7 +81,9 @@ pub enum CloudCommand {
     Status,
     /// Push to Cloud: checkpoint the project and make it the cloud version.
     Push {
-        /// Upload this secret-looking file anyway (repeatable).
+        /// Upload this secret-looking file anyway (repeatable). A path allows
+        /// the file as it is now; `path@content`, as a refused push prints it,
+        /// allows what an earlier version held.
         #[arg(long = "allow-secret")]
         allow_secrets: Vec<String>,
         /// Upload the project as it is now, without the versions since the

@@ -700,12 +700,12 @@ async fn a_secret_in_an_earlier_version_stays_home() {
     match a.cloud.push(&a.vcs, &clean, &[], None).await {
         Err(CloudError::Secrets { files, earlier }) => {
             assert!(files.is_empty());
-            assert_eq!(earlier, [".env"]);
+            assert_eq!(earlier, [format!(".env@{}", secret.short())]);
         }
         other => panic!("{other:?}"),
     }
     let plan = a.cloud.plan_push(&a.vcs, &clean).await.expect("plan");
-    assert_eq!(plan.secrets_earlier, [".env"]);
+    assert_eq!(plan.secrets_earlier.len(), 1);
     assert_eq!(store.list("").await.expect("list"), before, "nothing went");
 
     // Without the versions in between, everything but the secret arrives.
@@ -757,4 +757,49 @@ async fn an_allowed_secret_is_asked_about_again_only_when_it_changes() {
         a.cloud.push(&a.vcs, &v, &[], None).await,
         Err(CloudError::Secrets { .. })
     ));
+}
+
+/// Allowing a harmless file does not allow the key it held in an earlier
+/// version, though both have the same name.
+#[tokio::test]
+async fn allowing_a_file_does_not_allow_what_it_held_before() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let store: Arc<dyn ObjectStore> =
+        Arc::new(FolderStore::new(tmp.path().join("bucket")).expect("store"));
+    let a = device(tmp.path(), "a", &store, None);
+    let mut held = Vec::new();
+    for key in ["KEY=live-1", "KEY=live-2", "KEY=test"] {
+        std::fs::write(a.repo.join(".env"), key).expect("write");
+        let v = a.save(key).await;
+        held.push((v, a.vcs.files(&v).expect("files")[".env"].id));
+    }
+    let now = held[2].0;
+    let name = |i: usize| format!(".env@{}", held[i].1.short());
+    let mut both = [name(0), name(1)];
+    both.sort();
+
+    // The name alone, and the name with one of the two, are not enough.
+    for allow in [vec![".env".to_owned()], vec![".env".into(), name(0)]] {
+        match a.cloud.push(&a.vcs, &now, &allow, None).await {
+            Err(CloudError::Secrets { files, earlier }) => {
+                assert!(files.is_empty());
+                assert!(earlier.contains(&name(1)), "{earlier:?}");
+                assert_eq!(earlier.contains(&name(0)), allow.len() == 1);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    // Naming what it held does not allow what it holds.
+    match a.cloud.push(&a.vcs, &now, &both, None).await {
+        Err(CloudError::Secrets { files, earlier }) => {
+            assert_eq!(files, [".env"]);
+            assert!(earlier.is_empty());
+        }
+        other => panic!("{other:?}"),
+    }
+    let all = [".env".to_owned(), name(0), name(1)];
+    a.cloud
+        .push(&a.vcs, &now, &all, None)
+        .await
+        .expect("each was allowed");
 }

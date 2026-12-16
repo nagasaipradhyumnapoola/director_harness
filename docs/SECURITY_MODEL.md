@@ -27,7 +27,7 @@ User source code · API keys and OAuth sessions · cloud credentials · project 
 | Duplicate execution | two devices resume same task | leases + fencing tokens | 9 |
 | Storage or relay operator reads or alters the project | bucket owner opens objects, serves an old head | values sealed on the device; hashes checked; a device refuses a head older than one it saw | 9 |
 | A paired device or runtime is taken over | it plants `.git/hooks`, settings, "confirmed" memory, future timestamps | Catch Up takes content, not standing (ADR-028); a runtime runs only allowed checks | 9 |
-| A secret leaves with the project | a `.env` in the project, or only in an earlier version | every version a push would upload is checked by file name; named files only, or `--without-history`; secrets inside ordinary files are not noticed | 9 |
+| A secret leaves with the project | a `.env` in the project, or an earlier content of it in an older version | every version a push would upload is checked by file name; each content has to be named, or `--without-history`; secrets inside ordinary files are not noticed | 9 |
 | A host or provider answers with hostile text | escape sequences in a name, log or error | treated as untrusted, control characters removed before printing | 9 |
 | Money is spent unnoticed | the price rose, or the answer to a create request was lost | accepted price checked again before creating; a machine is recorded before it is requested and kept until deleted | 9 |
 | Supply chain | compromised crate/npm package | minimal deps, `cargo audit`/`cargo deny`, lockfiles, pinned CI | 1 |
