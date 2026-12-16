@@ -1,6 +1,6 @@
 //! `director costs`: what this month costs, and is likely to cost by its
 //! end (spec §69). Everything comes from records on this computer; no
-//! provider is asked.
+//! provider is asked. [`metered`] puts the calls of other commands on them.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -14,7 +14,13 @@ use director_cloud::{
     forecast::{self, Cost, Spending},
     provision::Machines,
 };
-use director_core::Journal;
+use director_contracts::Pricing;
+use director_core::{
+    Journal,
+    journal::RunCost,
+    spending::{self, By, Metered, Prices},
+};
+use director_providers::HttpProvider;
 use serde::Serialize;
 
 macro_rules! say {
@@ -40,12 +46,69 @@ struct MachineCost {
     cost: Cost,
 }
 
+/// Runs of a project, or the calls of one caller.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum What {
+    Runs,
+    Advisor,
+    Orchestrator,
+    Workers,
+    Skills,
+}
+
+impl What {
+    fn of(by: By) -> Self {
+        match by {
+            By::Advisor => Self::Advisor,
+            By::Orchestrator => Self::Orchestrator,
+            By::Worker => Self::Workers,
+            By::Skills => Self::Skills,
+        }
+    }
+
+    fn counted(self, n: usize) -> String {
+        let s = if n == 1 { "" } else { "s" };
+        match self {
+            Self::Runs => format!("{n} run{s}"),
+            Self::Advisor => format!("{n} Advisor call{s}"),
+            Self::Orchestrator => format!("{n} Orchestrator call{s}"),
+            Self::Workers => format!("{n} worker call{s}"),
+            Self::Skills => format!("{n} skill assistant call{s}"),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct Part {
+    what: What,
+    so_far: f64,
+    count: usize,
+    without_cost: usize,
+}
+
 #[derive(Serialize)]
 struct ProjectCost {
     name: String,
     so_far: f64,
-    runs: usize,
+    count: usize,
     without_cost: usize,
+    parts: Vec<Part>,
+}
+
+#[derive(Serialize)]
+struct ModelPrice {
+    model: String,
+    #[serde(flatten)]
+    price: Pricing,
+}
+
+/// One run or call.
+struct Spent {
+    at: DateTime<Utc>,
+    what: What,
+    model: String,
+    cost: Option<f64>,
 }
 
 #[derive(Serialize)]
@@ -64,6 +127,10 @@ struct Costs {
     /// In USD, over all projects.
     models: Spending,
     projects: Vec<ProjectCost>,
+    /// What the user said models cost.
+    prices: Vec<ModelPrice>,
+    /// Models used this month that have no price.
+    unpriced: BTreeSet<String>,
     /// One for each currency: amounts in different ones are not added.
     totals: Vec<Total>,
     /// What these numbers leave out, in words.
@@ -113,44 +180,53 @@ async fn gather(home: &Path, now: DateTime<Utc>) -> Result<Costs> {
     let mut notes = Vec::new();
     // Two copies of a project that share its history both know a run.
     let mut seen = BTreeSet::new();
-    let (mut all, mut rows, mut uncounted) = (Vec::new(), Vec::new(), false);
+    let prices = Prices::load(home).map_err(anyhow::Error::msg)?;
+    let (mut all, mut rows, mut before) = (Vec::new(), Vec::new(), false);
+    let mut unpriced = BTreeSet::new();
     for (name, dir) in projects(home) {
-        uncounted |= director_orchestrator::Board::exists(&dir) || dir.join("advisor").is_dir();
+        before |= !dir.join(spending::DIR).is_dir()
+            && (director_orchestrator::Board::exists(&dir) || dir.join("advisor").is_dir());
+        let mut mine = Vec::new();
         let db = dir.join("director.db");
-        if !db.is_file() {
-            continue;
-        }
-        let runs = match read(&db, since).await {
-            Ok(r) => r,
-            Err(e) => {
-                notes.push(format!(
-                    "{name} could not be read, so it is missing here: {e}"
-                ));
-                continue;
+        if db.is_file() {
+            match read(&db, since).await {
+                Ok(runs) => mine.extend(
+                    runs.into_iter()
+                        .filter(|r| seen.insert(r.run.clone()))
+                        .map(|r| of_run(r, &prices)),
+                ),
+                Err(e) => notes.push(format!(
+                    "The runs of {name} could not be read, so they are missing here: {e}"
+                )),
             }
-        };
-        let mine: Vec<_> = runs
-            .into_iter()
-            .filter(|r| seen.insert(r.0.clone()))
-            .map(|(_, at, cost)| (at, cost))
-            .collect();
-        let s = forecast::spending(&mine, now);
-        if s.runs > 0 {
-            rows.push(ProjectCost {
-                name,
-                so_far: s.cost.so_far,
-                runs: s.runs,
-                without_cost: s.without_cost,
-            });
         }
-        all.extend(mine);
+        let (calls, bad) = spending::calls(&dir, since);
+        if bad > 0 {
+            notes.push(format!(
+                "{bad} record(s) of model calls of {name} could not be read and are missing here."
+            ));
+        }
+        mine.extend(calls.into_iter().map(|c| Spent {
+            at: c.at,
+            what: What::of(c.by),
+            cost: c.cost(&prices),
+            model: c.model,
+        }));
+        unpriced.extend(
+            mine.iter()
+                .filter(|s| s.at >= start && s.cost.is_none())
+                .filter(|s| prices.get(&s.model).is_none() && spending::can_be_priced(&s.model))
+                .map(|s| s.model.clone()),
+        );
+        rows.extend(project(name, &mine, now));
+        all.extend(mine.iter().map(|s| (s.at, s.cost)));
     }
     rows.sort_by(|a, b| b.so_far.total_cmp(&a.so_far));
     let models = forecast::spending(&all, now);
 
     let mut totals: BTreeMap<String, Cost> = BTreeMap::new();
     let parts = machines.iter().map(|m| (m.currency.clone(), m.cost)).chain(
-        (models.runs > 0 || models.cost.by_end.is_some()).then(|| ("USD".into(), models.cost)),
+        (models.count > 0 || models.cost.by_end.is_some()).then(|| ("USD".into(), models.cost)),
     );
     for (currency, c) in parts {
         let t = totals.entry(currency).or_insert(Cost {
@@ -164,18 +240,25 @@ async fn gather(home: &Path, now: DateTime<Utc>) -> Result<Costs> {
 
     if models.without_cost > 0 {
         notes.push(format!(
-            "The cost of {} of {} runs is not known and not in these amounts. Give `director run` \
-             --price-in and --price-out to have it counted.",
-            models.without_cost, models.runs
+            "The cost of {} of {} runs and model calls is not known and not in these amounts.",
+            models.without_cost, models.count
         ));
     }
-    if uncounted {
+    if !unpriced.is_empty() {
+        let names: Vec<&str> = unpriced.iter().map(String::as_str).collect();
+        notes.push(format!(
+            "No price is set for {}. With one, what they already used is counted too.",
+            names.join(", ")
+        ));
+    }
+    if before {
         notes.push(
-            "What the Advisor, the Orchestrator and its workers spend on models is not counted."
+            "What the Advisor and the Orchestrator used before Director recorded it is missing \
+             here."
                 .into(),
         );
     }
-    if models.runs > 0 {
+    if models.count > 0 {
         notes.push(
             "Model costs are what agents report or your prices make them. With a subscription \
              you may be charged nothing for them."
@@ -195,6 +278,14 @@ async fn gather(home: &Path, now: DateTime<Utc>) -> Result<Costs> {
         machines,
         models,
         projects: rows,
+        prices: prices
+            .iter()
+            .map(|(m, p)| ModelPrice {
+                model: m.clone(),
+                price: *p,
+            })
+            .collect(),
+        unpriced,
         totals: totals
             .into_iter()
             .map(|(currency, cost)| Total { currency, cost })
@@ -203,15 +294,97 @@ async fn gather(home: &Path, now: DateTime<Utc>) -> Result<Costs> {
     })
 }
 
-/// The runs of one journal that ended since `since`: id, end and cost.
+/// A run's cost is what it recorded, or what its tokens cost at the price
+/// its model has now.
+fn of_run(r: RunCost, prices: &Prices) -> Spent {
+    let said = Some(r.usage.cost_usd_estimate).filter(|c| c.is_finite() && *c > 0.0);
+    Spent {
+        at: r.at,
+        what: What::Runs,
+        cost: said.or_else(|| spending::cost(prices.get(&r.model), &r.usage)),
+        model: r.model,
+    }
+}
+
+/// A project's row, when it spent anything this month.
+fn project(name: String, mine: &[Spent], now: DateTime<Utc>) -> Option<ProjectCost> {
+    let sum = |what: Option<What>| {
+        let of: Vec<_> = mine
+            .iter()
+            .filter(|s| what.is_none_or(|w| w == s.what))
+            .map(|s| (s.at, s.cost))
+            .collect();
+        forecast::spending(&of, now)
+    };
+    let s = sum(None);
+    let kinds: BTreeSet<What> = mine.iter().map(|s| s.what).collect();
+    (s.count > 0).then(|| ProjectCost {
+        name,
+        so_far: s.cost.so_far,
+        count: s.count,
+        without_cost: s.without_cost,
+        parts: kinds
+            .into_iter()
+            .map(|what| (what, sum(Some(what))))
+            .filter(|(_, s)| s.count > 0)
+            .map(|(what, s)| Part {
+                what,
+                so_far: s.cost.so_far,
+                count: s.count,
+                without_cost: s.without_cost,
+            })
+            .collect(),
+    })
+}
+
+/// The prices the user gave.
+pub fn prices() -> Result<Prices> {
+    director_core::home::director_home().map_or_else(
+        || Ok(Prices::default()),
+        |h| Prices::load(&h).map_err(anyhow::Error::msg),
+    )
+}
+
+/// The provider of `model`, with its calls counted as `by`'s for the
+/// project whose state is in `state`.
+pub fn metered(
+    model: &str,
+    base_url: Option<&str>,
+    by: By,
+    state: &Path,
+) -> Result<Metered<HttpProvider>> {
+    let p = HttpProvider::from_ref(model, base_url).with_context(|| format!("model {model}"))?;
+    Ok(Metered::new(p, by, state, &prices()?))
+}
+
+/// `, about $0.12` for a known cost.
+pub fn about(usd: f64) -> String {
+    if usd > 0.0 {
+        format!(", about ${usd:.4}")
+    } else {
+        String::new()
+    }
+}
+
+/// The runs of one journal that ended since `since`.
 async fn read(
     db: &Path,
     since: DateTime<Utc>,
-) -> Result<Vec<(String, DateTime<Utc>, f64)>, director_core::journal::JournalError> {
+) -> Result<Vec<RunCost>, director_core::journal::JournalError> {
     let j = Journal::open(db).await?;
     let r = j.run_costs(since).await;
     j.close().await;
     r
+}
+
+fn amount(so_far: f64, count: usize, without: usize) -> String {
+    if without == count {
+        "cost not known".into()
+    } else if without > 0 {
+        format!("{so_far:.2} USD so far, and {without} not known")
+    } else {
+        format!("{so_far:.2} USD so far")
+    }
 }
 
 fn end(c: &Cost, currency: &str) -> String {
@@ -257,15 +430,21 @@ pub async fn run(args: CostsArgs) -> Result<()> {
             );
         }
     }
-    if c.models.runs > 0 {
-        say!("\nModels ({} runs)", c.models.runs);
+    if c.models.count > 0 {
+        say!("\nModels");
         for p in &c.projects {
             say!(
-                "  {:<20} {:.2} USD so far, {} runs",
+                "  {:<20} {}",
                 p.name,
-                p.so_far,
-                p.runs
+                amount(p.so_far, p.count, p.without_cost)
             );
+            for part in &p.parts {
+                say!(
+                    "    {:<18} {}",
+                    part.what.counted(part.count),
+                    amount(part.so_far, part.count, part.without_cost)
+                );
+            }
         }
     }
     if !c.notes.is_empty() {
@@ -273,6 +452,12 @@ pub async fn run(args: CostsArgs) -> Result<()> {
         for n in &c.notes {
             say!("- {n}");
         }
+    }
+    if let Some(m) = c.unpriced.first() {
+        say!(
+            "\nSet a price in USD per million tokens, as your provider lists it:\n  \
+             director providers price {m} --in <USD> --out <USD>"
+        );
     }
     Ok(())
 }

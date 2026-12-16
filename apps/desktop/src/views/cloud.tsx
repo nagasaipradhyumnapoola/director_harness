@@ -17,7 +17,7 @@ import { LiveDot, PixelGlyph } from "@/components/glyph";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import type { CloudJob, CloudView as View, Client, Costs, HostList, HostProbe, MachineRow, Project, PushPlan } from "@/lib/api";
-import { ending, heading, jobLook, money, relationLook, setupSteps, shownPath, size, split, type StepId, syncChoice, syncValue } from "@/lib/cloud";
+import { ending, heading, jobLook, known, money, relationLook, setupSteps, shownPath, size, spentOn, split, type StepId, syncChoice, syncValue } from "@/lib/cloud";
 import { ago } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import {
@@ -27,6 +27,7 @@ import {
   DevicesDialog,
   HostDialog,
   MachineDialog,
+  PriceDialog,
   ScheduleDialog,
   SecretsDialog,
   StorageDialog,
@@ -39,6 +40,7 @@ type Open =
   | { what: "delete"; machine: MachineRow }
   | { what: "schedule"; machine: MachineRow }
   | { what: "undeploy"; host: string }
+  | { what: "price"; model: string }
   | { what: "disconnect" };
 
 /** Cloud and infrastructure (spec Part X): where this project is kept and
@@ -271,7 +273,7 @@ export function CloudView({ client, project }: { client: Client; project: Projec
           onSchedule={(machine) => setOpen({ what: "schedule", machine })}
         />
 
-        {costs && costs.totals.length > 0 && <CostsPanel c={costs} />}
+        {costs && costs.totals.length > 0 && <CostsPanel c={costs} onPrice={(model) => setOpen({ what: "price", model })} />}
 
         {v.connected && (
           <JobsPanel
@@ -346,6 +348,21 @@ export function CloudView({ client, project }: { client: Client; project: Projec
             void act(`Starting on ${host}`, async () => {
               const r = await client.deploy(project.id, host, o);
               return `Running on ${r.host}, in ${r.dir}.${r.sent.length ? ` It now holds: ${r.sent.join(", ")}.` : ""}`;
+            });
+          }}
+        />
+      )}
+      {open?.what === "price" && (
+        <PriceDialog
+          model={open.model}
+          price={costs?.prices.find((p) => p.model === open.model)}
+          onClose={() => setOpen(null)}
+          onConfirm={(price) => {
+            const model = open.model;
+            setOpen(null);
+            void act("Saving", async () => {
+              await client.setPrice(model, price);
+              return price ? `${model} counts at that price from now on.` : `${model} has no price any more.`;
             });
           }}
         />
@@ -688,7 +705,7 @@ function Ends({ m, busy, onSchedule }: { m: MachineRow; busy: boolean; onSchedul
 }
 
 /** This month over all projects and machines. Estimates, and said to be. */
-function CostsPanel({ c }: { c: Costs }) {
+function CostsPanel({ c, onPrice }: { c: Costs; onPrice: (model: string) => void }) {
   const rows = [
     ...c.machines.map((m) => ({
       key: `m:${m.name}:${m.so_far}`,
@@ -700,8 +717,8 @@ function CostsPanel({ c }: { c: Costs }) {
     ...c.projects.map((p, i) => ({
       key: `p:${i}`,
       name: p.name,
-      what: `models, ${p.runs} ${p.runs === 1 ? "run" : "runs"}`,
-      so_far: p.without_cost === p.runs ? "not known" : money(p.so_far, "USD"),
+      what: spentOn(p.parts),
+      so_far: known(p),
       next: "",
     })),
   ];
@@ -723,6 +740,28 @@ function CostsPanel({ c }: { c: Costs }) {
           <span className="tabular-nums text-text-2">{r.so_far}</span>
         </div>
       ))}
+      {(c.unpriced.length > 0 || c.prices.length > 0) && (
+        <div className="mt-2 border-t border-line pt-2">
+          {[...c.unpriced.map((model) => ({ model, price: undefined })), ...c.prices.map((p) => ({ model: p.model, price: p }))].map(
+            ({ model, price }) => (
+              <div key={model} className="flex flex-wrap items-center gap-x-3 px-3 py-0.5 text-[13px]">
+                <span className="min-w-0 truncate font-mono text-[12px] text-text-1">{model}</span>
+                <span className={cn("min-w-0 flex-1 text-[12px]", price ? "text-text-3" : "text-warning")}>
+                  {price ? `$${price.input_per_mtok} in, $${price.output_per_mtok} out per million tokens` : "no price, so not counted"}
+                </span>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => onPrice(model)}
+                  aria-label={`${price ? "Change" : "Set"} the price of ${model}`}
+                >
+                  {price ? "Change" : "Set price"}
+                </Button>
+              </div>
+            ),
+          )}
+        </div>
+      )}
       <ul className="m-0 list-none space-y-1 px-3 pb-2 pt-2 text-[12px] text-text-3">
         {c.notes.map((n) => (
           <li key={n}>{n}</li>

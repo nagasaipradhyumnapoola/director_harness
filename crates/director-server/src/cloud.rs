@@ -55,6 +55,7 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/hosts", get(hosts).post(add_host))
         .route("/hosts/{host}/{action}", post(host_action))
         .route("/costs", get(costs))
+        .route("/prices", post(price))
         .route("/machines", get(machines).post(create_machine))
         .route("/machines/connect", post(connect_provider_account))
         .route("/machines/sizes", get(sizes))
@@ -661,6 +662,35 @@ impl ProviderId {
 /// This month's costs and where they are heading, over all projects.
 async fn costs(State(s): State<AppState>) -> ApiResult {
     director(&s, words(["costs", "--json"]), vec![]).await
+}
+
+#[derive(Deserialize)]
+struct Price {
+    model: String,
+    /// In USD per million tokens; without it, the price is forgotten.
+    price: Option<PerMillion>,
+}
+
+#[derive(Deserialize)]
+struct PerMillion {
+    input: f64,
+    output: f64,
+    cached: Option<f64>,
+}
+
+/// What a model costs, as the user says.
+async fn price(State(s): State<AppState>, Json(b): Json<Price>) -> ApiResult {
+    let mut args = words(["providers", "--json", "price"]);
+    match b.price {
+        None => args.push("--remove".into()),
+        Some(p) => {
+            args.push(format!("--in={}", p.input));
+            args.push(format!("--out={}", p.output));
+            args.extend(p.cached.map(|c| format!("--cached={c}")));
+        }
+    }
+    args.extend(words(["--", &b.model]));
+    director(&s, args, vec![]).await
 }
 
 async fn machines(State(s): State<AppState>) -> ApiResult {

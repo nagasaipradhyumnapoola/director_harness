@@ -34,7 +34,7 @@ use crate::Journal;
 /// (its identity, see `home`), and what belongs to this one device: its
 /// cloud connection and what it has seen there, its runtime's spending
 /// ledger, and the names of its secrets. Never captured, never restored.
-const NOT_STATE: [&str; 8] = [
+const NOT_STATE: [&str; 9] = [
     "vcs",
     "runs",
     "tmp",
@@ -42,6 +42,7 @@ const NOT_STATE: [&str; 8] = [
     "repo.txt",
     "cloud",
     "runtime",
+    crate::spending::DIR,
     crate::secrets::FILE,
 ];
 

@@ -23,6 +23,7 @@ pub mod runner;
 pub mod secrets;
 pub mod skill_assist;
 pub mod skills;
+pub mod spending;
 pub mod state_machine;
 pub mod status;
 pub mod trace;

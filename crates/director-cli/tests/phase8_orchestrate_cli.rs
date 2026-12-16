@@ -218,6 +218,32 @@ async fn orchestrate_from_the_command_line() {
         .collect();
     assert!(kinds.contains(&"task_completed"), "{kinds:?}");
 
+    // Its worker's calls are in the costs, and count once there is a price.
+    let costs = async || {
+        let out = tokio::process::Command::new(env!("CARGO_BIN_EXE_director"))
+            .args(["costs", "--json"])
+            .env("DIRECTOR_HOME", &env.home)
+            .output()
+            .await
+            .expect("director");
+        serde_json::from_slice::<Value>(&out.stdout).expect("json")
+    };
+    let v = costs().await;
+    let part = &v["projects"][0]["parts"][0];
+    assert_eq!(part["what"], "workers", "{v}");
+    assert_eq!(
+        (&part["count"], &part["without_cost"]),
+        (&json!(2), &json!(2))
+    );
+    std::fs::write(
+        env.home.join("prices.json"),
+        r#"{"models":{"ollama/scripted":{"input_per_mtok":1e6,"output_per_mtok":1e6}}}"#,
+    )
+    .expect("write");
+    let v = costs().await;
+    let spent = v["projects"][0]["so_far"].as_f64().expect("number");
+    assert!((spent - 96.0).abs() < 1e-6, "2 calls of 48 tokens: {v}");
+
     // Messages to the Orchestrator are recorded for its next turn.
     env.ok(&["say", "Prefer small changes"]).await;
     let msgs: Value =

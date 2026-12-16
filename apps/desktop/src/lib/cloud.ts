@@ -1,7 +1,7 @@
 // What the Cloud view decides from the API's answers, kept apart from the
 // components so it can be tested.
 
-import type { CloudJob, CloudView, Cost, MachineRow, Price, SyncWhen } from "./api";
+import type { CloudJob, CloudView, Cost, CostPart, MachineRow, ModelPrice, Price, SyncWhen } from "./api";
 import type { Tone } from "./format";
 import { stateLook } from "./format";
 
@@ -110,6 +110,32 @@ export function money(amount: number, currency: string): string {
 /** Where a cost is heading, in words. */
 export const heading = (c: Cost, currency: string) =>
   c.by_end === null ? "too early to tell for the whole month" : `about ${money(c.by_end, currency)} by the end of the month`;
+
+const CALLS: Record<CostPart["what"], [string, string]> = {
+  runs: ["run", "runs"],
+  advisor: ["Advisor call", "Advisor calls"],
+  orchestrator: ["Orchestrator call", "Orchestrator calls"],
+  workers: ["worker call", "worker calls"],
+  skills: ["skill assistant call", "skill assistant calls"],
+};
+
+/** What the money went to: "3 runs, 12 Advisor calls". */
+export const spentOn = (parts: CostPart[]) =>
+  parts.map((p) => `${p.count} ${CALLS[p.what][p.count === 1 ? 0 : 1]}`).join(", ");
+
+/** An amount of which some may be unknown, which is not nothing. */
+export const known = (p: { so_far: number; count: number; without_cost: number }) =>
+  p.without_cost === p.count ? "not known" : p.without_cost ? `at least ${money(p.so_far, "USD")}` : money(p.so_far, "USD");
+
+/** A price as typed: the two a provider always lists, and the cached one.
+ *  `null` while it is not a price yet. */
+export function typedPrice(input: string, output: string, cached: string): ModelPrice | null {
+  const n = (s: string) => (s.trim() ? Number(s) : NaN);
+  const ok = (v: number) => Number.isFinite(v) && v >= 0;
+  const [i, o, c] = [n(input), n(output), n(cached)];
+  if (!ok(i) || !ok(o) || (cached.trim() && !ok(c))) return null;
+  return { input_per_mtok: i, output_per_mtok: o, cached_input_per_mtok: cached.trim() ? c : null };
+}
 
 const HOUR = 3_600_000;
 const clock = (t: Date) =>

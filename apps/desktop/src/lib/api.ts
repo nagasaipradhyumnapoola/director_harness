@@ -394,12 +394,22 @@ export type MachineRow = {
 };
 /** `by_end` is null when there is too little to tell. */
 export type Cost = { so_far: number; by_end: number | null };
+/** USD per million tokens. */
+export type ModelPrice = { input_per_mtok: number; output_per_mtok: number; cached_input_per_mtok: number | null };
+export type CostPart = {
+  what: "runs" | "advisor" | "orchestrator" | "workers" | "skills";
+  so_far: number;
+  count: number;
+  without_cost: number;
+};
 export type Costs = {
   month: string;
   ends: string;
   machines: (Cost & { name: string; provider: string; size: string; currency: string; deleted: boolean })[];
-  models: Cost & { runs: number; without_cost: number; days: number };
-  projects: { name: string; so_far: number; runs: number; without_cost: number }[];
+  models: Cost & { count: number; without_cost: number; days: number };
+  projects: { name: string; so_far: number; count: number; without_cost: number; parts: CostPart[] }[];
+  prices: (ModelPrice & { model: string })[];
+  unpriced: string[];
   totals: (Cost & { currency: string })[];
   notes: string[];
 };
@@ -634,6 +644,16 @@ export class Client {
     delete_in_hours?: number;
   }) => this.call<{ name: string; address: string }>("POST", "/machines", m);
   costs = () => this.call<Costs>("GET", "/costs");
+  /** What a model costs, or nothing to forget it. */
+  setPrice = (model: string, price: ModelPrice | null) =>
+    this.call<unknown>("POST", "/prices", {
+      model,
+      price: price && {
+        input: price.input_per_mtok,
+        output: price.output_per_mtok,
+        cached: price.cached_input_per_mtok,
+      },
+    });
   /** `at` null: it stays until the user deletes it. */
   scheduleMachine = (name: string, at: Date | null, anyway: boolean) =>
     this.call<{ delete_at: string | null }>("POST", `/machines/${name}/schedule`, { delete_at: at, anyway });

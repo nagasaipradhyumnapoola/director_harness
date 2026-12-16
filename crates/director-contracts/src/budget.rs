@@ -51,6 +51,18 @@ pub struct Pricing {
 }
 
 impl Pricing {
+    /// Whether every price is an amount.
+    pub fn valid(&self) -> bool {
+        [
+            Some(self.input_per_mtok),
+            Some(self.output_per_mtok),
+            self.cached_input_per_mtok,
+        ]
+        .into_iter()
+        .flatten()
+        .all(|v| v.is_finite() && v >= 0.0)
+    }
+
     /// Estimated cost of `u`. Every adapter counts cached tokens inside
     /// `tokens_in`, so they are split out and priced separately.
     pub fn cost(&self, u: &Usage) -> f64 {

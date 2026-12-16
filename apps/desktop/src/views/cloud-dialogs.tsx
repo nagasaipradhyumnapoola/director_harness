@@ -9,12 +9,13 @@ import type {
   DeployOptions,
   HostList,
   MachineRow,
+  ModelPrice,
   Offer,
   Project,
   StorageRequest,
 } from "@/lib/api";
 import { Field, Segments, Shell, useRequest } from "@/components/form";
-import { acceptable, forInput, money, monthly, validName } from "@/lib/cloud";
+import { acceptable, forInput, money, monthly, typedPrice, validName } from "@/lib/cloud";
 
 const opt = (s: string) => s.trim() || undefined;
 
@@ -523,6 +524,84 @@ export function MachineDialog({
             </button>
           ))}
         </div>
+      )}
+    </Shell>
+  );
+}
+
+/** The two or three prices of a model, as its provider lists them. */
+function PriceFields(p: {
+  input: string;
+  output: string;
+  cached: string;
+  onInput: (v: string) => void;
+  onOutput: (v: string) => void;
+  onCached: (v: string) => void;
+  focus?: boolean;
+}) {
+  return (
+    <div className="grid grid-cols-3 gap-3">
+      <Field
+        label="Input ($)"
+        value={p.input}
+        onChange={(e) => p.onInput(e.target.value)}
+        inputMode="decimal"
+        autoFocus={p.focus}
+      />
+      <Field label="Output ($)" value={p.output} onChange={(e) => p.onOutput(e.target.value)} inputMode="decimal" />
+      <Field
+        label="Cached input ($)"
+        value={p.cached}
+        onChange={(e) => p.onCached(e.target.value)}
+        inputMode="decimal"
+        placeholder="as input"
+      />
+    </div>
+  );
+}
+
+export function PriceDialog({
+  model,
+  price,
+  onClose,
+  onConfirm,
+}: {
+  model: string;
+  price: ModelPrice | undefined;
+  onClose: () => void;
+  onConfirm: (p: ModelPrice | null) => void;
+}) {
+  const [input, setInput] = useState(price ? String(price.input_per_mtok) : "");
+  const [output, setOutput] = useState(price ? String(price.output_per_mtok) : "");
+  const [cached, setCached] = useState(price?.cached_input_per_mtok != null ? String(price.cached_input_per_mtok) : "");
+  const typed = typedPrice(input, output, cached);
+  return (
+    <Shell
+      title={`What ${model} costs`}
+      text="Per million tokens, as your provider lists it. Director knows no prices itself. What the model already used is counted too, unless its cost was known."
+      action="Save"
+      disabled={!typed}
+      onAction={() => typed && onConfirm(typed)}
+      onClose={onClose}
+    >
+      <PriceFields
+        input={input}
+        output={output}
+        cached={cached}
+        onInput={setInput}
+        onOutput={setOutput}
+        onCached={setCached}
+        focus
+      />
+      <div className="text-[11px] text-text-3">A model that runs on your own computer costs 0.</div>
+      {price && (
+        <button
+          type="button"
+          className="self-start text-[12px] text-text-3 hover:text-text-1"
+          onClick={() => onConfirm(null)}
+        >
+          Forget this price
+        </button>
       )}
     </Shell>
   );

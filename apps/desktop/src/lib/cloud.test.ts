@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { CloudJob, CloudStatus, CloudView, MachineRow } from "./api";
-import { acceptable, ending, forInput, heading, jobLook, money, relationLook, setupSteps, shownPath, size, split, syncChoice, syncValue, unsynced, validName } from "./cloud";
+import { acceptable, ending, forInput, heading, jobLook, known, money, relationLook, setupSteps, shownPath, size, spentOn, split, syncChoice, syncValue, typedPrice, unsynced, validName } from "./cloud";
 
 type Connected = Extract<CloudView, { connected: true }>;
 
@@ -22,6 +22,22 @@ const view = (s: Partial<CloudStatus> | null, more: Partial<Connected> = {}): Co
   deployments: [],
   last_auto_push: null,
   ...more,
+});
+
+describe("model costs", () => {
+  it("says what was used and what is not known", () => {
+    const part = { so_far: 1.5, count: 1, without_cost: 0 };
+    expect(spentOn([{ ...part, what: "runs" }, { ...part, what: "advisor", count: 12 }])).toBe("1 run, 12 Advisor calls");
+    expect(known(part)).toBe("$1.50");
+    expect(known({ so_far: 0, count: 3, without_cost: 3 })).toBe("not known");
+    expect(known({ so_far: 1.5, count: 3, without_cost: 1 })).toBe("at least $1.50");
+  });
+  it("takes a price only when it is one", () => {
+    expect(typedPrice("3", "15", "0.3")).toEqual({ input_per_mtok: 3, output_per_mtok: 15, cached_input_per_mtok: 0.3 });
+    expect(typedPrice("0", "0", "")).toEqual({ input_per_mtok: 0, output_per_mtok: 0, cached_input_per_mtok: null });
+    for (const [i, o, c] of [["", "1", ""], ["1", "", ""], ["-1", "1", ""], ["1", "x", ""], ["1", "1", "x"]])
+      expect(typedPrice(i, o, c)).toBe(null);
+  });
 });
 
 describe("when a project is uploaded", () => {

@@ -6,7 +6,7 @@ use std::{path::Path, str::FromStr};
 use chrono::{DateTime, Utc};
 use director_contracts::{
     Event, EventKind, EvidenceRecord, FailureRecord, FailureResolution, GoalContract, RunId,
-    TaskId, TaskState,
+    TaskId, TaskState, Usage,
 };
 use sqlx::{
     Row, SqlitePool,
@@ -449,6 +449,18 @@ pub struct SkillRun {
     pub failures: u32,
 }
 
+/// What one run used, for costs.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RunCost {
+    pub run: String,
+    /// When it ended.
+    pub at: DateTime<Utc>,
+    /// `preset/model`, or `agent/<id>` for an agent CLI.
+    pub model: String,
+    /// Its cost is 0 when it was not known at the time.
+    pub usage: Usage,
+}
+
 impl Journal {
     /// Every task with a compiled context, oldest first.
     pub async fn skill_runs(&self) -> Result<Vec<SkillRun>, JournalError> {
@@ -501,17 +513,14 @@ impl Journal {
 }
 
 impl Journal {
-    /// The runs that ended since `since`: id, when, and the cost in USD,
-    /// which is 0 when it is not known.
-    pub async fn run_costs(
-        &self,
-        since: DateTime<Utc>,
-    ) -> Result<Vec<(String, DateTime<Utc>, f64)>, JournalError> {
+    /// The runs that ended since `since`, with what they used.
+    pub async fn run_costs(&self, since: DateTime<Utc>) -> Result<Vec<RunCost>, JournalError> {
         // Times are stored as text. The day is enough for the query, since
         // the fractions of a second vary in length.
-        let rows: Vec<(String, String, String)> = sqlx::query_as(
-            "SELECT run_id, at, payload FROM events \
-             WHERE kind = 'run_finished' AND at >= ? ORDER BY at, seq",
+        let rows: Vec<(String, String, String, Option<String>)> = sqlx::query_as(
+            "SELECT e.run_id, e.at, e.payload, r.model FROM events e \
+             LEFT JOIN runs r ON r.id = e.run_id \
+             WHERE e.kind = 'run_finished' AND e.at >= ? ORDER BY e.at, e.seq",
         )
         .bind(since.format("%Y-%m-%d").to_string())
         .fetch_all(&self.pool)
@@ -519,17 +528,22 @@ impl Journal {
         // A run that was taken up again ends more than once; the last end
         // has the whole usage.
         let mut out = std::collections::BTreeMap::new();
-        for (run, at, payload) in rows {
+        for (run, at, payload, model) in rows {
             if let EventKind::RunFinished { usage, .. } = serde_json::from_str(&payload)? {
                 let at = DateTime::parse_from_rfc3339(&at)?.with_timezone(&Utc);
-                out.insert(run, (at, usage.cost_usd_estimate));
+                let model = model.unwrap_or_default();
+                out.insert(
+                    run.clone(),
+                    RunCost {
+                        run,
+                        at,
+                        model,
+                        usage,
+                    },
+                );
             }
         }
-        Ok(out
-            .into_iter()
-            .filter(|(_, (at, _))| *at >= since)
-            .map(|(run, (at, cost))| (run, at, cost))
-            .collect())
+        Ok(out.into_values().filter(|r| r.at >= since).collect())
     }
 
     /// Every run that recorded its profile, oldest first, with where it

@@ -6,11 +6,12 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand};
+use director_core::spending::By;
 use director_orchestrator::{
     Board, NativeExecutor, NewItem, Settings, Status, Supervisor,
     remote::{Find, Places},
 };
-use director_providers::{HttpProvider, ModelProvider};
+use director_providers::ModelProvider;
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
@@ -214,12 +215,6 @@ fn apply(s: &mut Settings, a: SettingsArgs) -> Result<()> {
     Ok(())
 }
 
-fn provider(model: &str, base_url: Option<&str>) -> Result<Arc<dyn ModelProvider>> {
-    Ok(Arc::new(
-        HttpProvider::from_ref(model, base_url).with_context(|| format!("model {model}"))?,
-    ))
-}
-
 pub async fn run(args: OrchestrateArgs) -> Result<std::process::ExitCode> {
     let repo = args
         .repo
@@ -327,10 +322,14 @@ pub async fn run(args: OrchestrateArgs) -> Result<std::process::ExitCode> {
             if !s.enabled {
                 bail!("the Orchestrator is disabled; run `director orchestrate enable` first");
             }
+            let model = |m: &str, by| -> Result<Arc<dyn ModelProvider>> {
+                let p = crate::costs_cmd::metered(m, s.base_url.as_deref(), by, &state)?;
+                Ok(Arc::new(p))
+            };
             let brain = s
                 .model
                 .as_deref()
-                .map(|m| provider(m, s.base_url.as_deref()))
+                .map(|m| model(m, By::Orchestrator))
                 .transpose()?;
             if goal.is_some() && brain.is_none() {
                 bail!(
@@ -342,7 +341,7 @@ pub async fn run(args: OrchestrateArgs) -> Result<std::process::ExitCode> {
                     "workers need a model: `director orchestrate set --worker-model <preset/model>`"
                 );
             };
-            let workers = provider(worker_model, s.base_url.as_deref())?;
+            let workers = model(worker_model, By::Worker)?;
             let cancel = CancellationToken::new();
             let on_signal = cancel.clone();
             tokio::spawn(async move {
@@ -392,10 +391,12 @@ pub async fn run(args: OrchestrateArgs) -> Result<std::process::ExitCode> {
                     say!("  {n} {status}");
                 }
                 say!(
-                    "Orchestrator: {} invocations, {} tokens; workers: {} model calls",
+                    "Orchestrator: {} invocations, {} tokens{}; workers: {} model calls{}",
                     report.invocations,
                     report.orchestrator_usage.tokens_in + report.orchestrator_usage.tokens_out,
-                    report.worker_usage.model_calls
+                    crate::costs_cmd::about(report.orchestrator_usage.cost_usd_estimate),
+                    report.worker_usage.model_calls,
+                    crate::costs_cmd::about(report.worker_usage.cost_usd_estimate)
                 );
             }
             // Success: the Orchestrator finished, or, without one, every

@@ -152,9 +152,12 @@ pub async fn run(args: AdvisorArgs) -> Result<ExitCode> {
             if t.attached.is_none() {
                 t.attached = env.attached.as_ref().map(|a| a.reference.clone());
             }
-            let provider =
-                director_providers::HttpProvider::from_ref(&t.model, base_url.as_deref())
-                    .context("--model")?;
+            let provider = crate::costs_cmd::metered(
+                &t.model,
+                base_url.as_deref(),
+                director_core::spending::By::Advisor,
+                &state,
+            )?;
             let budget = AdvisorBudget {
                 max_turns,
                 max_total_tokens: max_tokens,
@@ -190,8 +193,12 @@ pub async fn run(args: AdvisorArgs) -> Result<ExitCode> {
                     );
                 }
                 eprintln!(
-                    "thread {} ({} model call(s), {} tokens in, {} out)",
-                    t.id, reply.usage.model_calls, reply.usage.tokens_in, reply.usage.tokens_out
+                    "thread {} ({} model call(s), {} tokens in, {} out{})",
+                    t.id,
+                    reply.usage.model_calls,
+                    reply.usage.tokens_in,
+                    reply.usage.tokens_out,
+                    crate::costs_cmd::about(reply.usage.cost_usd_estimate)
                 );
             }
             if let Some(why) = reply.stopped {

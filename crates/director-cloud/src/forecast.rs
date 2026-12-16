@@ -67,34 +67,35 @@ pub fn machine(m: &Machine, now: DateTime<Utc>) -> Option<Cost> {
     })
 }
 
-/// Model spending this month, over every run given.
+/// Model spending this month, over every run and call given.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Spending {
     #[serde(flatten)]
     pub cost: Cost,
-    /// Runs that ended this month.
-    pub runs: usize,
-    /// Those of them without a known cost: no price was given, or the agent
-    /// does not report one.
+    /// Runs that ended this month, and calls made in it outside a run.
+    pub count: usize,
+    /// Those of them without a known cost: the model has no price, or the
+    /// agent does not report one.
     pub without_cost: usize,
     /// Days the forecast is based on.
     pub days: usize,
 }
 
-/// `runs` are the end and the cost in USD of each run of the last
-/// [`LOOK_BACK_DAYS`] days and of this month.
-pub fn spending(runs: &[(DateTime<Utc>, f64)], now: DateTime<Utc>) -> Spending {
+/// `spent` is when, and how much in USD if that is known, for each run and
+/// call of the last [`LOOK_BACK_DAYS`] days and of this month.
+pub fn spending(spent: &[(DateTime<Utc>, Option<f64>)], now: DateTime<Utc>) -> Spending {
     let (start, end) = month(now);
     let window = now - chrono::Duration::days(LOOK_BACK_DAYS);
     // Costs come from agents and other devices: a value that is not an
     // amount is an unknown one.
-    let known = |c: f64| c.is_finite() && c > 0.0;
-    let this_month = || runs.iter().filter(|(t, _)| *t >= start && *t <= now);
-    let recent: Vec<_> = runs
+    let known = |c: Option<f64>| c.filter(|c| c.is_finite() && *c >= 0.0);
+    let this_month = || spent.iter().filter(|(t, _)| *t >= start && *t <= now);
+    let recent: Vec<(DateTime<Utc>, f64)> = spent
         .iter()
-        .filter(|(t, c)| *t >= window && *t <= now && known(*c))
+        .filter(|(t, _)| *t >= window && *t <= now)
+        .filter_map(|(t, c)| Some((*t, known(*c)?)))
         .collect();
-    let so_far: f64 = this_month().map(|r| r.1).filter(|c| known(*c)).sum();
+    let so_far: f64 = this_month().filter_map(|r| known(r.1)).sum();
     let days: std::collections::BTreeSet<NaiveDate> =
         recent.iter().map(|(t, _)| t.date_naive()).collect();
     #[allow(clippy::cast_precision_loss)]
@@ -106,8 +107,8 @@ pub fn spending(runs: &[(DateTime<Utc>, f64)], now: DateTime<Utc>) -> Spending {
     });
     Spending {
         cost: Cost { so_far, by_end },
-        runs: this_month().count(),
-        without_cost: this_month().filter(|(_, c)| !known(*c)).count(),
+        count: this_month().count(),
+        without_cost: this_month().filter(|(_, c)| known(*c).is_none()).count(),
         days: days.len(),
     }
 }
@@ -203,12 +204,12 @@ mod tests {
     fn model_spending_is_projected_from_its_pace() {
         let now = at("2026-12-16T00:00:00Z");
         // Too little to tell.
-        let s = spending(&[(at("2026-12-15T10:00:00Z"), 4.0)], now);
+        let s = spending(&[(at("2026-12-15T10:00:00Z"), Some(4.0))], now);
         near(s.cost.so_far, 4.0);
         assert_eq!((s.cost.by_end, s.days), (None, 1));
 
         // Three days running: 6 USD over at least a week, not over three.
-        let three = [13, 14, 15].map(|d| (at(&format!("2026-12-{d}T00:00:00Z")), 2.0));
+        let three = [13, 14, 15].map(|d| (at(&format!("2026-12-{d}T00:00:00Z")), Some(2.0)));
         let s = spending(&three, now);
         near(s.cost.by_end.expect("end"), 6.0 + 6.0 / 7.0 * 16.0);
 
@@ -217,19 +218,25 @@ mod tests {
         // counted as unknown.
         let s = spending(
             &[
-                (at("2026-10-01T00:00:00Z"), 900.0),
-                (at("2026-11-18T00:00:00Z"), 14.0),
-                (at("2026-12-02T00:00:00Z"), 7.0),
-                (at("2026-12-09T00:00:00Z"), 7.0),
-                (at("2026-12-10T00:00:00Z"), 0.0),
-                (at("2026-12-11T00:00:00Z"), f64::NAN),
-                (at("2026-12-12T00:00:00Z"), -5.0),
-                (at("2026-12-20T00:00:00Z"), 900.0),
+                (at("2026-10-01T00:00:00Z"), Some(900.0)),
+                (at("2026-11-18T00:00:00Z"), Some(14.0)),
+                (at("2026-12-02T00:00:00Z"), Some(7.0)),
+                (at("2026-12-09T00:00:00Z"), Some(7.0)),
+                (at("2026-12-10T00:00:00Z"), None),
+                (at("2026-12-11T00:00:00Z"), Some(f64::NAN)),
+                (at("2026-12-12T00:00:00Z"), Some(-5.0)),
+                (at("2026-12-20T00:00:00Z"), Some(900.0)),
             ],
             now,
         );
         near(s.cost.so_far, 14.0);
         near(s.cost.by_end.expect("end"), 14.0 + 28.0 / 28.0 * 16.0);
-        assert_eq!((s.runs, s.without_cost, s.days), (5, 3, 3));
+        assert_eq!((s.count, s.without_cost, s.days), (5, 3, 3));
+
+        // What is known to cost nothing is not unknown: a month on one's
+        // own computer is heading for nothing.
+        let s = spending(&three.map(|(t, _)| (t, Some(0.0))), now);
+        assert_eq!((s.without_cost, s.days), (0, 3));
+        near(s.cost.by_end.expect("end"), 0.0);
     }
 }

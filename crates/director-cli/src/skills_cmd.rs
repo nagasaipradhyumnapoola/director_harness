@@ -247,9 +247,14 @@ pub async fn run(args: SkillsArgs) -> Result<()> {
             max_tokens,
             state_dir,
         } => {
-            let provider = director_providers::HttpProvider::from_ref(model, base_url.as_deref())
-                .context("--model")?;
-            let db = crate::state_dir(&args.repo, state_dir.clone())?.join("director.db");
+            let state = crate::state_dir(&args.repo, state_dir.clone())?;
+            let provider = crate::costs_cmd::metered(
+                model,
+                base_url.as_deref(),
+                director_core::spending::By::Skills,
+                &state,
+            )?;
+            let db = state.join("director.db");
             let runs = director_core::journal::Journal::open(&db)
                 .await?
                 .skill_runs()
@@ -281,8 +286,11 @@ pub async fn run(args: SkillsArgs) -> Result<()> {
                 eprintln!("declined: {d}");
             }
             eprintln!(
-                "{} model call(s), {} tokens in, {} out",
-                out.usage.model_calls, out.usage.tokens_in, out.usage.tokens_out
+                "{} model call(s), {} tokens in, {} out{}",
+                out.usage.model_calls,
+                out.usage.tokens_in,
+                out.usage.tokens_out,
+                crate::costs_cmd::about(out.usage.cost_usd_estimate)
             );
             if let Some(why) = out.stopped {
                 bail!("{why}");

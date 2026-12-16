@@ -309,12 +309,14 @@ struct RunArgs {
     max_calls: u32,
     #[arg(long)]
     max_tokens: Option<u64>,
-    /// Stop when estimated spend reaches this. Native runs need --price-in and
-    /// --price-out; agents must report their own cost. Otherwise Director
+    /// Stop when estimated spend reaches this. Native runs need the model's
+    /// price (`director providers price`, or --price-in and --price-out);
+    /// agents must report their own cost. Otherwise Director
     /// refuses to start rather than ignore the limit.
     #[arg(long)]
     max_cost_usd: Option<f64>,
-    /// Input price, USD per million tokens (native loop).
+    /// Input price of this run, USD per million tokens (native loop),
+    /// instead of the one set with `director providers price`.
     #[arg(long, requires = "model", requires = "price_out")]
     price_in: Option<f64>,
     /// Output price, USD per million tokens (native loop).
@@ -718,26 +720,19 @@ async fn run(args: RunArgs) -> Result<ExitCode> {
         output_per_mtok: o,
         cached_input_per_mtok: args.price_cached,
     });
-    if let Some(p) = &pricing {
-        let prices = [
-            Some(p.input_per_mtok),
-            Some(p.output_per_mtok),
-            p.cached_input_per_mtok,
-        ];
-        if prices
-            .into_iter()
-            .flatten()
-            .any(|v| !v.is_finite() || v < 0.0)
-        {
-            bail!("prices must be finite and not negative");
-        }
+    if pricing.is_some_and(|p| !p.valid()) {
+        bail!("prices must be finite and not negative");
     }
+    let prices = costs_cmd::prices()?;
+    let pricing = pricing.or_else(|| args.model.as_deref().and_then(|m| prices.get(m)));
 
     // A cost limit Director cannot measure must not pass silently.
     if args.max_cost_usd.is_some() && args.model.is_some() && pricing.is_none() {
         bail!(
-            "--max-cost-usd needs --price-in and --price-out (USD per million tokens); \
-             Director has no built-in price table"
+            "--max-cost-usd needs the model's price; Director has no built-in price table: set it \
+             with `director providers price {} --in <USD> --out <USD>` (per million tokens), or \
+             pass --price-in and --price-out",
+            args.model.as_deref().unwrap_or_default()
         );
     }
 
@@ -761,17 +756,24 @@ async fn run(args: RunArgs) -> Result<ExitCode> {
             spec.name
         );
     }
-    // A second model would be billed at prices Director does not know.
-    if args.max_cost_usd.is_some()
-        && args.review_model.is_some()
-        && args.review_model != args.model
-        && judging
-    {
+    // A second model is billed at its own price, which must be known too.
+    let second = args
+        .review_model
+        .as_deref()
+        .filter(|m| judging && Some(*m) != args.model.as_deref());
+    let review_pricing = second.and_then(|m| prices.get(m));
+    if let (Some(_), Some(m), None) = (args.max_cost_usd, second, review_pricing) {
         bail!(
-            "--max-cost-usd: the review model's spend cannot be priced; \
-             review with the same --model, or pass --review off"
+            "--max-cost-usd: the review model has no price; set it with `director providers \
+             price {m} --in <USD> --out <USD>`, review with the same --model, or pass --review off"
         );
     }
+    // A cost that leaves the rest of the run out would pass for all of it.
+    let rest_is_known = pricing.is_some()
+        || agent.as_ref().is_some_and(|(spec, _, transport)| {
+            director_agents::reports_cost(spec) && *transport == AgentTransport::Headless
+        });
+    let review_pricing = review_pricing.filter(|_| rest_is_known);
     let review_agent = match (judging, &args.review_agent) {
         (false, _) | (_, None) => None,
         (true, Some(id)) => Some(resolve_review_agent(
@@ -884,6 +886,7 @@ async fn run(args: RunArgs) -> Result<ExitCode> {
     }
     let cfg = RunConfig {
         pricing,
+        review_pricing,
         profile: selection.profile,
         profile_reasons: selection.reasons,
         model_tier: tier,

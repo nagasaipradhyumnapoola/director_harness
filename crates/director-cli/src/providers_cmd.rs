@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand};
+use director_core::spending::Prices;
 use director_providers::accounts::{Account, Accounts};
 use director_providers::discover::{self, ModelInfo};
 use director_providers::hardware::{self, Fit, Hardware};
@@ -81,6 +82,26 @@ pub enum ProvidersCommand {
         #[arg(long)]
         base_url: Option<String>,
     },
+    /// What each model costs, as you said.
+    Prices,
+    /// Say what a model costs, in USD per million tokens, as your provider
+    /// lists it. Director knows no prices itself. Costs, limits and budgets
+    /// use it, also for what the model already used. A model on your own
+    /// computer costs 0.
+    Price {
+        /// `preset/model`, as you pass it to --model.
+        model: String,
+        #[arg(long = "in", value_name = "USD", required_unless_present = "remove")]
+        input: Option<f64>,
+        #[arg(long = "out", value_name = "USD", required_unless_present = "remove")]
+        output: Option<f64>,
+        /// Input read from the provider's cache. Defaults to --in.
+        #[arg(long, value_name = "USD")]
+        cached: Option<f64>,
+        /// Forget the price.
+        #[arg(long, conflicts_with_all = ["input", "output", "cached"])]
+        remove: bool,
+    },
     /// Probe the local inference servers and check which models fit this
     /// machine's RAM and GPU memory.
     Local,
@@ -122,6 +143,29 @@ fn target(t: &str) -> Result<(&'static Preset, Option<&str>)> {
         Some((a, p)) => Ok((preset(p)?, Some(a))),
         None => Ok((preset(t)?, None)),
     }
+}
+
+fn load_prices() -> Result<Prices> {
+    Prices::load(&home()?).map_err(anyhow::Error::msg)
+}
+
+fn show_prices(prices: &Prices, json_out: bool) -> Result<()> {
+    if json_out {
+        println!("{}", serde_json::to_string_pretty(prices)?);
+        return Ok(());
+    }
+    if prices.iter().next().is_none() {
+        println!("No prices set. Example: director providers price openai/<model> --in 1 --out 4");
+    }
+    for (m, p) in prices.iter() {
+        println!(
+            "{m:<40} ${} in, ${} out, ${} cached, per million tokens",
+            p.input_per_mtok,
+            p.output_per_mtok,
+            p.cached_input_per_mtok.unwrap_or(p.input_per_mtok)
+        );
+    }
+    Ok(())
 }
 
 fn edit(f: impl FnOnce(&mut Accounts) -> Result<()>) -> Result<()> {
@@ -420,6 +464,33 @@ pub async fn run(args: ProvidersArgs) -> Result<()> {
             }
         }
         ProvidersCommand::Local => local(json_out).await?,
+        ProvidersCommand::Prices => show_prices(&load_prices()?, json_out)?,
+        ProvidersCommand::Price {
+            model,
+            input,
+            output,
+            cached,
+            remove,
+        } => {
+            let mut prices = load_prices()?;
+            if remove {
+                if !prices.remove(&model).map_err(anyhow::Error::msg)? {
+                    bail!("{model} has no price");
+                }
+            } else {
+                let (Some(input_per_mtok), Some(output_per_mtok)) = (input, output) else {
+                    bail!("give both --in and --out");
+                };
+                let p = director_contracts::Pricing {
+                    input_per_mtok,
+                    output_per_mtok,
+                    cached_input_per_mtok: cached,
+                };
+                prices.set(&model, p).map_err(anyhow::Error::msg)?;
+            }
+            prices.save(&home()?).map_err(anyhow::Error::msg)?;
+            show_prices(&prices, json_out)?;
+        }
         ProvidersCommand::Logins => {
             let mut rows = Vec::new();
             for (id, _) in director_agents::login::STATUS_COMMANDS {

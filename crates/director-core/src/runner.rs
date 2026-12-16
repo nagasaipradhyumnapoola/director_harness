@@ -50,6 +50,9 @@ pub struct RunConfig {
     /// Prices for the native model, so the cost budget can be enforced.
     /// Without it native runs report a cost of 0.
     pub pricing: Option<Pricing>,
+    /// The reviewing model's prices, when it is another model. Without
+    /// them its calls count at `pricing`.
+    pub review_pricing: Option<Pricing>,
     pub max_output_tokens: u32,
     /// Extra execute/verify rounds after the first failed verification.
     /// Repair rounds, replacing the profile's own number. Ignored by a
@@ -83,6 +86,7 @@ impl Default for RunConfig {
             model_tier: ModelTier::Strong,
             escalate: false,
             pricing: None,
+            review_pricing: None,
             max_output_tokens: 8192,
             max_repairs: None,
             mask: MaskPolicy::default(),
@@ -310,7 +314,7 @@ pub async fn run_task_with(
     let mut reviewing = reviewing_for(&sc);
     let settings = ReviewSettings {
         max_output_tokens: cfg.max_output_tokens,
-        pricing: cfg.pricing,
+        pricing: cfg.review_pricing.or(cfg.pricing),
     };
 
     let reason = loop {

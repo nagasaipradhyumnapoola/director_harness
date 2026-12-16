@@ -1,5 +1,6 @@
 //! `director costs` and the app's costs: this month from the records of
-//! machines and runs, with what is unknown said and not counted as free.
+//! machines, runs and model calls, with what is unknown said and not counted
+//! as free.
 
 use std::{path::Path, process::Command};
 
@@ -97,7 +98,7 @@ async fn costs_come_from_the_records_and_unknown_ones_are_said() {
     near(&v["models"]["so_far"], 3.5);
     assert_eq!(
         (
-            v["models"]["runs"].as_u64(),
+            v["models"]["count"].as_u64(),
             v["models"]["without_cost"].as_u64()
         ),
         (Some(3), Some(1))
@@ -110,7 +111,7 @@ async fn costs_come_from_the_records_and_unknown_ones_are_said() {
     assert!(
         v["notes"]
             .to_string()
-            .contains("The cost of 1 of 3 runs is not known")
+            .contains("The cost of 1 of 3 runs and model calls is not known")
     );
 
     let offer = Offer {
@@ -161,4 +162,126 @@ async fn costs_come_from_the_records_and_unknown_ones_are_said() {
     let v: Value = serde_json::from_str(&costs(home, true)).expect("json");
     near(&v["models"]["so_far"], 2.5);
     assert!(v["notes"].to_string().contains("could not be read"), "{v}");
+}
+
+/// What the Advisor and runs use is recorded without a price, costs what
+/// the price says once there is one, and can then be limited.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_price_makes_calls_count_and_limits_work() {
+    use axum::{Json, routing::post};
+    use serde_json::json;
+
+    let tmp = tempfile::tempdir().expect("tmp");
+    let (home, repo) = (tmp.path().join("home"), tmp.path().join("app"));
+    std::fs::create_dir_all(&repo).expect("repo");
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let url = format!("http://{}/v1", l.local_addr().expect("addr"));
+    tokio::spawn(async move {
+        // Every answer is 100,000 tokens in, 60,000 of them from the cache,
+        // and 10,000 out.
+        let answer = || async {
+            Json(json!({
+                "choices": [{"message": {"role": "assistant", "content": "ok"},
+                    "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 100_000, "completion_tokens": 10_000,
+                    "prompt_tokens_details": {"cached_tokens": 60_000}}
+            }))
+        };
+        let app = axum::Router::new().route("/v1/chat/completions", post(answer));
+        axum::serve(l, app).await.expect("model");
+    });
+    let bin = std::env::var_os("DIRECTOR_TEST_BIN")
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_director").into());
+    let director = |args: &[&str]| {
+        let mut c = tokio::process::Command::new(&bin);
+        c.args(args)
+            .env("DIRECTOR_HOME", &home)
+            .stdin(std::process::Stdio::null());
+        async move {
+            let o = c.output().await.expect("director");
+            let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+            (o.status.success(), text(&o.stdout), text(&o.stderr))
+        }
+    };
+    let at = repo.to_str().expect("path");
+    let model = [
+        "--model",
+        "ollama/scripted",
+        "--base-url",
+        &url,
+        "--repo",
+        at,
+    ];
+    let ask = [&["advisor", "ask", "hello"][..], &model].concat();
+    let run = [
+        &[
+            "run",
+            "--task",
+            "x",
+            "--check",
+            "exit 1",
+            "--max-repairs",
+            "0",
+        ][..],
+        &model,
+    ]
+    .concat();
+    let costs = || async {
+        let (ok, out, err) = director(&["costs", "--json"]).await;
+        assert!(ok, "{err}");
+        serde_json::from_str::<Value>(&out).expect("json")
+    };
+
+    let (ok, _, err) = director(&ask).await;
+    assert!(ok && !err.contains('$'), "{err}");
+    let (ok, _, _) = director(&run).await;
+    assert!(!ok, "its check cannot pass");
+    let v = costs().await;
+    let (count, unknown) = (&v["models"]["count"], &v["models"]["without_cost"]);
+    assert_eq!((count, unknown), (&json!(2), &json!(2)), "{v}");
+    assert_eq!(v["unpriced"], json!(["ollama/scripted"]), "{v}");
+    let limited = [&run[..], &["--max-cost-usd", "0.2"]].concat();
+    let (ok, _, err) = director(&limited).await;
+    assert!(
+        !ok && err.contains("providers price ollama/scripted"),
+        "{err}"
+    );
+
+    // 0.04 M at 1 USD, 0.06 M at 0.5 and 0.01 M at 10: 0.17 a call.
+    let set = "providers price ollama/scripted --in 1 --out 10 --cached 0.5";
+    let (ok, out, err) = director(&set.split(' ').collect::<Vec<_>>()).await;
+    assert!(ok && out.contains("ollama/scripted"), "{out}{err}");
+    let v = costs().await;
+    assert_eq!(v["models"]["without_cost"], 0, "{v}");
+    assert_eq!(v["unpriced"], json!([]), "{v}");
+    let parts = v["projects"][0]["parts"].as_array().expect("parts");
+    let of = |what: &str| parts.iter().find(|p| p["what"] == what).expect("part");
+    near(&of("advisor")["so_far"], 0.17);
+    let runs = of("runs")["so_far"].as_f64().expect("number");
+    let calls = runs / 0.17;
+    assert!(calls >= 1.0 && (calls - calls.round()).abs() < 1e-6, "{v}");
+    near(&v["models"]["so_far"], 0.17 + runs);
+
+    // From now on the answer says what it cost, and a limit is measured.
+    let (ok, _, err) = director(&ask).await;
+    assert!(ok && err.contains("about $0.1700"), "{err}");
+    let (ok, out, err) = director(&limited).await;
+    assert!(
+        !ok && !err.contains("needs the model's price"),
+        "{out}{err}"
+    );
+    let v = costs().await;
+    near(&v["projects"][0]["parts"][1]["so_far"], 0.34);
+
+    // A new price does not change what is known; forgetting it neither.
+    let (ok, _, err) = director(&["providers", "price", "ollama/scripted", "--remove"]).await;
+    assert!(ok, "{err}");
+    let v = costs().await;
+    let advisor = &v["projects"][0]["parts"][1];
+    near(&advisor["so_far"], 0.17);
+    assert_eq!(advisor["without_cost"], 1, "{v}");
+    let (ok, _, err) = director(&["providers", "price", "nope/x", "--in", "1", "--out", "1"]).await;
+    assert!(!ok && err.contains("unknown provider"), "{err}");
 }
