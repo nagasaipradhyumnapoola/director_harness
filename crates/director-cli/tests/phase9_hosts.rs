@@ -47,7 +47,11 @@ impl Laptop {
         c.args(args)
             .current_dir(&self.repo)
             .env("DIRECTOR_HOME", &self.home)
-            .envs(self.env.iter().map(|(k, v)| (k, v)));
+            .envs(self.env.iter().map(|(k, v)| (k, v)))
+            // Not the test's own: on Windows, while one program waits to
+            // read a pipe, others that only ask about it wait too, and the
+            // relay below reads for as long as the test runs.
+            .stdin(std::process::Stdio::null());
         c
     }
 
