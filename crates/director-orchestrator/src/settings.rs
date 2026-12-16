@@ -18,6 +18,11 @@ pub struct Settings {
     pub base_url: Option<String>,
     /// Workers at once.
     pub max_workers: u32,
+    /// Other machines that run workers, by their name in `director host
+    /// list`. Set by the user only.
+    pub machines: Vec<String>,
+    /// Whether this computer runs workers too.
+    pub work_here: bool,
     /// Work items in all, subagents' included.
     pub max_items: u32,
     /// How deep subagents may delegate: 0 lets only the Orchestrator
@@ -63,6 +68,8 @@ impl Default for Settings {
             worker_model: None,
             base_url: None,
             max_workers: 2,
+            machines: Vec::new(),
+            work_here: true,
             max_items: 20,
             max_depth: 1,
             max_attempts: 2,
@@ -85,6 +92,9 @@ impl Settings {
     pub fn validate(&self) -> Result<(), String> {
         if self.max_workers == 0 || self.max_workers > 16 {
             return Err("max_workers must be 1 to 16".into());
+        }
+        if self.machines.is_empty() && !self.work_here {
+            return Err("workers need a machine, or this computer".into());
         }
         if self.max_items == 0 || self.max_items > 500 {
             return Err("max_items must be 1 to 500".into());

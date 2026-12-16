@@ -6,7 +6,10 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand};
-use director_orchestrator::{Board, NativeExecutor, NewItem, Settings, Status, Supervisor};
+use director_orchestrator::{
+    Board, NativeExecutor, NewItem, Settings, Status, Supervisor,
+    remote::{Find, Places},
+};
 use director_providers::{HttpProvider, ModelProvider};
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
@@ -44,6 +47,18 @@ pub struct SettingsArgs {
     base_url: Option<String>,
     #[arg(long)]
     max_workers: Option<u32>,
+    /// Run workers on this machine too, by its name in `director host list`
+    /// (repeatable; replaces the current list). It needs Director
+    /// (`director host install`), and gets the project's files but no model
+    /// key.
+    #[arg(long = "machine")]
+    machines: Vec<String>,
+    /// Run workers on this computer only.
+    #[arg(long, conflicts_with_all = ["machines", "work_here"])]
+    only_here: bool,
+    /// Whether this computer runs workers when there are other machines.
+    #[arg(long)]
+    work_here: Option<bool>,
     #[arg(long)]
     max_items: Option<u32>,
     /// How deep workers may delegate to subagents (0: none).
@@ -137,7 +152,23 @@ pub enum OrchestrateCommand {
     },
 }
 
-fn apply(s: &mut Settings, a: SettingsArgs) {
+fn apply(s: &mut Settings, a: SettingsArgs) -> Result<()> {
+    if a.only_here {
+        s.machines.clear();
+        s.work_here = true;
+    }
+    if !a.machines.is_empty() {
+        s.machines.clear();
+        for m in a.machines {
+            crate::host_cmd::find(&m)?;
+            if !s.machines.contains(&m) {
+                s.machines.push(m);
+            }
+        }
+    }
+    if let Some(v) = a.work_here {
+        s.work_here = v;
+    }
     if let Some(v) = a.model {
         s.model = Some(v);
     }
@@ -180,6 +211,7 @@ fn apply(s: &mut Settings, a: SettingsArgs) {
     if let Some(v) = a.require_approval {
         s.require_approval = v;
     }
+    Ok(())
 }
 
 fn provider(model: &str, base_url: Option<&str>) -> Result<Arc<dyn ModelProvider>> {
@@ -199,7 +231,7 @@ pub async fn run(args: OrchestrateArgs) -> Result<std::process::ExitCode> {
     match args.command {
         OrchestrateCommand::Enable(a) => {
             let mut s = board.settings().await?;
-            apply(&mut s, a);
+            apply(&mut s, a)?;
             s.enabled = true;
             board.save_settings(&s).await?;
             board
@@ -209,7 +241,7 @@ pub async fn run(args: OrchestrateArgs) -> Result<std::process::ExitCode> {
         }
         OrchestrateCommand::Set(a) => {
             let mut s = board.settings().await?;
-            apply(&mut s, a);
+            apply(&mut s, a)?;
             board.save_settings(&s).await?;
             show_settings(&s, json);
         }
@@ -275,7 +307,8 @@ pub async fn run(args: OrchestrateArgs) -> Result<std::process::ExitCode> {
                             .unwrap_or_default()
                     );
                     for w in workers.iter().filter(|w| w.item == i.id) {
-                        say!("{indent}    worker {} [{}]", w.id, w.status);
+                        let at = w.machine.as_deref().unwrap_or("this computer");
+                        say!("{indent}    worker {} [{}] on {at}", w.id, w.status);
                     }
                 }
                 for e in ev {
@@ -318,11 +351,19 @@ pub async fn run(args: OrchestrateArgs) -> Result<std::process::ExitCode> {
                     on_signal.cancel();
                 }
             });
+            let here = Arc::new(NativeExecutor {
+                provider: workers.clone(),
+            });
+            let project = repo.clone();
+            let find: Find = Box::new(move |name| {
+                let m = crate::worker_cmd::FarHost::new(name, &project);
+                Ok(Arc::new(m.map_err(|e| format!("{e:#}"))?))
+            });
             let sup = Supervisor {
                 repo: repo.clone(),
                 state_dir: state.clone(),
                 board: board.clone(),
-                executor: Arc::new(NativeExecutor { provider: workers }),
+                executor: Arc::new(Places::new(here, find, workers, board.clone())),
                 brain,
                 tick: Duration::from_millis(500),
             };
@@ -485,13 +526,19 @@ fn show_settings(s: &Settings, json: bool) {
         return;
     }
     say!(
-        "Orchestrator {}{}; model {}, workers {}; up to {} workers, {} attempts, depth {}; \
+        "Orchestrator {}{}; model {}, workers {}; up to {} workers on {}, {} attempts, depth {}; \
          integration checks: {}; allowed checks: {}{}",
         if s.enabled { "enabled" } else { "disabled" },
         if s.paused { " (paused)" } else { "" },
         s.model.as_deref().unwrap_or("none"),
         s.worker_model().unwrap_or("none"),
         s.max_workers,
+        s.machines
+            .iter()
+            .map(String::as_str)
+            .chain(s.work_here.then_some("this computer"))
+            .collect::<Vec<_>>()
+            .join(", "),
         s.max_attempts,
         s.max_depth,
         if s.integration_checks.is_empty() {

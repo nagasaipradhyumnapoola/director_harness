@@ -108,7 +108,7 @@ impl std::fmt::Display for Status {
 }
 
 /// A unit of delegated work.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Item {
     pub id: String,
     /// The item that delegated this one, for a subagent's work.
@@ -165,6 +165,8 @@ pub struct WorkerRow {
     pub lease_until: DateTime<Utc>,
     pub summary: Option<String>,
     pub task_id: Option<String>,
+    /// The machine it runs or ran on; `None` is this computer.
+    pub machine: Option<String>,
 }
 
 /// A structured message between agents (spec §51).
@@ -230,7 +232,8 @@ CREATE TABLE IF NOT EXISTS workers (
   ended_at TEXT,
   lease_until TEXT NOT NULL,
   summary TEXT,
-  task_id TEXT
+  task_id TEXT,
+  machine TEXT
 );
 CREATE TABLE IF NOT EXISTS messages (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -275,6 +278,17 @@ impl Board {
             .connect_with(opts)
             .await?;
         sqlx::raw_sql(SCHEMA).execute(&pool).await?;
+        // Boards from before workers ran on other machines. Two programs may
+        // open one at the same time, so what counts is that it is there.
+        let has = "SELECT COUNT(*) FROM pragma_table_info('workers') WHERE name = 'machine'";
+        if sqlx::query_scalar::<_, i64>(has).fetch_one(&pool).await? == 0
+            && let Err(e) = sqlx::raw_sql("ALTER TABLE workers ADD COLUMN machine TEXT")
+                .execute(&pool)
+                .await
+            && sqlx::query_scalar::<_, i64>(has).fetch_one(&pool).await? == 0
+        {
+            return Err(e.into());
+        }
         Ok(Self { pool })
     }
 
@@ -604,6 +618,16 @@ impl Board {
         Ok(Some(worker))
     }
 
+    /// Records which machine a worker runs on; `None` is this computer.
+    pub async fn place_worker(&self, worker: &str, machine: Option<&str>) -> Result<()> {
+        sqlx::query("UPDATE workers SET machine = ? WHERE id = ?")
+            .bind(machine)
+            .bind(worker)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     /// Records how a worker ended.
     pub async fn end_worker(
         &self,
@@ -640,6 +664,7 @@ impl Board {
                 lease_until: ts(&r.get::<String, _>("lease_until")),
                 summary: r.get("summary"),
                 task_id: r.get("task_id"),
+                machine: r.get("machine"),
             })
             .collect())
     }
@@ -902,6 +927,29 @@ mod tests {
             checks: vec![],
             depends_on: deps.iter().map(|d| (*d).to_owned()).collect(),
         }
+    }
+
+    #[tokio::test]
+    async fn a_board_from_before_machines_opens() {
+        let d = tempfile::tempdir().expect("test");
+        let b = Board::open(d.path()).await.expect("test");
+        sqlx::raw_sql("ALTER TABLE workers DROP COLUMN machine")
+            .execute(&b.pool)
+            .await
+            .expect("old");
+        drop(b);
+        let b = Board::open(d.path()).await.expect("opens");
+        b.add_items(&[item("a", &[])], "user", None, 0, 10)
+            .await
+            .expect("item");
+        let w = b
+            .claim("t1", "v", chrono::Duration::minutes(1))
+            .await
+            .expect("claim")
+            .expect("worker");
+        b.place_worker(&w, Some("box")).await.expect("place");
+        let row = b.workers().await.expect("workers").remove(0);
+        assert_eq!(row.machine.as_deref(), Some("box"));
     }
 
     /// Workers and the Orchestrator read and write the board at once, each

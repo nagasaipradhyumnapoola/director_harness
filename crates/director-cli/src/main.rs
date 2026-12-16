@@ -14,6 +14,7 @@ mod secrets_cmd;
 mod sessions_cmd;
 mod skills_cmd;
 mod versions_cmd;
+mod worker_cmd;
 
 use std::{
     path::{Path, PathBuf},
@@ -112,6 +113,10 @@ enum Command {
     /// copies, supervises them and integrates what they verify. It never
     /// writes production code itself.
     Orchestrate(orchestrate_cmd::OrchestrateArgs),
+    /// Does one work item for an Orchestrator on another machine, which
+    /// starts this and talks to it.
+    #[command(hide = true)]
+    Worker,
     /// Storage you own: connect it, Push to Cloud and Catch Up by hand,
     /// invite and pair devices, and queue work for remote compute.
     Cloud(cloud_cmd::CloudArgs),
@@ -383,6 +388,7 @@ async fn main() -> ExitCode {
         Command::Profiles(args) => profiles_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
         Command::Eval(args) => eval_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
         Command::Versions(args) => versions_cmd::run(args).await,
+        Command::Worker => worker_cmd::run().await.map(|()| ExitCode::SUCCESS),
         Command::Orchestrate(args) => orchestrate_cmd::run(args).await,
         Command::Cloud(args) => cloud_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
         Command::Relay(args) => cloud_cmd::relay_cmd(args).await.map(|()| ExitCode::SUCCESS),

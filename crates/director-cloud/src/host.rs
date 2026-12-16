@@ -771,6 +771,27 @@ exec "$b" "$@"
         self.run(SCRIPT, &a, stdin, limit).await
     }
 
+    /// Starts `director worker` there, which talks on its standard streams.
+    /// Dropping the child ends the connection, and with it the worker.
+    pub fn worker(&self) -> Result<tokio::process::Child, HostError> {
+        // Windows' PATH is left out, as in `probe`.
+        const SCRIPT: &str = r#"
+b="$HOME/$1"
+[ -x "$b" ] || { echo "Director is not installed there (director host install)" >&2; exit 127; }
+p=; set -f; IFS=:
+for d in $PATH; do case "$d" in /mnt/[a-z]|/mnt/[a-z]/*) ;; *) p="$p:$d" ;; esac; done
+unset IFS; set +f
+PATH="${p#:}"
+exec "$b" worker
+"#;
+        let mut c = self.command(SCRIPT, &[BIN], false)?;
+        c.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        Ok(c.spawn()?)
+    }
+
     /// Keeps secrets for `id` on the host: a file only its owner can read,
     /// outside the project. They replace the ones kept before. They arrive
     /// on standard input, never as arguments.

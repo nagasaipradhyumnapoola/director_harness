@@ -31,6 +31,10 @@ pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route("/projects/{id}/cloud", get(show))
         .route("/projects/{id}/deployments", get(deployments))
+        .route(
+            "/projects/{id}/orchestrator/machines",
+            post(worker_machines),
+        )
         .route("/projects/{id}/cloud/connect", post(connect))
         .route("/projects/{id}/cloud/disconnect", post(disconnect))
         .route("/projects/{id}/cloud/plan", get(plan))
@@ -104,6 +108,39 @@ async fn cloud(
     ];
     args.extend(rest);
     director(s, args, env).await
+}
+
+#[derive(Deserialize)]
+struct WorkerMachines {
+    machines: Vec<String>,
+    work_here: bool,
+}
+
+/// Where the Orchestrator's workers run.
+async fn worker_machines(
+    State(s): State<AppState>,
+    UrlPath(id): UrlPath<String>,
+    Json(b): Json<WorkerMachines>,
+) -> ApiResult {
+    let p = project(&s, &id)?;
+    let mut args = vec![
+        "orchestrate".to_owned(),
+        "set".to_owned(),
+        "--json".to_owned(),
+        format!("--repo={}", p.repo.display()),
+        format!("--state-dir={}", p.state_dir.display()),
+    ];
+    if b.machines.is_empty() {
+        if !b.work_here {
+            return Err(ApiError::bad("workers need a machine, or this computer"));
+        }
+        args.push("--only-here".to_owned());
+    } else {
+        args.extend(b.machines.iter().map(|m| format!("--machine={m}")));
+        args.push(format!("--work-here={}", b.work_here));
+    }
+    let Json(settings) = director(&s, args, Vec::new()).await?;
+    Ok(Json(json!({ "settings": settings })))
 }
 
 fn words<const N: usize>(w: [&str; N]) -> Vec<String> {

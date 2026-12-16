@@ -10,6 +10,7 @@ use director_core::{
 };
 use director_providers::ModelProvider;
 use director_tools::{ToolLimits, Toolbox, Workspace};
+use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
 use crate::board::Item;
@@ -31,7 +32,7 @@ pub struct Job {
 }
 
 /// How a worker ended.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Outcome {
     /// The Completion Gate verified the work in the worker's copy.
     pub verified: bool,

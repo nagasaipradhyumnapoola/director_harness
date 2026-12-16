@@ -225,3 +225,19 @@ export function workTree<T extends { id: string; parent: string | null }>(items:
   for (const i of items) visit(i, 0);
   return out;
 }
+
+/** Where workers run after turning one place on or off; `null` as the name
+ *  is this computer. Nothing when no place would be left. */
+export function togglePlace(
+  now: { machines: string[]; work_here: boolean },
+  name: string | null,
+): { machines: string[]; work_here: boolean } | null {
+  const next =
+    name === null
+      ? { machines: now.machines, work_here: !now.work_here }
+      : {
+          machines: now.machines.includes(name) ? now.machines.filter((m) => m !== name) : [...now.machines, name],
+          work_here: now.work_here,
+        };
+  return next.machines.length > 0 || next.work_here ? next : null;
+}

@@ -180,6 +180,19 @@ pub async fn before_moving(repo: &Path, h: &Host, p: &Probe) -> Result<Vec<Lack>
     Ok(tools)
 }
 
+/// Whether `h` can run a worker for the project as it is: nothing is
+/// installed for one.
+pub async fn can_work(repo: &Path, h: &Host) -> Result<()> {
+    let Some(r) = recipe::load(repo).map_err(|e| anyhow!(e))? else {
+        return Ok(());
+    };
+    let lacks = r.check(&that_machine(h, &h.probe().await?, &r).await?);
+    if !lacks.is_empty() {
+        bail!("it lacks what {} asks for:{}", recipe::FILE, list(&lacks));
+    }
+    Ok(())
+}
+
 pub async fn run(args: EnvironmentArgs) -> Result<()> {
     let repo = args
         .repo

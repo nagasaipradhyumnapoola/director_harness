@@ -316,3 +316,17 @@ Format: context → decision → consequences. Status `accepted` unless noted. D
   - Setup gets no secret because the recipe names it: the user names each one with `--secret`, also with `--yes`. The output says which were asked for and not given. Setup on another machine gets none.
   - Cloud-init holds only packages: the project is not on a machine when it first starts.
 
+## ADR-033 A worker on another machine asks this one for everything
+- **Date:** 2026-12-16. **Context:** spec §52 and §155, parity row O-G02: the Orchestrator's workers should run on the user's SSH and WSL machines too. The runtime of ADR-028 takes jobs from shared storage and needs a model key on the machine.
+- **Decision:**
+  - The Orchestrator starts `director worker` on the machine over the connection it already has, and talks to it on its standard streams. No cloud storage, port or running service is involved; only `director host install`.
+  - The machine gets the work item and the project's files, in a version store made for this one worker with its own key. It gets no model key and nothing of the project's history.
+  - The worker asks this computer for each model answer and each use of the message bus. So calls are counted, output is capped and messages are judged here.
+  - Work returns only when the worker verified it, as objects checked against their ids. It is then integrated like any other: the checks run again here, on the merged result.
+  - The user chooses the machines (`--machine`, or in the app). The Orchestrator's model cannot. The least busy place gets the next worker. A machine that cannot be reached, lacks Director or lacks the project's tools is passed over, and the board says why.
+  - When the connection ends the worker stops and its folder is removed.
+- **Consequences:**
+  - Checks must run on both systems. One that only works on Linux fails at integration on Windows.
+  - This computer must stay on. Work that should go on without it is what Push to Cloud and the runtime are for.
+  - The worker's own journal goes with its folder; the board keeps its summary.
+

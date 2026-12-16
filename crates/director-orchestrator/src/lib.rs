@@ -6,7 +6,8 @@
 //! the [`board`] holds work items, dependencies, workers, messages and an
 //! event log; the [`supervisor`] dispatches ready work to isolated copies of
 //! the project, enforces leases and limits, replaces failed workers and
-//! integrates verified work through [`integrate`]. The model ([`agent`]) is
+//! integrates verified work through [`integrate`]. Workers run here or,
+//! through [`remote`], on the user's other machines. The model ([`agent`]) is
 //! called only on events that need judgement, and its tools can read the
 //! project and manage work but cannot write a file or run a command.
 
@@ -15,6 +16,7 @@ pub mod board;
 pub mod bus;
 pub mod guard;
 pub mod integrate;
+pub mod remote;
 pub mod settings;
 pub mod supervisor;
 pub mod worker;

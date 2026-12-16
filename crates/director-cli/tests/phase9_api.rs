@@ -285,6 +285,30 @@ async fn the_app_spends_nothing_that_was_not_accepted() {
     .await;
     let (_, v) = api.get("/hosts").await;
     assert_eq!(v["hosts"][0]["name"], "box", "{v}");
+
+    // The Orchestrator's workers may run there, once the user says so.
+    let id = api.project(&tmp.path().join("app")).await;
+    let at = format!("/projects/{id}/orchestrator");
+    let set = format!("{at}/machines");
+    let v = api
+        .ok(&set, json!({"machines": ["box"], "work_here": false}))
+        .await;
+    assert_eq!(v["settings"]["machines"], json!(["box"]), "{v}");
+    for wrong in [
+        json!({"machines": ["nowhere"], "work_here": true}),
+        json!({"machines": ["--only-here"], "work_here": true}),
+        json!({"machines": [], "work_here": false}),
+    ] {
+        let (code, v) = api.post(&set, wrong).await;
+        assert!(code >= 400, "{v}");
+    }
+    let (_, v) = api.get(&at).await;
+    assert_eq!(v["settings"]["machines"], json!(["box"]), "{v}");
+    assert_eq!(v["settings"]["work_here"], false, "{v}");
+    let v = api
+        .ok(&set, json!({"machines": [], "work_here": true}))
+        .await;
+    assert_eq!(v["settings"]["machines"], json!([]), "{v}");
     api.ok("/hosts/box/remove", json!({})).await;
     let (_, v) = api.get("/hosts").await;
     assert_eq!(v["hosts"], json!([]), "{v}");

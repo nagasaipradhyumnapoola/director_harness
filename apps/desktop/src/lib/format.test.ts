@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { nextCursor } from "./api";
-import { ago, eventLine, islandLines, stateLook, verificationLook, workLook, workTree } from "./format";
+import { ago, eventLine, islandLines, stateLook, togglePlace, verificationLook, workLook, workTree } from "./format";
 
 describe("stateLook", () => {
   it("maps waiting states to the warning tone", () => {
@@ -107,5 +107,18 @@ describe("workLook", () => {
     expect(workLook("awaiting_approval").tone).toBe("warning");
     expect(workLook("rejected").tone).toBe("danger");
     expect(workLook("something_new").label).toBe("something new");
+  });
+});
+
+describe("togglePlace", () => {
+  it("turns places on and off but never the last one", () => {
+    const here = { machines: [], work_here: true };
+    expect(togglePlace(here, null)).toBeNull();
+    const both = togglePlace(here, "box");
+    expect(both).toEqual({ machines: ["box"], work_here: true });
+    const far = togglePlace(both!, null);
+    expect(far).toEqual({ machines: ["box"], work_here: false });
+    expect(togglePlace(far!, "box")).toBeNull();
+    expect(togglePlace(both!, "box")).toEqual(here);
   });
 });

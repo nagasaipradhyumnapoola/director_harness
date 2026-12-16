@@ -51,7 +51,7 @@ impl Message {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ModelRequest {
     pub system: String,
     pub messages: Vec<Message>,
@@ -59,7 +59,7 @@ pub struct ModelRequest {
     pub max_output_tokens: u32,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProviderToolCall {
     pub id: String,
     pub name: String,
@@ -67,7 +67,7 @@ pub struct ProviderToolCall {
     pub meta: Option<Value>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StopReason {
     EndTurn,
     ToolUse,
@@ -75,7 +75,7 @@ pub enum StopReason {
     Other(String),
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ModelResponse {
     pub text: String,
     pub tool_calls: Vec<ProviderToolCall>,

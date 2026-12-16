@@ -232,6 +232,8 @@ export type WorkerRow = {
   lease_until: string;
   summary: string | null;
   task_id: string | null;
+  /** The machine it runs on; null is this computer. */
+  machine: string | null;
 };
 export type BoardEvent = { seq: number; at: string; kind: string; item: string | null; detail: Record<string, unknown> };
 export type BoardMessage = {
@@ -250,6 +252,8 @@ export type OrchestratorSettings = {
   model: string | null;
   worker_model: string | null;
   max_workers: number;
+  machines: string[];
+  work_here: boolean;
   max_attempts: number;
   max_depth: number;
   integration_checks: string[];
@@ -533,6 +537,11 @@ export class Client {
   orchestrator = (project: string) => this.call<OrchestratorBoard>("GET", `/projects/${project}/orchestrator`);
   orchestratorControl = (project: string, action: "enable" | "disable" | "pause" | "resume") =>
     this.call<{ settings: OrchestratorSettings }>("POST", `/projects/${project}/orchestrator/control`, { action });
+  workerMachines = (project: string, machines: string[], work_here: boolean) =>
+    this.call<{ settings: OrchestratorSettings }>("POST", `/projects/${project}/orchestrator/machines`, {
+      machines,
+      work_here,
+    });
   orchestratorSay = (project: string, message: string) =>
     this.call<{ sent: boolean }>("POST", `/projects/${project}/orchestrator/say`, { message });
   workItem = (project: string, item: string, action: "approve" | "cancel") =>

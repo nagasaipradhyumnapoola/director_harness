@@ -3,8 +3,8 @@ import { useCallback, useEffect, useState } from "react";
 import { LiveDot, PixelGlyph } from "@/components/glyph";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import type { BoardEvent, Client, OrchestratorBoard, Project, WorkItem, WorkerRow } from "@/lib/api";
-import { ago, workLook, workTree } from "@/lib/format";
+import type { BoardEvent, Client, OrchestratorBoard, OrchestratorSettings, Project, WorkItem, WorkerRow } from "@/lib/api";
+import { ago, togglePlace, workLook, workTree } from "@/lib/format";
 
 /** The Orchestrator (spec §45, §50): the plan as a tree of work items and
  *  the workers on each, what happened, and the messages between agents.
@@ -32,6 +32,14 @@ export function OrchestratorView({ client, project }: { client: Client; project:
     const i = setInterval(() => void load(), 2000);
     return () => clearInterval(i);
   }, [load]);
+
+  const [hosts, setHosts] = useState<string[]>([]);
+  useEffect(() => {
+    client
+      .hosts()
+      .then((h) => setHosts(h.hosts.map((x) => x.name)))
+      .catch(() => setHosts([]));
+  }, [client]);
 
   const act = (p: Promise<unknown>) => {
     setBusy(true);
@@ -78,6 +86,14 @@ export function OrchestratorView({ client, project }: { client: Client; project:
           </>
         )}
       </header>
+      {s && (hosts.length > 0 || s.machines.length > 0) && (
+        <Places
+          settings={s}
+          hosts={hosts}
+          busy={busy}
+          onChange={(machines, here) => act(client.workerMachines(project.id, machines, here))}
+        />
+      )}
       {b?.goal && (
         <div className="border-b border-line px-5 py-2 text-[12px] text-text-2">
           <span className="text-text-3">Goal · </span>
@@ -158,6 +174,50 @@ export function OrchestratorView({ client, project }: { client: Client; project:
   );
 }
 
+/** Where workers run: this computer and the user's connected machines. */
+function Places({
+  settings,
+  hosts,
+  busy,
+  onChange,
+}: {
+  settings: OrchestratorSettings;
+  hosts: string[];
+  busy: boolean;
+  onChange: (machines: string[], here: boolean) => void;
+}) {
+  // A machine that was disconnected since is shown, so it can be turned off.
+  const names = [...new Set([...hosts, ...settings.machines])];
+  const chip = (name: string | null, on: boolean) => {
+    const next = togglePlace(settings, name);
+    return (
+      <button
+        key={name ?? ""}
+        type="button"
+        aria-pressed={on}
+        disabled={busy || !next}
+        title={next ? undefined : "Workers need at least one place"}
+        onClick={() => next && onChange(next.machines, next.work_here)}
+        className={`rounded-full border px-2.5 py-0.5 text-[12px] disabled:cursor-default ${on ? "border-line bg-surface-2 text-text-1" : "border-line text-text-3 hover:text-text-2"}`}
+      >
+        {name ?? "This computer"}
+      </button>
+    );
+  };
+  return (
+    <div className="flex flex-wrap items-center gap-2 border-b border-line px-5 py-2">
+      <span className="text-[12px] text-text-3">Workers run on</span>
+      {chip(null, settings.work_here)}
+      {names.map((n) => chip(n, settings.machines.includes(n)))}
+      {settings.machines.length > 0 && (
+        <span className="text-[12px] text-text-3">
+          They get the project's files. Model keys stay on this computer.
+        </span>
+      )}
+    </div>
+  );
+}
+
 function ItemRow({
   item,
   depth,
@@ -220,8 +280,9 @@ function ItemRow({
       )}
       {workers.map((w) => (
         <div key={w.id} className="mt-1 flex items-center gap-2 pl-5 font-mono text-[11px] text-text-3">
-          <span className="text-text-2">{w.id}</span>
-          <span>{w.status.replaceAll("_", " ")}</span>
+          <span className="shrink-0 text-text-2">{w.id}</span>
+          <span className="shrink-0">{w.status.replaceAll("_", " ")}</span>
+          {w.machine && <span className="shrink-0">on {w.machine}</span>}
           {w.summary && <span className="line-clamp-1 font-sans">{w.summary}</span>}
         </div>
       ))}
@@ -233,7 +294,7 @@ function EventLine({ e }: { e: BoardEvent }) {
   const tone =
     e.kind === "policy_violation" || e.kind === "task_failed" || e.kind === "integration_rejected"
       ? "danger"
-      : e.kind === "conflict" || e.kind === "escalation" || e.kind === "deadlock" || e.kind === "outside_change"
+      : e.kind === "conflict" || e.kind === "escalation" || e.kind === "deadlock" || e.kind === "outside_change" || e.kind === "machine_failed"
         ? "warning"
         : e.kind === "task_completed"
           ? "success"

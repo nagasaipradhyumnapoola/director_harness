@@ -179,6 +179,7 @@ director orchestrate run --goal "Add rate limiting to the API"
 director orchestrate status
 director orchestrate approve t2
 director orchestrate say "Prefer the existing middleware"
+director orchestrate set --machine box     # workers run on this machine of yours too
 ```
 
 The desktop app's **Orchestrator** view shows the plan as a tree of items and workers, the messages between agents and the events. From it you can pause, approve, cancel, and message the Orchestrator.
@@ -280,7 +281,7 @@ Rust + Tokio, SQLite (SQLx, FTS5), Axum local API, Tauri 2 + React + TypeScript 
 |---|---|
 | [MASTER_REQUIREMENTS](docs/MASTER_REQUIREMENTS.md) | Requirements R-001…R-096 with phase and acceptance test |
 | [ARCHITECTURE](docs/ARCHITECTURE.md) | Process model, layers, storage |
-| [ARCHITECTURE_DECISIONS](docs/ARCHITECTURE_DECISIONS.md) | ADR-001…ADR-032 |
+| [ARCHITECTURE_DECISIONS](docs/ARCHITECTURE_DECISIONS.md) | ADR-001…ADR-033 |
 | [RUNTIME_CONTRACTS](docs/RUNTIME_CONTRACTS.md) | Records, state machine, local API draft |
 | [SECURITY_MODEL](docs/SECURITY_MODEL.md) | Trust boundaries, threats, defaults |
 | [HARNESS_RESEARCH](docs/HARNESS_RESEARCH.md) | Benchmarks and harness research with sources |

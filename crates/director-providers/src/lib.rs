@@ -24,7 +24,7 @@ pub use async_trait::async_trait;
 pub use presets::{PRESETS, Preset, Protocol};
 pub use types::{Block, Message, ModelRequest, ModelResponse, ProviderToolCall, Role, StopReason};
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, thiserror::Error, serde::Serialize, serde::Deserialize)]
 pub enum ProviderError {
     #[error("model must be `preset/model`, e.g. `anthropic/claude-sonnet-4-5`; got `{0}`")]
     BadModelRef(String),

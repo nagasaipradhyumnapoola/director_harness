@@ -179,6 +179,7 @@ async fn a_machine_does_the_work(laptop: &mut Laptop, m: &Machine, relay: &str, 
     assert_eq!(std::fs::read(&here).expect("read"), bytes);
     stays_inside(laptop, m).await;
     a_recipe_is_checked_and_set_up(laptop, m).await;
+    the_orchestrator_uses_the_machine(laptop, m).await;
 
     // Terminal: a command runs in the project's folder, with its arguments
     // as given.
@@ -424,6 +425,129 @@ async fn a_recipe_is_checked_and_set_up(laptop: &Laptop, m: &Machine) {
         ])
         .await;
     std::fs::remove_file(&file).expect("remove");
+}
+
+/// A worker model that only this computer can reach. Its worker writes down
+/// the home folder of the machine its commands run on.
+async fn worker_model() -> String {
+    use axum::{Json, routing::post};
+    use serde_json::json;
+    async fn answer(Json(req): Json<Value>) -> Json<Value> {
+        let text = req.to_string();
+        if text.contains("TAKE YOUR TIME") {
+            tokio::time::sleep(std::time::Duration::from_secs(300)).await;
+        }
+        let ran = req["messages"]
+            .as_array()
+            .is_some_and(|m| m.iter().any(|m| m["role"] == "tool"));
+        let message = if ran {
+            json!({"role": "assistant", "content": "far.txt is written."})
+        } else {
+            json!({"role": "assistant", "content": null, "tool_calls": [{
+                "id": "call_1", "type": "function",
+                "function": {"name": "run_command",
+                             "arguments": "{\"command\":\"echo $HOME > far.txt\"}"}}]})
+        };
+        let finish = if ran { "stop" } else { "tool_calls" };
+        Json(json!({
+            "choices": [{"message": message, "finish_reason": finish}],
+            "usage": {"prompt_tokens": 40, "completion_tokens": 8}
+        }))
+    }
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let url = format!("http://{}/v1", l.local_addr().expect("addr"));
+    tokio::spawn(async move {
+        let app = axum::Router::new().route("/v1/chat/completions", post(answer));
+        axum::serve(l, app).await.expect("model");
+    });
+    url
+}
+
+/// Spec §52 on another machine: the worker runs there, its model is called
+/// from here, its verified files arrive here, and nothing stays there, also
+/// when this side is killed while it works.
+async fn the_orchestrator_uses_the_machine(laptop: &Laptop, m: &Machine) {
+    let url = worker_model().await;
+    let left = async || {
+        let (ok, out, _) = laptop
+            .run(&["host", "ls", "box", ".director/workers", "--json"])
+            .await;
+        if !ok {
+            return 0;
+        }
+        let v: Value = serde_json::from_str(&out).expect("json");
+        v.as_array().map_or(0, Vec::len)
+    };
+    let (ok, _, err) = laptop
+        .run(&["orchestrate", "enable", "--machine", "nowhere"])
+        .await;
+    assert!(!ok && err.contains("nowhere"), "{err}");
+    laptop
+        .ok(&[
+            "orchestrate",
+            "enable",
+            "--worker-model",
+            "ollama/scripted",
+            "--base-url",
+            &url,
+            "--machine",
+            "box",
+            "--work-here",
+            "false",
+        ])
+        .await;
+    // `sort` is on every system, and fails without the file.
+    let plan = async |what: &str| {
+        laptop
+            .ok(&[
+                "orchestrate",
+                "plan",
+                "--title",
+                "far",
+                "--objective",
+                what,
+                "--check",
+                "sort far.txt",
+            ])
+            .await;
+    };
+    plan("Write far.txt").await;
+    let report = laptop.json(&["orchestrate", "run"]).await;
+    let st = laptop.json(&["orchestrate", "status"]).await;
+    assert_eq!(st["items"][0]["status"], "integrated", "{report} {st}");
+    assert_eq!(st["workers"][0]["machine"], "box", "{st}");
+    let far = std::fs::read_to_string(laptop.repo.join("far.txt")).expect("far.txt");
+    assert!(
+        far.starts_with('/') && m.dir.starts_with(far.trim()),
+        "{far}"
+    );
+    assert_eq!(left().await, 0);
+
+    // Killed while its worker waits for the model.
+    plan("TAKE YOUR TIME").await;
+    let mut run = laptop
+        .command(&["orchestrate", "run"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("run");
+    let wait = async |n: usize| {
+        for _ in 0..120 {
+            if left().await == n {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        }
+        panic!("there are not {n} workers' folders");
+    };
+    wait(1).await;
+    run.kill().await.expect("kill");
+    wait(0).await;
+    laptop.ok(&["orchestrate", "cancel", "t2"]).await;
+    std::fs::remove_file(laptop.repo.join("far.txt")).expect("remove");
 }
 
 /// The project's id, from the version store of the only project in `home`.

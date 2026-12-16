@@ -1082,6 +1082,7 @@ dependencies = [
  "director-providers",
  "director-tools",
  "director-vcs",
+ "getrandom 0.4.4",
  "serde",
  "serde_json",
  "sqlx",
