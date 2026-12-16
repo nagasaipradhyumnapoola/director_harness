@@ -740,9 +740,10 @@ async fn push(p: &Project, vcs: &Vcs, cloud: &Cloud, o: &PushOptions, json: bool
                 "the cloud has version {c}, which this copy has not caught up on: run `director cloud catch-up` first"
             )
         }
-        Err(e @ CloudError::Secrets { .. }) => {
-            bail!("{e} (--without-history, --allow-secret <file>)")
+        Err(e) if matches!(&e, CloudError::Secrets { earlier, .. } if !earlier.is_empty()) => {
+            bail!("{e} (--without-history, or --allow-secret <file>)")
         }
+        Err(e @ CloudError::Secrets { .. }) => bail!("{e} (--allow-secret <file>)"),
         Err(e) => return Err(e.into()),
     };
     if json {

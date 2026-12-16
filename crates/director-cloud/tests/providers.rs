@@ -28,6 +28,8 @@ struct Fake {
     hourly: f64,
     /// Create the machine but fail to answer.
     lose_answer: bool,
+    /// Create the machine, and let a gateway in front give up.
+    gateway_gives_up: bool,
 }
 
 type Shared = Arc<Mutex<Fake>>;
@@ -108,6 +110,9 @@ fn hetzner(f: Shared) -> Router {
                     "public_net": {"ipv4": {"ip": "192.0.2.7"}, "ipv6": null}});
                 f.created.push(b);
                 f.servers.push(s.clone());
+                if f.gateway_gives_up {
+                    return StatusCode::GATEWAY_TIMEOUT.into_response();
+                }
                 if f.lose_answer {
                     return (StatusCode::CREATED, "half an ans").into_response();
                 }
@@ -243,19 +248,22 @@ async fn nothing_is_created_when_the_price_rose_or_the_token_is_bad() {
 
 #[tokio::test]
 async fn a_machine_whose_answer_was_lost_can_be_found_and_deleted() {
-    let f: Shared = Arc::new(Mutex::new(Fake {
-        hourly: 0.008,
-        lose_answer: true,
-        ..Fake::default()
-    }));
-    let url = serve(hetzner(f.clone())).await;
-    let a = Account::local(Provider::Hetzner, "good", &url).expect("account");
-    let m = machine(&a.offers().await.expect("offers")[1]);
-    let e = a.create(&m, "").await.expect_err("no id came back");
-    assert!(matches!(e, ProvisionError::Unknown { .. }), "{e}");
-    assert!(a.find(&m.label).await.expect("find").is_some());
-    a.delete(&m).await.expect("delete");
-    assert!(f.lock().expect("lock").servers.is_empty());
+    for gateway_gives_up in [false, true] {
+        let f: Shared = Arc::new(Mutex::new(Fake {
+            hourly: 0.008,
+            lose_answer: true,
+            gateway_gives_up,
+            ..Fake::default()
+        }));
+        let url = serve(hetzner(f.clone())).await;
+        let a = Account::local(Provider::Hetzner, "good", &url).expect("account");
+        let m = machine(&a.offers().await.expect("offers")[1]);
+        let e = a.create(&m, "").await.expect_err("no id came back");
+        assert!(matches!(e, ProvisionError::Unknown { .. }), "{e}");
+        assert!(a.find(&m.label).await.expect("find").is_some());
+        a.delete(&m).await.expect("delete");
+        assert!(f.lock().expect("lock").servers.is_empty());
+    }
 }
 
 #[tokio::test]

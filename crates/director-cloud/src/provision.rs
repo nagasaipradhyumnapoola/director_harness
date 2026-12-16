@@ -35,6 +35,9 @@ pub enum ProvisionError {
     Unauthorized { provider: Provider },
     #[error("{provider}: {why}")]
     Provider { provider: Provider, why: String },
+    /// The provider did not say whether it did what was asked.
+    #[error("{provider}: {why}")]
+    Unanswered { provider: Provider, why: String },
     #[error(
         "no answer from {provider} ({why}). The machine may have been created all the same: \
          `director machine list` finds it, and `director machine delete` removes it"
@@ -238,13 +241,20 @@ impl Account {
 
     /// Sends a request. `None` when the provider says there is no such
     /// thing.
+    fn unanswered(&self, why: String) -> ProvisionError {
+        ProvisionError::Unanswered {
+            provider: self.provider,
+            why,
+        }
+    }
+
     async fn send(&self, r: reqwest::RequestBuilder) -> Result<Option<Value>, ProvisionError> {
         let resp = r
             .bearer_auth(&self.token)
             .send()
             .await
             // The address can hold nothing secret, but is of no use either.
-            .map_err(|e| self.error(format!("no answer: {}", e.without_url())))?;
+            .map_err(|e| self.unanswered(format!("no answer: {}", e.without_url())))?;
         let status = resp.status();
         if status == reqwest::StatusCode::NOT_FOUND {
             return Ok(None);
@@ -257,14 +267,22 @@ impl Account {
         let body: Value = match resp.bytes().await {
             Ok(b) if b.is_empty() => Value::Null,
             Ok(b) => serde_json::from_slice(&b).unwrap_or(Value::Null),
-            Err(e) => return Err(self.error(format!("no answer: {}", e.without_url()))),
+            Err(e) => return Err(self.unanswered(format!("no answer: {}", e.without_url()))),
         };
         if !status.is_success() {
             let why = body["error"]["message"]
                 .as_str()
                 .or_else(|| body["message"].as_str())
                 .unwrap_or("no reason given");
-            return Err(self.error(format!("{why} ({status})")));
+            let why = format!("{why} ({status})");
+            // A gateway that gave up says nothing about what it stands for.
+            return Err(
+                if status.is_server_error() || status == reqwest::StatusCode::REQUEST_TIMEOUT {
+                    self.unanswered(why)
+                } else {
+                    self.error(why)
+                },
+            );
         }
         Ok(Some(body))
     }
@@ -473,7 +491,7 @@ impl Account {
                 }),
             Ok(None) => Err(self.error("servers cannot be created with this token")),
             // It may have been created although the answer was lost.
-            Err(ProvisionError::Provider { provider, why }) if why.starts_with("no answer") => {
+            Err(ProvisionError::Unanswered { provider, why }) => {
                 Err(ProvisionError::Unknown { provider, why })
             }
             Err(e) => Err(e),
