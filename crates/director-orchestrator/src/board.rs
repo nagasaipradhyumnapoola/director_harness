@@ -840,7 +840,9 @@ impl Board {
 
     /// Unread messages to `to`, oldest first, now marked read.
     pub async fn take_inbox(&self, to: &str) -> Result<Vec<Message>> {
-        let mut tx = self.pool.begin().await?;
+        // The write lock from the start. SQLite does not wait for it once a
+        // transaction has read: it fails at once while another writes.
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let rows =
             sqlx::query("SELECT * FROM messages WHERE to_agent = ? AND read = 0 ORDER BY id")
                 .bind(to)
@@ -900,6 +902,34 @@ mod tests {
             checks: vec![],
             depends_on: deps.iter().map(|d| (*d).to_owned()).collect(),
         }
+    }
+
+    /// Workers and the Orchestrator read and write the board at once, each
+    /// through its own connections.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn many_agents_use_the_inbox_at_once() {
+        let d = tempfile::tempdir().expect("test");
+        let mut all = Vec::new();
+        for w in 0..8 {
+            let b = Board::open(d.path()).await.expect("test");
+            all.push(tokio::spawn(async move {
+                let mut got = 0;
+                for i in 0..40 {
+                    b.send("me", "everyone", "note", &format!("{w}-{i}"), None)
+                        .await
+                        .expect("send");
+                    got += b.take_inbox("everyone").await.expect("take").len();
+                }
+                got
+            }));
+        }
+        let mut got = 0;
+        for t in all {
+            got += t.await.expect("agent");
+        }
+        let b = Board::open(d.path()).await.expect("test");
+        got += b.take_inbox("everyone").await.expect("take").len();
+        assert_eq!(got, 8 * 40, "each message is taken once");
     }
 
     #[tokio::test]
