@@ -467,7 +467,6 @@ pub async fn converse(
             }
         };
         out.usage.add(&resp.usage);
-        out.usage.model_calls += 1;
         thread.messages.push(resp.to_message());
         if resp.tool_calls.is_empty() {
             out.text = resp.text;
@@ -527,7 +526,6 @@ pub async fn converse(
         });
     }
     thread.usage.add(&out.usage);
-    thread.usage.model_calls += out.usage.model_calls;
     thread.updated_at = Utc::now();
     out
 }

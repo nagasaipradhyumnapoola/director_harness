@@ -679,7 +679,6 @@ impl Supervisor {
                 .await;
                 report.invocations += 1;
                 report.orchestrator_usage.add(&turn.usage);
-                report.orchestrator_usage.model_calls += turn.usage.model_calls;
                 let _ = std::fs::write(
                     crate::dir(&self.state_dir).join("last_turn.json"),
                     serde_json::to_vec_pretty(&json!({"invocation": report.invocations,
@@ -767,7 +766,6 @@ impl Supervisor {
                         }
                     };
                     report.worker_usage.add(&out.usage);
-                    report.worker_usage.model_calls += out.usage.model_calls;
                     let stopped = live.remove(&w).and_then(|l| l.stopped);
                     self.finished_worker(&vcs, &settings, &w, stopped, out).await?;
                 }

@@ -591,7 +591,6 @@ pub async fn invoke(
             }
         };
         turn.usage.add(&resp.usage);
-        turn.usage.model_calls += 1;
         conversation.push(resp.to_message());
         if resp.tool_calls.is_empty() {
             turn.text = resp.text;

@@ -852,7 +852,6 @@ pub async fn assist(
             }
         };
         out.usage.add(&resp.usage);
-        out.usage.model_calls += 1;
         messages.push(resp.to_message());
         if resp.tool_calls.is_empty() {
             out.reply = resp.text;

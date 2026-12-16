@@ -995,7 +995,7 @@ mod tests {
         }
     }
 
-    async fn run(s: &Setup, machines: Vec<Arc<Near>>, work_here: bool) {
+    async fn run(s: &Setup, machines: Vec<Arc<Near>>, work_here: bool) -> crate::Report {
         let mut st = s.board.settings().await.expect("settings");
         st.machines = machines.iter().map(|m| m.name.to_owned()).collect();
         st.work_here = work_here;
@@ -1018,7 +1018,7 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(120), run)
             .await
             .expect("ends")
-            .expect("runs");
+            .expect("runs")
     }
 
     fn near(s: &Setup, name: &'static str) -> Arc<Near> {
@@ -1032,7 +1032,9 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn work_is_shared_and_only_the_result_comes_back() {
         let s = setup().await;
-        run(&s, vec![near(&s, "box")], true).await;
+        let report = run(&s, vec![near(&s, "box")], true).await;
+        // Three answers for each of the two, wherever they were given.
+        assert_eq!(report.worker_usage.model_calls, 6);
         for w in ["ALPHA", "BETA"] {
             let got = std::fs::read_to_string(s.repo.join(format!("{w}.txt")));
             assert_eq!(got.expect("integrated"), w);

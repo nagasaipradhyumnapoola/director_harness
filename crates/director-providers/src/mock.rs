@@ -7,6 +7,12 @@ use async_trait::async_trait;
 
 use crate::{ModelProvider, ModelRequest, ModelResponse, ProviderError};
 
+/// An answer is one call, as the real providers report it.
+fn counted(mut r: ModelResponse) -> ModelResponse {
+    r.usage.model_calls = r.usage.model_calls.max(1);
+    r
+}
+
 #[derive(Debug, Default)]
 pub struct ScriptedProvider {
     responses: Mutex<VecDeque<ModelResponse>>,
@@ -40,6 +46,7 @@ impl ModelProvider for ScriptedProvider {
             .lock()
             .ok()
             .and_then(|mut q| q.pop_front())
+            .map(counted)
             .ok_or_else(|| ProviderError::Decode("scripted provider ran out of responses".into()))
     }
 }
@@ -74,6 +81,6 @@ impl<F: Fn(&ModelRequest) -> ModelResponse + Send + Sync> ModelProvider for FnPr
         if let Ok(mut r) = self.requests.lock() {
             r.push(req.clone());
         }
-        Ok((self.answer)(req))
+        Ok(counted((self.answer)(req)))
     }
 }
