@@ -251,7 +251,7 @@ Status as of 2026-12-10: built and tested (ADR-026).
 
 Goal (§126, Part X §66-76): the project and its work outlive the laptop. Storage, compute, connectivity, inference and synchronisation stay separate; everything runs on infrastructure the user owns. Exit tests §149-155.
 
-Status as of 2026-12-15 (steps refer to the list below):
+Status as of 2026-12-16 (steps refer to the list below):
 
 | Step | State | Where |
 |---|---|---|
@@ -259,13 +259,21 @@ Status as of 2026-12-15 (steps refer to the list below):
 | 2 Push to Cloud | built | `sync.rs`, `seal.rs`; `director cloud push` |
 | 3 Catch Up | built | `sync.rs`, `director-core` `versions::merge_state`; `director cloud catch-up` |
 | 4 Jobs, leases, fencing | built | `jobs.rs` |
-| 5 Headless runtime | built; SSH and WSL hosts and provisioning are not | `runtime.rs`; `director runtime serve` |
+| 5 Headless runtime and compute | built | `runtime.rs`, `host.rs`; `director runtime serve`, `director host` |
 | 6 Relay and pairing | built | `relay.rs`, `app/`; `director relay serve`, `director cloud pair` |
-| 7 Sync policy and cost governor | manual sync, daily job and spend caps and idle exit built; intervals, reminders and machine cost are not | `runtime.rs` |
-| 8 Parity rows | agent catalogue, relay, pairing, mobile web client; the rest open | `docs/ORCA_PARITY_MATRIX.md` |
-| 9 Setup catalogue | not built | |
-| 10 Surfaces | CLI built; local API and desktop view are not | `cloud_cmd.rs` |
-| 11 Exit tests | §150 and §151 through the real binary; §152 to §154 at crate level; §149 and §155 open | `phase9_cloud.rs`, `two_devices.rs`, `relay.rs` |
+| 7 Sync policy and cost governor | manual and interval sync, the reminder on closing, daily job and spend caps, idle exit and machine cost built; sync after verification, spending forecasts and scheduled shutdown are not | `cloud_cmd.rs`, `provision.rs`, `director-server` `cloud.rs` |
+| 8 Parity rows | agent catalogue, relay, pairing, mobile web client, SSH, WSL and machines built; remote terminals (O-C01), remote file views in the app (O-C07, O-D01), federated workers (O-G02) and project secrets (O-B06) open | `docs/ORCA_PARITY_MATRIX.md` |
+| 9 Setup | built | `catalog.rs`; `director machine catalog`; the Cloud view's checklist |
+| 10 Surfaces | built | `cloud_cmd.rs`, `host_cmd.rs`, `machine_cmd.rs`, `director-server` `cloud.rs`, `views/cloud.tsx` |
+| 11 Exit tests | all pass against stand-ins; see the limits below | `phase9_cloud.rs`, `phase9_hosts.rs`, `phase9_api.rs`, `two_devices.rs`, `providers.rs`, `relay.rs` |
+
+What is missing, and what the exit tests do not show:
+
+- §149 runs against stand-in provider APIs. No machine was created in a real Hetzner or DigitalOcean account, and no real S3 bucket was used.
+- §150 continues work between processes on one computer, not between two computers.
+- Environment recipes (§70, R-064) are not built.
+- The setup checklist was checked by hand in the app; it has no automated end-to-end test.
+- §152 and §153 are tested at the level of the crate, not through the `director` binary.
 
 1. **Storage adapters (§67).** A new crate, `director-cloud`, with one small object-store interface: put with a condition (create only, or replace only a known version), get, head, list, delete.
    - A folder, for an external drive, network share or self-hosted disk.

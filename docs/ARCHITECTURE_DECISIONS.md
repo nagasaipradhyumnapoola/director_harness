@@ -264,3 +264,20 @@ Format: context → decision → consequences. Status `accepted` unless noted. D
   - The web client is code served by the relay and holds the key in the browser, so the relay must be one the user runs or trusts, over https.
   - Folders kept in step by Dropbox, OneDrive, iCloud or Syncthing do not keep conditional writes and must not be used as storage.
   - A relay keeps no per-device quota.
+
+## ADR-029 Machines are reached with the user's own tools, and money is spent only at an accepted price
+- **Date:** 2026-12-16. **Context:** spec §67 to §73, §79, §80. The project has to run on other machines, some of which Director creates in the user's cloud account and which cost money until they are deleted.
+- **Decision:**
+  - SSH hosts are reached with the system's `ssh`, and WSL with `wsl.exe`. The user's keys, agent, configuration and host-key checks apply; Director implements none of them.
+  - A host gets only the environment variables the user names. Text from a host or provider is untrusted and is cleaned before it reaches a terminal.
+  - Creating a machine needs the price the user accepted. The offer is read again first, and nothing is created when the price rose.
+  - A machine is recorded before it is requested. When the provider's answer is missing or a server error, the record stays, because the machine may exist and cost money. Deleting needs the machine's name.
+  - Provider tokens stay in the environment or the OS keychain of the device, and are never sent to a machine.
+  - Push checks every version it would upload for secret-looking files, not only the newest one. `--without-history` publishes the project as it is and leaves the versions in between on the device.
+  - The local API runs fixed `director` subcommands. The rules for uploading, secrets and spending therefore exist once, in the CLI.
+  - Sync on an interval is opt-in per project and runs only while the app or `director serve` runs. It never forces a push and never runs Catch Up.
+- **Consequences:**
+  - A host key must be accepted once in a terminal before Director can connect.
+  - Costs shown are estimates from hourly prices. The provider's bill is what counts, and a machine that is switched off is still charged.
+  - Secret-looking files are recognised by their names. A secret inside an ordinary source file is not noticed.
+  - Closing the window asks about unsynced work; closing it a second time always quits.
