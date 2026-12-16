@@ -242,6 +242,7 @@ async fn a_price_makes_calls_count_and_limits_work() {
     let (count, unknown) = (&v["models"]["count"], &v["models"]["without_cost"]);
     assert_eq!((count, unknown), (&json!(2), &json!(2)), "{v}");
     assert_eq!(v["unpriced"], json!(["ollama/scripted"]), "{v}");
+    assert_eq!(v["totals"][0]["at_least"], true, "{v}");
     let limited = [&run[..], &["--max-cost-usd", "0.2"]].concat();
     let (ok, _, err) = director(&limited).await;
     assert!(
@@ -256,6 +257,7 @@ async fn a_price_makes_calls_count_and_limits_work() {
     let v = costs().await;
     assert_eq!(v["models"]["without_cost"], 0, "{v}");
     assert_eq!(v["unpriced"], json!([]), "{v}");
+    assert_eq!(v["totals"][0]["at_least"], false, "{v}");
     let parts = v["projects"][0]["parts"].as_array().expect("parts");
     let of = |what: &str| parts.iter().find(|p| p["what"] == what).expect("part");
     near(&of("advisor")["so_far"], 0.17);

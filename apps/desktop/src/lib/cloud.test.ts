@@ -35,8 +35,8 @@ describe("model costs", () => {
   it("takes a price only when it is one", () => {
     expect(typedPrice("3", "15", "0.3")).toEqual({ input_per_mtok: 3, output_per_mtok: 15, cached_input_per_mtok: 0.3 });
     expect(typedPrice("0", "0", "")).toEqual({ input_per_mtok: 0, output_per_mtok: 0, cached_input_per_mtok: null });
-    for (const [i, o, c] of [["", "1", ""], ["1", "", ""], ["-1", "1", ""], ["1", "x", ""], ["1", "1", "x"]])
-      expect(typedPrice(i, o, c)).toBe(null);
+    const wrong: [string, string, string][] = [["", "1", ""], ["1", "", ""], ["-1", "1", ""], ["1", "x", ""], ["1", "1", "x"]];
+    for (const w of wrong) expect(typedPrice(...w)).toBe(null);
   });
 });
 
@@ -129,6 +129,7 @@ describe("prices and sizes", () => {
   });
   it("does not make up a forecast", () => {
     expect(heading({ so_far: 1, by_end: 12.345 }, "USD")).toBe("about $12.35 by the end of the month");
+    expect(heading({ so_far: 1, by_end: 12 }, "USD", true)).toBe("at least $12.00 by the end of the month");
     expect(heading({ so_far: 1, by_end: null }, "USD")).toBe("too early to tell for the whole month");
   });
   it("reads bytes", () => {

@@ -31,7 +31,7 @@ How a run ends:
 
 - **VERIFIED** only when every mandatory criterion has fresh evidence for the final workspace contents, and at least one executed check proves the change. The agent's own "done" is never trusted.
 - Failed checks and unmet requirements go back to the agent for repair rounds (`--max-repairs`).
-- Budgets: `--max-calls`, `--max-tokens`, `--max-minutes`, `--max-cost-usd` (fails closed when spend cannot be measured). Part of each is held back until the agent stops, so the checks and the evaluator can always run.
+- Budgets: `--max-calls`, `--max-tokens`, `--max-minutes`, `--max-cost-usd` (fails closed when spend cannot be measured; set a model's price with `director providers price`). Part of each is held back until the agent stops, so the checks and the evaluator can always run.
 
 ### Verification
 
@@ -216,6 +216,7 @@ director cloud invite                               # holds the project key: use
 
 # on the other machine, in an empty folder
 director cloud join <code> --repo ~/work/app
+director providers price <preset/model> --in <USD> --out <USD>   # per million tokens, so the limit below can be measured
 director runtime serve --repo ~/work/app --model <preset/model> --allow-check "cargo test" --max-usd-per-day 5
 
 # from any joined device
@@ -236,6 +237,8 @@ director machine delete box                         # a machine costs money unti
 director machine schedule box --in 8h               # delete it later; kept while work on it is unfinished
 director costs                                      # this month so far, and where it is heading
 ```
+
+Director knows no model prices itself. Give each model's once with `director providers price`, or in the Cloud view. `director costs` then counts runs, the Advisor, the Orchestrator, its workers and the skill assistant, including the recorded calls from before you set the price.
 
 Provider support is tested against stand-in APIs, not yet against a real account.
 
@@ -284,7 +287,7 @@ Rust + Tokio, SQLite (SQLx, FTS5), Axum local API, Tauri 2 + React + TypeScript 
 |---|---|
 | [MASTER_REQUIREMENTS](docs/MASTER_REQUIREMENTS.md) | Requirements R-001…R-096 with phase and acceptance test |
 | [ARCHITECTURE](docs/ARCHITECTURE.md) | Process model, layers, storage |
-| [ARCHITECTURE_DECISIONS](docs/ARCHITECTURE_DECISIONS.md) | ADR-001…ADR-036 |
+| [ARCHITECTURE_DECISIONS](docs/ARCHITECTURE_DECISIONS.md) | ADR-001…ADR-037 |
 | [RUNTIME_CONTRACTS](docs/RUNTIME_CONTRACTS.md) | Records, state machine, local API draft |
 | [SECURITY_MODEL](docs/SECURITY_MODEL.md) | Trust boundaries, threats, defaults |
 | [HARNESS_RESEARCH](docs/HARNESS_RESEARCH.md) | Benchmarks and harness research with sources |

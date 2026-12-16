@@ -66,7 +66,7 @@ Format: context → decision → consequences. Status `accepted` unless noted. D
   - A review that fails (model error, budget, no submission) is recorded with its error and changes nothing.
   - Review needs git and a reviewer. Native runs reuse `--model`; agent runs pass `--review-model` or `--review-agent`.
   - **Agent reviewers.** `--review-agent codex|claude` runs the CLI headless in its read-only mode (Codex: `--sandbox read-only --ignore-rules`. Claude Code: only `Read,Grep,Glob` via `--tools`, no MCP servers, and none of the repo's own `.claude/` settings or hooks, since the repo under review is untrusted), with the prompt on stdin. The answer ends in a JSON object with `findings`. Director diffs the workspace again afterwards: any change voids the review, which is then an error, and blocking mode holds the run. Only CLIs that report their spend can review under `--max-cost-usd`.
-  - Under `--max-cost-usd`, the reviewer must be the priced model.
+  - Under `--max-cost-usd`, the reviewing model must have a price (ADR-037).
   - The bare profile never reviews, so the ablation baseline stays bare.
 
 ## ADR-014 Verified execution: evidence bound to contents, baselines, protected evaluators, judged requirements
@@ -336,11 +336,11 @@ Format: context → decision → consequences. Status `accepted` unless noted. D
   - `director costs`, and the Cloud view, show the calendar month in UTC over all projects: so far, and by its end. Only records on this computer are read. No provider is asked and no token is needed.
   - A machine is projected from the price the user accepted: started hours, up to the monthly price, if it is kept to the end of the month.
   - Model spending is projected from its pace over the last 28 days, averaged over at least 7, and only once 3 days have a known cost. Before that the answer is that it is too early to tell.
-  - A run without a known cost is counted as unknown, never as free. A total with an unknown part has no forecast. Currencies are not added together.
+  - A run without a known cost is counted as unknown, never as free. A total with an unknown part is given as "at least" that much. Currencies are not added together.
   - A run that two copies of a project both recorded, or that ended twice because it was taken up again, counts once.
 - **Consequences:**
   - A forecast stops nothing. Limits are `--max-cost-usd` and a runtime's daily budget.
-  - What the Advisor, the Orchestrator and its workers spend is not in it yet: they record tokens, not prices.
+  - What the Advisor, the Orchestrator and its workers spend was left out at first. ADR-037 adds it.
   - A machine deleted at the provider's own site goes on counting until it is deleted in Director too.
 
 ## ADR-035 A machine's scheduled shutdown is its deletion, done from here
@@ -370,3 +370,19 @@ Format: context → decision → consequences. Status `accepted` unless noted. D
   - The versions before the verified one go with it, as with any push: history has no gaps. An unverified version can therefore be in the cloud's history, but this setting never makes it the cloud's current one.
   - A run takes as long as its push. Ctrl-C ends the push, not the work.
   - After a switch to other work, the verified version is no longer sent, so the cloud does not follow the work that was left.
+
+## ADR-037 Every model call is counted, at prices the user gives
+- **Date:** 2026-12-16. **Context:** ADR-034 counted runs only. The Advisor, the Orchestrator, its workers and the skill assistant call models too, and left no cost. A runtime's daily spending limit had a worse gap: a run on a model without a price reports no cost, so the limit was never reached.
+- **Decision:**
+  - Director still ships no prices: a stale table would give wrong amounts with confidence. The user says once what a model costs, with `director providers price` or in the Cloud view. It is kept in `prices.json` in Director's home, per `preset/model`, for every account.
+  - Every place uses that price: runs without price flags, `--max-cost-usd`, a second model as the reviewer, and runtimes.
+  - Each model call outside a run is recorded when its answer arrives: time, caller, model, tokens, and cost if the model has a price. It is one line in `spending/<month>.jsonl` in the project's state. No prompt or answer is in it. If it cannot be written, Director warns and the call goes on.
+  - Workers on other machines ask this computer for each answer (ADR-033), so their calls are recorded here as well.
+  - A cost that was recorded stays. A run or call without one gets its cost from the price the model has now, when costs are shown. Price 0 means it is known to cost nothing. A call whose provider did not say how many tokens it used stays unknown.
+  - `spending` is no part of a version and is not synced. A restore does not undo what was spent, and no copy counts it twice.
+  - A runtime with `--max-usd-per-day` needs the price of its model and does not start without it. `director host deploy` sends the price along. A job that names another model is refused unless the runtime knows that price. A run that is stopped before its result counts with the calls it had reported.
+- **Consequences:**
+  - A call that fails or is cut off midway is not counted, though the provider may charge for it.
+  - What the Advisor and the Orchestrator used before this is missing, and `director costs` says so.
+  - Costs are estimates: no discounts, taxes, or extra charges such as writing to a provider's cache.
+  - A runtime deployed earlier with a daily limit and no price does not start again after an update until it is deployed with one.

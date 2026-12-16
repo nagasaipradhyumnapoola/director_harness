@@ -410,7 +410,8 @@ export type Costs = {
   projects: { name: string; so_far: number; count: number; without_cost: number; parts: CostPart[] }[];
   prices: (ModelPrice & { model: string })[];
   unpriced: string[];
-  totals: (Cost & { currency: string })[];
+  /** `at_least`: some of it has no known cost. */
+  totals: (Cost & { currency: string; at_least: boolean })[];
   notes: string[];
 };
 export type DeployOptions = {

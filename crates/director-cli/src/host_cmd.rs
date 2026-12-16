@@ -12,6 +12,8 @@ use std::{
 use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand};
 use director_cloud::host::{self, Host, Hosts, Probe, Reach, Service};
+use director_cloud::runtime::price_args;
+use director_contracts::Pricing;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -190,6 +192,8 @@ pub struct DeployArgs {
     pub allow_job_model: bool,
     #[arg(long)]
     pub max_jobs_per_day: Option<u32>,
+    /// Take no more jobs once the models cost this much in a day. Needs the
+    /// model's price (`director providers price`).
     #[arg(long)]
     pub max_usd_per_day: Option<f64>,
     #[arg(long, default_value_t = 10)]
@@ -656,7 +660,7 @@ async fn install(h: &Host, p: &Probe, binary: Option<&Path>) -> Result<bool> {
 
 /// The arguments of `director runtime serve` there. A value is joined to
 /// its flag, so one that starts with `-` is never read as another flag.
-fn runtime_args(a: &DeployArgs) -> Vec<String> {
+fn runtime_args(a: &DeployArgs, price: Option<Pricing>) -> Vec<String> {
     let mut args = vec![
         format!("--holder={}", a.on.name),
         format!("--poll-seconds={}", a.poll_seconds),
@@ -689,10 +693,17 @@ fn runtime_args(a: &DeployArgs) -> Vec<String> {
     if a.allow_job_model {
         args.push("--allow-job-model".into());
     }
+    args.extend(price.map(|p| price_args(&p)).unwrap_or_default());
     args
 }
 
 async fn deploy(a: DeployArgs, json: bool) -> Result<()> {
+    // The machine has no prices of its own, so the model's goes with it.
+    let prices = crate::costs_cmd::prices()?;
+    if a.max_usd_per_day.is_some() {
+        cloud_cmd::need_price(a.model.as_deref(), &prices)?;
+    }
+    let price = a.model.as_deref().and_then(|m| prices.get(m));
     let h = find(&a.on.name)?;
     let mut env = Vec::new();
     for k in &a.env {
@@ -770,7 +781,7 @@ async fn deploy(a: DeployArgs, json: bool) -> Result<()> {
         .start(&Service {
             id,
             dir: dir.clone(),
-            args: runtime_args(&a),
+            args: runtime_args(&a, price),
         })
         .await?;
     if !s.running {

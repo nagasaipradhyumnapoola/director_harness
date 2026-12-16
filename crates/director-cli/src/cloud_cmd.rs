@@ -23,7 +23,11 @@ use director_cloud::{
     Budget, Cloud, CloudError, Credentials, FolderStore, Invite, Job, ObjectStore, Pairing,
     PushReport, Relay, RelayStore, Runtime, RuntimeConfig, S3Config, S3Store, new_id, relay,
 };
-use director_core::versions::{self, Options};
+use director_contracts::Pricing;
+use director_core::{
+    spending::Prices,
+    versions::{self, Options},
+};
 use director_providers::keys::{KeyStore, default_store};
 use director_vcs::{CheckpointKind, MergeOutcome, ObjectId, Strategy, Vcs};
 use serde::{Deserialize, Serialize};
@@ -249,8 +253,18 @@ pub enum RuntimeCommand {
         /// Let a job choose its own model.
         #[arg(long)]
         allow_job_model: bool,
+        /// Input price of that model, USD per million tokens, instead of the
+        /// one set here with `director providers price`.
+        #[arg(long, requires = "model", requires = "price_out")]
+        price_in: Option<f64>,
+        #[arg(long, requires = "model", requires = "price_in")]
+        price_out: Option<f64>,
+        #[arg(long, requires = "price_in")]
+        price_cached: Option<f64>,
         #[arg(long)]
         max_jobs_per_day: Option<u32>,
+        /// Take no more jobs once the models cost this much in a day. Needs
+        /// the model's price.
         #[arg(long)]
         max_usd_per_day: Option<f64>,
         #[arg(long, default_value_t = 10)]
@@ -1283,6 +1297,19 @@ pub async fn relay_cmd(args: RelayArgs) -> Result<()> {
     }
 }
 
+/// A daily spending limit that cannot be measured must not pass silently:
+/// every job would count as free.
+pub(crate) fn need_price(model: Option<&str>, prices: &Prices) -> Result<()> {
+    match model {
+        Some(m) if prices.get(m).is_none() => bail!(
+            "--max-usd-per-day needs the price of {m}; Director has no built-in price table: set \
+             it with `director providers price {m} --in <USD> --out <USD>` (per million tokens; 0 \
+             for a model of your own)"
+        ),
+        _ => Ok(()),
+    }
+}
+
 pub async fn runtime_cmd(args: RuntimeArgs) -> Result<()> {
     let RuntimeCommand::Serve {
         repo,
@@ -1292,6 +1319,9 @@ pub async fn runtime_cmd(args: RuntimeArgs) -> Result<()> {
         base_url,
         allowed_checks,
         allow_job_model,
+        price_in,
+        price_out,
+        price_cached,
         max_jobs_per_day,
         max_usd_per_day,
         poll_seconds,
@@ -1299,16 +1329,22 @@ pub async fn runtime_cmd(args: RuntimeArgs) -> Result<()> {
         once,
         max_job_minutes,
     } = args.command;
+    let mut prices = crate::costs_cmd::prices()?;
+    if let (Some(m), Some(input_per_mtok), Some(output_per_mtok)) = (&model, price_in, price_out) {
+        let p = Pricing {
+            input_per_mtok,
+            output_per_mtok,
+            cached_input_per_mtok: price_cached,
+        };
+        prices.set(m, p).map_err(anyhow::Error::msg)?;
+    }
+    if max_usd_per_day.is_some() {
+        need_price(model.as_deref(), &prices)?;
+    }
     let p = project(&repo, state_dir)?;
     let vcs = open_vcs(&p)?;
     let (cloud, cfg) = open_cloud(&p, &vcs)?;
-    let mut run_args = Vec::new();
-    if let Some(m) = model {
-        run_args.extend(["--model".to_owned(), m]);
-    }
-    if let Some(u) = base_url {
-        run_args.extend(["--base-url".to_owned(), u]);
-    }
+    let run_args = base_url.map(|u| format!("--base-url={u}"));
     let holder = holder.unwrap_or_else(|| format!("runtime-{}", cfg.device));
     let rt = Runtime::new(
         cloud,
@@ -1318,7 +1354,9 @@ pub async fn runtime_cmd(args: RuntimeArgs) -> Result<()> {
             repo: p.repo.clone(),
             state: p.state.clone(),
             holder: holder.clone(),
-            run_args,
+            model,
+            prices,
+            run_args: run_args.into_iter().collect(),
             allowed_checks,
             allow_job_model,
             budget: Budget {

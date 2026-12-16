@@ -12,6 +12,7 @@ async-trait = "0.1.92"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
 blake3 = "1.8"
 chrono = { version = "0.4.45", features = ["serde"] }
+director-contracts = { version = "0.1.0", path = "../director-contracts" }
 director-core = { version = "0.1.0", path = "../director-core" }
 director-tools = { version = "0.1.0", path = "../director-tools" }
 director-vcs = { version = "0.1.0", path = "../director-vcs" }
@@ -28,7 +29,6 @@ tokio = { version = "1.54.1", features = ["fs", "macros", "net", "process", "rt-
 
 [dev-dependencies]
 reqwest = { version = "0.13.5", default-features = false, features = ["json"] }
-director-contracts = { version = "0.1.0", path = "../director-contracts" }
 tempfile = "3.27.0"
 
 [lints]

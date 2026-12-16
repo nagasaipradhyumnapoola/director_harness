@@ -578,7 +578,7 @@ export function PriceDialog({
   return (
     <Shell
       title={`What ${model} costs`}
-      text="Per million tokens, as your provider lists it. Director knows no prices itself. What the model already used is counted too, unless its cost was known."
+      text="Per million tokens, as your provider lists it. Director knows no prices itself. Earlier use without a known cost is counted too."
       action="Save"
       disabled={!typed}
       onAction={() => typed && onConfirm(typed)}
@@ -616,13 +616,17 @@ const lines = (s: string) =>
 export function DeployDialog({
   host,
   storage,
+  priced,
   onClose,
   onConfirm,
 }: {
   host: string;
   storage: "folder" | "relay" | "s3";
+  /** Models that have a price. */
+  priced: string[];
   onClose: () => void;
-  onConfirm: (o: DeployOptions) => void;
+  /** With the model's price when it had none and the daily limit needs it. */
+  onConfirm: (o: DeployOptions, price: ModelPrice | null) => void;
 }) {
   const [model, setModel] = useState("");
   const [env, setEnv] = useState("");
@@ -632,11 +636,17 @@ export function DeployDialog({
   const [share, setShare] = useState("");
   const [admin, setAdmin] = useState("");
   const [binary, setBinary] = useState("");
+  const [input, setInput] = useState("");
+  const [output, setOutput] = useState("");
+  const [cached, setCached] = useState("");
   const checksId = useId();
+  const unpriced = !!budget.trim() && !!model.trim() && !priced.includes(model.trim().replace(/^[^/@]+@/, ""));
+  const price = unpriced ? typedPrice(input, output, cached) : null;
   const number = (s: string) => (s.trim() ? Number(s) : undefined);
   const bad =
     Number.isNaN(number(budget) ?? 0) ||
     Number.isNaN(number(idle) ?? 0) ||
+    (unpriced && !price) ||
     (storage === "folder" && !share.trim()) ||
     (storage === "relay" && !admin.trim());
   return (
@@ -646,16 +656,19 @@ export function DeployDialog({
       action="Start"
       disabled={bad}
       onAction={() =>
-        onConfirm({
-          model: opt(model),
-          env: env.split(/[\s,]+/).filter(Boolean),
-          allowed_checks: lines(checks),
-          max_usd_per_day: number(budget),
-          idle_exit_minutes: number(idle),
-          storage_path: opt(share),
-          relay_admin: opt(admin),
-          binary: opt(binary),
-        })
+        onConfirm(
+          {
+            model: opt(model),
+            env: env.split(/[\s,]+/).filter(Boolean),
+            allowed_checks: lines(checks),
+            max_usd_per_day: number(budget),
+            idle_exit_minutes: number(idle),
+            storage_path: opt(share),
+            relay_admin: opt(admin),
+            binary: opt(binary),
+          },
+          price,
+        )
       }
       onClose={onClose}
     >
@@ -703,6 +716,21 @@ export function DeployDialog({
           hint="Empty: never. This stops the runtime, not the machine's bill."
         />
       </div>
+      {unpriced && (
+        <div>
+          <div className="mb-1 text-[12px] text-text-2">
+            What {model.trim()} costs per million tokens, so the daily limit can be measured
+          </div>
+          <PriceFields
+            input={input}
+            output={output}
+            cached={cached}
+            onInput={setInput}
+            onOutput={setOutput}
+            onCached={setCached}
+          />
+        </div>
+      )}
       {storage === "folder" && (
         <Field
           label="Where that machine mounts the shared folder"

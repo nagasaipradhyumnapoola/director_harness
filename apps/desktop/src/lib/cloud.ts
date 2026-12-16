@@ -108,8 +108,8 @@ export function money(amount: number, currency: string): string {
 }
 
 /** Where a cost is heading, in words. */
-export const heading = (c: Cost, currency: string) =>
-  c.by_end === null ? "too early to tell for the whole month" : `about ${money(c.by_end, currency)} by the end of the month`;
+export const heading = (c: Cost, currency: string, atLeast = false) =>
+  c.by_end === null ? "too early to tell for the whole month" : `${atLeast ? "at least" : "about"} ${money(c.by_end, currency)} by the end of the month`;
 
 const CALLS: Record<CostPart["what"], [string, string]> = {
   runs: ["run", "runs"],

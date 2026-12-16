@@ -579,3 +579,90 @@ async fn s72_verified_work_is_pushed_and_nothing_since() {
     laptop.json(&["cloud", "disconnect"]).await;
     assert!(verified(&laptop.home).is_none());
 }
+
+/// §69 a runtime's daily spending limit: it needs a price to be measured,
+/// is refused without one, and holds back the job after the one that
+/// reached it.
+#[tokio::test(flavor = "multi_thread")]
+async fn s69_a_daily_limit_is_measured_or_refused() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let storage = tmp.path().join("storage");
+    let laptop = Device::new(tmp.path(), "laptop");
+    let server = Device::new(tmp.path(), "server");
+    let model = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let url = format!("http://{}/v1", model.local_addr().expect("addr"));
+    tokio::spawn(async move {
+        let app = axum::Router::new().route("/v1/chat/completions", post(scripted));
+        axum::serve(model, app).await.expect("model");
+    });
+    std::fs::write(laptop.repo.join("notes.md"), "# Notes\n").expect("write");
+    laptop.ok(&["versions", "init"]).await;
+    let folder = storage.to_str().expect("path");
+    laptop
+        .json(&["cloud", "connect", "--device", "laptop", "folder", folder])
+        .await;
+    laptop.json(&["cloud", "push"]).await;
+    let code = laptop.json(&["cloud", "invite"]).await["code"]
+        .as_str()
+        .expect("code")
+        .to_owned();
+    server
+        .json(&["cloud", "join", &code, "--device", "server"])
+        .await;
+    let queue = async |task: &str, more: &[&str]| {
+        let a = [&["cloud", "queue", "--task", task][..], more].concat();
+        let q = laptop.json(&a).await;
+        q["id"].as_str().expect("id").to_owned()
+    };
+    let first = queue("Create remote.txt", &[]).await;
+    let second = queue("Create later.txt", &[]).await;
+
+    let mut serve = vec!["runtime", "serve", "--once", "--model", "ollama/scripted"];
+    serve.extend(["--base-url", &url, "--max-usd-per-day", "50"]);
+    let (ok, _, err) = server.director(&serve).await;
+    assert!(
+        !ok && err.contains("needs the price of ollama/scripted"),
+        "{err}"
+    );
+    let (ok, _, err) = laptop
+        .director(&[
+            "host",
+            "deploy",
+            "box",
+            "--model",
+            "ollama/scripted",
+            "--max-usd-per-day",
+            "50",
+        ])
+        .await;
+    assert!(
+        !ok && err.contains("needs the price of ollama/scripted"),
+        "{err}"
+    );
+
+    // At a dollar a token, two calls of 48 tokens cost 96: over the limit.
+    serve.extend(["--price-in", "1000000", "--price-out", "1000000"]);
+    server.ok(&serve).await;
+    let done = laptop.json(&["cloud", "job", &first]).await;
+    assert_eq!(done["result"]["cost_usd"], 96.0, "{done}");
+    let waits = laptop.json(&["cloud", "job", &second]).await;
+    assert!(waits["result"].is_null(), "{waits}");
+    // Still so when the runtime starts again.
+    server.ok(&serve).await;
+    let waits = laptop.json(&["cloud", "job", &second]).await;
+    assert!(waits["result"].is_null(), "{waits}");
+
+    // A job with a model of its own is refused when that has no price.
+    let own = queue("Create greeting.txt", &["--model", "ollama/other"]).await;
+    serve.retain(|a| *a != "50");
+    let at = serve.iter().position(|a| *a == "--max-usd-per-day");
+    serve.insert(at.expect("flag") + 1, "500");
+    serve.push("--allow-job-model");
+    server.ok(&serve).await;
+    let no = laptop.json(&["cloud", "job", &own]).await;
+    assert_eq!(no["result"]["state"], "REFUSED", "{no}");
+    let done = laptop.json(&["cloud", "job", &second]).await;
+    assert_eq!(done["result"]["cost_usd"], 96.0, "{done}");
+}

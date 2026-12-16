@@ -401,6 +401,21 @@ async fn the_app_spends_nothing_that_was_not_accepted() {
     let (code, costs) = api.get("/costs").await;
     assert_eq!(code, 200, "{costs}");
     assert_eq!(costs["totals"], json!([]), "nothing was spent yet: {costs}");
+    let price = |price: Value| json!({"model": "openai/small", "price": price});
+    let set = price(json!({"input": 1.5, "output": 6, "cached": 0.1}));
+    assert_eq!(api.post("/prices", set).await.0, 200);
+    let (_, costs) = api.get("/costs").await;
+    let kept = &costs["prices"][0];
+    assert_eq!(kept["model"], "openai/small", "{costs}");
+    assert_eq!(kept["cached_input_per_mtok"], 0.1, "{costs}");
+    for (model, input) in [("openai/small", -1.0), ("--remove", 1.0), ("nope/x", 1.0)] {
+        let bad = json!({"model": model, "price": {"input": input, "output": 1}});
+        let (code, v) = api.post("/prices", bad).await;
+        assert_ne!(code, 200, "{model}: {v}");
+    }
+    assert_eq!(api.post("/prices", price(Value::Null)).await.0, 200);
+    let (_, costs) = api.get("/costs").await;
+    assert_eq!(costs["prices"], json!([]), "{costs}");
 
     let (code, v) = api
         .post("/cloud/catalog/https%3A%2F%2Fexample.com/open", json!({}))

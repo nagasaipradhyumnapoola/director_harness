@@ -341,11 +341,13 @@ export function CloudView({ client, project }: { client: Client; project: Projec
         <DeployDialog
           host={open.host}
           storage={v.config.storage.kind}
+          priced={costs?.prices.map((p) => p.model) ?? []}
           onClose={() => setOpen(null)}
-          onConfirm={(o) => {
+          onConfirm={(o, price) => {
             const host = open.host;
             setOpen(null);
             void act(`Starting on ${host}`, async () => {
+              if (price && o.model) await client.setPrice(o.model, price);
               const r = await client.deploy(project.id, host, o);
               return `Running on ${r.host}, in ${r.dir}.${r.sent.length ? ` It now holds: ${r.sent.join(", ")}.` : ""}`;
             });
@@ -728,7 +730,7 @@ function CostsPanel({ c, onPrice }: { c: Costs; onPrice: (model: string) => void
         {c.totals.map((t) => (
           <div key={t.currency}>
             <div className="text-[20px] font-medium tabular-nums text-text-1">{money(t.so_far, t.currency)}</div>
-            <div className="text-[12px] text-text-3">so far, {heading(t, t.currency)}</div>
+            <div className="text-[12px] text-text-3">{t.at_least ? "known so far" : "so far"}, {heading(t, t.currency, t.at_least)}</div>
           </div>
         ))}
       </div>

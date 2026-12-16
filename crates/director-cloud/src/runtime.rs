@@ -16,11 +16,13 @@ use std::{
     collections::HashMap,
     path::{Path, PathBuf},
     process::Stdio,
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
 use chrono::{DateTime, Utc};
+use director_contracts::Pricing;
+use director_core::spending::Prices;
 use director_vcs::{MergeOutcome, ObjectId, Strategy, Vcs};
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncReadExt;
@@ -47,7 +49,12 @@ pub struct RuntimeConfig {
     pub state: PathBuf,
     /// Names this runtime in leases and results.
     pub holder: String,
-    /// Arguments added to every `director run`, e.g. `--model x/y`.
+    /// The model jobs use, as `preset/model`.
+    pub model: Option<String>,
+    /// What models cost. The daily spending limit is only as good as this:
+    /// a run on a model without a price reports no cost.
+    pub prices: Prices,
+    /// Other arguments added to every `director run`.
     pub run_args: Vec<String>,
     /// Checks a job may ask for, exactly as written.
     pub allowed_checks: Vec<String>,
@@ -339,6 +346,14 @@ impl Runtime {
         if job.model.is_some() && !self.cfg.allow_job_model {
             return Some("this runtime does not let a task choose its model".into());
         }
+        if self.cfg.budget.max_usd_per_day.is_some()
+            && let Some(m) = &job.model
+            && self.cfg.prices.get(m).is_none()
+        {
+            return Some(format!(
+                "this runtime has a daily spending limit and does not know what {m} costs"
+            ));
+        }
         None
     }
 
@@ -378,12 +393,18 @@ impl Runtime {
         for c in &job.checks {
             cmd.arg("--check").arg(c);
         }
-        let mut args = self.cfg.run_args.clone();
-        if let (Some(m), true) = (&job.model, self.cfg.allow_job_model) {
-            strip_model(&mut args);
-            args.extend(["--model".to_owned(), m.clone()]);
+        let own = job.model.as_ref().filter(|_| self.cfg.allow_job_model);
+        if let Some(m) = own.or(self.cfg.model.as_ref()) {
+            cmd.arg(format!("--model={m}"));
+            cmd.args(
+                self.cfg
+                    .prices
+                    .get(m)
+                    .map(|p| price_args(&p))
+                    .unwrap_or_default(),
+            );
         }
-        cmd.args(&args)
+        cmd.args(&self.cfg.run_args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -392,16 +413,26 @@ impl Runtime {
             CloudError::Invalid(format!("cannot start {}: {e}", self.cfg.exe.display()))
         })?;
         let mut stdout = child.stdout.take();
+        let out = Arc::new(Mutex::new(Vec::new()));
+        let into = out.clone();
         let reader = tokio::spawn(async move {
-            let mut buf = Vec::new();
-            if let Some(s) = stdout.as_mut() {
-                let _ = s.read_to_end(&mut buf).await;
+            let mut buf = Vec::with_capacity(8192);
+            while let Some(s) = stdout.as_mut() {
+                buf.clear();
+                match s.read_buf(&mut buf).await {
+                    Ok(n) if n > 0 => {
+                        if let Ok(mut all) = into.lock() {
+                            all.extend_from_slice(&buf);
+                        }
+                    }
+                    _ => break,
+                }
             }
-            buf
         });
         let started = Instant::now();
         let mut tick = tokio::time::interval(LEASE / 3);
         tick.tick().await;
+        let mut lost = None;
         let exit = loop {
             tokio::select! {
                 status = child.wait() => break status.ok(),
@@ -410,7 +441,8 @@ impl Runtime {
                         Ok(l) => lease = l,
                         Err(e) => {
                             let _ = child.kill().await;
-                            return Err(e);
+                            lost = Some(e);
+                            break None;
                         }
                     }
                     if started.elapsed() > self.cfg.max_job {
@@ -421,12 +453,20 @@ impl Runtime {
             }
         };
         let _ = std::fs::remove_file(&task_file);
-        let out = reader.await.unwrap_or_default();
+        // A program the run left behind can hold its output open.
+        let _ = tokio::time::timeout(Duration::from_secs(10), reader).await;
+        let out = out
+            .lock()
+            .map(|mut all| std::mem::take(&mut *all))
+            .unwrap_or_default();
         let parsed = last_result(&out);
         // Recorded before anything else can fail: the money is spent whether
         // or not the result gets published.
         let cost = parsed.as_ref().map(|r| r.usage.cost_usd_estimate);
-        self.record(cost.unwrap_or(0.0))?;
+        self.record(cost.unwrap_or_else(|| spent(&out)))?;
+        if let Some(e) = lost {
+            return Err(e);
+        }
         let mut state = match (&parsed, exit) {
             (Some(r), _) => r.state.clone(),
             (None, None) => "STOPPED".into(),
@@ -560,19 +600,6 @@ impl crate::sync::Cloud {
     }
 }
 
-fn strip_model(args: &mut Vec<String>) {
-    let mut i = 0;
-    while i < args.len() {
-        if args[i] == "--model" {
-            args.drain(i..(i + 2).min(args.len()));
-        } else if args[i].starts_with("--model=") {
-            args.remove(i);
-        } else {
-            i += 1;
-        }
-    }
-}
-
 #[derive(Deserialize)]
 struct RunOutcome {
     state: String,
@@ -604,6 +631,31 @@ fn last_result(stdout: &[u8]) -> Option<RunOutcome> {
         .and_then(|l| l.result)
 }
 
+/// What a run that was stopped before its result had spent by then: the
+/// calls it reported.
+fn spent(stdout: &[u8]) -> f64 {
+    String::from_utf8_lossy(stdout)
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter(|v| v["event"]["kind"] == "model_response")
+        .filter_map(|v| v["event"]["data"]["usage"]["cost_usd_estimate"].as_f64())
+        .filter(|c| c.is_finite() && *c > 0.0)
+        .sum()
+}
+
+/// A price as `director run` and `director runtime serve` take it.
+pub fn price_args(p: &Pricing) -> Vec<String> {
+    let mut a = vec![
+        format!("--price-in={}", p.input_per_mtok),
+        format!("--price-out={}", p.output_per_mtok),
+    ];
+    a.extend(
+        p.cached_input_per_mtok
+            .map(|c| format!("--price-cached={c}")),
+    );
+    a
+}
+
 /// Where a runtime keeps its working copy for a project under `root`.
 pub fn working_copy(root: &Path, project: &str) -> (PathBuf, PathBuf) {
     let base = root.join(project);
@@ -612,16 +664,12 @@ pub fn working_copy(root: &Path, project: &str) -> (PathBuf, PathBuf) {
 
 #[cfg(test)]
 mod tests {
+    use director_contracts::{Event, EventId, EventKind, RunId, TaskId};
+
     use super::*;
 
     #[test]
-    fn model_flags_are_replaced_not_duplicated() {
-        let mut a: Vec<String> = ["--model", "a/b", "--x", "--model=c/d", "--y"]
-            .iter()
-            .map(|s| (*s).to_owned())
-            .collect();
-        strip_model(&mut a);
-        assert_eq!(a, ["--x", "--y"]);
+    fn what_a_run_spent_is_read_from_its_output() {
         let out = b"{\"type\":\"event\"}\n{\"type\":\"result\",\"result\":{\"state\":\"verified\",\"summary\":\"ok\",\"usage\":{\"cost_usd_estimate\":0.25}}}\n";
         let r = last_result(out).expect("result");
         assert_eq!(
@@ -629,5 +677,26 @@ mod tests {
             ("verified", 0.25)
         );
         assert!(last_result(b"garbage").is_none());
+        // Stopped before its result: the calls it made still cost money.
+        let call = |cost_usd_estimate: f64| {
+            let event = Event {
+                id: EventId::new(),
+                task_id: TaskId::new(),
+                run_id: RunId::new(),
+                seq: 1,
+                at: Utc::now(),
+                kind: EventKind::ModelResponse {
+                    text: String::new(),
+                    tool_calls: 0,
+                    usage: director_contracts::Usage {
+                        cost_usd_estimate,
+                        ..Default::default()
+                    },
+                },
+            };
+            serde_json::json!({"type": "event", "event": event})
+        };
+        let out = format!("{}\ngarbage\n{}\n{{\"type\":\"ev", call(0.25), call(0.5));
+        assert!((spent(out.as_bytes()) - 0.75).abs() < 1e-12);
     }
 }

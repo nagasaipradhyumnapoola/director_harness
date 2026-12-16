@@ -114,6 +114,9 @@ struct Spent {
 #[derive(Serialize)]
 struct Total {
     currency: String,
+    /// Some of what was used in it has no known cost, so both amounts are
+    /// the least it can be.
+    at_least: bool,
     #[serde(flatten)]
     cost: Cost,
 }
@@ -247,7 +250,7 @@ async fn gather(home: &Path, now: DateTime<Utc>) -> Result<Costs> {
     if !unpriced.is_empty() {
         let names: Vec<&str> = unpriced.iter().map(String::as_str).collect();
         notes.push(format!(
-            "No price is set for {}. With one, what they already used is counted too.",
+            "No price is set for {}. With one, earlier use is counted too.",
             names.join(", ")
         ));
     }
@@ -272,6 +275,7 @@ async fn gather(home: &Path, now: DateTime<Utc>) -> Result<Costs> {
                 .into(),
         );
     }
+    let partly_known = models.without_cost > 0;
     Ok(Costs {
         month: now.format("%Y-%m").to_string(),
         ends,
@@ -288,7 +292,11 @@ async fn gather(home: &Path, now: DateTime<Utc>) -> Result<Costs> {
         unpriced,
         totals: totals
             .into_iter()
-            .map(|(currency, cost)| Total { currency, cost })
+            .map(|(currency, cost)| Total {
+                at_least: partly_known && currency == "USD",
+                currency,
+                cost,
+            })
             .collect(),
         notes,
     })
@@ -387,10 +395,11 @@ fn amount(so_far: f64, count: usize, without: usize) -> String {
     }
 }
 
-fn end(c: &Cost, currency: &str) -> String {
+fn end(c: &Cost, currency: &str, at_least: bool) -> String {
+    let how = if at_least { "at least" } else { "about" };
     c.by_end.map_or_else(
         || "too early to tell for the whole month".into(),
-        |e| format!("about {e:.2} {currency} by the end of the month"),
+        |e| format!("{how} {e:.2} {currency} by the end of the month"),
     )
 }
 
@@ -407,10 +416,11 @@ pub async fn run(args: CostsArgs) -> Result<()> {
     }
     for t in &c.totals {
         say!(
-            "{}: {:.2} {cur} so far, {}",
+            "{}: {}{:.2} {cur} so far, {}",
             c.month,
+            if t.at_least { "at least " } else { "" },
             t.cost.so_far,
-            end(&t.cost, &t.currency),
+            end(&t.cost, &t.currency, t.at_least),
             cur = t.currency
         );
     }
@@ -424,7 +434,7 @@ pub async fn run(args: CostsArgs) -> Result<()> {
                 if m.deleted {
                     "deleted".into()
                 } else {
-                    end(&m.cost, &m.currency)
+                    end(&m.cost, &m.currency, false)
                 },
                 cur = m.currency
             );
@@ -440,7 +450,7 @@ pub async fn run(args: CostsArgs) -> Result<()> {
             );
             for part in &p.parts {
                 say!(
-                    "    {:<18} {}",
+                    "    {:<24} {}",
                     part.what.counted(part.count),
                     amount(part.so_far, part.count, part.without_cost)
                 );
