@@ -52,7 +52,12 @@ impl Laptop {
     }
 
     async fn run(&self, args: &[&str]) -> (bool, String, String) {
-        let out = self.command(args).output().await.expect("director");
+        // A command whose output never ends is a failure, not a long wait.
+        let limit = std::time::Duration::from_secs(240);
+        let out = tokio::time::timeout(limit, self.command(args).kill_on_drop(true).output())
+            .await
+            .unwrap_or_else(|_| panic!("director {args:?} did not end"))
+            .expect("director");
         (
             out.status.success(),
             String::from_utf8_lossy(&out.stdout).into_owned(),

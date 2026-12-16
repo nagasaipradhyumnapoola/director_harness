@@ -715,14 +715,18 @@ mv -f "$d/env.new" "$d/env"
             line.push(' ');
             line.push_str(&quote(a));
         }
+        let wsl = matches!(self.reach, Reach::Wsl { .. });
         let run = format!(
             "#!/bin/sh\n\
              # Written by `director host deploy`; deploying again replaces it.\n\
              d=\"$HOME/{RUNTIMES}/{id}\"\n\
+             {pid}\
              [ ! -f \"$d/env\" ] || {{ set -a; . \"$d/env\"; set +a; }}\n\
              cd \"$HOME\" || exit 1\n\
              {line} >> \"$d/log\" 2>&1\n",
-            id = s.id
+            id = s.id,
+            // Nothing there starts it, so nothing else knows its number.
+            pid = if wsl { "echo $$ > \"$d/pid\"\n" } else { "" },
         );
         const SCRIPT: &str = r#"
 set -eu
@@ -761,7 +765,6 @@ else
   echo $! > "$d/pid"
 fi
 "#;
-        let wsl = matches!(self.reach, Reach::Wsl { .. });
         self.ok(
             SCRIPT,
             &[RUNTIMES, &s.id, if wsl { "hold" } else { "detach" }],
@@ -769,36 +772,11 @@ fi
             Duration::from_secs(90),
         )
         .await?;
-        if wsl {
-            self.hold(&s.id)?;
+        if let Reach::Wsl { distro } = &self.reach {
+            hold(distro, &s.id).await?;
         }
         tokio::time::sleep(Duration::from_millis(1500)).await;
         self.status(&s.id).await
-    }
-
-    /// Runs a WSL runtime under a `wsl.exe` of this machine that outlives
-    /// this program. WSL stops a distribution seconds after the last one
-    /// ends, whatever services run inside it.
-    fn hold(&self, id: &str) -> Result<(), HostError> {
-        const SCRIPT: &str = r#"
-d="$HOME/$1/$2"
-echo $$ > "$d/pid"
-exec /bin/sh "$d/run.sh"
-"#;
-        let mut c = self.command(SCRIPT, &[RUNTIMES, id], false)?;
-        c.stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .kill_on_drop(false);
-        #[cfg(windows)]
-        {
-            // No console window, and no Ctrl-C from this one.
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-            c.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
-        }
-        c.spawn()?;
-        Ok(())
     }
 
     /// Stops the runtime. Work it was doing goes back to the queue when its
@@ -873,6 +851,55 @@ exit 0
 }
 
 /// `id` reaches `rm -rf` and unit names on the host.
+/// Runs a WSL runtime under a `wsl.exe` of this machine that outlives this
+/// program. WSL stops a distribution seconds after the last one ends,
+/// whatever services run inside it. Both names were checked.
+async fn hold(distro: &str, id: &str) -> Result<(), HostError> {
+    let args = format!("-d {distro} --cd ~ --exec /bin/sh {RUNTIMES}/{id}/run.sh");
+    start_detached("wsl.exe", &args).await
+}
+
+/// Starts a program that outlives this one, without a window. A child
+/// started directly would inherit this program's own output, and whoever
+/// reads that, such as the desktop app, would wait until the child ended.
+/// `Start-Process` goes through the Windows shell, which passes nothing on.
+#[cfg(windows)]
+async fn start_detached(program: &str, args: &str) -> Result<(), HostError> {
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const SCRIPT: &str = "$ErrorActionPreference = 'Stop'; Start-Process -WindowStyle Hidden \
+         -FilePath $env:DIRECTOR_START -ArgumentList $env:DIRECTOR_START_ARGS";
+    let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+    let shell = Path::new(&root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+    let mut c = tokio::process::Command::new(shell);
+    c.args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
+        .env("DIRECTOR_START", program)
+        .env("DIRECTOR_START_ARGS", args)
+        .stdin(Stdio::null())
+        .kill_on_drop(true)
+        .creation_flags(CREATE_NO_WINDOW);
+    let failed = |why: String| HostError::Invalid(format!("cannot start {program}: {why}"));
+    let out = tokio::time::timeout(Duration::from_secs(60), c.output())
+        .await
+        .map_err(|_| failed("no answer from PowerShell".into()))??;
+    if !out.status.success() {
+        return Err(failed(
+            String::from_utf8_lossy(&out.stderr).trim().to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+async fn start_detached(program: &str, args: &str) -> Result<(), HostError> {
+    tokio::process::Command::new(program)
+        .args(args.split(' '))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    Ok(())
+}
+
 fn service_id(id: &str) -> Result<(), HostError> {
     if valid_name(id) {
         Ok(())
@@ -1027,6 +1054,32 @@ impl Hosts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Whoever reads the output of a command that started a runtime gets
+    /// its end when the command ends, not when the runtime does.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn what_is_started_does_not_hold_our_output() {
+        const CHILD: &str = "DIRECTOR_TEST_STARTS_DETACHED";
+        if std::env::var_os(CHILD).is_some() {
+            start_detached("ping.exe", "-n 40 127.0.0.1")
+                .await
+                .expect("start");
+            return;
+        }
+        let began = std::time::Instant::now();
+        let out = tokio::process::Command::new(std::env::current_exe().expect("exe"))
+            .args([
+                "--exact",
+                "host::tests::what_is_started_does_not_hold_our_output",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .await
+            .expect("run");
+        assert!(out.status.success(), "{out:?}");
+        assert!(began.elapsed() < Duration::from_secs(30), "waited for it");
+    }
 
     fn ssh(target: &str) -> Reach {
         Reach::Ssh {
