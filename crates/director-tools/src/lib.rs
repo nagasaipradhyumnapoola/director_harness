@@ -23,6 +23,7 @@ pub use digest::{
     digest_root, hash_file, is_protected, normalize_protected, protected_digest,
     protected_digest_async, scoped_files, sha256_bytes, sha256_hex, symlink_hash, unreadable_hash,
 };
+pub use search::{Found, MAX_FOUND, find as find_files, holds, shown_line};
 pub use secret::{GIVEN, SecretEnv, given_names};
 pub use shell::{CommandOutput, denied_by, kill_tree, run_check, run_shell};
 pub use workspace::{Workspace, WorkspaceError};

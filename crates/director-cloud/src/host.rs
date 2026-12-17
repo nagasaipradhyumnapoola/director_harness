@@ -196,6 +196,63 @@ p="$p/$(basename -- "$2")"
 shift 2; set -- "$p" "$@"
 "#;
 
+/// As [`INSIDE_FILE`], for an entry that is moved or removed: a link is
+/// itself the entry, and is not followed. Never the folder itself.
+const INSIDE_ENTRY: &str = r#"
+p=$(cd -P -- "$(dirname -- "$root/$2")" 2>/dev/null && pwd -P) || no "$(dirname -- "$2")"
+within "$2" "$p"
+b=$(basename -- "$2")
+case "$b" in .|..|"") out "$2" ;; esac
+p="$p/$b"
+[ "$p" != "$root" ] || out "$2"
+shift 2; set -- "$p" "$@"
+"#;
+
+/// Paths of the files in the folder `$1`, NUL after each: those git would
+/// not ignore, or all but `.git` where there is no repository. Links are not
+/// followed.
+const NAMES: &str = r#"
+cd -- "$1" || exit 1
+if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  git ls-files -co --exclude-standard -z
+else
+  find . -name .git -prune -o \( -type f -o -type l \) -exec printf '%s\0' {} +
+fi
+"#;
+
+/// Lines in the folder `$1` that hold `$2`, ignoring case: the path, NUL,
+/// then the line number and the line.
+const TEXT: &str = r#"
+cd -- "$1" || exit 1
+if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  git grep -I -n -i -F -z --untracked -e "$2" -- . 2>/dev/null
+else
+  grep -r -n -I -i -F --null --exclude-dir=.git -e "$2" . 2>/dev/null
+fi | head -n 400 | head -c 4000000
+exit 0
+"#;
+
+/// Moves the entry `$1` to `$2`, a path in the project that is not there.
+const RENAME: &str = r#"
+case "/$2/" in */../*) out "$2" ;; esac
+d=$(cd -P -- "$(dirname -- "$root/$2")" 2>/dev/null && pwd -P) || no "$(dirname -- "$2")"
+within "$2" "$d"
+b=$(basename -- "$2")
+case "$b" in .|..|"") out "$2" ;; esac
+{ [ -e "$1" ] || [ -L "$1" ]; } || { echo "there is nothing called $(basename -- "$1")" >&2; exit 1; }
+{ [ -e "$d/$b" ] || [ -L "$d/$b" ]; } && { echo "$2 already exists" >&2; exit 1; }
+mv -- "$1" "$d/$b"
+"#;
+
+/// Removes the entry `$1`; a folder with all in it only when `$2` is `all`.
+const REMOVE: &str = r#"
+{ [ -e "$1" ] || [ -L "$1" ]; } || { echo "there is nothing called $(basename -- "$1")" >&2; exit 1; }
+if [ -d "$1" ] && [ ! -L "$1" ] && [ "$2" != all ]; then
+  echo "$(basename -- "$1") is a folder" >&2; exit 1
+fi
+rm -rf -- "$1"
+"#;
+
 /// `s` as one word for a POSIX shell.
 pub fn quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
@@ -772,6 +829,70 @@ mv -f "$t" "$b"
         let size = bytes.len().to_string();
         let how = if replace { "replace" } else { "new" };
         self.files((WRITE, INSIDE_FILE), root, &[path, &size, how], bytes)
+            .await?;
+        Ok(())
+    }
+
+    /// Files in the folder `root` whose path holds `query`, or with
+    /// `in_text` lines that do, ignoring case, as [`director_tools::find_files`]
+    /// finds them here.
+    pub async fn find(
+        &self,
+        root: &str,
+        query: &str,
+        in_text: bool,
+    ) -> Result<Vec<director_tools::Found>, HostError> {
+        let q = query.to_lowercase();
+        if q.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+        let script = if in_text { TEXT } else { NAMES };
+        let out = self
+            .files((script, INSIDE_FOLDER), Some(root), &[".", query], b"")
+            .await?;
+        let text = String::from_utf8_lossy(&out);
+        let plain = |p: &str| p.strip_prefix("./").unwrap_or(p).to_owned();
+        let found = if in_text {
+            text.lines()
+                .filter_map(|l| {
+                    let (path, rest) = l.split_once('\0')?;
+                    // git separates the number with NUL, grep with a colon.
+                    let (n, line) = rest.split_once('\0').or_else(|| rest.split_once(':'))?;
+                    Some(director_tools::Found {
+                        path: plain(path),
+                        line: n.parse().ok(),
+                        text: Some(director_tools::shown_line(line)),
+                    })
+                })
+                .take(director_tools::MAX_FOUND + 1)
+                .collect()
+        } else {
+            text.split('\0')
+                .filter(|p| !p.is_empty() && director_tools::holds(&plain(p), &q))
+                .map(|p| director_tools::Found {
+                    path: plain(p),
+                    line: None,
+                    text: None,
+                })
+                .take(director_tools::MAX_FOUND + 1)
+                .collect()
+        };
+        Ok(found)
+    }
+
+    /// Moves an entry in the folder `root` to a new path there, which must
+    /// not be taken.
+    pub async fn rename(&self, root: &str, from: &str, to: &str) -> Result<(), HostError> {
+        self.files((RENAME, INSIDE_ENTRY), Some(root), &[from, to], b"")
+            .await?;
+        Ok(())
+    }
+
+    /// Removes an entry in the folder `root`; a folder only with `folder`,
+    /// and then with all it holds. A link goes, not what it leads to.
+    pub async fn remove(&self, root: &str, path: &str, folder: bool) -> Result<(), HostError> {
+        let how = if folder { "all" } else { "one" };
+        self.files((REMOVE, INSIDE_ENTRY), Some(root), &[path, how], b"")
             .await?;
         Ok(())
     }

@@ -794,3 +794,107 @@ async fn files_are_read_and_written_inside_the_project_only() {
     let (code, v) = s.get(&format!("{files}?host=box")).await;
     assert_eq!(code, 404, "{v}");
 }
+
+/// The Files view's search, renaming and deleting: inside the project only,
+/// never git's own folder, and a link goes without what it leads to.
+#[tokio::test]
+async fn files_are_found_renamed_and_deleted_inside_the_project_only() {
+    let s = start().await;
+    let tmp = tempfile::tempdir().expect("tmp");
+    let repo = tmp.path().join("app");
+    std::fs::create_dir_all(repo.join("src/deep")).expect("mkdir");
+    std::fs::create_dir_all(repo.join(".git")).expect("mkdir");
+    std::fs::write(tmp.path().join("private.txt"), "private").expect("write");
+    std::fs::write(repo.join("Readme.md"), "# hi").expect("write");
+    std::fs::write(repo.join("src/deep/Parser.rs"), "let PARSER = 1;\n").expect("write");
+    let id = s.add_project(&repo).await;
+    let files = format!("/projects/{id}/files");
+
+    let (code, v) = s.get(&format!("{files}/search?q=parser")).await;
+    assert_eq!(code, 200, "{v}");
+    assert_eq!(v["found"], json!([{"path": "src/deep/Parser.rs"}]), "{v}");
+    let (_, v) = s
+        .get(&format!("{files}/search?q=parser%20%3D&text=true"))
+        .await;
+    assert_eq!(
+        v["found"],
+        json!([{"path": "src/deep/Parser.rs", "line": 1, "text": "let PARSER = 1;"}]),
+        "{v}"
+    );
+    assert_eq!(s.get(&format!("{files}/search?q=%20")).await.0, 400);
+
+    let rename = |from: &str, to: &str| json!({"from": from, "to": to});
+    let (code, v) = s
+        .post(
+            &format!("{files}/rename"),
+            rename("src/deep/Parser.rs", "src/lexer.rs"),
+        )
+        .await;
+    assert_eq!(code, 200, "{v}");
+    assert!(repo.join("src/lexer.rs").exists() && !repo.join("src/deep/Parser.rs").exists());
+    for (from, to) in [
+        ("src/lexer.rs", "Readme.md"),
+        ("src/lexer.rs", "../lexer.rs"),
+        ("src/lexer.rs", "src/none/lexer.rs"),
+        ("../private.txt", "stolen.txt"),
+        (".git", "git"),
+        ("", "x"),
+        ("src/.", "x"),
+        ("none.rs", "x"),
+    ] {
+        let (code, v) = s.post(&format!("{files}/rename"), rename(from, to)).await;
+        assert!(code == 400 || code == 404, "{from} to {to}: {code} {v}");
+    }
+    assert_eq!(
+        std::fs::read_to_string(repo.join("Readme.md")).expect("kept"),
+        "# hi"
+    );
+    // Only the case changes, where names ignore it.
+    if cfg!(windows) {
+        let (code, v) = s
+            .post(&format!("{files}/rename"), rename("Readme.md", "README.md"))
+            .await;
+        assert_eq!(code, 200, "{v}");
+        let (_, v) = s.get(&files).await;
+        assert!(v.to_string().contains("README.md"), "{v}");
+        let (code, _) = s
+            .post(&format!("{files}/remove"), json!({"path": "README.md:x"}))
+            .await;
+        assert_eq!(code, 400);
+    }
+
+    let remove = |path: &str, folder: bool| json!({"path": path, "folder": folder});
+    let (code, v) = s
+        .post(&format!("{files}/remove"), remove("src", false))
+        .await;
+    assert_eq!(code, 400, "a folder needs to be said: {v}");
+    // Errors name the path in the project, not where it is on this computer.
+    assert_eq!(v["error"], "src is a folder", "{v}");
+    let (_, v) = s
+        .post(
+            &format!("{files}/rename"),
+            rename("src/lexer.rs", "Readme.md"),
+        )
+        .await;
+    assert_eq!(v["error"], "Readme.md already exists", "{v}");
+    for bad in ["../private.txt", ".git", ".git/config", "", "src/.."] {
+        let (code, _) = s.post(&format!("{files}/remove"), remove(bad, true)).await;
+        assert_eq!(code, 400, "{bad}");
+    }
+    assert!(tmp.path().join("private.txt").exists() && repo.join(".git").exists());
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(tmp.path(), repo.join("src/away")).expect("link");
+        let (code, v) = s
+            .post(&format!("{files}/remove"), remove("src/away", false))
+            .await;
+        assert_eq!(code, 200, "{v}");
+        assert!(tmp.path().join("private.txt").exists());
+    }
+    let (code, v) = s
+        .post(&format!("{files}/remove"), remove("src", true))
+        .await;
+    assert_eq!(code, 200, "{v}");
+    assert!(!repo.join("src").exists());
+    assert!(tmp.path().join("private.txt").exists());
+}

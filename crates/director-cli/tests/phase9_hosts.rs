@@ -427,6 +427,45 @@ async fn stays_inside(laptop: &Laptop, m: &Machine) {
             "{bad:?}: {err}"
         );
     }
+    // Found, renamed and deleted there, and nothing outside.
+    let (ok, out, err) = run(&["find", "box", "RUN.sh"]).await;
+    assert!(ok && out.contains("sub dir/run.sh"), "{out} {err}");
+    let (ok, out, err) = run(&["find", "--text", "box", "NEW TEXT"]).await;
+    assert!(
+        ok && out.contains("sub dir/run.sh:1: new text"),
+        "{out} {err}"
+    );
+    let (ok, _, err) = run(&["mv", "box", "sub dir/run.sh", "sub dir/moved.sh"]).await;
+    assert!(ok, "{err}");
+    let (ok, out, _) = run(&["get", "box", "sub dir/moved.sh", "-"]).await;
+    assert!(ok && out == "new text", "{out}");
+    for (bad, why) in [
+        (
+            &["mv", "box", "sub dir/moved.sh", "near"][..],
+            "already exists",
+        ),
+        (
+            &["mv", "box", "sub dir/moved.sh", "../moved.sh"],
+            "outside the project",
+        ),
+        (&["mv", "box", "../etc", "x"], "outside the project"),
+        (&["rm", "box", "sub dir"], "is a folder"),
+        (&["rm", "box", "../x"], "outside the project"),
+        (&["rm", "box", "."], "outside the project"),
+    ] {
+        let (ok, _, err) = run(bad).await;
+        assert!(!ok && err.contains(why), "{bad:?}: {err}");
+    }
+    // A link goes, and what it leads to stays.
+    let (ok, _, err) = run(&["rm", "box", "leak"]).await;
+    assert!(ok, "{err}");
+    let (ok, out, _) = run(&["ls", "box", "."]).await;
+    assert!(ok && !out.contains("leak"), "{out}");
+    laptop
+        .ok(&["host", "shell", "box", "--", "test", "-e", "/etc/passwd"])
+        .await;
+    let (ok, _, err) = run(&["rm", "--recursive", "box", "sub dir"]).await;
+    assert!(ok, "{err}");
     laptop
         .ok(&[
             "host", "shell", "box", "--dir", &m.dir, "--", "rm", "-rf", "away", "leak", "near",

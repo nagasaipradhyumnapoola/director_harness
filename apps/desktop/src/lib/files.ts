@@ -4,6 +4,21 @@ export const MAX_SHOWN = 1024 * 1024;
 /** `name` in the folder `dir` of a project. */
 export const join = (dir: string, name: string) => (dir ? `${dir}/${name}` : name);
 
+/** The folder a path is in, and its own name. */
+export function split(path: string): { dir: string; name: string } {
+  const i = path.lastIndexOf("/");
+  return i < 0 ? { dir: "", name: path } : { dir: path.slice(0, i), name: path.slice(i + 1) };
+}
+
+/** Why `name` cannot be a new name in a folder, or null when it can. */
+export function badName(name: string): string | null {
+  const n = name.trim();
+  if (!n || n === "." || n === "..") return "Give it a name.";
+  if (/[/\\]/.test(n)) return "A name has no slash.";
+  if (n !== name) return "A name does not start or end with a space.";
+  return null;
+}
+
 /** The folders from the project down to `dir`, each with its path. */
 export function crumbs(dir: string): { name: string; path: string }[] {
   const names = dir.split("/").filter(Boolean);

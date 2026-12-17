@@ -11,7 +11,7 @@ use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path as UrlPath, Query, State};
 use axum::http::header;
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use director_core::home::Project;
 use director_tools::{Workspace, WorkspaceError};
@@ -27,6 +27,9 @@ const MAX: u64 = 64 * 1024 * 1024;
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route("/projects/{id}/files", get(list))
+        .route("/projects/{id}/files/search", get(search))
+        .route("/projects/{id}/files/rename", post(rename))
+        .route("/projects/{id}/files/remove", post(remove))
         .route(
             "/projects/{id}/files/content",
             get(read)
@@ -64,6 +67,36 @@ fn local(p: &Project, path: &str) -> Result<PathBuf, ApiError> {
             WorkspaceError::Io(e) => failed(Path::new(path), &e),
             e => ApiError::bad(e.to_string()),
         })
+}
+
+/// A path in the project that something is done to, not the folder itself
+/// and not git's own. Each name is a real one: no `.`, `..` or empty one.
+fn entry_path(path: &str) -> Result<&str, ApiError> {
+    let path = path.trim_matches('/');
+    let mut names = path.split('/');
+    let bad = path.is_empty()
+        || path.contains('\\')
+        || path.contains('\0')
+        || names.clone().any(|n| matches!(n, "" | "." | ".."))
+        || names.next() == Some(".git");
+    if bad {
+        return Err(ApiError::bad(format!(
+            "{path:?} is not something in the project that can be changed"
+        )));
+    }
+    Ok(path)
+}
+
+/// The entry itself: a link at the end is not followed, since it is what is
+/// moved or removed. Its folder must be in the project.
+fn local_entry(p: &Project, path: &str) -> Result<PathBuf, ApiError> {
+    let path = entry_path(path)?;
+    // On Windows a colon names a hidden stream of a file.
+    if cfg!(windows) && path.contains(':') {
+        return Err(ApiError::bad("a path in the project has no colon"));
+    }
+    let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
+    Ok(local(p, dir)?.join(name))
 }
 
 fn failed(path: &Path, e: &std::io::Error) -> ApiError {
@@ -232,6 +265,153 @@ fn put(file: &Path, bytes: &[u8], replace: bool) -> Result<(), ApiError> {
         let _ = std::fs::remove_file(&tmp);
         failed(file, &e)
     })
+}
+
+#[derive(Deserialize)]
+struct Search {
+    q: String,
+    /// Lines that hold it, instead of paths.
+    #[serde(default)]
+    text: bool,
+    host: Option<String>,
+}
+
+/// Files whose path holds the text, or lines that do, ignoring case.
+async fn search(
+    State(s): State<AppState>,
+    UrlPath(id): UrlPath<String>,
+    Query(q): Query<Search>,
+) -> ApiResult {
+    let p = project(&s, &id)?;
+    if q.q.trim().is_empty() {
+        return Err(ApiError::bad("search for some text"));
+    }
+    let mut found: Vec<director_tools::Found> = match &q.host {
+        Some(h) => {
+            let inside = format!("--inside={}", there(&p, h)?);
+            let mut args = vec!["host", "--json", "find", &inside];
+            if q.text {
+                args.push("--text");
+            }
+            args.extend(["--", h, &q.q]);
+            let out = director(&s, &args, &[]).await?;
+            serde_json::from_slice(&out).map_err(ApiError::internal)?
+        }
+        None => {
+            let (root, text) = (p.repo.clone(), q.text);
+            let query = q.q.clone();
+            tokio::task::spawn_blocking(move || director_tools::find_files(&root, &query, text))
+                .await
+                .map_err(ApiError::internal)?
+        }
+    };
+    let more = found.len() > director_tools::MAX_FOUND;
+    found.truncate(director_tools::MAX_FOUND);
+    Ok(Json(json!({ "found": found, "more": more })))
+}
+
+#[derive(Deserialize)]
+struct Rename {
+    from: String,
+    to: String,
+    host: Option<String>,
+}
+
+/// Moves a file or folder to a path in the project that is not taken.
+async fn rename(
+    State(s): State<AppState>,
+    UrlPath(id): UrlPath<String>,
+    Json(b): Json<Rename>,
+) -> ApiResult {
+    let p = project(&s, &id)?;
+    let (from, to) = (entry_path(&b.from)?, entry_path(&b.to)?);
+    match &b.host {
+        Some(h) => {
+            let inside = format!("--inside={}", there(&p, h)?);
+            director(
+                &s,
+                &["host", "--json", "mv", &inside, "--", h, from, to],
+                &[],
+            )
+            .await?;
+        }
+        None => {
+            let (a, z) = (local_entry(&p, from)?, local_entry(&p, to)?);
+            let names = (from.to_owned(), to.to_owned());
+            tokio::task::spawn_blocking(move || move_entry((&a, &names.0), (&z, &names.1)))
+                .await
+                .map_err(ApiError::internal)??;
+        }
+    }
+    Ok(Json(json!({ "from": from, "to": to })))
+}
+
+/// Each with its path in the project, which errors name.
+fn move_entry((from, a): (&Path, &str), (to, z): (&Path, &str)) -> Result<(), ApiError> {
+    std::fs::symlink_metadata(from).map_err(|e| failed(Path::new(a), &e))?;
+    // Where names ignore case, `a` to `A` is the same entry, and allowed.
+    let same = cfg!(any(windows, target_os = "macos"))
+        && from.to_string_lossy().to_lowercase() == to.to_string_lossy().to_lowercase();
+    if std::fs::symlink_metadata(to).is_ok() && !same {
+        return Err(ApiError::bad(format!("{z} already exists")));
+    }
+    std::fs::rename(from, to).map_err(|e| failed(Path::new(z), &e))
+}
+
+#[derive(Deserialize)]
+struct Remove {
+    path: String,
+    /// A folder, with everything in it. Without it a folder is refused.
+    #[serde(default)]
+    folder: bool,
+    host: Option<String>,
+}
+
+/// Deletes a file, a link, or a folder with all it holds.
+async fn remove(
+    State(s): State<AppState>,
+    UrlPath(id): UrlPath<String>,
+    Json(b): Json<Remove>,
+) -> ApiResult {
+    let p = project(&s, &id)?;
+    let path = entry_path(&b.path)?;
+    match &b.host {
+        Some(h) => {
+            let inside = format!("--inside={}", there(&p, h)?);
+            let mut args = vec!["host", "--json", "rm", &inside];
+            if b.folder {
+                args.push("--recursive");
+            }
+            args.extend(["--", h, path]);
+            director(&s, &args, &[]).await?;
+        }
+        None => {
+            let e = local_entry(&p, path)?;
+            let (folder, name) = (b.folder, path.to_owned());
+            tokio::task::spawn_blocking(move || remove_entry(&e, &name, folder))
+                .await
+                .map_err(ApiError::internal)??;
+        }
+    }
+    Ok(Json(json!({ "removed": path })))
+}
+
+fn remove_entry(e: &Path, name: &str, folder: bool) -> Result<(), ApiError> {
+    let shown = Path::new(name);
+    let m = std::fs::symlink_metadata(e).map_err(|err| failed(shown, &err))?;
+    let done = if m.is_symlink() {
+        // On Windows a link to a folder is removed as a folder.
+        std::fs::remove_file(e).or_else(|_| std::fs::remove_dir(e))
+    } else if m.is_dir() {
+        if !folder {
+            return Err(ApiError::bad(format!("{name} is a folder")));
+        }
+        // It does not follow links inside: only what is in the folder goes.
+        std::fs::remove_dir_all(e)
+    } else {
+        std::fs::remove_file(e)
+    };
+    done.map_err(|err| failed(shown, &err))
 }
 
 /// Runs `director` with `input` and returns what it printed.

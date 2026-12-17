@@ -91,3 +91,121 @@ mod tests {
         assert_eq!(out.text.trim(), "a.rs:1: fn main() {}");
     }
 }
+
+/// What a person searching a project's files found: a file whose path holds
+/// the text, or a line that does.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Found {
+    /// From the folder searched, with `/` between names.
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
+/// The most a search shows. More means the text should be longer.
+pub const MAX_FOUND: usize = 200;
+
+/// A found line as it is shown: trimmed and not too long.
+pub fn shown_line(line: &str) -> String {
+    line.trim().chars().take(MAX_LINE_CHARS).collect()
+}
+
+/// Whether `haystack` holds `query`, ignoring case. `query` is lower case.
+pub fn holds(haystack: &str, query: &str) -> bool {
+    haystack.to_lowercase().contains(query)
+}
+
+/// Files under `root` whose path holds `query`, or with `in_text` lines that
+/// do, ignoring case. The query is plain text, not a pattern. What git
+/// ignores is left out, `.git` too, and links are not followed. At most
+/// [`MAX_FOUND`] and one more, so the caller can tell there were more.
+pub fn find(root: &std::path::Path, query: &str, in_text: bool) -> Vec<Found> {
+    let q = query.to_lowercase();
+    let mut out = Vec::new();
+    if q.trim().is_empty() {
+        return out;
+    }
+    let walker = ignore::WalkBuilder::new(root)
+        .hidden(false)
+        .filter_entry(|e| e.file_name() != ".git")
+        .build();
+    for e in walker.filter_map(Result::ok) {
+        if !e.file_type().is_some_and(|t| t.is_file() || t.is_symlink()) {
+            continue;
+        }
+        let Ok(rel) = e.path().strip_prefix(root) else {
+            continue;
+        };
+        let path = rel
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/");
+        if !in_text {
+            if holds(&path, &q) {
+                out.push(Found {
+                    path,
+                    line: None,
+                    text: None,
+                });
+            }
+        } else if e.file_type().is_some_and(|t| t.is_file())
+            && e.metadata().is_ok_and(|m| m.len() <= MAX_FILE_BYTES)
+            && let Ok(text) = std::fs::read_to_string(e.path())
+        {
+            for (i, line) in text.lines().enumerate() {
+                if holds(line, &q) {
+                    out.push(Found {
+                        path: path.clone(),
+                        line: u64::try_from(i + 1).ok(),
+                        text: Some(shown_line(line)),
+                    });
+                    if out.len() > MAX_FOUND {
+                        return out;
+                    }
+                }
+            }
+        }
+        if out.len() > MAX_FOUND {
+            break;
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod people {
+    use super::*;
+
+    #[test]
+    fn names_and_lines_are_found_ignoring_case_and_what_git_ignores() {
+        let d = tempfile::tempdir().expect("tmp");
+        let r = d.path();
+        std::fs::create_dir_all(r.join("src/deep")).expect("mkdir");
+        std::fs::create_dir_all(r.join(".git")).expect("mkdir");
+        std::fs::write(r.join(".gitignore"), "build/\n").expect("write");
+        std::fs::create_dir_all(r.join("build")).expect("mkdir");
+        std::fs::write(r.join("build/Parser.rs"), "parser").expect("write");
+        std::fs::write(r.join(".git/parser"), "parser").expect("write");
+        std::fs::write(
+            r.join("src/deep/Parser.rs"),
+            "fn main() {}\n  let PARSER = 1;\n",
+        )
+        .expect("write");
+        std::fs::write(r.join("src/a.bin"), [0xff, 0xfe, b'p']).expect("write");
+
+        let names = find(r, "parser", false);
+        assert_eq!(names.len(), 1, "{names:?}");
+        assert_eq!(names[0].path, "src/deep/Parser.rs");
+        let lines = find(r, "Parser =", true);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(
+            (lines[0].line, lines[0].text.as_deref()),
+            (Some(2), Some("let PARSER = 1;"))
+        );
+        assert!(find(r, "  ", true).is_empty());
+        assert!(find(r, ".*", false).is_empty(), "plain text, not a pattern");
+    }
+}

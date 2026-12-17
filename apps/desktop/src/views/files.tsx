@@ -1,15 +1,17 @@
-import { Download, File as FileIcon, Folder, Link2, RotateCw, Upload } from "lucide-react";
+import { Download, File as FileIcon, Folder, Link2, Pencil, RotateCw, Search, Trash2, Upload, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Shell, useRequest } from "@/components/form";
+import { Field, Segments, Shell, useRequest } from "@/components/form";
 import { PixelGlyph } from "@/components/glyph";
 import { Button } from "@/components/ui/button";
-import type { Client, FileEntry, Project } from "@/lib/api";
-import { asText, crumbs, join, size } from "@/lib/files";
+import type { Client, FileEntry, Found, Project } from "@/lib/api";
+import { asText, badName, crumbs, join, size, split } from "@/lib/files";
 import { cn } from "@/lib/utils";
 
 /** How often a folder on this computer is read again. Others are asked only
  *  when the user does, since each time is a connection. */
 const EVERY_MS = 3000;
+/** Searching waits until the user stops typing for this long. */
+const QUIET_MS = 350;
 
 /** The project's files, here and on the machines it is on. */
 export function FilesView({ client, project }: { client: Client; project: Project }) {
@@ -21,7 +23,14 @@ export function FilesView({ client, project }: { client: Client; project: Projec
   const [open, setOpen] = useState<string | null>(null);
   const [asking, setAsking] = useState<File[]>([]);
   const [over, setOver] = useState(false);
+  const [query, setQuery] = useState("");
+  const [inText, setInText] = useState(false);
+  const [results, setResults] = useState<{ found: Found[]; more: boolean } | null>(null);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [renaming, setRenaming] = useState<FileEntry | null>(null);
+  const [removing, setRemoving] = useState<FileEntry | null>(null);
   const picker = useRef<HTMLInputElement>(null);
+  const searchedFor = useRef("");
   const { busy, error: failed, run } = useRequest();
   // What is asked for now: an answer for another folder comes too late.
   const at = useRef("");
@@ -57,6 +66,22 @@ export function FilesView({ client, project }: { client: Client; project: Projec
       .then((d) => setHosts(d.map((h) => h.host)))
       .catch(() => {});
   }, [client, project.id]);
+
+  const searching = query.trim().length >= 2;
+  useEffect(() => {
+    setResults(null);
+    setSearchError(null);
+    if (!searching) return;
+    const asked = `${host}:${inText}:${query}`;
+    searchedFor.current = asked;
+    const t = setTimeout(() => {
+      client
+        .searchFiles(project.id, query.trim(), inText, host)
+        .then((r) => searchedFor.current === asked && setResults(r))
+        .catch((e: Error) => searchedFor.current === asked && setSearchError(e.message));
+    }, QUIET_MS);
+    return () => clearTimeout(t);
+  }, [client, project.id, host, query, inText, searching]);
 
   const go = (to: string) => {
     setDir(to);
@@ -112,6 +137,23 @@ export function FilesView({ client, project }: { client: Client; project: Projec
             </span>
           ))}
         </nav>
+        <div className="flex h-8 w-56 shrink-0 items-center gap-1.5 rounded-[8px] border border-line bg-surface-2 px-2 focus-within:ring-2 focus-within:ring-info/60">
+          <Search className="size-3.5 shrink-0 text-text-3" />
+          <input
+            aria-label="Search the project"
+            placeholder="Search the project"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => e.key === "Escape" && setQuery("")}
+            spellCheck={false}
+            className="min-w-0 flex-1 bg-transparent text-[12px] text-text-1 outline-none placeholder:text-text-3"
+          />
+          {query && (
+            <button aria-label="Clear the search" onClick={() => setQuery("")} className="text-text-3 hover:text-text-1">
+              <X className="size-3.5" />
+            </button>
+          )}
+        </div>
         {busy && <PixelGlyph tone="shipping" size={12} />}
         <Button variant="ghost" className="h-8" aria-label="Refresh" title="Refresh" onClick={() => void load()}>
           <RotateCw />
@@ -154,7 +196,22 @@ export function FilesView({ client, project }: { client: Client; project: Projec
             upload(files);
           }}
         >
-          {!entries ? (
+          {query.trim() ? (
+            <Results
+              searching={searching}
+              inText={inText}
+              onInText={setInText}
+              results={results}
+              error={searchError}
+              host={host}
+              onOpen={(f) => {
+                const at = split(f.path);
+                setQuery("");
+                setDir(at.dir);
+                setOpen(at.name);
+              }}
+            />
+          ) : !entries ? (
             <div className="p-3">
               <PixelGlyph tone="analyzing" size={14} />
             </div>
@@ -163,12 +220,12 @@ export function FilesView({ client, project }: { client: Client; project: Projec
           ) : (
             <ul>
               {entries.map((e) => (
-                <li key={e.name}>
+                <li key={e.name} className="group flex items-center rounded-[8px] hover:bg-surface-2">
                   <button
                     disabled={e.kind === "link" || e.kind === "other"}
                     onClick={() => (e.kind === "dir" ? go(join(dir, e.name)) : setOpen(e.name))}
                     className={cn(
-                      "flex h-8 w-full items-center gap-2.5 rounded-[8px] px-3 text-left text-[13px] text-text-1 outline-none hover:bg-surface-2 focus-visible:ring-2 focus-visible:ring-info/60 disabled:text-text-3 disabled:hover:bg-transparent",
+                      "flex h-8 min-w-0 flex-1 items-center gap-2.5 rounded-[8px] px-3 text-left text-[13px] text-text-1 outline-none focus-visible:ring-2 focus-visible:ring-info/60 disabled:text-text-3",
                       e.name === open && "bg-surface-3",
                     )}
                   >
@@ -184,6 +241,26 @@ export function FilesView({ client, project }: { client: Client; project: Projec
                       {e.kind === "file" ? size(e.size) : e.kind === "link" ? "link" : ""}
                     </span>
                   </button>
+                  <div className="flex shrink-0 gap-0.5 pr-1 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100">
+                    <button
+                      aria-label={`Rename ${e.name}`}
+                      title="Rename"
+                      disabled={busy}
+                      onClick={() => setRenaming(e)}
+                      className="rounded-full p-1.5 text-text-3 outline-none hover:bg-surface-3 hover:text-text-1 focus-visible:ring-2 focus-visible:ring-info/60"
+                    >
+                      <Pencil className="size-3.5" />
+                    </button>
+                    <button
+                      aria-label={`Delete ${e.name}`}
+                      title="Delete"
+                      disabled={busy}
+                      onClick={() => setRemoving(e)}
+                      className="rounded-full p-1.5 text-text-3 outline-none hover:bg-surface-3 hover:text-danger focus-visible:ring-2 focus-visible:ring-info/60"
+                    >
+                      <Trash2 className="size-3.5" />
+                    </button>
+                  </div>
                 </li>
               ))}
             </ul>
@@ -200,6 +277,44 @@ export function FilesView({ client, project }: { client: Client; project: Projec
           />
         )}
       </div>
+      {renaming && (
+        <RenameDialog
+          entry={renaming}
+          where={host}
+          onClose={() => setRenaming(null)}
+          onRename={async (name) => {
+            await client.renameFile(project.id, join(dir, renaming.name), join(dir, name), host);
+            if (open === renaming.name) setOpen(renaming.kind === "file" ? name : null);
+            setRenaming(null);
+            await load();
+          }}
+        />
+      )}
+      {removing && (
+        <Shell
+          title={`Delete ${removing.name}?`}
+          text={`${
+            removing.kind === "dir"
+              ? "This folder and everything in it go"
+              : removing.kind === "link"
+                ? "Only the link goes, not what it leads to"
+                : "This file goes"
+          }${host ? ` on ${host}` : ""}. It cannot be brought back here unless a version has it.`}
+          action="Delete"
+          danger
+          error={failed}
+          busy={busy}
+          onClose={() => setRemoving(null)}
+          onAction={() =>
+            void run(async () => {
+              await client.removeFile(project.id, join(dir, removing.name), removing.kind === "dir", host);
+              if (open === removing.name) setOpen(null);
+              setRemoving(null);
+              await load();
+            })
+          }
+        />
+      )}
       {asking.length > 0 && (
         <Shell
           title={asking.length === 1 ? `Replace ${asking[0]!.name}?` : "Replace files?"}
@@ -269,5 +384,100 @@ function Preview(p: { client: Client; project: string; host: string; path: strin
         )}
       </div>
     </section>
+  );
+}
+
+/** What a search of the whole project found. */
+function Results(p: {
+  searching: boolean;
+  inText: boolean;
+  onInText: (v: boolean) => void;
+  results: { found: Found[]; more: boolean } | null;
+  error: string | null;
+  host: string;
+  onOpen: (f: Found) => void;
+}) {
+  return (
+    <div className="flex flex-col gap-2 p-1">
+      <div className="flex items-center gap-3">
+        <Segments
+          label="Search in"
+          value={p.inText ? "text" : "names"}
+          onChange={(v) => p.onInText(v === "text")}
+          options={[
+            ["names", "Names"],
+            ["text", "Text"],
+          ]}
+        />
+        <span className="text-[11px] text-text-3">
+          {p.inText ? "Lines that hold it" : "Paths that hold it"}, ignoring case
+          {p.host ? ` on ${p.host}` : ""}. What git ignores is left out.
+        </span>
+      </div>
+      {!p.searching ? (
+        <div className="px-2 text-text-2">Type at least two characters.</div>
+      ) : p.error ? (
+        <div role="alert" className="px-2 text-danger">
+          {p.error}
+        </div>
+      ) : !p.results ? (
+        <div className="px-2">
+          <PixelGlyph tone="analyzing" size={14} />
+        </div>
+      ) : p.results.found.length === 0 ? (
+        <div className="px-2 text-text-2">Nothing found.</div>
+      ) : (
+        <ul>
+          {p.results.found.map((f, i) => {
+            const at = split(f.path);
+            return (
+              <li key={`${f.path}:${f.line ?? ""}:${i}`}>
+                <button
+                  onClick={() => p.onOpen(f)}
+                  className="flex w-full flex-col rounded-[8px] px-3 py-1.5 text-left outline-none hover:bg-surface-2 focus-visible:ring-2 focus-visible:ring-info/60"
+                >
+                  <span className="truncate text-[13px]">
+                    {at.dir && <span className="text-text-3">{at.dir}/</span>}
+                    <span className="text-text-1">{at.name}</span>
+                    {f.line !== undefined && <span className="font-mono text-[11px] text-text-3"> :{f.line}</span>}
+                  </span>
+                  {f.text !== undefined && (
+                    <span className="truncate font-mono text-[12px] text-text-2">{f.text}</span>
+                  )}
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {p.results?.more && (
+        <div className="px-2 text-[11px] text-text-3">Only the first 200 are shown. Search for something longer.</div>
+      )}
+    </div>
+  );
+}
+
+function RenameDialog(p: {
+  entry: FileEntry;
+  where: string;
+  onClose: () => void;
+  onRename: (name: string) => Promise<void>;
+}) {
+  const [name, setName] = useState(p.entry.name);
+  const { busy, error, run } = useRequest();
+  const why = name === p.entry.name ? null : badName(name);
+  return (
+    <Shell
+      title={`Rename ${p.entry.name}`}
+      text={`A new name in the same folder${p.where ? ` on ${p.where}` : ""}. A name that is taken is refused.`}
+      action="Rename"
+      error={error ?? why}
+      busy={busy}
+      disabled={name === p.entry.name || why !== null}
+      onClose={p.onClose}
+      onAction={() => void run(() => p.onRename(name))}
+    >
+      <Field label="Name" value={name} autoFocus onChange={(e) => setName(e.target.value)} />
+    </Shell>
   );
 }

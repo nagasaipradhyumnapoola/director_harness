@@ -371,8 +371,36 @@ struct RunArgs {
     json: bool,
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
+/// The work of every command is one future, and its size grows with each
+/// command. Windows gives the main thread 1 MB of stack, which a debug build
+/// outgrew: it is kept on the heap, on a thread with room to spare.
+fn main() -> ExitCode {
+    let work = std::thread::Builder::new()
+        .name("director".to_owned())
+        .stack_size(16 * 1024 * 1024)
+        .spawn(|| {
+            match tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(rt) => rt.block_on(Box::pin(run_command())),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    ExitCode::FAILURE
+                }
+            }
+        });
+    match work.map(std::thread::JoinHandle::join) {
+        Ok(Ok(code)) => code,
+        Ok(Err(panic)) => std::panic::resume_unwind(panic),
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run_command() -> ExitCode {
     let cli = Cli::parse();
     let result = match cli.command {
         Command::Run(args) => run(*args).await,

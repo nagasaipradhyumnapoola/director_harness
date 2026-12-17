@@ -112,6 +112,37 @@ pub enum HostCommand {
         #[arg(long)]
         new: bool,
     },
+    /// Find files in a folder on the machine by name, or by their text.
+    Find {
+        name: String,
+        query: String,
+        /// The folder searched; nothing outside it is shown.
+        #[arg(long)]
+        inside: String,
+        /// Lines that hold the text, instead of paths.
+        #[arg(long)]
+        text: bool,
+    },
+    /// Move or rename something in a folder on the machine.
+    Mv {
+        name: String,
+        from: String,
+        to: String,
+        /// Both paths are in this folder.
+        #[arg(long)]
+        inside: String,
+    },
+    /// Delete something in a folder on the machine.
+    Rm {
+        name: String,
+        path: String,
+        /// The path is in this folder.
+        #[arg(long)]
+        inside: String,
+        /// A folder, with everything in it.
+        #[arg(long)]
+        recursive: bool,
+    },
     /// Run a command on the machine, or open a shell there.
     Shell {
         name: String,
@@ -453,6 +484,50 @@ pub async fn run(args: HostArgs) -> Result<()> {
                 return print_json(&json!({ "bytes": b.len(), "to": remote }));
             }
             say!("{} bytes to {name}:{remote}", b.len());
+            Ok(())
+        }
+        HostCommand::Find {
+            name,
+            query,
+            inside,
+            text,
+        } => {
+            let found = find(&name)?.find(&inside, &query, text).await?;
+            if json {
+                return print_json(&found);
+            }
+            for f in found {
+                match (f.line, f.text) {
+                    (Some(n), Some(t)) => say!("{}:{n}: {t}", f.path),
+                    _ => say!("{}", f.path),
+                }
+            }
+            Ok(())
+        }
+        HostCommand::Mv {
+            name,
+            from,
+            to,
+            inside,
+        } => {
+            find(&name)?.rename(&inside, &from, &to).await?;
+            if json {
+                return print_json(&json!({ "from": from, "to": to }));
+            }
+            say!("{from} is now {to}");
+            Ok(())
+        }
+        HostCommand::Rm {
+            name,
+            path,
+            inside,
+            recursive,
+        } => {
+            find(&name)?.remove(&inside, &path, recursive).await?;
+            if json {
+                return print_json(&json!({ "removed": path }));
+            }
+            say!("{path} deleted");
             Ok(())
         }
         HostCommand::Shell {

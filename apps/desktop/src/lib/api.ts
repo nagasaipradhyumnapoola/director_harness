@@ -520,6 +520,8 @@ export type RecipeExport = { text: string; file: string; note: string | null };
 
 /** What a folder of a project holds. A link is not followed. */
 export type FileEntry = { name: string; kind: "dir" | "file" | "link" | "other"; size: number };
+/** A file whose path holds what was searched for, or a line that does. */
+export type Found = { path: string; line?: number; text?: string };
 
 /** A project's environment variable, kept in the OS keychain. Its value
  *  cannot be read back. */
@@ -564,6 +566,17 @@ export class Client {
   writeFile = async (project: string, path: string, host: string, body: Blob, replace: boolean) => {
     await this.content(project, { path, ...(host && { host }), replace: String(replace) }, body);
   };
+  /** In the whole project; names, or with `text` the lines of files. */
+  searchFiles = (project: string, q: string, text: boolean, host: string) =>
+    this.call<{ found: Found[]; more: boolean }>(
+      "GET",
+      `/projects/${project}/files/search?${new URLSearchParams({ q, text: String(text), ...(host && { host }) })}`,
+    );
+  renameFile = (project: string, from: string, to: string, host: string) =>
+    this.call<unknown>("POST", `/projects/${project}/files/rename`, { from, to, ...(host && { host }) });
+  /** A folder goes only with `folder`, and then with all it holds. */
+  removeFile = (project: string, path: string, folder: boolean, host: string) =>
+    this.call<unknown>("POST", `/projects/${project}/files/remove`, { path, folder, ...(host && { host }) });
   deployments = (project: string) => this.call<{ host: string }[]>("GET", `/projects/${project}/deployments`);
 
   private async call<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
