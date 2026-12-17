@@ -26,7 +26,10 @@ pub struct EnvironmentArgs {
 #[derive(Subcommand)]
 enum EnvironmentCommand {
     /// Write a first `.director/environment.toml` from the project's files.
-    Init,
+    Init {
+        #[arg(long)]
+        json: bool,
+    },
     /// Compare the project's needs with this machine, or with another.
     Check {
         /// A machine from `director host list`.
@@ -49,6 +52,10 @@ enum EnvironmentCommand {
         /// On another machine it must be one that may go there.
         #[arg(long = "secret", value_name = "NAME")]
         secrets: Vec<String>,
+        /// Run only if the recipe is still this one (`recipe::digest`):
+        /// the one the user was shown.
+        #[arg(long, value_name = "DIGEST")]
+        expect: Option<String>,
     },
     /// Print the recipe in another format.
     Export { format: Format },
@@ -63,7 +70,11 @@ enum Format {
 }
 
 fn load(repo: &Path) -> Result<Recipe> {
-    recipe::load(repo)
+    recipe::parse(&text(repo)?).map_err(|e| anyhow!(e))
+}
+
+fn text(repo: &Path) -> Result<String> {
+    recipe::text(repo)
         .map_err(|e| anyhow!(e))?
         .with_context(|| {
             format!(
@@ -201,7 +212,7 @@ pub async fn run(args: EnvironmentArgs) -> Result<()> {
         .with_context(|| format!("repo {}", args.repo.display()))?;
     let repo = director_core::home::plain(&repo);
     match args.command {
-        EnvironmentCommand::Init => init(&repo).await,
+        EnvironmentCommand::Init { json } => init(&repo, json).await,
         EnvironmentCommand::Check { host, json } => {
             let r = load(&repo)?;
             let m = match &host {
@@ -226,8 +237,20 @@ pub async fn run(args: EnvironmentArgs) -> Result<()> {
             }
             Ok(())
         }
-        EnvironmentCommand::Setup { host, yes, secrets } => {
-            let r = load(&repo)?;
+        EnvironmentCommand::Setup {
+            host,
+            yes,
+            secrets,
+            expect,
+        } => {
+            let t = text(&repo)?;
+            if expect.is_some_and(|d| d != recipe::digest(&t)) {
+                bail!(
+                    "{} changed after you looked at it; look at it again",
+                    recipe::FILE
+                );
+            }
+            let r = recipe::parse(&t).map_err(|e| anyhow!(e))?;
             let state = crate::state_dir(&repo, args.state_dir)?;
             setup(&repo, &state, &r, host.as_deref(), yes, &secrets).await
         }
@@ -250,7 +273,7 @@ pub async fn run(args: EnvironmentArgs) -> Result<()> {
     }
 }
 
-async fn init(repo: &Path) -> Result<()> {
+async fn init(repo: &Path, json: bool) -> Result<()> {
     let p = recipe::place(repo).map_err(|e| anyhow!(e))?;
     if p.exists() {
         bail!("{} is already there", recipe::FILE);
@@ -268,7 +291,11 @@ async fn init(repo: &Path) -> Result<()> {
         std::fs::create_dir_all(d)?;
     }
     std::fs::write(&p, text)?;
-    println!("Wrote {}. Read it and change what is wrong.", recipe::FILE);
+    if json {
+        println!("{}", json!({ "wrote": recipe::FILE }));
+    } else {
+        println!("Wrote {}. Read it and change what is wrong.", recipe::FILE);
+    }
     Ok(())
 }
 
@@ -343,8 +370,12 @@ async fn setup(
                     .await?
             }
             None => {
-                shell(c)
-                    .current_dir(repo)
+                let mut cmd = shell(c);
+                // The variables that give Director's checks their secrets.
+                for n in director_tools::given_names() {
+                    cmd.env_remove(n);
+                }
+                cmd.current_dir(repo)
                     .envs(env.clone())
                     .envs(handed.clone())
                     .status()

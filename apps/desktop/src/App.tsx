@@ -1,4 +1,4 @@
-import { Clock, Cloud, FolderPlus, History, MessageSquare, Network, PlugZap, FolderOpen, SquareTerminal } from "lucide-react";
+import { Boxes, Clock, Cloud, FolderPlus, History, MessageSquare, Network, PlugZap, FolderOpen, SquareTerminal } from "lucide-react";
 import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from "react";
 import { LiveDot, PixelGlyph } from "@/components/glyph";
 import { Button } from "@/components/ui/button";
@@ -8,6 +8,7 @@ import { ISLAND_MODE_KEY, type IslandMode, bucketLook, islandLines, readIslandMo
 import { cn } from "@/lib/utils";
 import { ChatView } from "@/views/chat";
 import { CloudView } from "@/views/cloud";
+import { EnvironmentView } from "@/views/environment";
 import { LeaveReminder } from "@/views/leave";
 import { OrchestratorView } from "@/views/orchestrator";
 import { ProvidersView } from "@/views/providers";
@@ -19,7 +20,7 @@ import { VersionsView } from "@/views/versions";
 // The terminal emulator is as big as the rest of the app.
 const TerminalsView = lazy(() => import("@/views/terminals").then((m) => ({ default: m.TerminalsView })));
 
-type View = "chat" | "orchestrator" | "files" | "terminals" | "versions" | "cloud" | "sessions" | "providers";
+type View = "chat" | "orchestrator" | "files" | "terminals" | "environment" | "versions" | "cloud" | "sessions" | "providers";
 const PROJECT_KEY = "director.project";
 
 export function App() {
@@ -105,6 +106,7 @@ function Shell({ conn }: { conn: Connection }) {
     { id: "orchestrator", label: "Orchestrator", icon: Network },
     { id: "files", label: "Files", icon: FolderOpen },
     { id: "terminals", label: "Terminal", icon: SquareTerminal },
+    { id: "environment", label: "Environment", icon: Boxes },
     { id: "versions", label: "Time Machine", icon: Clock },
     { id: "cloud", label: "Cloud", icon: Cloud },
     { id: "sessions", label: "Sessions", icon: History },
@@ -191,6 +193,13 @@ function Shell({ conn }: { conn: Connection }) {
           <Suspense fallback={null}>
             <TerminalsView key={project.id} client={client} project={project} />
           </Suspense>
+        ) : view === "environment" && project ? (
+          <EnvironmentView
+            key={project.id}
+            client={client}
+            project={project}
+            onTerminal={() => setView("terminals")}
+          />
         ) : view === "versions" && project ? (
           <VersionsView client={client} project={project} />
         ) : view === "cloud" && project ? (

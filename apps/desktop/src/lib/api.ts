@@ -472,7 +472,7 @@ export type TerminalInfo = {
   /** The project it belongs to. */
   owner: string;
   title: string;
-  kind: "shell" | "agent";
+  kind: "shell" | "agent" | "setup";
   started_at: string;
   running: boolean;
   exit_code: number | null;
@@ -487,9 +487,36 @@ export type NewTerminal = {
   prompt?: string;
   /** A machine's name; this computer without it. */
   host?: string;
+  /** The recipe's setup instead of a shell, on a machine or here. */
+  setup?: { host?: string; secrets: string[]; digest: string };
   cols: number;
   rows: number;
 };
+
+/** A project's environment recipe, `.director/environment.toml`. */
+export type Recipe = {
+  os: string[];
+  arch: string[];
+  cpus: number;
+  memory_mb: number;
+  disk_mb: number;
+  gpu: boolean;
+  ports: number[];
+  /** Names of the project's secrets it would like. Never values. */
+  secrets: string[];
+  setup: string[];
+  start: string | null;
+  image: string | null;
+  tools: Record<string, string>;
+  env: Record<string, string>;
+};
+/** The recipe as written. `recipe` is missing when it does not parse, and
+ *  `error` says why. */
+export type RecipeFile =
+  | { file: string; exists: false }
+  | { file: string; exists: true; text: string; digest: string; recipe: Recipe | null; error: string | null };
+export type Lack = { what: string; needs: string; has: string; fixable: boolean };
+export type RecipeExport = { text: string; file: string; note: string | null };
 
 /** What a folder of a project holds. A link is not followed. */
 export type FileEntry = { name: string; kind: "dir" | "file" | "link" | "other"; size: number };
@@ -701,6 +728,13 @@ export class Client {
   terminals = (project: string) => this.call<TerminalInfo[]>("GET", `/projects/${project}/terminals`);
   openTerminal = (project: string, t: NewTerminal) =>
     this.call<TerminalInfo>("POST", `/projects/${project}/terminals`, t);
+  environment = (project: string) => this.call<RecipeFile>("GET", `/projects/${project}/environment`);
+  initEnvironment = (project: string) => this.call<{ wrote: string }>("POST", `/projects/${project}/environment/init`, {});
+  /** What this computer, or a machine, lacks for the project. */
+  checkEnvironment = (project: string, host: string | null) =>
+    this.call<{ fits: boolean; lacks: Lack[] }>("POST", `/projects/${project}/environment/check`, host ? { host } : {});
+  exportEnvironment = (project: string, format: "dockerfile" | "devcontainer" | "cloud-init") =>
+    this.call<RecipeExport>("GET", `/projects/${project}/environment/export/${format}`);
   closeTerminal = (project: string, id: string) =>
     this.call<unknown>("POST", `/projects/${project}/terminals/${id}/close`, {});
   /** Takes the terminal over, from its output after position `after`. */

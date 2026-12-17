@@ -14,6 +14,7 @@
 //!   and echoes the SHA-256 of the exact task text it showed.
 
 mod cloud;
+mod environment;
 mod files;
 mod terminal;
 
@@ -298,6 +299,7 @@ pub fn router(state: AppState) -> Router {
         .route("/sessions/{reference}/import", post(import_session))
         .route("/stream", get(stream))
         .merge(cloud::routes())
+        .merge(environment::routes())
         .merge(files::routes())
         .merge(terminal::routes())
         .layer(middleware::from_fn_with_state(state.clone(), require_token));

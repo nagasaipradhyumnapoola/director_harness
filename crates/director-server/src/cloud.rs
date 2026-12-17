@@ -67,7 +67,40 @@ pub(super) fn routes() -> Router<AppState> {
 ///
 /// It runs to its end even when the client goes away: half a deployment, or
 /// a machine that is paid for but not recorded, is worse than a late answer.
-async fn director(s: &AppState, args: Vec<String>, env: Vec<(&'static str, String)>) -> ApiResult {
+pub(super) async fn director(
+    s: &AppState,
+    args: Vec<String>,
+    env: Vec<(&'static str, String)>,
+) -> ApiResult {
+    let out = output(s, args, env).await?;
+    if !out.status.success() {
+        return Err(refused(&out.stderr));
+    }
+    answer(&out.stdout)
+}
+
+/// As [`director`], for a command whose error says something in JSON as
+/// well, such as `environment check` when a machine lacks something.
+pub(super) async fn director_answering(s: &AppState, args: Vec<String>) -> ApiResult {
+    let out = output(s, args, Vec::new()).await?;
+    match answer(&out.stdout) {
+        Ok(v) if out.status.code() == Some(1) || out.status.success() => Ok(v),
+        _ if !out.status.success() => Err(refused(&out.stderr)),
+        r => r,
+    }
+}
+
+fn answer(stdout: &[u8]) -> ApiResult {
+    serde_json::from_slice(stdout)
+        .map(Json)
+        .map_err(|e| ApiError::internal(format!("director answered something unexpected: {e}")))
+}
+
+async fn output(
+    s: &AppState,
+    args: Vec<String>,
+    env: Vec<(&'static str, String)>,
+) -> Result<std::process::Output, ApiError> {
     let mut cmd = tokio::process::Command::new(&s.0.exe);
     cmd.args(&args)
         .envs(env)
@@ -76,16 +109,11 @@ async fn director(s: &AppState, args: Vec<String>, env: Vec<(&'static str, Strin
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
     hide_window(&mut cmd);
-    let out = tokio::spawn(async move { cmd.output().await })
+    let exe = s.0.exe.clone();
+    tokio::spawn(async move { cmd.output().await })
         .await
         .map_err(ApiError::internal)?
-        .map_err(|e| ApiError::internal(format!("starting {}: {e}", s.0.exe.display())))?;
-    if !out.status.success() {
-        return Err(refused(&out.stderr));
-    }
-    serde_json::from_slice(&out.stdout)
-        .map(Json)
-        .map_err(|e| ApiError::internal(format!("director answered something unexpected: {e}")))
+        .map_err(|e| ApiError::internal(format!("starting {}: {e}", exe.display())))
 }
 
 /// What `director` said when it ended with an error.

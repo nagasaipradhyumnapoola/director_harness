@@ -146,8 +146,21 @@ struct Open {
     prompt: Option<String>,
     /// One of the user's machines, instead of this computer.
     host: Option<String>,
+    /// The recipe's setup instead of a shell.
+    setup: Option<Setup>,
     #[serde(flatten)]
     size: Size,
+}
+
+#[derive(Deserialize)]
+struct Setup {
+    /// One of the user's machines; this computer when absent.
+    host: Option<String>,
+    /// The project's secrets the user hands to the commands.
+    #[serde(default)]
+    secrets: Vec<String>,
+    /// Of the recipe the user was shown: a changed one is not run.
+    digest: String,
 }
 
 impl Open {
@@ -166,9 +179,10 @@ async fn open(
     Json(b): Json<Open>,
 ) -> Result<Json<Info>, ApiError> {
     let p = project(&s, &id)?;
-    let spec = match &b.host {
-        Some(h) => on_host(&s, &p, h, &b)?,
-        None => {
+    let spec = match (&b.setup, &b.host) {
+        (Some(set), _) => setup(&s, &p, set, b.size)?,
+        (None, Some(h)) => on_host(&s, &p, h, &b)?,
+        (None, None) => {
             let mut spec = here(&p, &b)?;
             spec.env = secrets::env(&p.state_dir, s.0.keys.as_ref(), b.gets(), Place::Here)
                 .map_err(ApiError::bad)?
@@ -294,13 +308,62 @@ fn here(p: &Project, b: &Open) -> Result<Spec, ApiError> {
 
 /// The same, on a machine: in the project's folder there, when the project
 /// is on it.
-fn on_host(s: &AppState, p: &Project, host: &str, b: &Open) -> Result<Spec, ApiError> {
+/// `host` when it is a machine's name, and not something else on a
+/// command line.
+pub(super) fn machine(host: &str) -> Result<&str, ApiError> {
     let named = !host.starts_with('-')
         && !host.is_empty()
         && host.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-');
-    if !named {
-        return Err(ApiError::bad("that is not a machine's name"));
+    if named {
+        Ok(host)
+    } else {
+        Err(ApiError::bad("that is not a machine's name"))
     }
+}
+
+/// `director environment setup` in a terminal: the user sees each command
+/// and what it prints. The app showed the commands first, and the digest
+/// makes sure they are the ones that run.
+fn setup(s: &AppState, p: &Project, b: &Setup, size: Size) -> Result<Spec, ApiError> {
+    if b.digest.len() != 64 || !b.digest.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return Err(ApiError::bad("that is not a recipe's digest"));
+    }
+    let mut args = ["environment", "setup", "--yes"]
+        .map(str::to_owned)
+        .to_vec();
+    args.extend(super::cloud::on(p));
+    args.push(format!("--expect={}", b.digest));
+    let mut title = "Setup".to_owned();
+    if let Some(h) = &b.host {
+        args.push(format!("--host={}", machine(h)?));
+        title = format!("Setup on {h}");
+    }
+    for n in &b.secrets {
+        if secrets::list(&p.state_dir)
+            .map_err(ApiError::bad)?
+            .iter()
+            .all(|x| &x.name != n)
+        {
+            return Err(ApiError::bad(format!("no secret called {n}")));
+        }
+        args.push(format!("--secret={n}"));
+    }
+    Ok(Spec {
+        owner: project_id(p),
+        title,
+        kind: "setup".into(),
+        program: s.0.exe.clone(),
+        args: args.into_iter().map(OsString::from).collect(),
+        cwd: Some(plain(&p.repo)),
+        env: vec![("DIRECTOR_HOME".into(), s.0.home.clone().into())],
+        without: Vec::new(),
+        size,
+        prefill: None,
+    })
+}
+
+fn on_host(s: &AppState, p: &Project, host: &str, b: &Open) -> Result<Spec, ApiError> {
+    machine(host)?;
     let mut args = vec!["host".to_owned(), "shell".into(), host.to_owned()];
     if let Some(d) = super::cloud::folder_on(p, host) {
         args.push(format!("--dir={d}"));

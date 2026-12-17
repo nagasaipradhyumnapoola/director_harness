@@ -311,6 +311,7 @@ Format: context → decision → consequences. Status `accepted` unless noted. D
   - The file comes with the repository, so it is not trusted. Checking it asks only a fixed list of known tools for their version; any other name is only looked up on PATH. Its commands and variables run after the user has seen them, each time, with no remembered consent.
   - `director host deploy` refuses a machine whose system, processor, size or GPU does not fit, before anything is sent. Missing tools are reported and do not stop it, since setup may install them. `--any-machine` goes on regardless.
   - The recipe is exported as a Dockerfile, a `devcontainer.json` or cloud-init user data. Director does not build or run containers itself.
+  - The app's Environment view shows the recipe, checks it against this computer and each machine, and shows the exports. Its setup runs in a terminal, so each command and its output are seen. The app first lists the commands, variables and secrets. The terminal runs `director environment setup --expect <digest>`, which refuses a recipe that changed after the user saw it. On a machine, setup is offered only where the project was deployed.
 - **Consequences:**
   - What a machine does not say (memory and disk of this computer, for one) is not judged.
   - Setup gets no secret because the recipe names it: the user names each one with `--secret`, also with `--yes`. The output says which were asked for and not given. Setup on another machine gets only those that may leave this computer (ADR-038).

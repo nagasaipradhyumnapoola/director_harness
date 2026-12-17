@@ -59,6 +59,8 @@ impl Api {
         .args(["serve", "--port", "0"])
         .env("DIRECTOR_HOME", &home)
         .env("PATH", std::env::join_paths(path).expect("path"))
+        // What only Director's checks may see.
+        .env("DIRECTOR_SECRET_PROBE_9F2", "leak-9f2-value")
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true)
@@ -88,17 +90,32 @@ impl Api {
     }
 
     async fn post(&self, path: &str, body: Value) -> Value {
-        let r = reqwest::Client::new()
-            .post(format!("{}{path}", self.base))
-            .bearer_auth(&self.token)
-            .json(&body)
-            .send()
-            .await
-            .expect("post");
-        let ok = r.status().is_success();
-        let v: Value = r.json().await.expect("json");
-        assert!(ok, "{path}: {v}");
+        let (code, v) = self.send(path, Some(body)).await;
+        assert!((200..300).contains(&code), "{path}: {v}");
         v
+    }
+
+    /// A GET without a body, a POST with one; the status and the answer.
+    async fn send(&self, path: &str, body: Option<Value>) -> (u16, Value) {
+        let url = format!("{}{path}", self.base);
+        let c = reqwest::Client::new();
+        let r = match body {
+            Some(b) => c.post(url).json(&b),
+            None => c.get(url),
+        };
+        let r = r.bearer_auth(&self.token).send().await.expect("send");
+        (r.status().as_u16(), r.json().await.unwrap_or(Value::Null))
+    }
+
+    /// What a terminal that was just opened shows once `done`.
+    async fn shows(&self, t: &Value, done: &str) -> String {
+        let path = format!("/projects/{}/terminals", self.project);
+        let id = t["id"].as_str().expect("id");
+        let url = format!(
+            "{}{path}/{id}/attach?after=0",
+            self.base.replacen("http", "ws", 1)
+        );
+        read(&url, &self.token, done).await
     }
 
     /// Starts an agent and returns what its terminal shows once `done`.
@@ -283,4 +300,85 @@ async fn a_recipe_gets_only_the_secrets_the_user_names() {
     // A machine that is not known gets nothing, whatever is named.
     let (ok, _, err) = setup(&["--yes", "--secret", "GONE_9F2", "--host", "box"]).await;
     assert!(!ok && !err.contains("GONE_9F2"), "{err}");
+}
+
+/// The app's Environment view: the recipe is read, compared with this
+/// computer and exported, and its setup runs in a terminal only as the user
+/// saw it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_app_reads_checks_exports_and_sets_up_a_recipe() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let api = Api::start(tmp.path()).await;
+    let repo = tmp.path().join("my app");
+    let env = format!("/projects/{}/environment", api.project);
+
+    let (code, v) = api.send(&env, None).await;
+    assert_eq!((code, &v["exists"]), (200, &json!(false)), "{v}");
+    let v = api.post(&format!("{env}/init"), json!({})).await;
+    assert_eq!(v["wrote"], ".director/environment.toml", "{v}");
+    let (code, v) = api.send(&format!("{env}/init"), Some(json!({}))).await;
+    assert!(
+        code >= 400 && v.to_string().contains("already there"),
+        "{v}"
+    );
+
+    let (show, leak) = if cfg!(windows) {
+        ("echo %GREETING%> ran.txt", "set > env.txt")
+    } else {
+        ("echo \"$GREETING\" > ran.txt", "env > env.txt")
+    };
+    let text = format!(
+        "image = \"debian:12\"\nsetup = ['{show}', '{leak}']\n\n[tools]\nnosuchtool9f2 = \"*\"\n\n\
+         [env]\nGREETING = \"hi\"\n"
+    );
+    std::fs::write(repo.join(".director").join("environment.toml"), &text).expect("write");
+    let (_, v) = api.send(&env, None).await;
+    assert_eq!(v["recipe"]["env"]["GREETING"], "hi", "{v}");
+    let digest = v["digest"].as_str().expect("digest").to_owned();
+
+    // What this computer lacks: a tool, which setup might install.
+    let v = api.post(&format!("{env}/check"), json!({})).await;
+    assert_eq!(v["fits"], false, "{v}");
+    assert_eq!(v["lacks"][0]["what"], "nosuchtool9f2", "{v}");
+    assert_eq!(v["lacks"][0]["fixable"], true, "{v}");
+    let (code, _) = api
+        .send(&format!("{env}/check"), Some(json!({"host": "--help"})))
+        .await;
+    assert_eq!(code, 400);
+
+    let (_, v) = api.send(&format!("{env}/export/dockerfile"), None).await;
+    assert!(
+        v["text"].as_str().is_some_and(|t| t.contains("debian:12")),
+        "{v}"
+    );
+    assert!(
+        v["note"].as_str().is_some_and(|n| n.contains(".env")),
+        "{v}"
+    );
+    let (code, _) = api.send(&format!("{env}/export/zip"), None).await;
+    assert_eq!(code, 400);
+
+    // Setup runs what the user was shown, or nothing.
+    let terminals = format!("/projects/{}/terminals", api.project);
+    let open = |digest: &str, secrets: Value| json!({"setup": {"digest": digest, "secrets": secrets}, "cols": 120, "rows": 30});
+    let (code, _) = api
+        .send(&terminals, Some(open(&digest, json!(["NONE_9F2"]))))
+        .await;
+    assert_eq!(code, 400, "a secret the project does not have");
+    let (code, _) = api.send(&terminals, Some(open("abc", json!([])))).await;
+    assert_eq!(code, 400);
+    let other = "0".repeat(64);
+    let t = api.post(&terminals, open(&other, json!([]))).await;
+    assert_eq!(t["kind"], "setup", "{t}");
+    let out = api.shows(&t, "look at it again").await;
+    assert!(!out.contains("set up on"), "{out}");
+    assert!(!repo.join("ran.txt").exists());
+
+    let t = api.post(&terminals, open(&digest, json!([]))).await;
+    api.shows(&t, "set up on this machine").await;
+    let ran = std::fs::read_to_string(repo.join("ran.txt")).expect("ran");
+    assert_eq!(ran.trim(), "hi");
+    let seen = std::fs::read_to_string(repo.join("env.txt")).expect("env");
+    assert!(seen.contains("GREETING=hi"), "{seen}");
+    assert!(!seen.contains("leak-9f2-value"), "{seen}");
 }

@@ -257,6 +257,8 @@ director environment setup --host box    # its setup commands, after you have se
 director environment export devcontainer # or dockerfile, cloud-init
 ```
 
+The desktop app's Environment view does the same: it compares the recipe with this computer and each machine, runs setup in a terminal after showing every command, and shows the exports.
+
 Keys a project needs go in its secrets, kept in the system keychain and not in the project:
 
 ```

@@ -159,16 +159,28 @@ pub fn place(repo: &Path) -> Result<std::path::PathBuf, String> {
         .map_err(|e| e.to_string())
 }
 
+/// The recipe as it is written, when the project has one.
+pub fn text(repo: &Path) -> Result<Option<String>, String> {
+    let p = place(repo)?;
+    match std::fs::metadata(&p) {
+        Ok(m) if m.len() > MAX_FILE => Err(format!("{FILE} is too large")),
+        Ok(_) => std::fs::read_to_string(&p)
+            .map(Some)
+            .map_err(|e| format!("{FILE}: {e}")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{FILE}: {e}")),
+    }
+}
+
 /// The project's recipe, when it has one.
 pub fn load(repo: &Path) -> Result<Option<Recipe>, String> {
-    let p = place(repo)?;
-    let text = match std::fs::metadata(&p) {
-        Ok(m) if m.len() > MAX_FILE => return Err(format!("{FILE} is too large")),
-        Ok(_) => std::fs::read_to_string(&p).map_err(|e| format!("{FILE}: {e}"))?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("{FILE}: {e}")),
-    };
-    parse(&text).map(Some)
+    text(repo)?.map(|t| parse(&t)).transpose()
+}
+
+/// Names one text of the recipe. Setup from the app runs only the recipe
+/// the user was shown: the repository can change in between.
+pub fn digest(text: &str) -> String {
+    director_tools::sha256_hex(text)
 }
 
 pub fn parse(text: &str) -> Result<Recipe, String> {
