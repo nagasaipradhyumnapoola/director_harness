@@ -10,7 +10,7 @@ use director_contracts::{
     ToolCall, ToolSpec, ToolStatus, Usage,
 };
 use director_providers::{Block, Message, ModelProvider, ModelRequest, Role, StopReason};
-use director_tools::{Toolbox, base_commit};
+use director_tools::{SecretEnv, Toolbox, base_commit};
 use serde::Serialize;
 use serde_json::json;
 use tokio::sync::mpsc;
@@ -60,6 +60,9 @@ pub struct RunConfig {
     pub max_repairs: Option<u32>,
     pub mask: MaskPolicy,
     pub check_timeout: Duration,
+    /// Secrets the user lets the checks have (ADR-038). The agent and the
+    /// commands of the model get none, only the names.
+    pub secrets: SecretEnv,
     /// Used for external agents when no wall-time budget is set.
     pub default_agent_timeout: Duration,
     /// Code review after the checks pass, as the user asked for it; `None`
@@ -91,6 +94,7 @@ impl Default for RunConfig {
             max_repairs: None,
             mask: MaskPolicy::default(),
             check_timeout: Duration::from_secs(900),
+            secrets: SecretEnv::default(),
             default_agent_timeout: Duration::from_secs(1800),
             review: None,
             baseline: true,
@@ -237,6 +241,7 @@ pub async fn run_task_with(
         protected_toolbox = protected_toolbox.creating_only();
     }
     let toolbox = &protected_toolbox;
+    kernel.give_checks(cfg.secrets.clone());
     kernel.bind_workspace(toolbox.workspace()).await?;
     kernel
         .transition(TaskState::Ready, "goal contract recorded")
@@ -280,7 +285,12 @@ pub async fn run_task_with(
     // Measured after the baseline, which timed the checks.
     let reserve = verification_reserve(kernel, has_commands, has_requirements, reviewer.as_ref());
     let native = matches!(backend, Backend::Native(_));
-    let compiled = context::compile(kernel.goal(), ctx, toolbox.workspace().root(), native).await;
+    let mut compiled =
+        context::compile(kernel.goal(), ctx, toolbox.workspace().root(), native).await;
+    if has_commands && !cfg.secrets.is_empty() {
+        let names: Vec<&str> = cfg.secrets.names().collect();
+        compiled.text.push_str(&prompt::secrets_prompt(&names));
+    }
     kernel
         .record_context(
             compiled.sections.clone(),

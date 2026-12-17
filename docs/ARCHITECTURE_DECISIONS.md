@@ -300,7 +300,7 @@ Format: context → decision → consequences. Status `accepted` unless noted. D
   - Shells opened in the app and `director secrets run -- <command>` get all of them. An agent in a terminal gets only those marked for agents, because it may send what it reads to its model's provider.
   - The API and the CLI never return a value. A secret whose value is missing stops the start and is named.
 - **Consequences:**
-  - Unattended runs, the Orchestrator's workers and terminals on other machines get none. Each would need its own consent, and a way to the other machine that is not a command line.
+  - Unattended runs, the Orchestrator's workers and terminals on other machines got none at first. ADR-038 gives each its own consent.
   - The keychain protects values at rest. A program that runs as the user, an agent with a shell included, can ask the keychain or `director secrets run` for them.
   - Windows keeps at most 2560 bytes for each entry, so a long private key does not fit and is refused.
 
@@ -313,7 +313,7 @@ Format: context → decision → consequences. Status `accepted` unless noted. D
   - The recipe is exported as a Dockerfile, a `devcontainer.json` or cloud-init user data. Director does not build or run containers itself.
 - **Consequences:**
   - What a machine does not say (memory and disk of this computer, for one) is not judged.
-  - Setup gets no secret because the recipe names it: the user names each one with `--secret`, also with `--yes`. The output says which were asked for and not given. Setup on another machine gets none.
+  - Setup gets no secret because the recipe names it: the user names each one with `--secret`, also with `--yes`. The output says which were asked for and not given. Setup on another machine gets only those that may leave this computer (ADR-038).
   - Cloud-init holds only packages: the project is not on a machine when it first starts.
 
 ## ADR-033 A worker on another machine asks this one for everything
@@ -386,3 +386,18 @@ Format: context → decision → consequences. Status `accepted` unless noted. D
   - What the Advisor and the Orchestrator used before this is missing, and `director costs` says so.
   - Costs are estimates: no discounts, taxes, or extra charges such as writing to a provider's cache.
   - A runtime deployed earlier with a daily limit and no price does not start again after an update until it is deployed with one.
+
+## ADR-038 In work nobody watches, only the checks get secrets
+- **Date:** 2026-12-16. **Context:** ADR-031 left out unattended runs, the Orchestrator's workers and other machines. A project whose tests need a database or a test account could not be verified there.
+- **Decision:**
+  - Each secret says who gets it besides the user's shells here: `agents` (in terminals), `checks` (the commands that check work) and `machines` (the same on the user's other machines). All are off until the user sets them, with `director secrets set` or `allow`, or in the app. The old list still reads, with both new marks off.
+  - The checks get secrets because the user allowed those commands word for word. The model's own commands and external agents in a run never do. The agent is told the names, so that it does not hunt for the reason its own try fails.
+  - The values are taken out of a check's output before anything else sees it: the evidence, the traces, the model, the Orchestrator's board and the result of a job. Hidden are the value as it is, as JSON, percent-encoded, the password inside an address, and each longer line of a value of several lines. A value under four characters is refused for checks.
+  - `DIRECTOR_SECRET_<NAME>` in the environment wins over the keychain, as with model keys, and gives the checks a secret where there is no keychain. Agents and terminals are started without these variables.
+  - `director host deploy` writes the secrets marked for checks and machines to the runtime's environment file, which only its user can read. It names what it sent and what stayed here. The Orchestrator sends them to a worker over the connection. A terminal or recipe setup on a machine reads them from a file that arrives on standard input and is deleted before the program starts. They are in no command line.
+  - A secret without a value stops a run before any model is asked, and a deployment before the machine is touched.
+- **Consequences:**
+  - A check runs code the model wrote. That code can use the secret, send it away or store it in some other form, and nothing here prevents that. A secret for checks should be a test account, not the real one.
+  - Only the forms above are hidden. A value in base64 or cut into pieces is not.
+  - A changed or removed secret stays on a machine until the project is deployed there again or undeployed. Director says so when the secret changes.
+  - With the Orchestrator, a check on another machine fails if it needs a secret that may not leave this computer.

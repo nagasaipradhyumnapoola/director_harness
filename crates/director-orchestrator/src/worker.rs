@@ -9,7 +9,7 @@ use director_core::{
     run_task_with, runner::Backend,
 };
 use director_providers::ModelProvider;
-use director_tools::{ToolLimits, Toolbox, Workspace};
+use director_tools::{SecretEnv, ToolLimits, Toolbox, Workspace};
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
@@ -54,6 +54,8 @@ pub trait Executor: Send + Sync {
 /// A Director-native worker on a model.
 pub struct NativeExecutor {
     pub provider: Arc<dyn ModelProvider>,
+    /// Secrets for the checks of the work.
+    pub secrets: SecretEnv,
 }
 
 impl NativeExecutor {
@@ -97,6 +99,7 @@ impl NativeExecutor {
             .map_err(|e| e.to_string())?;
         let cfg = RunConfig {
             check_timeout: Duration::from_secs(600),
+            secrets: self.secrets.clone(),
             ..RunConfig::default()
         };
         let ctx = TaskContext {

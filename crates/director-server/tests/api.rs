@@ -667,7 +667,7 @@ async fn a_secret_reaches_the_terminal_and_nothing_else() {
     let (_, listed) = s.get(&path).await;
     assert_eq!(
         listed["secrets"],
-        json!([{"name": "MY_TOKEN", "agents": false}])
+        json!([{"name": "MY_TOKEN", "agents": false, "checks": false, "machines": false}])
     );
 
     let sh = if cfg!(windows) { "cmd" } else { "sh" };

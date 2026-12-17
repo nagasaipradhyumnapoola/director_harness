@@ -1,12 +1,19 @@
 //! A project's secrets: environment variables for what the user starts in it
-//! (O-B06). The values are in the OS keychain. The project's state folder
-//! has only their names, in a file that never leaves this computer: it is in
-//! no checkpoint and no sync, so nobody else decides what is handed out here.
+//! (O-B06), and, where the user says so, for the commands that check work
+//! nobody watches (ADR-038). The values are in the OS keychain. The
+//! project's state folder has only their names and who may have them, in a
+//! file that never leaves this computer: it is in no checkpoint and no sync,
+//! so nobody else decides what is handed out here.
+//!
+//! A `DIRECTOR_SECRET_<NAME>` variable wins over the keychain, as with
+//! model keys. Where there is no keychain, on a server or in CI, it is the
+//! way to give the checks a secret.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 use director_providers::keys::KeyStore;
+use director_tools::{GIVEN, SecretEnv};
 use serde::{Deserialize, Serialize};
 
 /// The file of names in a project's state folder.
@@ -15,10 +22,24 @@ pub const FILE: &str = "secrets.json";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Secret {
     pub name: String,
-    /// Agents get it too. Off unless asked for: an agent may send what it
-    /// reads to its model's provider.
-    #[serde(default)]
+    #[serde(flatten)]
+    pub who: Who,
+}
+
+/// Who gets a secret besides the user's own shells. All off unless asked
+/// for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Who {
+    /// Agents in a terminal. An agent may send what it reads to its model's
+    /// provider.
     pub agents: bool,
+    /// The commands that check work, also while nobody watches. They run
+    /// code the model wrote.
+    pub checks: bool,
+    /// All of this also on the user's other machines: it may leave this
+    /// computer.
+    pub machines: bool,
 }
 
 /// What is being started.
@@ -27,6 +48,26 @@ pub enum For {
     /// A shell or a command of the user's own.
     User,
     Agent,
+    Checks,
+}
+
+/// Where it is started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    Here,
+    /// One of the user's other machines.
+    Machine,
+}
+
+impl Who {
+    const fn gets(self, what: For, place: Place) -> bool {
+        let who = match what {
+            For::User => true,
+            For::Agent => self.agents,
+            For::Checks => self.checks,
+        };
+        who && (self.machines || matches!(place, Place::Here))
+    }
 }
 
 /// Reading the names, changing them and writing them back is one step.
@@ -75,14 +116,15 @@ fn check_name(name: &str) -> Result<(), String> {
 }
 
 /// Adds a secret or changes it. Without a value, one that exists keeps its
-/// own and only who gets it changes.
+/// own and only who gets it changes. Without `who`, one that exists keeps
+/// that, and a new one is for the user's shells here.
 pub fn set(
     state: &Path,
     keys: &dyn KeyStore,
     name: &str,
     value: Option<&str>,
-    agents: bool,
-) -> Result<(), String> {
+    who: Option<Who>,
+) -> Result<Who, String> {
     check_name(name)?;
     let _one = CHANGE.lock().unwrap_or_else(PoisonError::into_inner);
     let mut all = list(state)?;
@@ -92,6 +134,12 @@ pub fn set(
         && s.name != name
     {
         return Err(format!("there is already a secret called {}", s.name));
+    }
+    let had = at.and_then(|i| all.get(i)).map(|s| s.who);
+    let who = who.or(had).unwrap_or_default();
+    // Found out now, and not when a run starts in the night.
+    if let Some(v) = value.filter(|v| who.checks && !v.is_empty()) {
+        SecretEnv::new(vec![(name.to_owned(), v.to_owned())])?;
     }
     match value {
         Some("") => return Err("the value is empty".into()),
@@ -104,14 +152,15 @@ pub fn set(
     }
     let s = Secret {
         name: name.to_owned(),
-        agents,
+        who,
     };
     match at {
         Some(i) => all[i] = s,
         None => all.push(s),
     }
     all.sort_by(|a, b| a.name.cmp(&b.name));
-    save(state, &all)
+    save(state, &all)?;
+    Ok(who)
 }
 
 /// Deletes a secret, its value first. Returns whether there was one.
@@ -128,28 +177,127 @@ pub fn remove(state: &Path, keys: &dyn KeyStore, name: &str) -> Result<bool, Str
     Ok(true)
 }
 
-/// The variables to start something with. One whose value is gone is an
-/// error: a program without it fails later, and says less about why.
-pub fn env(state: &Path, keys: &dyn KeyStore, what: For) -> Result<Vec<(String, String)>, String> {
-    list(state)?
-        .into_iter()
-        .filter(|s| what == For::User || s.agents)
-        .map(|s| match keys.get(&entry(state, &s.name)) {
-            Ok(Some(v)) => Ok((s.name, v)),
-            Ok(None) => Err(format!(
-                "the secret {} has no value in {}; set it again or remove it",
-                s.name,
-                keys.describe()
-            )),
-            Err(e) => Err(format!("the secret {}: {e}", s.name)),
+/// This process's own environment, where it can be read as text.
+fn given() -> Vec<(String, String)> {
+    std::env::vars_os()
+        .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
+        .filter_map(|(k, v)| {
+            let (prefix, name) = k.split_at_checked(GIVEN.len())?;
+            (prefix.eq_ignore_ascii_case(GIVEN) && !v.is_empty()).then(|| (name.to_owned(), v))
         })
         .collect()
+}
+
+/// The value of one secret. One whose value is gone is an error: a program
+/// without it fails later, and says less about why.
+fn value(
+    state: &Path,
+    keys: &dyn KeyStore,
+    name: &str,
+    given: &[(String, String)],
+) -> Result<String, String> {
+    if let Some((_, v)) = given.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)) {
+        return Ok(v.clone());
+    }
+    match keys.get(&entry(state, name)) {
+        Ok(Some(v)) => Ok(v),
+        Ok(None) => Err(format!(
+            "the secret {name} has no value ({}); set it again, give it as {GIVEN}{name}, or remove it",
+            keys.describe()
+        )),
+        Err(e) => Err(format!("the secret {name}: {e}")),
+    }
+}
+
+/// The names of what something would be started with.
+pub fn names(state: &Path, what: For, place: Place) -> Result<Vec<String>, String> {
+    Ok(list(state)?
+        .into_iter()
+        .filter(|s| s.who.gets(what, place))
+        .map(|s| s.name)
+        .collect())
+}
+
+/// The variables to start something with.
+pub fn env(
+    state: &Path,
+    keys: &dyn KeyStore,
+    what: For,
+    place: Place,
+) -> Result<Vec<(String, String)>, String> {
+    env_with(state, keys, what, place, &given())
+}
+
+fn env_with(
+    state: &Path,
+    keys: &dyn KeyStore,
+    what: For,
+    place: Place,
+    given: &[(String, String)],
+) -> Result<Vec<(String, String)>, String> {
+    names(state, what, place)?
+        .into_iter()
+        .map(|n| value(state, keys, &n, given).map(|v| (n, v)))
+        .collect()
+}
+
+/// One secret the user asked for by name, for a command of theirs.
+pub fn one(
+    state: &Path,
+    keys: &dyn KeyStore,
+    name: &str,
+    place: Place,
+) -> Result<(String, String), String> {
+    let all = list(state)?;
+    let s = all
+        .iter()
+        .find(|s| s.name == name)
+        .ok_or_else(|| format!("no secret called {name}"))?;
+    if !s.who.gets(For::User, place) {
+        return Err(format!(
+            "the secret {name} may not leave this computer; `director secrets allow {name} \
+             --machines` changes that"
+        ));
+    }
+    value(state, keys, name, &given()).map(|v| (s.name.clone(), v))
+}
+
+/// What the checks at `place` get. Here, that includes what
+/// `DIRECTOR_SECRET_` variables give them without an entry in the list.
+pub fn for_checks(state: &Path, keys: &dyn KeyStore, place: Place) -> Result<SecretEnv, String> {
+    for_checks_with(state, keys, place, &given())
+}
+
+fn for_checks_with(
+    state: &Path,
+    keys: &dyn KeyStore,
+    place: Place,
+    given: &[(String, String)],
+) -> Result<SecretEnv, String> {
+    let mut vars = env_with(state, keys, For::Checks, place, given)?;
+    if place == Place::Here {
+        // One in the list is for whom the list says.
+        let known = list(state)?;
+        for (n, v) in given {
+            let listed = known.iter().any(|s| s.name.eq_ignore_ascii_case(n));
+            if !listed && check_name(n).is_ok() {
+                vars.push((n.clone(), v.clone()));
+            }
+        }
+    }
+    SecretEnv::new(vars)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use director_providers::keys::MemoryKeys;
+
+    const AGENTS: Who = Who {
+        agents: true,
+        checks: false,
+        machines: false,
+    };
 
     #[test]
     fn values_stay_in_the_keychain_and_agents_get_only_what_is_marked() {
@@ -158,13 +306,13 @@ mod tests {
             tempfile::tempdir().expect("b"),
         );
         let keys = MemoryKeys::default();
-        set(a.path(), &keys, "DB_URL", Some("postgres://hidden"), false).expect("set");
-        set(a.path(), &keys, "API_KEY", Some("two\nlines"), true).expect("set");
+        set(a.path(), &keys, "DB_URL", Some("postgres://hidden"), None).expect("set");
+        set(a.path(), &keys, "API_KEY", Some("two\nlines"), Some(AGENTS)).expect("set");
 
-        let all = env(a.path(), &keys, For::User).expect("env");
+        let all = env(a.path(), &keys, For::User, Place::Here).expect("env");
         assert_eq!(all.len(), 2);
         assert_eq!(
-            env(a.path(), &keys, For::Agent).expect("env"),
+            env(a.path(), &keys, For::Agent, Place::Here).expect("env"),
             [("API_KEY".to_owned(), "two\nlines".to_owned())]
         );
         let text = std::fs::read_to_string(a.path().join(FILE)).expect("file");
@@ -174,12 +322,17 @@ mod tests {
         );
 
         // Another project has neither the names nor the values.
-        assert_eq!(env(b.path(), &keys, For::User), Ok(Vec::new()));
-        assert!(set(b.path(), &keys, "DB_URL", None, true).is_err());
+        assert_eq!(env(b.path(), &keys, For::User, Place::Here), Ok(Vec::new()));
+        assert!(set(b.path(), &keys, "DB_URL", None, Some(AGENTS)).is_err());
 
         // Who gets it changes without giving the value again.
-        set(a.path(), &keys, "DB_URL", None, true).expect("scope");
-        assert_eq!(env(a.path(), &keys, For::Agent).expect("env").len(), 2);
+        set(a.path(), &keys, "DB_URL", None, Some(AGENTS)).expect("scope");
+        assert_eq!(
+            env(a.path(), &keys, For::Agent, Place::Here)
+                .expect("env")
+                .len(),
+            2
+        );
 
         assert_eq!(remove(a.path(), &keys, "DB_URL"), Ok(true));
         assert_eq!(remove(a.path(), &keys, "DB_URL"), Ok(false));
@@ -191,15 +344,74 @@ mod tests {
         let d = tempfile::tempdir().expect("tmp");
         let keys = MemoryKeys::default();
         for bad in ["", "1A", "A-B", "A=B", "A B", "director_home"] {
-            assert!(
-                set(d.path(), &keys, bad, Some("x"), false).is_err(),
-                "{bad}"
-            );
+            assert!(set(d.path(), &keys, bad, Some("x"), None).is_err(), "{bad}");
         }
-        assert!(set(d.path(), &keys, "A", Some(""), false).is_err());
-        set(d.path(), &keys, "Token", Some("x"), false).expect("set");
-        assert!(set(d.path(), &keys, "TOKEN", Some("y"), false).is_err());
-        let e = env(d.path(), &MemoryKeys::default(), For::User).expect_err("gone");
+        assert!(set(d.path(), &keys, "A", Some(""), None).is_err());
+        set(d.path(), &keys, "Token", Some("x"), None).expect("set");
+        assert!(set(d.path(), &keys, "TOKEN", Some("y"), None).is_err());
+        let e = env(d.path(), &MemoryKeys::default(), For::User, Place::Here).expect_err("gone");
         assert!(e.contains("Token"), "{e}");
+    }
+
+    #[test]
+    fn checks_and_machines_get_only_what_is_marked_for_them() {
+        let d = tempfile::tempdir().expect("tmp");
+        let keys = MemoryKeys::default();
+        let who = |checks, machines| {
+            Some(Who {
+                agents: false,
+                checks,
+                machines,
+            })
+        };
+        set(d.path(), &keys, "SHELL_ONLY", Some("aaaa"), None).expect("set");
+        set(d.path(), &keys, "HERE", Some("bbbb"), who(true, false)).expect("set");
+        set(d.path(), &keys, "AWAY", Some("cccc"), who(true, true)).expect("set");
+        set(d.path(), &keys, "FAR_SHELL", Some("dddd"), who(false, true)).expect("set");
+        let checks = |place, given: &[(String, String)]| {
+            let s = for_checks_with(d.path(), &keys, place, given).expect("checks");
+            s.vars().to_vec()
+        };
+        let pair = |n: &str, v: &str| (n.to_owned(), v.to_owned());
+        assert_eq!(
+            checks(Place::Here, &[]),
+            [pair("AWAY", "cccc"), pair("HERE", "bbbb")]
+        );
+        assert_eq!(checks(Place::Machine, &[]), [pair("AWAY", "cccc")]);
+        assert_eq!(
+            names(d.path(), For::User, Place::Machine),
+            Ok(vec!["AWAY".into(), "FAR_SHELL".into()])
+        );
+        assert_eq!(names(d.path(), For::Agent, Place::Machine), Ok(vec![]));
+
+        // The environment wins over the keychain, adds what the list does
+        // not know, and does not change who gets what the list knows.
+        let given = [
+            pair("AWAY", "from-env"),
+            pair("SHELL_ONLY", "from-env"),
+            pair("CI_ONLY", "eeee"),
+            pair("no good", "ffff"),
+        ];
+        assert_eq!(
+            checks(Place::Here, &given),
+            [
+                pair("AWAY", "from-env"),
+                pair("HERE", "bbbb"),
+                pair("CI_ONLY", "eeee")
+            ]
+        );
+        assert_eq!(checks(Place::Machine, &given), [pair("AWAY", "from-env")]);
+
+        // A new value keeps who gets it, and is refused when no check could
+        // keep it out of its output.
+        let kept = set(d.path(), &keys, "AWAY", Some("gggg"), None).expect("set");
+        assert!(kept.checks && kept.machines);
+        assert!(set(d.path(), &keys, "AWAY", Some("12"), None).is_err());
+        assert_eq!(checks(Place::Machine, &[]), [pair("AWAY", "gggg")]);
+
+        assert!(one(d.path(), &keys, "HERE", Place::Here).is_ok());
+        let e = one(d.path(), &keys, "HERE", Place::Machine).expect_err("stays");
+        assert!(e.contains("may not leave"), "{e}");
+        assert!(one(d.path(), &keys, "OTHER", Place::Here).is_err());
     }
 }

@@ -19,6 +19,7 @@ fn spec(program: &str, args: &[&str]) -> Spec {
         args: args.iter().map(OsString::from).collect(),
         cwd: None,
         env: vec![("DIRECTOR_TEST_WORD".into(), "pear".into())],
+        without: Vec::new(),
         size: SIZE,
         prefill: None,
     }

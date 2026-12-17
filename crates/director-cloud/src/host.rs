@@ -201,6 +201,22 @@ pub fn quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 
+/// `vars` as a file a POSIX shell reads with `.`; a value may have several
+/// lines, as keys do.
+fn assignments(vars: &[(String, String)]) -> Result<String, HostError> {
+    let mut text = String::new();
+    for (k, v) in vars {
+        if !valid_env(k) {
+            return Err(HostError::Invalid(format!("{k:?} is not a variable name")));
+        }
+        if v.contains('\0') {
+            return Err(HostError::Invalid(format!("{k} holds a null character")));
+        }
+        text.push_str(&format!("{k}={}\n", quote(v)));
+    }
+    Ok(text)
+}
+
 /// A name for a host, a runtime or a machine: it becomes part of file and
 /// unit names.
 pub fn valid_name(n: &str) -> bool {
@@ -486,20 +502,52 @@ impl Host {
         Ok(out.stdout)
     }
 
+    /// Puts variables on the host for the next [`Self::terminal`], which
+    /// deletes them as it starts. They arrive on standard input: an
+    /// argument could be read by everybody on either side. `None` when
+    /// there are none.
+    pub async fn lend(&self, vars: &[(String, String)]) -> Result<Option<String>, HostError> {
+        // One that was never picked up is gone with the next.
+        const SCRIPT: &str = r#"
+set -eu
+umask 077
+d="$HOME/.director/lent"
+mkdir -p "$d"
+find "$d" -type f -mmin +10 -exec rm -f {} + 2>/dev/null || true
+f=$(mktemp "$d/XXXXXXXXXX")
+cat > "$f"
+printf '%s' "$f"
+"#;
+        if vars.is_empty() {
+            return Ok(None);
+        }
+        let text = assignments(vars)?;
+        let out = self
+            .ok(SCRIPT, &[], text.as_bytes(), Duration::from_secs(60))
+            .await?;
+        Ok(Some(String::from_utf8_lossy(&out).into_owned()))
+    }
+
     /// A command on the host that uses this terminal: a shell, or an agent's
-    /// own interface.
+    /// own interface. `lent` is what [`Self::lend`] returned.
     pub fn terminal(
         &self,
         dir: Option<&str>,
         argv: &[String],
+        lent: Option<&str>,
     ) -> Result<tokio::process::Command, HostError> {
         const SCRIPT: &str = r#"
 [ -z "$1" ] || cd -- "$1" || exit 1
-shift
+if [ -n "$2" ]; then
+  [ -r "$2" ] || { echo "the secrets for this terminal are gone; open it again" >&2; exit 1; }
+  set -a; . "$2"; set +a
+  rm -f -- "$2"
+fi
+shift 2
 [ $# -gt 0 ] || exec "${SHELL:-/bin/sh}" -l
 exec "$@"
 "#;
-        let mut args = vec![dir.unwrap_or("")];
+        let mut args = vec![dir.unwrap_or(""), lent.unwrap_or("")];
         args.extend(argv.iter().map(String::as_str));
         self.command(SCRIPT, &args, true)
     }
@@ -836,16 +884,7 @@ exec "$b" worker
     /// on standard input, never as arguments.
     pub async fn set_env(&self, id: &str, vars: &[(String, String)]) -> Result<(), HostError> {
         service_id(id)?;
-        let mut text = String::new();
-        for (k, v) in vars {
-            if !valid_env(k) {
-                return Err(HostError::Invalid(format!("{k:?} is not a variable name")));
-            }
-            if v.contains(['\n', '\r', '\0']) {
-                return Err(HostError::Invalid(format!("{k} holds a line break")));
-            }
-            text.push_str(&format!("{k}={}\n", quote(v)));
-        }
+        let text = assignments(vars)?;
         const SCRIPT: &str = r#"
 set -eu
 umask 077

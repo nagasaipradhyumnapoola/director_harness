@@ -328,10 +328,12 @@ async fn orchestrated_parallel_development_reaches_the_project_only_verified() {
         board: board.clone(),
         executor: Arc::new(NativeExecutor {
             provider: provider.clone(),
+            secrets: Default::default(),
         }),
         brain: Some(provider.clone()),
         tick: Duration::from_millis(50),
         verified: None,
+        secrets: Default::default(),
     };
     let report = tokio::time::timeout(
         Duration::from_secs(300),
@@ -548,10 +550,14 @@ async fn a_restarted_supervisor_recovers_lost_work() {
         repo: repo.clone(),
         state_dir: state.clone(),
         board: board.clone(),
-        executor: Arc::new(NativeExecutor { provider }),
+        executor: Arc::new(NativeExecutor {
+            provider,
+            secrets: Default::default(),
+        }),
         brain: None,
         tick: Duration::from_millis(50),
         verified: None,
+        secrets: Default::default(),
     };
     let report = tokio::time::timeout(
         Duration::from_secs(120),
@@ -618,10 +624,12 @@ async fn work_with_checks_the_user_does_not_allow_never_starts() {
         board: board.clone(),
         executor: Arc::new(NativeExecutor {
             provider: provider.clone(),
+            secrets: Default::default(),
         }),
         brain: None,
         tick: Duration::from_millis(50),
         verified: None,
+        secrets: Default::default(),
     };
     tokio::time::timeout(
         Duration::from_secs(60),

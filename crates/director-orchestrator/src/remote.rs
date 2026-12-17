@@ -24,7 +24,7 @@ use std::{
 use director_contracts::{ToolSpec, Usage};
 use director_core::{RunConfig, context::HostTools};
 use director_providers::{ModelProvider, ModelRequest, ModelResponse, ProviderError};
-use director_tools::Workspace;
+use director_tools::{SecretEnv, Workspace};
 use director_vcs::{Checkpoint, CheckpointKind, ObjectId, Vcs};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -74,6 +74,9 @@ struct Start {
     tools: Vec<ToolSpec>,
     /// The files come from a system without an executable bit.
     no_exec_bit: bool,
+    /// For the checks there: only what the user lets leave this computer.
+    #[serde(default)]
+    secrets: Vec<(String, String)>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -447,6 +450,7 @@ pub async fn serve(
                 line: line.clone(),
                 name: start.model,
             }),
+            secrets: SecretEnv::new(start.secrets)?,
         };
         let outcome = exec.run(job, line.gone.clone()).await;
         let (mut version, sent) = (None, start.version);
@@ -571,6 +575,7 @@ pub async fn drive(
     job: &Job,
     provider: &dyn ModelProvider,
     mut c: Connection,
+    secrets: &SecretEnv,
 ) -> Result<Outcome, Failed> {
     if let Err(e) = greeted(&mut c.reader).await {
         // What went wrong there arrives on the other stream.
@@ -620,6 +625,7 @@ pub async fn drive(
         model: provider.model_ref().to_owned(),
         tools: job.bus.specs(),
         no_exec_bit: cfg!(windows),
+        secrets: secrets.vars().to_vec(),
     };
     say(&out, &ToWorker::Start(Box::new(start)))
         .await
@@ -727,6 +733,8 @@ pub struct Places {
     board: Board,
     known: Mutex<BTreeMap<String, Arc<dyn Machine>>>,
     load: Arc<Mutex<BTreeMap<String, Load>>>,
+    /// Secrets that the checks on the other machines get.
+    secrets: SecretEnv,
 }
 
 /// One worker less at a place, however it ended.
@@ -748,6 +756,7 @@ impl Places {
         find: Find,
         provider: Arc<dyn ModelProvider>,
         board: Board,
+        secrets: SecretEnv,
     ) -> Self {
         Self {
             here,
@@ -756,6 +765,7 @@ impl Places {
             board,
             known: Mutex::default(),
             load: Arc::default(),
+            secrets,
         }
     }
 
@@ -815,7 +825,7 @@ impl Executor for Places {
             let work = async {
                 let m = self.machine(name).map_err(Failed::NotStarted)?;
                 let c = m.connect().await.map_err(Failed::NotStarted)?;
-                drive(&job, self.provider.as_ref(), c).await
+                drive(&job, self.provider.as_ref(), c, &self.secrets).await
             };
             let r = tokio::select! {
                 r = work => r,
@@ -828,7 +838,12 @@ impl Executor for Places {
                 }
             };
             let (kind, e) = match r {
-                Ok(o) => return o,
+                // Hidden there already; a machine's word is not enough.
+                Ok(mut o) => {
+                    o.summary = self.secrets.redact(&o.summary);
+                    o.failure = o.failure.map(|f| self.secrets.redact(&f));
+                    return o;
+                }
                 Err(Failed::NotStarted(e)) => ("not started", e),
                 Err(Failed::Lost(e)) => ("lost", e),
             };
@@ -996,6 +1011,15 @@ mod tests {
     }
 
     async fn run(s: &Setup, machines: Vec<Arc<Near>>, work_here: bool) -> crate::Report {
+        run_with(s, machines, work_here, SecretEnv::default()).await
+    }
+
+    async fn run_with(
+        s: &Setup,
+        machines: Vec<Arc<Near>>,
+        work_here: bool,
+        secrets: SecretEnv,
+    ) -> crate::Report {
         let mut st = s.board.settings().await.expect("settings");
         st.machines = machines.iter().map(|m| m.name.to_owned()).collect();
         st.work_here = work_here;
@@ -1004,15 +1028,19 @@ mod tests {
             let m = machines.iter().find(|m| m.name == n);
             Ok(m.ok_or("unknown")?.clone() as Arc<dyn Machine>)
         });
-        let here = Arc::new(NativeExecutor { provider: model() });
+        let here = Arc::new(NativeExecutor {
+            provider: model(),
+            secrets: SecretEnv::default(),
+        });
         let sup = Supervisor {
             repo: s.repo.clone(),
             state_dir: s.state.clone(),
             board: s.board.clone(),
-            executor: Arc::new(Places::new(here, find, model(), s.board.clone())),
+            executor: Arc::new(Places::new(here, find, model(), s.board.clone(), secrets)),
             brain: None,
             tick: Duration::from_millis(20),
             verified: None,
+            secrets: SecretEnv::default(),
         };
         let cancel = CancellationToken::new();
         let run = sup.run(None, &cancel);
@@ -1054,6 +1082,46 @@ mod tests {
         );
         // Nothing stays there.
         assert_eq!(std::fs::read_dir(&s.far).expect("far").count(), 0);
+    }
+
+    /// The checks there need a secret, and print it. The ones on the merged
+    /// result here do not have it, so they say what they miss.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn checks_on_a_machine_get_the_secrets_that_may_go_there() {
+        let s = setup().await;
+        let (file, text, check) = if cfg!(windows) {
+            let t = "@echo off\r\necho it is %PROBE%\r\nif not \"%PROBE%\"==\"s3cret-v\" exit /b 1\r\nif not exist ALPHA.txt exit /b 1\r\n";
+            ("check.cmd", t, "check.cmd")
+        } else {
+            let t = "echo \"it is $PROBE\"\n[ \"$PROBE\" = s3cret-v ] && [ -f ALPHA.txt ]\n";
+            ("check.sh", t, "sh check.sh")
+        };
+        std::fs::write(s.repo.join(file), text).expect("write");
+        let mut st = s.board.settings().await.expect("settings");
+        st.integration_checks = vec![check.into()];
+        s.board.save_settings(&st).await.expect("settings");
+        let item = NewItem {
+            key: None,
+            title: "write GAMMA".into(),
+            objective: "Create ALPHA.txt containing ALPHA".into(),
+            checks: vec![check.into()],
+            depends_on: vec![],
+        };
+        s.board
+            .add_items(&[item], "user", None, 0, 10)
+            .await
+            .expect("items");
+        let secrets = SecretEnv::new(vec![("PROBE".into(), "s3cret-v".into())]).expect("secret");
+        run_with(&s, vec![near(&s, "box")], false, secrets).await;
+        let items = s.board.items().await.expect("items");
+        let i = items
+            .iter()
+            .find(|i| i.title == "write GAMMA")
+            .expect("item");
+        // It verified there, and only the check here held it back.
+        assert_eq!(i.status, Status::Rejected, "{i:?}");
+        let ev = s.board.recent_events(200).await.expect("events");
+        assert!(!format!("{items:?} {ev:?}").contains("s3cret-v"));
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -1163,7 +1231,7 @@ mod tests {
             said: Arc::default(),
             keep: Box::new(()),
         };
-        let out = drive(&job, model().as_ref(), c).await;
+        let out = drive(&job, model().as_ref(), c, &SecretEnv::default()).await;
         let kept = copy.join("kept.txt").exists();
         (far.await.expect("far"), out, kept)
     }
@@ -1235,7 +1303,9 @@ mod tests {
             said: Arc::default(),
             keep: Box::new(()),
         };
-        let out = drive(&job, &Refuses, c).await.expect("outcome");
+        let out = drive(&job, &Refuses, c, &SecretEnv::default())
+            .await
+            .expect("outcome");
         assert!(!out.verified);
         let why = out.failure.expect("why");
         assert!(why.contains("401") && why.contains("k-1234"), "{why}");

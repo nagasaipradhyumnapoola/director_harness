@@ -5,7 +5,7 @@ use std::{path::Path, process::Stdio, time::Duration};
 use serde_json::Value;
 use tokio::{io::AsyncReadExt, process::Command};
 
-use crate::{Output, ToolError, ToolLimits, Workspace, arg_opt_u64, arg_str};
+use crate::{Output, SecretEnv, ToolError, ToolLimits, Workspace, arg_opt_u64, arg_str};
 use director_contracts::ToolStatus;
 
 /// Result of one shell command.
@@ -188,6 +188,28 @@ pub async fn run_shell(
     cwd: &Path,
     timeout: Duration,
 ) -> std::io::Result<CommandOutput> {
+    run_with(command, cwd, timeout, &[]).await
+}
+
+/// As [`run_shell`], for a command the user chose to check work with: it
+/// gets the secrets, and its output comes back without their values.
+pub async fn run_check(
+    command: &str,
+    cwd: &Path,
+    timeout: Duration,
+    secrets: &SecretEnv,
+) -> std::io::Result<CommandOutput> {
+    let mut r = run_with(command, cwd, timeout, secrets.vars()).await?;
+    r.output = secrets.redact(&r.output);
+    Ok(r)
+}
+
+async fn run_with(
+    command: &str,
+    cwd: &Path,
+    timeout: Duration,
+    extra: &[(String, String)],
+) -> std::io::Result<CommandOutput> {
     let mut cmd = shell_command(command);
     cmd.current_dir(cwd)
         .stdin(Stdio::null())
@@ -201,6 +223,7 @@ pub async fn run_shell(
             cmd.env(name, value);
         }
     }
+    cmd.envs(extra.iter().map(|(k, v)| (k, v)));
     let mut child = cmd.spawn()?;
     let pid = child.id();
     let mut stdout = child.stdout.take();

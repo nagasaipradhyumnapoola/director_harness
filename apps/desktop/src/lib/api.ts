@@ -496,7 +496,15 @@ export type FileEntry = { name: string; kind: "dir" | "file" | "link" | "other";
 
 /** A project's environment variable, kept in the OS keychain. Its value
  *  cannot be read back. */
-export type Secret = { name: string; agents: boolean };
+export type Secret = {
+  name: string;
+  /** Agents in terminals get it. */
+  agents: boolean;
+  /** The commands that check work get it, also when nobody watches. */
+  checks: boolean;
+  /** All of that on the user's other machines too. */
+  machines: boolean;
+};
 
 export class Client {
   constructor(readonly conn: Connection) {}
@@ -626,7 +634,7 @@ export class Client {
   runtimeOn = (project: string, host: string) =>
     this.call<RuntimeOnHost>("GET", `/projects/${project}/hosts/${host}`);
   deploy = (project: string, host: string, o: DeployOptions) =>
-    this.call<{ host: string; dir: string; sent: string[] }>("POST", `/projects/${project}/hosts/${host}/deploy`, o);
+    this.call<{ host: string; dir: string; sent: string[]; kept: string[] }>("POST", `/projects/${project}/hosts/${host}/deploy`, o);
   stopRuntime = (project: string, host: string) =>
     this.call<unknown>("POST", `/projects/${project}/hosts/${host}/stop`, {});
   undeploy = (project: string, host: string, relay_admin?: string) =>

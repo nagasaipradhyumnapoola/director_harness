@@ -7,7 +7,7 @@ use std::{collections::BTreeMap, path::PathBuf, sync::Arc, time::Duration};
 use chrono::Utc;
 use director_contracts::Usage;
 use director_providers::{Message, ModelProvider};
-use director_tools::Workspace;
+use director_tools::{SecretEnv, Workspace};
 use director_vcs::{Checkpoint, CheckpointKind, ObjectId, Vcs};
 use serde::Serialize;
 use serde_json::json;
@@ -87,6 +87,8 @@ pub struct Supervisor {
     /// Told each version of the project that holds integrated work and
     /// passed that work's checks.
     pub verified: Option<tokio::sync::mpsc::UnboundedSender<ObjectId>>,
+    /// Secrets for the checks on the merged result.
+    pub secrets: SecretEnv,
 }
 
 fn short(id: &ObjectId) -> String {
@@ -287,6 +289,7 @@ impl Supervisor {
             &base,
             &checks,
             Duration::from_secs(settings.check_seconds),
+            &self.secrets,
             cp,
             &item.id,
             &mut outside,

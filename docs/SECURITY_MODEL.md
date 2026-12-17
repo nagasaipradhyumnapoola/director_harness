@@ -31,7 +31,8 @@ User source code · API keys and OAuth sessions · cloud credentials · project 
 | A host or provider answers with hostile text | escape sequences in a name, log or error | treated as untrusted, control characters removed before printing | 9 |
 | Money is spent unnoticed | the price rose, or the answer to a create request was lost | accepted price checked again before creating; a machine is recorded before it is requested and kept until deleted | 9 |
 | A prompt runs as a command | `& del ...` in an agent's first prompt, or an escape sequence that presses Enter | passed as one argument, or typed without control characters and without Enter; never on a batch file's command line | 9 |
-| A project secret leaks | it is written to the project, synced to another device, or read by an agent nobody meant to have it | values only in the OS keychain, names kept out of checkpoints and sync, agents get only what is marked for them, values never returned by the API; not protected from programs that run as the user | 9 |
+| A project secret leaks | it is written to the project, synced to another device, or read by an agent nobody meant to have it | values only in the OS keychain, names kept out of checkpoints and sync, agents, checks and other machines each get only what is marked for them, values never returned by the API; not protected from programs that run as the user | 9 |
+| A check's secret reaches a model or a log | a failing test prints the database address it was given | the value is taken out of the output before evidence, traces, the model or the board see it, in its usual spellings; `DIRECTOR_SECRET_` variables are withheld from agents and terminals; code the model wrote can still use or send the secret while the check runs, so it should be a test account | 9 |
 | The Files view leaves the project | `../` in a path, or a link in the repository that leads to `/etc` or the home folder | checked where the files are, with links followed: by the server here, and by the script that reads or writes on the other machine; a file on another machine that is itself a link is refused; files are served as downloads, never as a type a browser runs | 9 |
 | A repository's recipe runs something | a tool named `../evil`, a setup command, or `NODE_OPTIONS` in its variables | names are plain program names, only known tools are run and only for their version, commands and variables are shown and need a yes each time, and a secret the recipe asks for is given only when the user names it | 9 |
 | A machine that runs a worker is compromised | it claims "verified", sends other files, asks for endless model calls, or looks for keys | calls are counted and capped here, objects must match their ids, paths are checked on writing, the checks run again here on the merged result, and no key, provider error text or history is sent. What remains: it reads the project's files, and code it wrote is run here by the checks, as code from a worker here is; turn on approval to look first | 9 |
@@ -48,7 +49,7 @@ User source code · API keys and OAuth sessions · cloud credentials · project 
 ## Open item: model-run commands are not OS-sandboxed yet (raised 2026-12-08)
 
 `run_command` and external agents run with the user's own OS permissions, limited only to the workspace as their working directory. In place now:
-- An environment allowlist: secrets never reach model-run commands.
+- An environment allowlist: secrets never reach model-run commands. The checks the user allowed get the secrets marked for them (ADR-038).
 - Timeouts that kill the whole process tree.
 - External agents default to their own edit-only or sandboxed mode (`--agent-permissions edits`).
 

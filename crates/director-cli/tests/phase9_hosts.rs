@@ -150,7 +150,34 @@ async fn a_machine_does_the_work(laptop: &mut Laptop, m: &Machine, relay: &str, 
     assert!(!ok && err.contains("cloud push"), "{err}");
 
     laptop.ok(&["cloud", "push"]).await;
+    // Two secrets for the checks; one may leave this computer. The other
+    // has no value, so looking for it would be an error.
+    let secret = "first line\nit's $HOME `id` \"x\"";
+    laptop
+        .env
+        .push(("DIRECTOR_SECRET_PROBE_KEY".into(), secret.into()));
+    let state = std::fs::read_dir(laptop.home.join("projects"))
+        .expect("projects")
+        .flatten()
+        .next()
+        .expect("state")
+        .path();
+    std::fs::write(
+        state.join("secrets.json"),
+        r#"[{"name":"PROBE_KEY","checks":true,"machines":true},
+            {"name":"STAYS_9F2","checks":true}]"#,
+    )
+    .expect("write");
     let d = laptop.json(&deploy).await;
+    assert!(d["sent"].to_string().contains("\"PROBE_KEY\""), "{d}");
+    assert_eq!(d["kept"], serde_json::json!(["STAYS_9F2"]), "{d}");
+    secrets_reach_the_machine(laptop, m, secret).await;
+    // Work that starts here would need the other one's value as well.
+    std::fs::write(
+        state.join("secrets.json"),
+        r#"[{"name":"PROBE_KEY","checks":true,"machines":true}]"#,
+    )
+    .expect("write");
     assert_eq!(d["runtime"]["running"], true, "{d}");
     assert!(d["cloud_version"].is_string(), "{d}");
     // Names of what was sent are shown, never values.
@@ -269,6 +296,31 @@ async fn a_machine_does_the_work(laptop: &mut Laptop, m: &Machine, relay: &str, 
         .await;
     assert!(!ok && err.contains("title"), "{err:?}");
     assert!(!err.contains(['\u{1b}', '\u{7}']), "{err:?}");
+}
+
+/// The runtime's secrets are in its file, a terminal gets them when asked,
+/// and nothing of them is left behind or in anybody's arguments.
+async fn secrets_reach_the_machine(laptop: &Laptop, m: &Machine, secret: &str) {
+    let shell = async |more: &[&str], script: &str| {
+        let mut a = vec!["host", "shell", "box", "--dir", &m.dir];
+        a.extend(more);
+        a.extend(["--", "sh", "-c", script]);
+        laptop.ok(&a).await
+    };
+    let kept = shell(
+        &[],
+        "set -a; for e in \"$HOME\"/.director/runtimes/*/env; do . \"$e\"; done; \
+         printf '<%s>' \"$DIRECTOR_SECRET_PROBE_KEY\"",
+    )
+    .await;
+    assert_eq!(kept.replace('\r', ""), format!("<{secret}>"));
+
+    let show = "printf '<%s>' \"$PROBE_KEY\"; ls -A \"$HOME/.director/lent\" 2>/dev/null; :";
+    let lent = shell(&["--secrets"], show).await;
+    assert_eq!(lent.replace('\r', ""), format!("<{secret}>"));
+    for without in [&[][..], &["--secrets=agents"]] {
+        assert_eq!(shell(without, show).await.trim(), "<>");
+    }
 }
 
 /// What the app's Files view asks for: files of the project's folder on the

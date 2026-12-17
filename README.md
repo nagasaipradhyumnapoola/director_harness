@@ -264,7 +264,15 @@ director secrets set DATABASE_URL        # asks for the value
 director secrets run -- npm test         # has DATABASE_URL in its environment
 ```
 
-Shells in the Terminal view get them too. Agents get only the ones you mark for agents.
+Shells in the Terminal view get them too. Anything else gets only what you allow:
+
+```
+director secrets allow DATABASE_URL --checks             # the commands that check work
+director secrets allow DATABASE_URL --checks --machines  # the same on your other machines
+director secrets allow DATABASE_URL --agents             # agents you start in a terminal
+```
+
+Each call replaces the earlier choice. `--checks` is also for runs nobody watches. The model and its own commands never get the value, and it is hidden in what the checks print. The checks do run code the model wrote, so use a test account. Deploy again after a change: a machine keeps what it was given. Where there is no keychain, set `DIRECTOR_SECRET_DATABASE_URL` instead.
 
 `director relay serve` runs a small relay for devices without shared storage; `director cloud pair phone` prints a link that opens its web client on a phone.
 
@@ -287,7 +295,7 @@ Rust + Tokio, SQLite (SQLx, FTS5), Axum local API, Tauri 2 + React + TypeScript 
 |---|---|
 | [MASTER_REQUIREMENTS](docs/MASTER_REQUIREMENTS.md) | Requirements R-001…R-096 with phase and acceptance test |
 | [ARCHITECTURE](docs/ARCHITECTURE.md) | Process model, layers, storage |
-| [ARCHITECTURE_DECISIONS](docs/ARCHITECTURE_DECISIONS.md) | ADR-001…ADR-037 |
+| [ARCHITECTURE_DECISIONS](docs/ARCHITECTURE_DECISIONS.md) | ADR-001…ADR-038 |
 | [RUNTIME_CONTRACTS](docs/RUNTIME_CONTRACTS.md) | Records, state machine, local API draft |
 | [SECURITY_MODEL](docs/SECURITY_MODEL.md) | Trust boundaries, threats, defaults |
 | [HARNESS_RESEARCH](docs/HARNESS_RESEARCH.md) | Benchmarks and harness research with sources |

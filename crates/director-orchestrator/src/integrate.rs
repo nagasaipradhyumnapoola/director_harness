@@ -5,7 +5,7 @@
 
 use std::{path::Path, time::Duration};
 
-use director_tools::{Workspace, run_shell};
+use director_tools::{SecretEnv, Workspace, run_check};
 use director_vcs::{Checkpoint, CheckpointKind, ObjectId, Vcs};
 
 /// What integration did.
@@ -40,6 +40,7 @@ pub async fn integrate(
     base: &ObjectId,
     checks: &[String],
     check_timeout: Duration,
+    secrets: &SecretEnv,
     cp: Checkpoint,
     label: &str,
     outside: &mut Option<ObjectId>,
@@ -68,7 +69,7 @@ pub async fn integrate(
         .map_err(|e| e.to_string())?;
     let mut failed = Vec::new();
     for c in checks {
-        let out = run_shell(c, staged.root(), check_timeout)
+        let out = run_check(c, staged.root(), check_timeout, secrets)
             .await
             .map_err(|e| format!("running `{c}`: {e}"))?;
         if out.timed_out || out.exit_code != Some(0) {

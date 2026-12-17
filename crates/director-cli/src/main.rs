@@ -36,7 +36,7 @@ use director_core::{
     RunConfig, RunResult, context::TaskContext, policy::Policies, run_task_with,
 };
 use director_providers::{HttpProvider, PRESETS};
-use director_tools::{ToolLimits, Toolbox, Workspace};
+use director_tools::{SecretEnv, ToolLimits, Toolbox, Workspace};
 use serde_json::json;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -801,6 +801,24 @@ async fn run(args: RunArgs) -> Result<ExitCode> {
         |p| director_providers::ModelProvider::model_ref(p).to_owned(),
     );
 
+    // Before the task exists: a secret that is gone stops the run here.
+    let has_checks = goal
+        .acceptance_criteria
+        .iter()
+        .any(|c| c.check_command.is_some());
+    let secrets = if has_checks {
+        secrets_cmd::for_checks(
+            &state_dir(&repo, args.state_dir.clone())?,
+            director_core::secrets::Place::Here,
+        )?
+    } else {
+        SecretEnv::default()
+    };
+    if !secrets.is_empty() {
+        let names: Vec<&str> = secrets.names().collect();
+        eprintln!("secrets for the checks: {}", names.join(", "));
+    }
+
     let (tx, rx) = mpsc::unbounded_channel();
     let printer = tokio::spawn(print_events(rx, args.json));
     let mut kernel = Kernel::start(journal, goal, &backend_ref, limits, Some(tx)).await?;
@@ -887,6 +905,7 @@ async fn run(args: RunArgs) -> Result<ExitCode> {
     let cfg = RunConfig {
         pricing,
         review_pricing,
+        secrets,
         profile: selection.profile,
         profile_reasons: selection.reasons,
         model_tier: tier,

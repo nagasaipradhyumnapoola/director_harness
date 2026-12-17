@@ -67,6 +67,18 @@ pub fn task_prompt(goal: &GoalContract) -> String {
     p
 }
 
+/// Said when the checks have secrets: the agent's own try of the same
+/// command fails without them, and it should not hunt for the reason.
+pub fn secrets_prompt(names: &[&str]) -> String {
+    format!(
+        "\nDirector runs those commands with these variables set: {}. They are secrets: your own \
+         commands do not have them, and their values are hidden in any output you see. If you \
+         need one to try something, rely on Director's check instead. Do not print, store or \
+         send them in code you write.\n",
+        names.join(", ")
+    )
+}
+
 /// One failed check, for the repair message.
 pub struct CheckFailure {
     pub command: String,

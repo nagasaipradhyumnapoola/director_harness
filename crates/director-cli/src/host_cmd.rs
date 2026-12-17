@@ -9,11 +9,13 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, Result, bail};
-use clap::{Args, Subcommand};
+use anyhow::{Context, Result, anyhow, bail};
+use clap::{Args, Subcommand, ValueEnum};
 use director_cloud::host::{self, Host, Hosts, Probe, Reach, Service};
 use director_cloud::runtime::price_args;
 use director_contracts::Pricing;
+use director_core::secrets::{self, For, Place};
+use director_tools::{GIVEN, SecretEnv};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -116,6 +118,14 @@ pub enum HostCommand {
         /// Start in this folder.
         #[arg(long)]
         dir: Option<String>,
+        /// With the secrets of the project in --repo that may go to your
+        /// machines: all of them, or with `=agents` those agents may have.
+        #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "all")]
+        secrets: Option<LentTo>,
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
         #[arg(last = true)]
         command: Vec<String>,
     },
@@ -203,6 +213,13 @@ pub struct DeployArgs {
     pub idle_exit_minutes: Option<u64>,
 }
 
+/// Whose secrets a terminal on a machine gets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum LentTo {
+    All,
+    Agents,
+}
+
 /// Where this project runs on one host: `<state>/cloud/hosts.json`. The
 /// `cloud` folder never leaves this device.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -272,6 +289,12 @@ fn home() -> Result<PathBuf> {
 
 pub(crate) fn find(name: &str) -> Result<Host> {
     Ok(Hosts::load(&home()?)?.get(name)?.clone())
+}
+
+/// The project's secrets that may go to a machine, for `what`.
+fn project_secrets(state: &Path, what: For) -> Result<Vec<(String, String)>> {
+    let keys = director_providers::keys::default_store();
+    secrets::env(state, keys.as_ref(), what, Place::Machine).map_err(|e| anyhow!(e))
 }
 
 /// The project's folder on one machine, when it is there.
@@ -432,9 +455,35 @@ pub async fn run(args: HostArgs) -> Result<()> {
             say!("{} bytes to {name}:{remote}", b.len());
             Ok(())
         }
-        HostCommand::Shell { name, dir, command } => {
-            let status = find(&name)?
-                .terminal(dir.as_deref(), &command)?
+        HostCommand::Shell {
+            name,
+            dir,
+            secrets,
+            repo,
+            state_dir,
+            command,
+        } => {
+            let h = find(&name)?;
+            let lent = match secrets {
+                None => None,
+                Some(to) => {
+                    let what = match to {
+                        LentTo::All => For::User,
+                        LentTo::Agents => For::Agent,
+                    };
+                    let state = cloud_cmd::project_state(&repo, state_dir)?;
+                    let vars = project_secrets(&state, what)?;
+                    if vars.is_empty() {
+                        eprintln!(
+                            "No secret of this project may go there: `director secrets allow \
+                             <NAME> --machines`."
+                        );
+                    }
+                    h.lend(&vars).await?
+                }
+            };
+            let status = h
+                .terminal(dir.as_deref(), &command, lent.as_deref())?
                 .status()
                 .await?;
             if !status.success() {
@@ -712,6 +761,16 @@ async fn deploy(a: DeployArgs, json: bool) -> Result<()> {
         let v = std::env::var(k).with_context(|| format!("{k} is not set here"))?;
         env.push((k.clone(), v));
     }
+    // For the checks of the jobs it runs. They are looked up before the
+    // machine is touched, so one that is gone stops this.
+    let state = cloud_cmd::project_state(&a.on.repo, a.on.state_dir.clone())?;
+    let for_checks = project_secrets(&state, For::Checks)?;
+    SecretEnv::new(for_checks.clone()).map_err(|e| anyhow!(e))?;
+    let here = secrets::names(&state, For::Checks, Place::Here).map_err(|e| anyhow!(e))?;
+    let kept: Vec<String> = here
+        .into_iter()
+        .filter(|n| !for_checks.iter().any(|(k, _)| k == n))
+        .collect();
     let p = h.probe().await?;
     // Before the machine gets anything: what does not run there should not
     // go there.
@@ -752,8 +811,16 @@ async fn deploy(a: DeployArgs, json: bool) -> Result<()> {
     // A runtime already there must not work in the copy while it changes.
     h.stop(&id).await?;
     env.splice(0..0, hand.env);
+    env.extend(
+        for_checks
+            .into_iter()
+            .map(|(n, v)| (format!("{GIVEN}{n}"), v)),
+    );
     h.set_env(&id, &env).await?;
-    let sent: Vec<&str> = env.iter().map(|(k, _)| k.as_str()).collect();
+    let sent: Vec<&str> = env
+        .iter()
+        .map(|(k, _)| k.strip_prefix(GIVEN).unwrap_or(k))
+        .collect();
     let out = h
         .director(
             &id,
@@ -789,7 +856,7 @@ async fn deploy(a: DeployArgs, json: bool) -> Result<()> {
     }
     if json {
         return print_json(&json!({
-            "host": h.name, "dir": dir, "runtime": s, "sent": sent,
+            "host": h.name, "dir": dir, "runtime": s, "sent": sent, "kept": kept,
             "cloud_version": joined["catch_up"]["cloud_version"], "lacks": lacks,
         }));
     }
@@ -800,6 +867,12 @@ async fn deploy(a: DeployArgs, json: bool) -> Result<()> {
             h.name,
             p.user,
             sent.join(", ")
+        );
+    }
+    for n in &kept {
+        say!(
+            "Its checks do not get {n}, which may not leave this computer (`director secrets \
+             allow {n} --checks --machines`, then deploy again)."
         );
     }
     for l in &lacks {

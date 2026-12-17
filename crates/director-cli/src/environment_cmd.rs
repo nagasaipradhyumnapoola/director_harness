@@ -9,7 +9,7 @@ use clap::{Args, Subcommand, ValueEnum};
 use director_agents::{detect, shim};
 use director_cloud::host::{Host, Probe};
 use director_core::recipe::{self, ASKED, Lack, Machine, Recipe};
-use director_core::secrets::{self, For};
+use director_core::secrets::{self, Place};
 use director_core::skill_assist::printable;
 use serde_json::json;
 
@@ -46,7 +46,8 @@ enum EnvironmentCommand {
         yes: bool,
         /// Hand this secret of the project to the commands (repeatable).
         /// They get no other, whatever the recipe asks for.
-        #[arg(long = "secret", value_name = "NAME", conflicts_with = "host")]
+        /// On another machine it must be one that may go there.
+        #[arg(long = "secret", value_name = "NAME")]
         secrets: Vec<String>,
     },
     /// Print the recipe in another format.
@@ -296,8 +297,8 @@ async fn setup(
     };
     // All of it is the repository's choice, the variables too: some of them
     // make a program load code.
-    let place = host.unwrap_or("this machine");
-    println!("From {}, to run on {place}:", recipe::FILE);
+    let where_ = host.unwrap_or("this machine");
+    println!("From {}, to run on {where_}:", recipe::FILE);
     for (k, v) in &r.env {
         println!("  {k}={}", printable(v, true));
     }
@@ -309,25 +310,25 @@ async fn setup(
     }
     // The recipe says what it would like. Only the user hands it over.
     for n in r.secrets.iter().filter(|n| !allowed.contains(n)) {
-        let how = if host.is_some() {
-            "secrets are not sent to other machines"
-        } else {
-            "add --secret with its name to hand it over"
-        };
-        println!("It asks for the secret {n} and does not get it: {how}.");
+        println!(
+            "It asks for the secret {n} and does not get it: add --secret with its name to hand \
+             it over."
+        );
     }
     if !yes && !crate::machine_cmd::confirm("Run this?") {
         bail!("nothing was run");
     }
-    let mut env: Vec<(String, String)> = r.env.clone().into_iter().collect();
-    if !allowed.is_empty() {
-        let keys = director_providers::keys::default_store();
-        let mine = secrets::env(state, keys.as_ref(), For::User).map_err(|e| anyhow!(e))?;
-        for n in allowed {
-            let s = mine.iter().find(|(k, _)| k == n);
-            env.push(s.with_context(|| format!("no secret called {n}"))?.clone());
-        }
-    }
+    let env: Vec<(String, String)> = r.env.clone().into_iter().collect();
+    let place = if there.is_some() {
+        Place::Machine
+    } else {
+        Place::Here
+    };
+    let keys = director_providers::keys::default_store();
+    let handed = allowed
+        .iter()
+        .map(|n| secrets::one(state, keys.as_ref(), n, place).map_err(|e| anyhow!(e)))
+        .collect::<Result<Vec<_>>>()?;
     for c in &r.setup {
         println!("> {}", printable(c, true));
         let status = match &there {
@@ -335,12 +336,17 @@ async fn setup(
                 let mut argv = vec!["env".to_owned()];
                 argv.extend(env.iter().map(|(k, v)| format!("{k}={v}")));
                 argv.extend(["sh", "-c", c].map(str::to_owned));
-                h.terminal(Some(dir), &argv)?.status().await?
+                // Not in the arguments, which others there could read.
+                let lent = h.lend(&handed).await?;
+                h.terminal(Some(dir), &argv, lent.as_deref())?
+                    .status()
+                    .await?
             }
             None => {
                 shell(c)
                     .current_dir(repo)
                     .envs(env.clone())
+                    .envs(handed.clone())
                     .status()
                     .await?
             }
@@ -353,7 +359,7 @@ async fn setup(
             );
         }
     }
-    println!("The project is set up on {place}.");
+    println!("The project is set up on {where_}.");
     Ok(())
 }
 

@@ -349,7 +349,9 @@ export function CloudView({ client, project }: { client: Client; project: Projec
             void act(`Starting on ${host}`, async () => {
               if (price && o.model) await client.setPrice(o.model, price);
               const r = await client.deploy(project.id, host, o);
-              return `Running on ${r.host}, in ${r.dir}.${r.sent.length ? ` It now holds: ${r.sent.join(", ")}.` : ""}`;
+              const holds = r.sent.length ? ` It now holds: ${r.sent.join(", ")}.` : "";
+              const kept = r.kept.length ? ` Its checks do not get ${r.kept.join(", ")}: not allowed on your machines.` : "";
+              return `Running on ${r.host}, in ${r.dir}.${holds}${kept}`;
             });
           }}
         />

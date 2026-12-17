@@ -84,6 +84,8 @@ pub struct Spec {
     pub args: Vec<OsString>,
     pub cwd: Option<PathBuf>,
     pub env: Vec<(String, OsString)>,
+    /// Variables of this process that the program does not get.
+    pub without: Vec<OsString>,
     pub size: Size,
     /// Text put on the program's input line once it is up. Enter is left to
     /// the user: the program may be showing a question instead, such as
@@ -174,6 +176,9 @@ impl Terminals {
         cmd.args(&spec.args);
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
+        for k in &spec.without {
+            cmd.env_remove(k);
+        }
         for (k, v) in &spec.env {
             cmd.env(k, v);
         }

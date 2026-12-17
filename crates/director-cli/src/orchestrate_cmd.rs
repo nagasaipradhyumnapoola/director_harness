@@ -6,7 +6,7 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand};
-use director_core::spending::By;
+use director_core::{secrets::Place, spending::By};
 use director_orchestrator::{
     Board, NativeExecutor, NewItem, Settings, Status, Supervisor,
     remote::{Find, Places},
@@ -350,8 +350,13 @@ pub async fn run(args: OrchestrateArgs) -> Result<std::process::ExitCode> {
                     on_signal.cancel();
                 }
             });
+            let secrets = crate::secrets_cmd::for_checks(&state, Place::Here)?;
+            // What may not leave this computer is missing there, and the
+            // checks that need it fail there.
+            let away = crate::secrets_cmd::for_checks(&state, Place::Machine)?;
             let here = Arc::new(NativeExecutor {
                 provider: workers.clone(),
+                secrets: secrets.clone(),
             });
             let project = repo.clone();
             let find: Find = Box::new(move |name| {
@@ -369,10 +374,11 @@ pub async fn run(args: OrchestrateArgs) -> Result<std::process::ExitCode> {
                 repo: repo.clone(),
                 state_dir: state.clone(),
                 board: board.clone(),
-                executor: Arc::new(Places::new(here, find, workers, board.clone())),
+                executor: Arc::new(Places::new(here, find, workers, board.clone(), away)),
                 brain,
                 tick: Duration::from_millis(500),
                 verified: Some(verified),
+                secrets,
             };
             let report = sup.run(goal.as_deref(), &cancel).await;
             // With the sender gone, the push under way is the last.

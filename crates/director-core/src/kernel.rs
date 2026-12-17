@@ -12,7 +12,7 @@ use director_contracts::{
 };
 
 use director_tools::{
-    ContentDigest, Workspace, bound, digest_async, protected_digest_async, run_shell,
+    ContentDigest, SecretEnv, Workspace, bound, digest_async, protected_digest_async, run_check,
 };
 use tokio::sync::mpsc;
 
@@ -58,6 +58,8 @@ pub struct Kernel {
     digest: Option<ContentDigest>,
     environment: String,
     last_check_time: Duration,
+    /// What the checks get, and nothing else does.
+    secrets: SecretEnv,
     /// Protected files as the run found them, once bound.
     protected_start: Option<BTreeMap<String, String>>,
     /// Protected files that currently differ from the start.
@@ -92,8 +94,13 @@ struct CheckRun {
     traces: Vec<TraceFailure>,
 }
 
-async fn execute_check(command: &str, root: &std::path::Path, timeout: Duration) -> CheckRun {
-    match run_shell(command, root, timeout).await {
+async fn execute_check(
+    command: &str,
+    root: &std::path::Path,
+    timeout: Duration,
+    secrets: &SecretEnv,
+) -> CheckRun {
+    match run_check(command, root, timeout, secrets).await {
         Ok(r) if r.timed_out => CheckRun {
             status: CriterionStatus::Failed,
             observed: format!("timed out after {}s", timeout.as_secs()),
@@ -181,6 +188,7 @@ impl Kernel {
             digest: None,
             environment: gate::environment(),
             last_check_time: Duration::ZERO,
+            secrets: SecretEnv::default(),
             protected_start: None,
             tampered: Vec::new(),
             start_digest: None,
@@ -445,6 +453,11 @@ impl Kernel {
         &self.tampered
     }
 
+    /// Secrets for the checks of this run.
+    pub fn give_checks(&mut self, secrets: SecretEnv) {
+        self.secrets = secrets;
+    }
+
     /// Runs every deterministic check against the current workspace version
     /// and journals the evidence. The model never sees or picks the commands'
     /// results before they are recorded.
@@ -503,7 +516,7 @@ impl Kernel {
                 observed,
                 limitations,
                 traces,
-            } = execute_check(&command, ws.root(), timeout).await;
+            } = execute_check(&command, ws.root(), timeout, &self.secrets).await;
             results.push((criterion_id, command, status, observed, limitations, traces));
         }
 
@@ -625,7 +638,7 @@ impl Kernel {
                 s
             };
             let expected = signatures(&before.traces);
-            let again = execute_check(&command, ws.root(), timeout).await;
+            let again = execute_check(&command, ws.root(), timeout, &self.secrets).await;
             ran = true;
             all_same &= again.status == before.status && signatures(&again.traces) == expected;
         }

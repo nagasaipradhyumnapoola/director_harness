@@ -454,7 +454,7 @@ async fn queue(
     cloud(&s, &p, args, vec![]).await
 }
 
-fn on(p: &Project) -> [String; 2] {
+pub(super) fn on(p: &Project) -> [String; 2] {
     [
         format!("--repo={}", p.repo.display()),
         format!("--state-dir={}", p.state_dir.display()),

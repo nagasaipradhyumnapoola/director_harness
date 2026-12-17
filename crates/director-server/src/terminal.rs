@@ -14,7 +14,7 @@ use axum::{Json, Router};
 use director_agents::registry::{AGENTS, AgentSpec, find};
 use director_agents::{detect, shim};
 use director_core::home::Project;
-use director_core::secrets::{self, For};
+use director_core::secrets::{self, For, Place, Who};
 use director_terminal::{Attached, Event, Info, Size, Spec, TerminalError};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -150,6 +150,16 @@ struct Open {
     size: Size,
 }
 
+impl Open {
+    const fn gets(&self) -> For {
+        if self.agent.is_some() {
+            For::Agent
+        } else {
+            For::User
+        }
+    }
+}
+
 async fn open(
     State(s): State<AppState>,
     UrlPath(id): UrlPath<String>,
@@ -160,12 +170,7 @@ async fn open(
         Some(h) => on_host(&s, &p, h, &b)?,
         None => {
             let mut spec = here(&p, &b)?;
-            let who = if b.agent.is_some() {
-                For::Agent
-            } else {
-                For::User
-            };
-            spec.env = secrets::env(&p.state_dir, s.0.keys.as_ref(), who)
+            spec.env = secrets::env(&p.state_dir, s.0.keys.as_ref(), b.gets(), Place::Here)
                 .map_err(ApiError::bad)?
                 .into_iter()
                 .map(|(k, v)| (k, v.into()))
@@ -190,8 +195,9 @@ struct SetSecret {
     name: String,
     /// Without it, one that exists keeps its value.
     value: Option<String>,
-    #[serde(default)]
-    agents: bool,
+    /// All of them are given each time: what is left out is off.
+    #[serde(flatten)]
+    who: Who,
 }
 
 async fn set_secret(
@@ -201,7 +207,7 @@ async fn set_secret(
 ) -> ApiResult {
     let p = project(&s, &id)?;
     let (keys, value) = (s.0.keys.as_ref(), b.value.as_deref());
-    secrets::set(&p.state_dir, keys, &b.name, value, b.agents).map_err(ApiError::bad)?;
+    secrets::set(&p.state_dir, keys, &b.name, value, Some(b.who)).map_err(ApiError::bad)?;
     Ok(Json(json!({"saved": true})))
 }
 
@@ -247,6 +253,7 @@ fn here(p: &Project, b: &Open) -> Result<Spec, ApiError> {
         args: Vec::new(),
         cwd: Some(plain(&p.repo)),
         env: Vec::new(),
+        without: director_tools::given_names(),
         size: b.size,
         prefill: None,
     };
@@ -298,6 +305,14 @@ fn on_host(s: &AppState, p: &Project, host: &str, b: &Open) -> Result<Spec, ApiE
     if let Some(d) = super::cloud::folder_on(p, host) {
         args.push(format!("--dir={d}"));
     }
+    // It looks the values up itself, so they pass through no arguments and
+    // no environment on the way.
+    let names = secrets::names(&p.state_dir, b.gets(), Place::Machine).map_err(ApiError::bad)?;
+    if !names.is_empty() {
+        args.extend(super::cloud::on(p));
+        let whose = if b.agent.is_some() { "agents" } else { "all" };
+        args.push(format!("--secrets={whose}"));
+    }
     let (mut title, mut kind, mut prefill) = (host.to_owned(), "shell", None);
     if let Some(id) = &b.agent {
         let a = agent(id)?;
@@ -319,6 +334,7 @@ fn on_host(s: &AppState, p: &Project, host: &str, b: &Open) -> Result<Spec, ApiE
         args: args.into_iter().map(OsString::from).collect(),
         cwd: None,
         env: vec![("DIRECTOR_HOME".into(), s.0.home.clone().into())],
+        without: Vec::new(),
         size: b.size,
         prefill,
     })

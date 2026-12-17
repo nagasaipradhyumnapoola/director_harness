@@ -280,6 +280,7 @@ async fn a_recipe_gets_only_the_secrets_the_user_names() {
     assert!(out.contains("asks for the secret GONE_9F2"), "{out}");
     assert!(ran.exists());
 
+    // A machine that is not known gets nothing, whatever is named.
     let (ok, _, err) = setup(&["--yes", "--secret", "GONE_9F2", "--host", "box"]).await;
-    assert!(!ok && err.contains("cannot be used with"), "{err}");
+    assert!(!ok && !err.contains("GONE_9F2"), "{err}");
 }

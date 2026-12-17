@@ -89,6 +89,9 @@ pub fn launch(exe: &Path) -> Launch {
 pub fn command(exe: &Path, args: &[String]) -> Command {
     let l = launch(exe);
     let mut cmd = Command::new(&l.program);
+    for name in director_tools::given_names() {
+        cmd.env_remove(name);
+    }
     cmd.args(&l.prefix);
     if l.batch {
         // Last resort for wrappers Director cannot see through: cmd.exe has
