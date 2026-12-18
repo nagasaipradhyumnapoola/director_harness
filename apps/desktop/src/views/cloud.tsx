@@ -241,6 +241,14 @@ export function CloudView({ client, project }: { client: Client; project: Projec
                 return said;
               })
             }
+            onHandoff={(push) =>
+              void act("Saving", async () => {
+                await client.cloudHandoff(project.id, push);
+                return push
+                  ? "Work queued for a machine pushes this copy first."
+                  : "Work is queued as the cloud has it, unless you push first.";
+              })
+            }
             onDevices={() => setOpen({ what: "devices" })}
             onDisconnect={() => setOpen({ what: "disconnect" })}
           />
@@ -474,6 +482,8 @@ function Panel({
 const INTERVALS: [string, string][] = [
   ["", "Only when I push"],
   ["verified", "When work verifies"],
+  ["done", "When an agent finishes"],
+  ["changes", "After significant changes"],
   ["5", "Every 5 minutes"],
   ["15", "Every 15 minutes"],
   ["30", "Every 30 minutes"],
@@ -484,12 +494,14 @@ function StoragePanel({
   v,
   busy,
   onSync,
+  onHandoff,
   onDevices,
   onDisconnect,
 }: {
   v: Extract<View, { connected: true }>;
   busy: boolean;
   onSync: (value: string) => void;
+  onHandoff: (push: boolean) => void;
   onDevices: () => void;
   onDisconnect: () => void;
 }) {
@@ -550,6 +562,18 @@ function StoragePanel({
               Last automatic push {ago(auto.at)}: {auto.message}
             </span>
           )}
+        </Fact>
+        <Fact label="Handing off">
+          <label className="flex items-center gap-2 text-[12px] text-text-2">
+            <input
+              type="checkbox"
+              checked={!!v.config.push_before_handoff}
+              disabled={busy}
+              onChange={(e) => onHandoff(e.target.checked)}
+              className="accent-info"
+            />
+            Push this copy's work before a machine is given a task
+          </label>
         </Fact>
       </dl>
     </Panel>

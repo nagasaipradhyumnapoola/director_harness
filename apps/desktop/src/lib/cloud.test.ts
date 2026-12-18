@@ -51,6 +51,10 @@ describe("when a project is uploaded", () => {
     expect(syncChoice("").when).toBe(null);
     expect(syncChoice("30").when).toBe(30);
     expect(syncChoice("verified").when).toBe("verified");
+    expect(syncChoice("done").when).toBe("done");
+    expect(syncChoice("changes").when).toBe("changes");
+    expect(syncValue({ ...config, sync: "done" })).toBe("done");
+    expect(syncValue({ ...config, sync: "changes", changes: { files: 10, quiet_minutes: 2 } })).toBe("changes");
   });
 });
 

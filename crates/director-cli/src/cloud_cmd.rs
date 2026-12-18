@@ -101,9 +101,14 @@ pub enum CloudCommand {
         /// Show what would be uploaded, upload nothing.
         #[arg(long)]
         dry_run: bool,
-        /// Push the last version that verified, not what changed since.
+        /// Push the last version that verified, not what changed since. When
+        /// the project syncs after agent work, the last version a run left.
         #[arg(long, conflicts_with = "without_history")]
         verified: bool,
+        /// Push only when the changes since the cloud's version are
+        /// significant, as `cloud sync changes` set; otherwise say why not.
+        #[arg(long, conflicts_with_all = ["verified", "without_history", "dry_run"])]
+        significant: bool,
         #[arg(long, short, default_value = "Push to Cloud")]
         message: String,
     },
@@ -119,6 +124,12 @@ pub enum CloudCommand {
     Sync {
         #[command(subcommand)]
         when: SyncWhen,
+    },
+    /// Choose whether queuing work for remote compute pushes this copy's
+    /// work first. Manual sync never uploads unasked, so the default asks.
+    Handoff {
+        #[arg(value_enum)]
+        when: HandoffWhen,
     },
     /// Print a code another of your devices joins this project with. It
     /// holds the project key: show it only on a device you own.
@@ -156,6 +167,12 @@ pub enum CloudCommand {
         checks: Vec<String>,
         #[arg(long)]
         model: Option<String>,
+        /// Push this copy's work first, so the runtime starts from it.
+        #[arg(long)]
+        push: bool,
+        /// Queue it without pushing, even when `cloud handoff push` is set.
+        #[arg(long, conflicts_with = "push")]
+        as_is: bool,
     },
     /// Jobs in the cloud and their state.
     Jobs,
@@ -181,6 +198,50 @@ pub enum SyncWhen {
     /// or the Orchestrator's work that passed its checks in the project.
     /// What changed since is not sent. Secret-looking files stop the push.
     Verified,
+    /// Push when an agent finishes: the version each run leaves, verified
+    /// or not (one that was stopped is not sent), the Orchestrator's
+    /// integrated work, and the project when an agent's terminal in the app
+    /// ends. Secret-looking files stop the push.
+    Done,
+    /// Push once enough files differ from the cloud's version and none has
+    /// changed for a while, checked while the desktop app or `director
+    /// serve` runs. Secret-looking files stop the push.
+    Changes {
+        /// Files added, changed or removed since the cloud's version.
+        #[arg(long, default_value_t = 10, value_parser = clap::value_parser!(u32).range(1..=100_000))]
+        files: u32,
+        /// Minutes without a change before it goes: an edit in progress
+        /// is not sent half done.
+        #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u32).range(1..=1440))]
+        quiet_minutes: u32,
+    },
+}
+
+/// Whether queuing work for remote compute pushes this copy first (spec
+/// §72, "before authorized execution handoff").
+#[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum HandoffWhen {
+    /// Push this copy's work first, so the runtime starts from it.
+    Push,
+    /// Push only with `cloud queue --push`; otherwise say what the runtime
+    /// works on.
+    Ask,
+}
+
+/// What makes changes significant (spec §72).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Significant {
+    files: u32,
+    quiet_minutes: u32,
+}
+
+impl Default for Significant {
+    fn default() -> Self {
+        Self {
+            files: 10,
+            quiet_minutes: 2,
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -293,11 +354,16 @@ enum Storage {
 pub(crate) struct CloudConfig {
     storage: Storage,
     device: String,
-    /// `manual`, `interval` with [`Self::every_minutes`], or `verified`
-    /// (spec §72).
+    /// `manual`, `interval` with [`Self::every_minutes`], `verified`,
+    /// `done`, or `changes` with [`Self::changes`] (spec §72).
     pub(crate) sync: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     every_minutes: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    changes: Option<Significant>,
+    /// Push before work is queued for remote compute.
+    #[serde(default)]
+    push_before_handoff: bool,
 }
 
 fn config_path(state: &Path) -> PathBuf {
@@ -443,6 +509,9 @@ pub async fn run(args: CloudArgs) -> Result<()> {
             if let CloudCommand::Sync { when } = command {
                 return sync(&p, &when, json);
             }
+            if let CloudCommand::Handoff { when } = command {
+                return handoff(&p, when, json);
+            }
             let verified = matches!(
                 &command,
                 CloudCommand::Push {
@@ -464,6 +533,7 @@ pub async fn run(args: CloudArgs) -> Result<()> {
                     without_history,
                     dry_run,
                     verified,
+                    significant,
                     message,
                 } => {
                     let o = PushOptions {
@@ -471,6 +541,7 @@ pub async fn run(args: CloudArgs) -> Result<()> {
                         without_history,
                         dry_run,
                         verified,
+                        significant,
                         message,
                     };
                     let r = push(&p, &vcs, &cloud, &o, json).await;
@@ -491,7 +562,13 @@ pub async fn run(args: CloudArgs) -> Result<()> {
                     task_file,
                     checks,
                     model,
-                } => queue(&cloud, task, task_file, checks, model, json).await,
+                    push,
+                    as_is,
+                } => {
+                    let first = (push || cfg.push_before_handoff) && !as_is;
+                    let pushed = before_handoff(&p, &vcs, &cloud, first).await?;
+                    queue(&cloud, task, task_file, checks, model, pushed, json).await
+                }
                 CloudCommand::Jobs => jobs(&cloud, json).await,
                 CloudCommand::Job { id } => job(&cloud, &id, json).await,
                 CloudCommand::Message { id, text } => {
@@ -506,6 +583,7 @@ pub async fn run(args: CloudArgs) -> Result<()> {
                 CloudCommand::Join { .. }
                 | CloudCommand::Connect { .. }
                 | CloudCommand::Sync { .. }
+                | CloudCommand::Handoff { .. }
                 | CloudCommand::Disconnect => {
                     unreachable!("handled above")
                 }
@@ -574,6 +652,8 @@ async fn connect(
         device: cloud.device().to_owned(),
         sync: "manual".into(),
         every_minutes: None,
+        changes: None,
+        push_before_handoff: false,
     };
     save_config(&p.state, &cfg)?;
     verified_sync::forget(&p.state);
@@ -599,18 +679,34 @@ async fn connect(
 fn sync(p: &Project, when: &SyncWhen, json: bool) -> Result<()> {
     let mut cfg = load_config(&p.state)?;
     cfg.every_minutes = match when {
-        SyncWhen::Manual | SyncWhen::Verified => None,
         SyncWhen::Every { minutes } => Some(*minutes),
+        _ => None,
+    };
+    cfg.changes = match when {
+        SyncWhen::Changes {
+            files,
+            quiet_minutes,
+        } => Some(Significant {
+            files: *files,
+            quiet_minutes: *quiet_minutes,
+        }),
+        _ => None,
     };
     cfg.sync = match when {
         SyncWhen::Manual => "manual",
         SyncWhen::Every { .. } => "interval",
         SyncWhen::Verified => verified_sync::MODE,
+        SyncWhen::Done => verified_sync::DONE,
+        SyncWhen::Changes { .. } => "changes",
     }
     .into();
     save_config(&p.state, &cfg)?;
     if json {
-        return print_json(&json!({ "sync": cfg.sync, "every_minutes": cfg.every_minutes }));
+        return print_json(&json!({
+            "sync": cfg.sync,
+            "every_minutes": cfg.every_minutes,
+            "changes": cfg.changes,
+        }));
     }
     match when {
         SyncWhen::Manual => say!("Sync is manual: nothing is uploaded until you push."),
@@ -622,8 +718,111 @@ fn sync(p: &Project, when: &SyncWhen, json: bool) -> Result<()> {
             "This project is pushed every {minutes} minutes while the desktop app or `director serve` \
              runs. Catch Up stays manual."
         ),
+        SyncWhen::Done => say!(
+            "From now on the work is pushed when an agent finishes, verified or not. A run that \
+             was stopped is not. Catch Up stays manual."
+        ),
+        SyncWhen::Changes {
+            files,
+            quiet_minutes,
+        } => say!(
+            "This project is pushed once {files} file(s) differ from the cloud's version and none \
+             changed for {quiet_minutes} minute(s), while the desktop app or `director serve` runs. \
+             Catch Up stays manual."
+        ),
     }
     Ok(())
+}
+
+fn handoff(p: &Project, when: HandoffWhen, json: bool) -> Result<()> {
+    let mut cfg = load_config(&p.state)?;
+    cfg.push_before_handoff = when == HandoffWhen::Push;
+    save_config(&p.state, &cfg)?;
+    if json {
+        return print_json(&json!({ "push_before_handoff": cfg.push_before_handoff }));
+    }
+    if cfg.push_before_handoff {
+        say!("Work queued for remote compute pushes this copy first.");
+    } else {
+        say!("Work is queued as the cloud has it; `cloud queue --push` sends this copy first.");
+    }
+    Ok(())
+}
+
+/// Before work is queued: whether this copy has work the cloud lacks, and
+/// with `push`, sends it, so the runtime starts from it. A push that is
+/// refused stops the handoff: the user asked for this copy's work.
+async fn before_handoff(
+    p: &Project,
+    vcs: &Vcs,
+    cloud: &Cloud,
+    push: bool,
+) -> Result<Option<PushReport>> {
+    let unsaved = !vcs
+        .status(&director_tools::Workspace::new(&p.repo)?)?
+        .is_empty();
+    let cloud_v = cloud.head().await?.and_then(|(h, _)| h.version);
+    let local = vcs.head()?.map(|h| h.to_hex());
+    let ahead = unsaved || (local.is_some() && local != cloud_v);
+    if !ahead {
+        return Ok(None);
+    }
+    if !push {
+        eprintln!(
+            "note: this copy has work the cloud does not; the runtime starts from the cloud's \
+             version. `--push` sends this copy's work first."
+        );
+        return Ok(None);
+    }
+    let mut o = Options::new(
+        CheckpointKind::CloudPush,
+        "Before handing work to remote compute",
+    );
+    o.created_by = "user".to_owned();
+    let v = versions::checkpoint(vcs, &p.repo, &p.state, o).await?.id;
+    let r = send(vcs, cloud, &v, &[])
+        .await
+        .context("nothing was queued, since this copy's work could not be pushed first")?;
+    Ok(Some(r))
+}
+
+/// Why the changes since the cloud's version are not significant yet, or
+/// nothing when they are.
+async fn not_yet(p: &Project, vcs: &Vcs, cloud: &Cloud, s: Significant) -> Result<Option<String>> {
+    let ws = director_tools::Workspace::new(&p.repo)?;
+    let base = cloud.head().await?.and_then(|(h, _)| h.version);
+    let changed: Vec<String> = match &base {
+        Some(v) if vcs.knows_version(&v.parse()?)? => {
+            let c = vcs.diff(&ws, Some(v.as_str()), None)?;
+            c.added
+                .into_iter()
+                .chain(c.modified)
+                .chain(c.removed)
+                .collect()
+        }
+        Some(v) => bail!("the cloud has version {v}, which this copy has not caught up on"),
+        None => vcs.scan(&ws, false)?.files.keys().cloned().collect(),
+    };
+    let wanted = s.files as usize;
+    if changed.len() < wanted {
+        return Ok(Some(format!(
+            "{} file(s) differ from the cloud's version; it waits for {wanted}",
+            changed.len()
+        )));
+    }
+    let quiet = std::time::Duration::from_secs(u64::from(s.quiet_minutes) * 60);
+    let busy = changed.iter().any(|f| {
+        std::fs::metadata(p.repo.join(f))
+            .and_then(|m| m.modified())
+            .is_ok_and(|t| t.elapsed().is_ok_and(|e| e < quiet))
+    });
+    if busy {
+        return Ok(Some(format!(
+            "files changed in the last {} minute(s); it waits until they stop",
+            s.quiet_minutes
+        )));
+    }
+    Ok(None)
 }
 
 async fn status(
@@ -709,6 +908,7 @@ struct PushOptions {
     without_history: bool,
     dry_run: bool,
     verified: bool,
+    significant: bool,
     message: String,
 }
 
@@ -768,6 +968,16 @@ async fn push(p: &Project, vcs: &Vcs, cloud: &Cloud, o: &PushOptions, json: bool
         ..
     } = o;
     let dry_run = *dry_run;
+    if o.significant {
+        let cfg = load_config(&p.state)?;
+        if let Some(why) = not_yet(p, vcs, cloud, cfg.changes.unwrap_or_default()).await? {
+            if json {
+                return print_json(&json!({ "pushed": false, "why": why }));
+            }
+            say!("Not pushed: {why}.");
+            return Ok(());
+        }
+    }
     let mut version = if o.verified {
         verified_sync::latest(p, vcs)?
     } else if dry_run {
@@ -1120,6 +1330,8 @@ async fn join(
         device,
         sync: "manual".into(),
         every_minutes: None,
+        changes: None,
+        push_before_handoff: false,
     };
     save_config(&p.state, &cfg)?;
     let (cloud, _) = open_cloud(&p, &vcs)?;
@@ -1148,6 +1360,7 @@ async fn queue(
     task_file: Option<PathBuf>,
     checks: Vec<String>,
     model: Option<String>,
+    pushed: Option<PushReport>,
     json: bool,
 ) -> Result<()> {
     let objective = match (task, task_file) {
@@ -1167,7 +1380,10 @@ async fn queue(
     };
     let q = cloud.queue(&job).await?;
     if json {
-        return print_json(&json!({ "id": job.id, "queued": q }));
+        return print_json(&json!({ "id": job.id, "queued": q, "pushed": pushed }));
+    }
+    if let Some(r) = pushed.filter(|r| !r.up_to_date) {
+        say!("Pushed {} first (cloud #{}).", r.version, r.head_seq);
     }
     say!("Queued job {}.", job.id);
     Ok(())

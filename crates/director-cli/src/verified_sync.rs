@@ -24,15 +24,26 @@ use crate::cloud_cmd::{self, Project};
 
 /// The value of `sync` in the cloud settings that turns this on.
 pub const MODE: &str = "verified";
+/// The value that pushes after agent work, verified or not (spec §72).
+pub const DONE: &str = "done";
+
+/// Whether the project syncs whenever an agent finishes.
+pub fn on_done(state: &Path) -> bool {
+    cloud_cmd::load_config(state).is_ok_and(|c| c.sync == DONE)
+}
 
 /// The last version that verified here, and what became of pushing it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Verified {
     version: String,
     at: DateTime<Utc>,
-    /// The project synced after verified work when this one verified. Only
-    /// then may it be pushed without being asked for.
+    /// The project synced after verified work when this one verified, or
+    /// after agent work when it was left. Only then may it be pushed
+    /// without being asked for.
     automatic: bool,
+    /// Its checks passed. Without, it is only the last work an agent left.
+    #[serde(default = "yes")]
+    verified: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tried: Option<Tried>,
 }
@@ -42,6 +53,10 @@ struct Tried {
     at: DateTime<Utc>,
     ok: bool,
     message: String,
+}
+
+const fn yes() -> bool {
+    true
 }
 
 fn file(state: &Path) -> PathBuf {
@@ -70,15 +85,28 @@ pub fn forget(state: &Path) {
 /// syncs after verified work, pushes it. The work stands whatever happens
 /// here, so trouble is told on stderr and never fails the caller. `stop`
 /// ends a push the user will not wait for.
-pub async fn after(repo: &Path, state: &Path, version: ObjectId, stop: impl Future<Output = ()>) {
+///
+/// With `verified` false it is work an agent left that did not verify: it
+/// is noted and pushed only when the project syncs after agent work.
+pub async fn after(
+    repo: &Path,
+    state: &Path,
+    version: ObjectId,
+    verified: bool,
+    stop: impl Future<Output = ()>,
+) {
     let Ok(cfg) = cloud_cmd::load_config(state) else {
         return; // Not connected to a cloud.
     };
-    let automatic = cfg.sync == MODE;
+    let automatic = (cfg.sync == MODE && verified) || cfg.sync == DONE;
+    if !verified && !automatic {
+        return; // The last verified version stays the one noted.
+    }
     let record = Verified {
         version: version.to_hex(),
         at: Utc::now(),
         automatic,
+        verified,
         tried: None,
     };
     if let Err(e) = save(state, &record) {
@@ -97,21 +125,26 @@ pub async fn after(repo: &Path, state: &Path, version: ObjectId, stop: impl Futu
         send(&p, &vcs, &cloud, version, &[]).await
     };
     let short = version.short();
+    let what = if verified {
+        "verified version"
+    } else {
+        "version the agent left"
+    };
     tokio::select! {
         r = push => match r {
             Ok(r) if r.up_to_date => {}
-            Ok(r) => eprintln!("pushed the verified version {short} (cloud #{})", r.head_seq),
+            Ok(r) => eprintln!("pushed the {what} {short} (cloud #{})", r.head_seq),
             Err(e) => {
                 note(state, Some(&version), false, format!("{e:#}"));
                 eprintln!(
-                    "warning: the verified version {short} was not pushed: {}",
+                    "warning: the {what} {short} was not pushed: {}",
                     director_core::skill_assist::printable(&format!("{e:#}"), true)
                 );
             }
         },
         () = stop => eprintln!(
-            "the push of the verified version {short} was stopped; it is sent again while the \
-             desktop app or `director serve` runs"
+            "the push of the {what} {short} was stopped; it is sent again while the desktop app \
+             or `director serve` runs"
         ),
     }
 }
@@ -129,7 +162,7 @@ pub async fn follow(
         while let Ok(newer) = versions.try_recv() {
             v = newer;
         }
-        after(&repo, &state, v, cancel.cancelled()).await;
+        after(&repo, &state, v, true, cancel.cancelled()).await;
     }
 }
 
@@ -137,6 +170,9 @@ pub async fn follow(
 pub fn latest(p: &Project, vcs: &Vcs) -> Result<ObjectId> {
     let v = load(&p.state)
         .context("nothing has verified here since this project was connected to the cloud")?;
+    if !v.verified && !on_done(&p.state) {
+        bail!("the last work noted did not verify, and this project syncs after verified work");
+    }
     let id: ObjectId = v.version.parse().context("cloud/verified.json")?;
     if !vcs.knows_version(&id)? {
         bail!("the verified version {} is not in this copy", id.short());

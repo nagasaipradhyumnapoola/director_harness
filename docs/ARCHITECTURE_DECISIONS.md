@@ -402,3 +402,16 @@ Format: context → decision → consequences. Status `accepted` unless noted. D
   - Only the forms above are hidden. A value in base64 or cut into pieces is not.
   - A changed or removed secret stays on a machine until the project is deployed there again or undeployed. Director says so when the secret changes.
   - With the Orchestrator, a check on another machine fails if it needs a secret that may not leave this computer.
+
+## ADR-039 Sync when an agent finishes, after enough changes, and before a handoff
+
+- **Date:** 2026-12-18. **Context:** spec §72 asks for sync after agent completion, after significant changes and before an authorized handoff, besides manual, intervals and verified work (ADR-036).
+- **Decision:**
+  - `director cloud sync done` sends the version a run leaves when it ends, verified or not, but never one the user stopped. The record of what is to be sent says whether it verified. A project in verified mode never sends one that did not verify.
+  - The desktop app also sends, in done mode, after an agent's terminal ends, with the agent's title in the message.
+  - `director cloud sync changes --files N --quiet-minutes M` sends once at least N files differ from what the cloud has and none of them changed in the last M minutes, so work is not sent halfway through an edit. `director cloud push --significant` does the check and says why it waits; the app runs it while no run is working.
+  - Handing work to the cloud tells the user when this copy has work the cloud does not. `director cloud handoff push` makes every handoff send that work first; `cloud queue --push` does it once and `--as-is` skips it once.
+- **Consequences:**
+  - Done mode can send work that is wrong. Its message says it is the version the agent left, so it is not mistaken for verified work.
+  - The count of changed files is a proxy for significance; one large edit of one file waits for others or for a manual push.
+

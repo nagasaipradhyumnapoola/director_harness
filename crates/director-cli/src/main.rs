@@ -1075,10 +1075,14 @@ async fn run(args: RunArgs) -> Result<ExitCode> {
     drop(kernel); // closes the event channel
     let _ = printer.await;
     print_result(&result, args.json)?;
-    if let Some(v) = left.filter(|_| result.state == TaskState::Verified && !args.no_sync) {
-        if verified_sync::holds(&state, &v, version.as_deref()) {
-            verified_sync::after(&repo, &state, v, cancel.cancelled()).await;
-        } else {
+    if let Some(v) = left.filter(|_| !args.no_sync) {
+        let verified = result.state == TaskState::Verified;
+        let done = result.state != TaskState::Cancelled && verified_sync::on_done(&state);
+        if verified && verified_sync::holds(&state, &v, version.as_deref()) {
+            verified_sync::after(&repo, &state, v, true, cancel.cancelled()).await;
+        } else if done {
+            verified_sync::after(&repo, &state, v, false, cancel.cancelled()).await;
+        } else if verified {
             eprintln!("note: files changed after they verified, so this version is not synced");
         }
     }

@@ -580,6 +580,157 @@ async fn s72_verified_work_is_pushed_and_nothing_since() {
     assert!(verified(&laptop.home).is_none());
 }
 
+/// §72 after agent completion, after significant changes, and before an
+/// authorized handoff: each sends what it should and nothing it should not.
+#[tokio::test(flavor = "multi_thread")]
+async fn s72_agent_work_significant_changes_and_handoff() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let storage = tmp.path().join("storage");
+    let laptop = Device::new(tmp.path(), "laptop");
+    let model = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let url = format!("http://{}/v1", model.local_addr().expect("addr"));
+    tokio::spawn(async move {
+        let app = axum::Router::new().route("/v1/chat/completions", post(scripted));
+        axum::serve(model, app).await.expect("model");
+    });
+    let run = |task: &'static str, check: &'static str, more: &'static [&'static str]| {
+        let (laptop, url) = (&laptop, url.as_str());
+        async move {
+            let _ = std::fs::remove_file(laptop.repo.join(check));
+            let check = format!("{} {check}", if cfg!(windows) { "type" } else { "cat" });
+            let mut a = vec!["run", "--task", task, "--model", "ollama/scripted"];
+            a.extend(["--base-url", url, "--max-repairs", "0", "--check", &check]);
+            a.extend(more);
+            laptop.director(&a).await
+        }
+    };
+    let cloud_version = || async {
+        let s = laptop.json(&["cloud", "status"]).await;
+        s["cloud_version"].as_str().map(str::to_owned)
+    };
+    let write = |name: &str, text: &str| {
+        std::fs::write(laptop.repo.join(name), text).expect("write");
+    };
+    // As if written a while ago.
+    let settle = |name: &str| {
+        let f = std::fs::File::options()
+            .write(true)
+            .open(laptop.repo.join(name))
+            .expect("open");
+        let then = std::time::SystemTime::now() - std::time::Duration::from_secs(600);
+        f.set_modified(then).expect("set time");
+    };
+
+    write("notes.md", "one\n");
+    laptop.ok(&["versions", "init"]).await;
+    let folder = storage.to_str().expect("path");
+    laptop
+        .json(&["cloud", "connect", "--device", "laptop", "folder", folder])
+        .await;
+
+    // When an agent finishes: work that failed its check goes too; a run
+    // told not to does not.
+    let set = laptop.json(&["cloud", "sync", "done"]).await;
+    assert_eq!(set["sync"], "done");
+    let (ok, _, err) = run("Create greeting.txt", "missing.txt", &[]).await;
+    assert!(
+        !ok && err.contains("pushed the version the agent left"),
+        "{err}"
+    );
+    let left = verified(&laptop.home).expect("noted");
+    assert_eq!(left["verified"], false, "{left}");
+    assert_eq!(cloud_version().await.as_deref(), left["version"].as_str());
+    let (ok, _, err) = run("Create later.txt", "later.txt", &["--no-sync"]).await;
+    assert!(ok, "{err}");
+    assert_eq!(cloud_version().await.as_deref(), left["version"].as_str());
+    let again = laptop.json(&["cloud", "push", "--verified"]).await;
+    assert_eq!(again["up_to_date"], true, "{again}");
+
+    // After verified work only, the work that did not verify is not noted
+    // for sending.
+    laptop.json(&["cloud", "sync", "verified"]).await;
+    let (ok, _, _) = run("Create greeting.txt", "missing.txt", &[]).await;
+    assert!(!ok);
+    assert_eq!(
+        verified(&laptop.home).expect("noted")["version"],
+        left["version"]
+    );
+    let (ok, _, err) = laptop.director(&["cloud", "push", "--verified"]).await;
+    assert!(!ok && err.contains("did not verify"), "{err}");
+
+    // Significant changes: enough files, and none changing still.
+    let set = laptop
+        .json(&[
+            "cloud",
+            "sync",
+            "changes",
+            "--files",
+            "3",
+            "--quiet-minutes",
+            "1",
+        ])
+        .await;
+    assert_eq!(set["changes"]["files"], 3, "{set}");
+    laptop.json(&["cloud", "push"]).await;
+    let before = cloud_version().await;
+    write("a.txt", "a\n");
+    settle("a.txt");
+    let not = laptop.json(&["cloud", "push", "--significant"]).await;
+    assert_eq!(not["pushed"], false, "{not}");
+    assert!(
+        not["why"]
+            .as_str()
+            .is_some_and(|w| w.contains("waits for 3")),
+        "{not}"
+    );
+    write("b.txt", "b\n");
+    write("c.txt", "c\n");
+    let busy = laptop.json(&["cloud", "push", "--significant"]).await;
+    assert!(
+        busy["why"]
+            .as_str()
+            .is_some_and(|w| w.contains("last 1 minute")),
+        "{busy}"
+    );
+    assert_eq!(cloud_version().await, before);
+    settle("b.txt");
+    settle("c.txt");
+    let went = laptop.json(&["cloud", "push", "--significant"]).await;
+    assert!(went["version"].is_string(), "{went}");
+    assert_ne!(cloud_version().await, before);
+
+    // Handing work to remote compute: told what it starts from, and with
+    // the setting or --push, this copy's work goes first.
+    laptop.json(&["cloud", "sync", "manual"]).await;
+    write("handoff.txt", "for the runtime\n");
+    let before = cloud_version().await;
+    let (ok, out, err) = laptop
+        .director(&["cloud", "queue", "--task", "Use handoff.txt", "--json"])
+        .await;
+    assert!(
+        ok && err.contains("has work the cloud does not"),
+        "{out} {err}"
+    );
+    assert_eq!(cloud_version().await, before, "manual stays manual");
+    let set = laptop.json(&["cloud", "handoff", "push"]).await;
+    assert_eq!(set["push_before_handoff"], true);
+    let q = laptop
+        .json(&["cloud", "queue", "--task", "Use handoff.txt"])
+        .await;
+    assert!(q["pushed"]["version"].is_string(), "{q}");
+    assert_eq!(
+        cloud_version().await.as_deref(),
+        q["pushed"]["version"].as_str()
+    );
+    write("handoff.txt", "changed again\n");
+    let q = laptop
+        .json(&["cloud", "queue", "--task", "Again", "--as-is"])
+        .await;
+    assert!(q["pushed"].is_null(), "{q}");
+}
+
 /// §69 a runtime's daily spending limit: it needs a price to be measured,
 /// is refused without one, and holds back the job after the one that
 /// reached it.

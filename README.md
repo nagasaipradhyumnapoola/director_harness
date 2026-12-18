@@ -212,6 +212,8 @@ Director syncs through storage you own. Nothing is uploaded until you push, and 
 director cloud connect folder /mnt/nas/director     # or: s3 --endpoint ... --bucket ..., or: relay https://...
 director cloud push
 director cloud sync verified                         # optional: push by itself whenever work verifies
+#   or: sync done (when an agent finishes), sync changes --files 10 --quiet-minutes 2
+director cloud handoff push                          # queueing work for other machines sends this copy's work first
 director cloud invite                               # holds the project key: use it only on your own devices
 
 # on the other machine, in an empty folder

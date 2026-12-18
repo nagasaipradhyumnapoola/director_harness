@@ -277,7 +277,8 @@ export type CloudStorage =
   | { kind: "s3"; endpoint: string; bucket: string; region: string; path_style: boolean };
 /** When a project is uploaded besides by hand: never, every so many minutes,
  *  or each time work verifies. */
-export type SyncWhen = null | number | "verified";
+/** Manual, minutes, or after: verified work, any agent work, significant changes. */
+export type SyncWhen = null | number | "verified" | "done" | "changes";
 export type CloudRelation = "cloud empty" | "in sync" | "ahead" | "behind" | "diverged";
 export type CloudRuntime = {
   holder: string;
@@ -302,7 +303,14 @@ export type CloudView =
   | { connected: false }
   | {
       connected: true;
-      config: { storage: CloudStorage; device: string; sync: string; every_minutes?: number };
+      config: {
+        storage: CloudStorage;
+        device: string;
+        sync: string;
+        every_minutes?: number;
+        changes?: { files: number; quiet_minutes: number };
+        push_before_handoff?: boolean;
+      };
       status: CloudStatus | null;
       error: string | null;
       deployments: Deployment[];
@@ -680,7 +688,10 @@ export class Client {
     this.cloudCall<unknown>(project, "/sync", {
       every_minutes: typeof when === "number" ? when : null,
       after_verified: when === "verified",
+      mode: when === "done" || when === "changes" ? when : undefined,
     });
+  /** Whether queuing work for a machine pushes this copy first. */
+  cloudHandoff = (project: string, push: boolean) => this.cloudCall<unknown>(project, "/handoff", { push });
   cloudInvite = (project: string) => this.cloudCall<{ code: string }>(project, "/invite", {});
   cloudPair = (project: string, device: string, relay_admin: string) =>
     this.cloudCall<{ device: string; link: string }>(project, "/pair", { device, relay_admin });

@@ -43,6 +43,7 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/projects/{id}/cloud/push", post(push))
         .route("/projects/{id}/cloud/catch-up", post(catch_up))
         .route("/projects/{id}/cloud/sync", post(sync))
+        .route("/projects/{id}/cloud/handoff", post(handoff))
         .route("/projects/{id}/cloud/invite", post(invite))
         .route("/projects/{id}/cloud/pair", post(pair))
         .route("/projects/{id}/cloud/unpair", post(unpair))
@@ -388,6 +389,12 @@ struct Sync {
     /// Push each version that verifies. With neither, sync is manual.
     #[serde(default)]
     after_verified: bool,
+    /// `done` (when an agent finishes) or `changes` (after significant
+    /// changes), instead of the two above.
+    mode: Option<String>,
+    /// For `changes`: how many files, and how long without a change.
+    files: Option<u32>,
+    quiet_minutes: Option<u32>,
 }
 
 async fn sync(
@@ -396,11 +403,24 @@ async fn sync(
     Json(b): Json<Sync>,
 ) -> ApiResult {
     let p = project(&s, &id)?;
-    let args = match (b.every_minutes, b.after_verified) {
-        (None, false) => words(["sync", "manual"]),
-        (None, true) => words(["sync", "verified"]),
-        (Some(m), false) => words(["sync", "every", &m.to_string()]),
-        (Some(_), true) => {
+    let args = match (b.mode.as_deref(), b.every_minutes, b.after_verified) {
+        (Some("done"), None, false) => words(["sync", "done"]),
+        (Some("changes"), None, false) => {
+            let mut a = words(["sync", "changes"]);
+            a.extend(b.files.map(|n| format!("--files={n}")));
+            a.extend(b.quiet_minutes.map(|m| format!("--quiet-minutes={m}")));
+            a
+        }
+        (Some(_), _, _) => {
+            return Err(ApiError(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "sync is manual, an interval, after verified work, done or changes".into(),
+            ));
+        }
+        (None, None, false) => words(["sync", "manual"]),
+        (None, None, true) => words(["sync", "verified"]),
+        (None, Some(m), false) => words(["sync", "every", &m.to_string()]),
+        (None, Some(_), true) => {
             return Err(ApiError(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "choose an interval or after verified work, not both".into(),
@@ -411,6 +431,22 @@ async fn sync(
         m.remove(&id);
     }
     cloud(&s, &p, args, vec![]).await
+}
+
+#[derive(Deserialize)]
+struct Handoff {
+    /// Push this copy's work before work is queued for remote compute.
+    push: bool,
+}
+
+async fn handoff(
+    State(s): State<AppState>,
+    UrlPath(id): UrlPath<String>,
+    Json(b): Json<Handoff>,
+) -> ApiResult {
+    let p = project(&s, &id)?;
+    let when = if b.push { "push" } else { "ask" };
+    cloud(&s, &p, words(["handoff", when]), vec![]).await
 }
 
 /// A join code. It holds the project key, so it is made only on request.
@@ -910,23 +946,53 @@ pub(super) async fn auto_sync(s: AppState) {
     let mut tick = tokio::time::interval(TICK);
     tick.tick().await;
     let started = Utc::now();
+    // Agents' terminals that had ended before: they are not pushed again.
+    let mut seen: std::collections::HashSet<String> = ended_agents(&s).collect();
     loop {
         tick.tick().await;
+        let ended: Vec<(String, String)> =
+            s.0.terminals
+                .list()
+                .into_iter()
+                .filter(|t| t.kind == "agent" && !t.running && seen.insert(t.id.clone()))
+                .map(|t| (t.owner, t.title))
+                .collect();
         for p in projects(&s.0.home) {
             let Some(cfg) = config(&p) else {
                 continue;
             };
-            if cfg["sync"] == "verified" {
-                if verified(&p).is_some_and(|v| unsent(&v, Utc::now())) {
-                    // The command notes how it went, for `show`.
-                    let _ = cloud(&s, &p, words(["push", "--verified"]), vec![]).await;
+            if (cfg["sync"] == "verified" || cfg["sync"] == "done")
+                && verified(&p).is_some_and(|v| unsent(&v, Utc::now()))
+            {
+                // The command notes how it went, for `show`.
+                let _ = cloud(&s, &p, words(["push", "--verified"]), vec![]).await;
+            }
+            let id = project_id(&p);
+            if cfg["sync"] == "done" {
+                // The project as an agent in a terminal left it.
+                for (_, title) in ended.iter().filter(|(owner, _)| *owner == id) {
+                    let message = format!("--message=After {title}");
+                    let r = cloud(&s, &p, words(["push", &message]), vec![]).await;
+                    remember(&s, &id, r, "after an agent");
                 }
+                continue;
+            }
+            if cfg["sync"] == "changes" {
+                if !running(&s, &p) {
+                    let r = cloud(&s, &p, words(["push", "--significant"]), vec![]).await;
+                    // Not yet is no news.
+                    if !matches!(&r, Ok(Json(v)) if v["pushed"] == false) {
+                        remember(&s, &id, r, "after significant changes");
+                    }
+                }
+                continue;
+            }
+            if cfg["sync"] == "verified" {
                 continue;
             }
             let Some(every) = cfg["every_minutes"].as_i64() else {
                 continue;
             };
-            let id = project_id(&p);
             let last = s.0.auto.lock().ok().and_then(|m| m.get(&id).map(|a| a.at));
             let due = due(last.unwrap_or(started), every, Utc::now());
             if !due || running(&s, &p) {
@@ -949,6 +1015,33 @@ pub(super) async fn auto_sync(s: AppState) {
                 );
             }
         }
+    }
+}
+
+fn ended_agents(s: &AppState) -> impl Iterator<Item = String> {
+    s.0.terminals
+        .list()
+        .into_iter()
+        .filter(|t| t.kind == "agent" && !t.running)
+        .map(|t| t.id)
+}
+
+/// How an automatic push went, for the app to show.
+fn remember(s: &AppState, id: &str, r: ApiResult, why: &str) {
+    let (ok, message) = match r {
+        Ok(Json(v)) if v["up_to_date"] == true => (true, format!("nothing new {why}")),
+        Ok(Json(v)) => (true, format!("pushed #{} {why}", v["head_seq"])),
+        Err(e) => (false, e.1),
+    };
+    if let Ok(mut m) = s.0.auto.lock() {
+        m.insert(
+            id.to_owned(),
+            AutoPush {
+                at: Utc::now(),
+                ok,
+                message,
+            },
+        );
     }
 }
 

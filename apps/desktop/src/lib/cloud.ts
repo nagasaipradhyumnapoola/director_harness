@@ -34,13 +34,21 @@ export function relationLook(v: Connected): { tone: Tone; label: string; hint: s
 
 /** When a project is uploaded, as the menu's value. */
 export function syncValue(c: Connected["config"]): string {
-  return c.sync === "verified" ? "verified" : c.every_minutes ? String(c.every_minutes) : "";
+  if (c.sync === "verified" || c.sync === "done" || c.sync === "changes") return c.sync;
+  return c.every_minutes ? String(c.every_minutes) : "";
 }
 
 /** The choice behind a menu value, and what it means once it is made. */
 export function syncChoice(value: string): { when: SyncWhen; said: string } {
   if (value === "verified")
     return { when: "verified", said: "Work is uploaded when it verifies. Edits made since stay here until you push." };
+  if (value === "done")
+    return { when: "done", said: "Work is uploaded when an agent finishes, verified or not. A stopped run is not." };
+  if (value === "changes")
+    return {
+      when: "changes",
+      said: "Uploaded once 10 files differ from the cloud and none changed for 2 minutes, while Director runs.",
+    };
   const m = Number(value);
   return m
     ? { when: m, said: `Pushed every ${m} minutes while Director runs.` }
