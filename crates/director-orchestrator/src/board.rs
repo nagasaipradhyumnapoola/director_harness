@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::{
     Row, SqlitePool,
-    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteRow},
+    sqlite::{SqliteConnectOptions, SqliteRow},
 };
 
 use crate::{OrchestratorError, Result, settings::Settings};
@@ -270,13 +270,8 @@ impl Board {
         std::fs::create_dir_all(&dir)?;
         let opts = SqliteConnectOptions::new()
             .filename(dir.join("board.db"))
-            .create_if_missing(true)
-            .journal_mode(SqliteJournalMode::Wal)
-            .busy_timeout(std::time::Duration::from_secs(10));
-        let pool = SqlitePoolOptions::new()
-            .max_connections(4)
-            .connect_with(opts)
-            .await?;
+            .create_if_missing(true);
+        let pool = director_core::sqlite::wal_pool(opts, 4).await?;
         sqlx::raw_sql(SCHEMA).execute(&pool).await?;
         // Boards from before workers ran on other machines. Two programs may
         // open one at the same time, so what counts is that it is there.

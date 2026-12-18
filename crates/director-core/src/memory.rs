@@ -15,7 +15,7 @@ use director_contracts::{
 };
 use sqlx::{
     SqlitePool,
-    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions},
+    sqlite::{SqliteConnectOptions, SqlitePoolOptions},
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -128,12 +128,8 @@ impl MemoryStore {
         }
         let opts = SqliteConnectOptions::new()
             .filename(path)
-            .create_if_missing(true)
-            .journal_mode(SqliteJournalMode::Wal);
-        let pool = SqlitePoolOptions::new()
-            .max_connections(4)
-            .connect_with(opts)
-            .await?;
+            .create_if_missing(true);
+        let pool = crate::sqlite::wal_pool(opts, 4).await?;
         sqlx::raw_sql(SCHEMA).execute(&pool).await?;
         Ok(Self { pool })
     }

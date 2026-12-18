@@ -24,6 +24,7 @@ pub mod secrets;
 pub mod skill_assist;
 pub mod skills;
 pub mod spending;
+pub mod sqlite;
 pub mod state_machine;
 pub mod status;
 pub mod trace;
