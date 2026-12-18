@@ -210,6 +210,7 @@ async fn a_machine_does_the_work(laptop: &mut Laptop, m: &Machine, relay: &str, 
     assert_eq!(std::fs::read(&here).expect("read"), bytes);
     stays_inside(laptop, m).await;
     git_says_what_changed(laptop).await;
+    memory_is_limited_or_refused(laptop).await;
     a_recipe_is_checked_and_set_up(laptop, m).await;
     the_orchestrator_uses_the_machine(laptop, m).await;
 
@@ -383,6 +384,41 @@ async fn git_says_what_changed(laptop: &Laptop) {
     laptop
         .ok(&["host", "shell", "box", "--", "rm", "-rf", &dir])
         .await;
+}
+
+/// A terminal on the machine with a memory limit: held to it by a systemd
+/// scope, or refused where there is none, never run without it.
+async fn memory_is_limited_or_refused(laptop: &Laptop) {
+    let (ok, out, err) = laptop
+        .run(&["host", "shell", "box", "--memory=10", "--", "true"])
+        .await;
+    assert!(!ok && err.contains("32"), "too small: {out} {err}");
+    // At most 300 MB, so it ends even where nothing holds it.
+    let (ok, out, err) = laptop
+        .run(&[
+            "host",
+            "shell",
+            "box",
+            "--memory=64",
+            "--",
+            "sh",
+            "-c",
+            "head -c 300000000 /dev/zero | tail >/dev/null && echo all-of-it",
+        ])
+        .await;
+    assert!(
+        !out.contains("all-of-it"),
+        "the limit did not hold: {out} {err}"
+    );
+    if err.contains("cannot limit a terminal's memory") {
+        assert!(!ok, "{err}");
+        eprintln!("no memory limit on this machine: {err}");
+    } else {
+        let (ok, out, err) = laptop
+            .run(&["host", "shell", "box", "--memory=64", "--", "echo", "small"])
+            .await;
+        assert!(ok && out.contains("small"), "{out} {err}");
+    }
 }
 
 /// What the app's Files view asks for: files of the project's folder on the

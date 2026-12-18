@@ -244,7 +244,7 @@ Provider support is tested against stand-in APIs, not yet against a real account
 
 A push is refused while any version it would upload holds files that look like secrets. `--without-history` uploads the project as it is now and leaves earlier versions on this device. The desktop app has all of this in its Cloud view.
 
-The app's Terminal view runs shells and agent CLIs in the project, on this computer or on a connected machine. A terminal keeps running while you are in another view, and ends when you quit Director.
+The app's Terminal view runs shells and agent CLIs in the project, on this computer or on a connected machine. A terminal keeps running while you are in another view, and ends when you quit Director. Resources shows the memory and processor each terminal's programs use, and a terminal can have a memory limit: on this computer Director ends it when its programs go over; on a machine, systemd holds it to the limit (`director host shell --memory`).
 
 The Files view shows the project's files here and on the machines it is on, copies files both ways, searches them by name or text, renames and deletes them, and colours what git says has changed.
 

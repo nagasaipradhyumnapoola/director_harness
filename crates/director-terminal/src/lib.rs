@@ -11,6 +11,7 @@
 //! answer into the program.
 
 mod buffer;
+mod meter;
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -22,6 +23,8 @@ use std::time::Duration;
 
 use buffer::Buffer;
 use chrono::{DateTime, Utc};
+use meter::Meter;
+pub use meter::{Computer, Load, Usage};
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, watch};
@@ -30,6 +33,10 @@ use tokio::sync::{mpsc, watch};
 const KEEP: usize = 2 * 1024 * 1024;
 /// Terminals at once, ended ones included.
 const MOST: usize = 40;
+/// How often a terminal with a memory limit is looked at.
+const WATCH: Duration = Duration::from_secs(2);
+/// The least memory a terminal may be limited to.
+pub const LEAST_MEMORY: u64 = 32 * 1024 * 1024;
 /// The most output handed over in one piece.
 const PIECE: usize = 64 * 1024;
 
@@ -91,6 +98,12 @@ pub struct Spec {
     /// the user: the program may be showing a question instead, such as
     /// whether it may work in this folder.
     pub prefill: Option<String>,
+    /// The most memory its programs may use together, in bytes. Where it
+    /// runs here, Director ends it when it goes over; elsewhere the program
+    /// limits itself, and this is only shown.
+    pub memory_limit: Option<u64>,
+    /// Its programs run on this computer, so what they use can be seen.
+    pub here: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -102,6 +115,11 @@ pub struct Info {
     pub started_at: DateTime<Utc>,
     pub running: bool,
     pub exit_code: Option<u32>,
+    pub memory_limit: Option<u64>,
+    pub here: bool,
+    /// Why Director ended it, when it did so on its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ended_because: Option<String>,
 }
 
 struct Session {
@@ -117,6 +135,8 @@ struct Session {
     client: AtomicU64,
     /// The program takes a paste as one piece.
     brackets: AtomicBool,
+    /// Of the program, where it runs here.
+    pid: Option<u32>,
 }
 
 /// A panic elsewhere does not make what the lock guards unusable.
@@ -149,7 +169,10 @@ impl Session {
 
 /// The terminals of one process. Clones share them.
 #[derive(Clone, Default)]
-pub struct Terminals(Arc<Mutex<BTreeMap<String, Arc<Session>>>>);
+pub struct Terminals(
+    Arc<Mutex<BTreeMap<String, Arc<Session>>>>,
+    Arc<Mutex<Meter>>,
+);
 
 impl Terminals {
     /// Starts a program in a new terminal. Call it inside a Tokio runtime.
@@ -158,6 +181,11 @@ impl Terminals {
             program: spec.program.display().to_string(),
             why,
         };
+        if let Some(m) = spec.memory_limit.filter(|m| *m < LEAST_MEMORY) {
+            return Err(TerminalError::Other(format!(
+                "a memory limit of {m} bytes is too small; the least is {LEAST_MEMORY}"
+            )));
+        }
         let mut all = lock(&self.0);
         if all.len() >= MOST {
             let oldest = all
@@ -214,7 +242,11 @@ impl Terminals {
             started_at: Utc::now(),
             running: true,
             exit_code: None,
+            memory_limit: spec.memory_limit,
+            here: spec.here,
+            ended_because: None,
         };
+        let pid = child.process_id().filter(|_| spec.here);
         let (input, waiting) = mpsc::channel(256);
         let s = Arc::new(Session {
             info: Mutex::new(info.clone()),
@@ -225,7 +257,12 @@ impl Terminals {
             killer: Mutex::new(child.clone_killer()),
             client: AtomicU64::new(0),
             brackets: AtomicBool::new(false),
+            pid,
         });
+        if let (Some(limit), Some(pid)) = (spec.memory_limit, pid) {
+            let (meter, w) = (self.1.clone(), s.clone());
+            std::thread::spawn(move || watch_memory(&meter, &w, pid, limit));
+        }
         // Reading, writing and waiting all block, so each has a thread.
         std::thread::spawn(move || write_input(writer, waiting));
         let r = s.clone();
@@ -271,6 +308,27 @@ impl Terminals {
             .collect();
         v.sort_by(|a, b| (a.started_at, &a.id).cmp(&(b.started_at, &b.id)));
         v
+    }
+
+    /// What each running terminal here uses, by id, and the memory of this
+    /// computer. Processor use is since the last look.
+    pub fn load(&self) -> Load {
+        let running: Vec<(String, u32)> = lock(&self.0)
+            .iter()
+            .filter(|(_, s)| lock(&s.info).running)
+            .filter_map(|(id, s)| Some((id.clone(), s.pid?)))
+            .collect();
+        let mut m = lock(&self.1);
+        let Some(sys) = m.look() else {
+            return Load::default();
+        };
+        Load {
+            terminals: running
+                .into_iter()
+                .map(|(id, pid)| (id, meter::usage(sys, &meter::tree(sys, pid))))
+                .collect(),
+            computer: meter::computer(sys),
+        }
     }
 
     /// Ends the program and forgets the terminal.
@@ -491,6 +549,38 @@ async fn prefill(s: &Session, text: &str) {
     };
     let _ = tokio::time::timeout(Duration::from_secs(15), wait).await;
     let _ = s.send(typed(text, s.brackets.load(Ordering::SeqCst))).await;
+}
+
+/// Ends the terminal when its programs together use more than `limit`.
+/// Every process of it is ended, not only the first: one it started could
+/// hold the memory.
+fn watch_memory(meter: &Mutex<Meter>, s: &Session, pid: u32, limit: u64) {
+    loop {
+        std::thread::sleep(WATCH);
+        if !lock(&s.info).running {
+            return;
+        }
+        let mut m = lock(meter);
+        let Some(sys) = m.look() else { return };
+        let all = meter::tree(sys, pid);
+        let used = meter::usage(sys, &all).memory;
+        if used > limit {
+            const MB: u64 = 1024 * 1024;
+            // Before anything ends: whoever sees it end asks why.
+            lock(&s.info).ended_because = Some(format!(
+                "it used {} MB, more than its limit of {} MB",
+                used / MB,
+                limit / MB
+            ));
+            for p in all.iter().filter_map(|p| sys.process(*p)) {
+                let _ = p.kill();
+            }
+            drop(m);
+            s.kill();
+            s.changed();
+            return;
+        }
+    }
 }
 
 #[cfg(test)]

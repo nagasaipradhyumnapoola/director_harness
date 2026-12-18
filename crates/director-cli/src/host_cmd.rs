@@ -160,6 +160,10 @@ pub enum HostCommand {
         repo: PathBuf,
         #[arg(long)]
         state_dir: Option<PathBuf>,
+        /// The most memory, in MB, that what runs may use together. The
+        /// machine needs systemd; without it nothing runs.
+        #[arg(long, value_parser = clap::value_parser!(u64).range(32..=1_048_576))]
+        memory: Option<u64>,
         #[arg(last = true)]
         command: Vec<String>,
     },
@@ -557,6 +561,7 @@ pub async fn run(args: HostArgs) -> Result<()> {
             secrets,
             repo,
             state_dir,
+            memory,
             command,
         } => {
             let h = find(&name)?;
@@ -579,7 +584,12 @@ pub async fn run(args: HostArgs) -> Result<()> {
                 }
             };
             let status = h
-                .terminal(dir.as_deref(), &command, lent.as_deref())?
+                .terminal(
+                    dir.as_deref(),
+                    &command,
+                    lent.as_deref(),
+                    memory.map(|mb| mb * 1024 * 1024),
+                )?
                 .status()
                 .await?;
             if !status.success() {

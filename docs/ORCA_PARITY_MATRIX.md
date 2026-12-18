@@ -63,7 +63,7 @@ Orca read: 2026-12-10. Director's column last updated: 2026-12-15.
 | O-C04 | Drop files and screenshots into the terminal (terminal) | Missing | Paste path or upload to remote host | 10 | dropped image path appears |
 | O-C05 | Themes, Ghostty and Warp theme import, contrast (terminal) | Missing | Theme import into the dark style | 10 | Ghostty theme imports |
 | O-C06 | Shell choice, Windows admin mode, native key bindings, floating terminal (terminal) | Missing | Shell settings; floating terminal window | 10 | PowerShell and WSL shells selectable |
-| O-C07 | Resource Manager terminals, memory limits (terminal, remote-servers) | Partial: open terminals are listed and ended in the app | Memory and processor use; per-terminal memory cap on Linux | 9 | `closing_ends_the_program` |
+| O-C07 | Resource Manager terminals, memory limits (terminal, remote-servers) | Partial: the Resources dialog lists every running terminal with the memory and processor its programs use together, this computer's memory, and ends any of them; a terminal may have a memory limit: here Director ends it with all it started when they go over, on a machine a systemd scope holds it to the limit, and a machine without one refuses | Memory and processor use of terminals on other machines | 9 | `closing_ends_the_program`, `a_terminal_over_its_memory_limit_is_ended`, `memory_is_limited_or_refused` in §155 |
 
 ## D. Editing
 

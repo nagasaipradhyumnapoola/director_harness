@@ -26,6 +26,7 @@ pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route("/terminals", get(all))
         .route("/terminals/launchers", get(launchers))
+        .route("/terminals/load", get(load))
         .route("/projects/{id}/terminals", get(list).post(open))
         .route("/projects/{id}/terminals/{terminal}/close", post(close))
         .route("/projects/{id}/terminals/{terminal}/attach", get(attach))
@@ -123,6 +124,15 @@ fn interface(a: &AgentSpec) -> Option<PathBuf> {
     }
 }
 
+/// What each terminal here uses, and this computer's memory.
+async fn load(State(s): State<AppState>) -> ApiResult {
+    let t = s.0.terminals.clone();
+    let l = tokio::task::spawn_blocking(move || t.load())
+        .await
+        .map_err(ApiError::internal)?;
+    Ok(Json(serde_json::to_value(l).map_err(ApiError::internal)?))
+}
+
 async fn all(State(s): State<AppState>) -> Json<Vec<Info>> {
     Json(s.0.terminals.list())
 }
@@ -148,8 +158,22 @@ struct Open {
     host: Option<String>,
     /// The recipe's setup instead of a shell.
     setup: Option<Setup>,
+    /// The most memory its programs may use together, in MB.
+    memory_mb: Option<u64>,
     #[serde(flatten)]
     size: Size,
+}
+
+impl Open {
+    fn memory(&self) -> Result<Option<u64>, ApiError> {
+        const MB: u64 = 1024 * 1024;
+        match self.memory_mb {
+            Some(mb) if !(32..=1_048_576).contains(&mb) => {
+                Err(ApiError::bad("a memory limit is from 32 MB to 1 TB"))
+            }
+            m => Ok(m.map(|mb| mb * MB)),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -270,6 +294,8 @@ fn here(p: &Project, b: &Open) -> Result<Spec, ApiError> {
         without: director_tools::given_names(),
         size: b.size,
         prefill: None,
+        memory_limit: b.memory()?,
+        here: true,
     };
     if let Some(id) = &b.agent {
         let a = agent(id)?;
@@ -359,6 +385,9 @@ fn setup(s: &AppState, p: &Project, b: &Setup, size: Size) -> Result<Spec, ApiEr
         without: Vec::new(),
         size,
         prefill: None,
+        memory_limit: None,
+        // The setup itself runs on the machine.
+        here: b.host.is_none(),
     })
 }
 
@@ -367,6 +396,10 @@ fn on_host(s: &AppState, p: &Project, host: &str, b: &Open) -> Result<Spec, ApiE
     let mut args = vec!["host".to_owned(), "shell".into(), host.to_owned()];
     if let Some(d) = super::cloud::folder_on(p, host) {
         args.push(format!("--dir={d}"));
+    }
+    let limit = b.memory()?;
+    if let Some(m) = limit {
+        args.push(format!("--memory={}", m / (1024 * 1024)));
     }
     // It looks the values up itself, so they pass through no arguments and
     // no environment on the way.
@@ -400,6 +433,8 @@ fn on_host(s: &AppState, p: &Project, host: &str, b: &Open) -> Result<Spec, ApiE
         without: Vec::new(),
         size: b.size,
         prefill,
+        memory_limit: limit,
+        here: false,
     })
 }
 

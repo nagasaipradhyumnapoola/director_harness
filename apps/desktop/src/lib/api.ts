@@ -476,6 +476,18 @@ export type TerminalInfo = {
   started_at: string;
   running: boolean;
   exit_code: number | null;
+  /** Bytes its programs may use together. */
+  memory_limit: number | null;
+  /** Its programs run on this computer, so what they use is seen. */
+  here: boolean;
+  /** Why Director ended it, when it did so on its own. */
+  ended_because?: string;
+};
+/** What a terminal's programs use together. */
+export type Usage = { memory: number; cpu: number; processes: number };
+export type Load = {
+  terminals: Record<string, Usage>;
+  computer: { memory_total: number; memory_used: number };
 };
 export type Launchers = {
   shells: { id: string; name: string }[];
@@ -489,6 +501,8 @@ export type NewTerminal = {
   host?: string;
   /** The recipe's setup instead of a shell, on a machine or here. */
   setup?: { host?: string; secrets: string[]; digest: string };
+  /** The most memory its programs may use together. */
+  memory_mb?: number;
   cols: number;
   rows: number;
 };
@@ -746,6 +760,7 @@ export class Client {
     this.call<unknown>("POST", `/projects/${project}/secrets/${name}/remove`, {});
   launchers = () => this.call<Launchers>("GET", "/terminals/launchers");
   allTerminals = () => this.call<TerminalInfo[]>("GET", "/terminals");
+  terminalLoad = () => this.call<Load>("GET", "/terminals/load");
   terminals = (project: string) => this.call<TerminalInfo[]>("GET", `/projects/${project}/terminals`);
   openTerminal = (project: string, t: NewTerminal) =>
     this.call<TerminalInfo>("POST", `/projects/${project}/terminals`, t);

@@ -365,7 +365,7 @@ async fn setup(
                 argv.extend(["sh", "-c", c].map(str::to_owned));
                 // Not in the arguments, which others there could read.
                 let lent = h.lend(&handed).await?;
-                h.terminal(Some(dir), &argv, lent.as_deref())?
+                h.terminal(Some(dir), &argv, lent.as_deref(), None)?
                     .status()
                     .await?
             }

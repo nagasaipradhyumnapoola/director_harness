@@ -596,13 +596,29 @@ async fn a_terminal_goes_on_without_its_client() {
         json!({"shell": "C:/evil.exe"}),
         json!({"agent": "no-such-agent"}),
         json!({"host": "--help"}),
+        json!({"shell": sh, "memory_mb": 8}),
     ] {
         let (code, v) = s.post(&path, size(bad)).await;
         assert_eq!(code, 400, "{v}");
     }
-    let (code, t) = s.post(&path, size(json!({"shell": sh}))).await;
+    let (code, t) = s
+        .post(&path, size(json!({"shell": sh, "memory_mb": 4096})))
+        .await;
     assert_eq!(code, 200, "{t}");
+    assert_eq!(t["memory_limit"], 4096_u64 * 1024 * 1024, "{t}");
     let term = t["id"].as_str().expect("id").to_owned();
+
+    // What it uses is seen, with this computer's memory.
+    let (code, load) = s.get("/terminals/load").await;
+    assert_eq!(code, 200, "{load}");
+    assert!(
+        load["terminals"][&term]["processes"].as_u64() >= Some(1),
+        "{load}"
+    );
+    assert!(
+        load["computer"]["memory_total"].as_u64() > Some(0),
+        "{load}"
+    );
 
     // It starts in the project's folder.
     let mut ws = s.terminal(&id, &term, 0).await.expect("attach");

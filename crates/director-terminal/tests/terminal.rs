@@ -22,6 +22,8 @@ fn spec(program: &str, args: &[&str]) -> Spec {
         without: Vec::new(),
         size: SIZE,
         prefill: None,
+        memory_limit: None,
+        here: true,
     }
 }
 
@@ -187,4 +189,73 @@ async fn a_prompt_is_typed_but_not_sent() {
     assert_eq!(typed.matches("one- two").count(), 1, "{typed:?}");
     a.input(b"\r".to_vec()).await.expect("type");
     until(&mut a, "one- two").await;
+}
+
+/// PowerShell holding 700 MB until it is ended:
+/// `$a = New-Object byte[] 734003200`, every page of it touched.
+const HOG: &str = "JABhACAAPQAgAE4AZQB3AC0ATwBiAGoAZQBjAHQAIABiAHkAdABlAFsAXQAgADcAMwA0ADAAMAAzADIAMAAwADsAIABmAG8AcgAoACQAaQA9ADAAOwAkAGkAIAAtAGwAdAAgACQAYQAuAEwAZQBuAGcAdABoADsAJABpACsAPQA0ADAAOQA2ACkAewAkAGEAWwAkAGkAXQA9ADEAfQA7ACAAUwB0AGEAcgB0AC0AUwBsAGUAZQBwACAAMQAyADAA";
+
+/// The Resource Manager: what a terminal's programs use is seen, and one
+/// that goes over its memory limit is ended with all it started.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_terminal_over_its_memory_limit_is_ended() {
+    const MB: u64 = 1024 * 1024;
+    let t = Terminals::default();
+    let quiet = t.open(shell()).expect("open").id;
+    let mut away = shell();
+    away.here = false;
+    let away = t.open(away).expect("open").id;
+    t.load();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let load = t.load();
+    let used = load.terminals.get(&quiet).expect("measured");
+    assert!(used.processes >= 1 && used.memory > 0, "{used:?}");
+    assert!(!load.terminals.contains_key(&away), "not on this computer");
+    assert!(load.computer.memory_total > load.computer.memory_used);
+
+    let mut small = shell();
+    small.memory_limit = Some(MB);
+    assert!(t.open(small).is_err(), "too small to be a limit");
+
+    // A child holds the memory, not the shell.
+    let mut hog = if cfg!(windows) {
+        spec(
+            "cmd.exe",
+            &[
+                "/d",
+                "/c",
+                "powershell",
+                "-NoProfile",
+                "-EncodedCommand",
+                HOG,
+            ],
+        )
+    } else {
+        spec(
+            "/bin/sh",
+            &["-c", "head -c 700000000 /dev/zero | tail; sleep 120"],
+        )
+    };
+    hog.memory_limit = Some(256 * MB);
+    let id = t.open(hog).expect("open").id;
+    let mut a = t.attach(&id, 0).expect("attach");
+    let mut shown = Vec::new();
+    tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            match a.next().await {
+                Event::Output { bytes, .. } => shown.extend(bytes),
+                Event::Ended(_) => return,
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("it ends");
+    let info = t.info(&id).expect("info");
+    let why = info
+        .ended_because
+        .clone()
+        .unwrap_or_else(|| panic!("{info:?}: {}", String::from_utf8_lossy(&shown)));
+    assert!(why.contains("more than its limit of 256 MB"), "{why}");
+    t.close_all();
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { type LinkState, TerminalLink } from "./terminal";
+import { cpu, type LinkState, memory, memoryLimit, TerminalLink } from "./terminal";
 
 type Fake = {
   after: number;
@@ -78,5 +78,25 @@ describe("a terminal's connection", () => {
     expect(t.sockets).toHaveLength(1);
     expect(t.states.at(-1)).toBe("taken_over");
     vi.useRealTimers();
+  });
+});
+
+describe("resources", () => {
+  it("shows memory and processor use as people read them", () => {
+    expect(memory(5 * 1024 * 1024)).toBe("5.0 MB");
+    expect(memory(300 * 1024 * 1024)).toBe("300 MB");
+    expect(memory(16 * 1024 ** 3)).toBe("16 GB");
+    expect(cpu(0)).toBe("0%");
+    expect(cpu(0.3)).toBe("<1%");
+    expect(cpu(42.6)).toBe("43%");
+  });
+
+  it("takes a memory limit in MB or GB, within bounds", () => {
+    expect(memoryLimit("")).toEqual({});
+    expect(memoryLimit("512")).toEqual({ mb: 512 });
+    expect(memoryLimit("2 GB")).toEqual({ mb: 2048 });
+    expect(memoryLimit("16").why).toBeDefined();
+    expect(memoryLimit("lots").why).toBeDefined();
+    expect(memoryLimit("2048 gb").why).toBeDefined();
   });
 });

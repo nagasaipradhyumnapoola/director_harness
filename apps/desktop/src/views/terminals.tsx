@@ -2,16 +2,19 @@ import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
-import { Bot, KeyRound, Plus, SquareTerminal, X } from "lucide-react";
+import { Bot, Gauge, KeyRound, Plus, SquareTerminal, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Field, Segments, Shell, useRequest } from "@/components/form";
 import { LiveDot } from "@/components/glyph";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import type { Client, HostRow, Launchers, Project, TerminalInfo } from "@/lib/api";
-import { type LinkState, TerminalLink } from "@/lib/terminal";
+import type { Client, HostRow, Launchers, Load, Project, TerminalInfo } from "@/lib/api";
+import { cpu, type LinkState, memory, memoryLimit, TerminalLink } from "@/lib/terminal";
 import { cn } from "@/lib/utils";
 import { SecretsDialog } from "@/views/secrets";
+
+/** How often the Resource Manager looks again. */
+const LOOK_MS = 3000;
 
 /** The size a program starts with; the view sends its own at once. */
 const START = { cols: 100, rows: 30 };
@@ -47,6 +50,7 @@ export function TerminalsView({ client, project }: { client: Client; project: Pr
   const [current, setCurrent] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [secrets, setSecrets] = useState(false);
+  const [resources, setResources] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const refresh = useCallback(
@@ -86,7 +90,14 @@ export function TerminalsView({ client, project }: { client: Client; project: Pr
               >
                 {t.kind === "agent" ? <Bot className="size-3.5" /> : <SquareTerminal className="size-3.5" />}
                 {t.title}
-                {!t.running && <span className="text-text-3">ended</span>}
+                {!t.running &&
+                  (t.ended_because ? (
+                    <span className="text-warning" title={`Director ended it: ${t.ended_because}.`}>
+                      over memory
+                    </span>
+                  ) : (
+                    <span className="text-text-3">ended</span>
+                  ))}
               </button>
               <button
                 aria-label={t.running ? `End ${t.title}` : `Close ${t.title}`}
@@ -107,7 +118,10 @@ export function TerminalsView({ client, project }: { client: Client; project: Pr
         >
           <Plus className="size-4" />
         </button>
-        <Button variant="ghost" className="ml-auto h-8 shrink-0" onClick={() => setSecrets(true)}>
+        <Button variant="ghost" className="ml-auto h-8 shrink-0" onClick={() => setResources(true)}>
+          <Gauge /> Resources
+        </Button>
+        <Button variant="ghost" className="h-8 shrink-0" onClick={() => setSecrets(true)}>
           <KeyRound /> Secrets
         </Button>
       </div>
@@ -135,6 +149,15 @@ export function TerminalsView({ client, project }: { client: Client; project: Pr
           )
         )}
       </div>
+      {resources && (
+        <ResourcesDialog
+          client={client}
+          onClose={() => {
+            setResources(false);
+            void refresh();
+          }}
+        />
+      )}
       {secrets && <SecretsDialog client={client} project={project} onClose={() => setSecrets(false)} />}
       {adding && (
         <NewTerminalDialog
@@ -303,7 +326,9 @@ function NewTerminalDialog({
   const [shell, setShell] = useState("");
   const [agent, setAgent] = useState("");
   const [prompt, setPrompt] = useState("");
+  const [limit, setLimit] = useState("");
   const { busy, error, run } = useRequest();
+  const capped = memoryLimit(limit);
 
   useEffect(() => {
     void client
@@ -330,9 +355,9 @@ function NewTerminalDialog({
           ? "It starts in this project's folder, with your own permissions,"
           : `It starts in this project's folder on ${host}, or your home folder if the project is not there,`
       } and keeps running until you end it or quit Director.`}
-      error={error}
+      error={error ?? capped.why}
       busy={busy}
-      disabled={!found || (kind === "agent" && !chosen)}
+      disabled={!found || (kind === "agent" && !chosen) || capped.why !== undefined}
       action="Open"
       onClose={onClose}
       onAction={() =>
@@ -341,7 +366,14 @@ function NewTerminalDialog({
             kind === "agent"
               ? { agent: chosen, prompt: prompt.trim() || undefined }
               : { shell: host === HERE ? shell || undefined : undefined };
-          onOpened(await client.openTerminal(project.id, { ...what, host: host || undefined, ...START }));
+          onOpened(
+            await client.openTerminal(project.id, {
+              ...what,
+              host: host || undefined,
+              memory_mb: capped.mb,
+              ...START,
+            }),
+          );
         })
       }
     >
@@ -400,6 +432,113 @@ function NewTerminalDialog({
         ) : (
           found && <div className="text-text-2">None of the agents Director knows is installed on this computer.</div>
         ))}
+      <Field
+        label="Memory limit (optional)"
+        placeholder="No limit"
+        value={limit}
+        onChange={(e) => setLimit(e.target.value)}
+        hint={
+          host === HERE
+            ? "In MB, or with GB after it. Director ends the terminal, with all it started, when they use more."
+            : `In MB, or with GB after it. ${host} holds it to the limit; that needs systemd there.`
+        }
+      />
     </Shell>
   );
 }
+
+/** Every terminal of every project, with what its programs use. */
+function ResourcesDialog({ client, onClose }: { client: Client; onClose: () => void }) {
+  const [all, setAll] = useState<TerminalInfo[] | null>(null);
+  const [load, setLoad] = useState<Load | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const look = useCallback(
+    () =>
+      Promise.all([client.allTerminals(), client.terminalLoad()])
+        .then(([a, l]) => {
+          setAll(a);
+          setLoad(l);
+          setError(null);
+        })
+        .catch((e: Error) => setError(e.message)),
+    [client],
+  );
+  useEffect(() => {
+    void look();
+    const t = setInterval(() => void look(), LOOK_MS);
+    return () => clearInterval(t);
+  }, [look]);
+  const running = all?.filter((t) => t.running) ?? [];
+  const c = load?.computer;
+  return (
+    <Shell
+      title="Resources"
+      text="What the programs in each terminal use, with all they started. Processor use is of the whole computer."
+      error={error}
+      action="Look again"
+      leave="Close"
+      onAction={() => void look()}
+      onClose={onClose}
+    >
+      {!all ? (
+        <div className="text-text-2">Looking…</div>
+      ) : running.length === 0 ? (
+        <div className="text-text-2">No terminal is running.</div>
+      ) : (
+        <table className="w-full text-[12px]">
+          <thead className="text-left text-text-3">
+            <tr>
+              <th className="pb-1 font-normal">Terminal</th>
+              <th className="pb-1 text-right font-normal">Memory</th>
+              <th className="pb-1 text-right font-normal">Processor</th>
+              <th className="pb-1 text-right font-normal">Limit</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {running.map((t) => {
+              const u = load?.terminals[t.id];
+              const near = u && t.memory_limit && u.memory > t.memory_limit * 0.8;
+              return (
+                <tr key={t.id} className="border-t border-line">
+                  <td className="py-1.5 pr-2 text-text-1">
+                    {t.title}
+                    {u && u.processes > 1 && <span className="text-text-3"> · {u.processes} programs</span>}
+                  </td>
+                  <td className={cn("py-1.5 text-right font-mono", near ? "text-warning" : "text-text-2")}>
+                    {u ? memory(u.memory) : t.here ? "…" : "elsewhere"}
+                  </td>
+                  <td className="py-1.5 text-right font-mono text-text-2">{u ? cpu(u.cpu) : ""}</td>
+                  <td className="py-1.5 text-right font-mono text-text-3">
+                    {t.memory_limit ? memory(t.memory_limit) : "none"}
+                  </td>
+                  <td className="py-1.5 pl-2 text-right">
+                    <button
+                      aria-label={`End ${t.title}`}
+                      title="End it"
+                      onClick={() =>
+                        void client
+                          .closeTerminal(t.owner, t.id)
+                          .then(look)
+                          .catch((e: Error) => setError(e.message))
+                      }
+                      className="rounded-full p-1 text-text-3 hover:bg-surface-3 hover:text-danger"
+                    >
+                      <X className="size-3" />
+                    </button>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      )}
+      {c && c.memory_total > 0 && (
+        <div className="text-[11px] text-text-3">
+          This computer: {memory(c.memory_used)} of {memory(c.memory_total)} memory in use.
+        </div>
+      )}
+    </Shell>
+  );
+}
+

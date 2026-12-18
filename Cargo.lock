@@ -890,6 +890,7 @@ dependencies = [
  "getrandom 0.4.4",
  "portable-pty",
  "serde",
+ "sysinfo",
  "thiserror 2.0.21",
  "tokio",
 ]

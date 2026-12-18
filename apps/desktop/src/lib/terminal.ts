@@ -111,3 +111,30 @@ export class TerminalLink {
     this.ws?.close();
   }
 }
+
+/** Bytes of memory as people read them. */
+export function memory(bytes: number): string {
+  const mb = bytes / (1024 * 1024);
+  if (mb < 1024) return `${mb < 10 ? mb.toFixed(1) : Math.round(mb)} MB`;
+  const gb = mb / 1024;
+  return `${gb < 10 ? gb.toFixed(1) : Math.round(gb)} GB`;
+}
+
+/** Processor use, where 100 is every core of the computer busy. */
+export function cpu(percent: number): string {
+  if (percent > 0 && percent < 1) return "<1%";
+  return `${Math.round(percent)}%`;
+}
+
+/** A memory limit as typed: nothing for none, MB, or why it is not one. */
+export function memoryLimit(text: string): { mb?: number; why?: string } {
+  const t = text.trim();
+  if (!t) return {};
+  const m = /^(\d+)\s*(mb|gb)?$/i.exec(t);
+  if (!m) return { why: "Write it in MB, or with GB after it." };
+  const mb = Number(m[1]) * (m[2]?.toLowerCase() === "gb" ? 1024 : 1);
+  if (mb < 32) return { why: "The least is 32 MB." };
+  if (mb > 1024 * 1024) return { why: "The most is 1024 GB." };
+  return { mb };
+}
+

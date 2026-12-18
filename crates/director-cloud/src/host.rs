@@ -612,7 +612,11 @@ printf '%s' "$f"
         dir: Option<&str>,
         argv: &[String],
         lent: Option<&str>,
+        memory: Option<u64>,
     ) -> Result<tokio::process::Command, HostError> {
+        // A memory limit is a systemd scope of the user's: the kernel holds
+        // what runs in it to the limit. Where that cannot be had, or the
+        // scope has no limit after all, nothing runs.
         const SCRIPT: &str = r#"
 [ -z "$1" ] || cd -- "$1" || exit 1
 if [ -n "$2" ]; then
@@ -620,11 +624,20 @@ if [ -n "$2" ]; then
   set -a; . "$2"; set +a
   rm -f -- "$2"
 fi
-shift 2
-[ $# -gt 0 ] || exec "${SHELL:-/bin/sh}" -l
-exec "$@"
+m=$3
+shift 3
+[ $# -gt 0 ] || set -- "${SHELL:-/bin/sh}" -l
+[ -n "$m" ] || exec "$@"
+cannot() { echo "this machine cannot limit a terminal's memory: $1" >&2; exit 1; }
+command -v systemd-run >/dev/null 2>&1 || cannot "it has no systemd-run"
+scope() { systemd-run --user --scope --quiet -p MemoryMax="$m" -p MemorySwapMax=0 -- "$@"; }
+got=$(scope sh -c 'cat "/sys/fs/cgroup$(sed -n "s/^0:://p" /proc/self/cgroup)/memory.max"' 2>&1) ||
+  cannot "$got"
+[ "$got" = "$m" ] || cannot "its memory limit did not hold ($got)"
+exec systemd-run --user --scope --quiet -p MemoryMax="$m" -p MemorySwapMax=0 -- "$@"
 "#;
-        let mut args = vec![dir.unwrap_or(""), lent.unwrap_or("")];
+        let memory = memory.map(|m| m.to_string()).unwrap_or_default();
+        let mut args = vec![dir.unwrap_or(""), lent.unwrap_or(""), &memory];
         args.extend(argv.iter().map(String::as_str));
         self.command(SCRIPT, &args, true)
     }
