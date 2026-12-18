@@ -1,8 +1,28 @@
+import type { GitState } from "./api";
 /** The largest file shown as text; larger ones are for downloading. */
 export const MAX_SHOWN = 1024 * 1024;
 
 /** `name` in the folder `dir` of a project. */
 export const join = (dir: string, name: string) => (dir ? `${dir}/${name}` : name);
+
+/** How an entry git knows something about is shown: a colour for its
+ * name and a word for those who cannot tell the colour. */
+export function gitLook(state: GitState | undefined): { tone: string; word: string } | null {
+  switch (state) {
+    case "conflict":
+      return { tone: "text-danger", word: "conflict" };
+    case "modified":
+      return { tone: "text-warning", word: "changed" };
+    case "added":
+      return { tone: "text-success", word: "added" };
+    case "untracked":
+      return { tone: "text-success", word: "new" };
+    case "ignored":
+      return { tone: "text-text-3", word: "ignored" };
+    default:
+      return null;
+  }
+}
 
 /** The folder a path is in, and its own name. */
 export function split(path: string): { dir: string; name: string } {

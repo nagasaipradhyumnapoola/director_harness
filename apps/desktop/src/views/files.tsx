@@ -4,7 +4,7 @@ import { Field, Segments, Shell, useRequest } from "@/components/form";
 import { PixelGlyph } from "@/components/glyph";
 import { Button } from "@/components/ui/button";
 import type { Client, FileEntry, Found, Project } from "@/lib/api";
-import { asText, badName, crumbs, join, size, split } from "@/lib/files";
+import { asText, badName, crumbs, gitLook, join, size, split } from "@/lib/files";
 import { cn } from "@/lib/utils";
 
 /** How often a folder on this computer is read again. Others are asked only
@@ -236,7 +236,10 @@ export function FilesView({ client, project }: { client: Client; project: Projec
                     ) : (
                       <FileIcon className="size-4 shrink-0 text-text-3" />
                     )}
-                    <span className="min-w-0 flex-1 truncate">{e.name}</span>
+                    <span className={cn("min-w-0 flex-1 truncate", gitLook(e.git)?.tone)}>{e.name}</span>
+                    {gitLook(e.git) && e.git !== "ignored" && (
+                      <span className={cn("shrink-0 text-[11px]", gitLook(e.git)?.tone)}>{gitLook(e.git)?.word}</span>
+                    )}
                     <span className="shrink-0 font-mono text-[11px] text-text-3">
                       {e.kind === "file" ? size(e.size) : e.kind === "link" ? "link" : ""}
                     </span>

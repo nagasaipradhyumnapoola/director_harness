@@ -109,7 +109,7 @@ pub struct WorkspaceDiff {
 }
 
 async fn git(root: &Path, index: Option<&Path>, args: &[&str]) -> Result<String, String> {
-    let out = git_output(root, index, args).await?;
+    let out = git_output(root, index, args, GIT_TIMEOUT).await?;
     if !out.status.success() {
         return Err(format!(
             "git {}: {}",
@@ -120,10 +120,11 @@ async fn git(root: &Path, index: Option<&Path>, args: &[&str]) -> Result<String,
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-async fn git_output(
+pub(crate) async fn git_output(
     root: &Path,
     index: Option<&Path>,
     args: &[&str],
+    limit: Duration,
 ) -> Result<std::process::Output, String> {
     let mut cmd = Command::new("git");
     cmd.arg("-C")
@@ -149,7 +150,7 @@ async fn git_output(
     if let Some(i) = index {
         cmd.env("GIT_INDEX_FILE", i);
     }
-    tokio::time::timeout(GIT_TIMEOUT, cmd.output())
+    tokio::time::timeout(limit, cmd.output())
         .await
         .map_err(|_| format!("git {} timed out", args.first().unwrap_or(&"")))?
         .map_err(|e| format!("git not available: {e}"))
@@ -170,7 +171,7 @@ pub async fn base_commit(root: &Path) -> Option<String> {
 
 /// Filter drivers defined by the repository itself (not the user's global
 /// config). Their commands would run on `git add`.
-async fn repo_filter_drivers(root: &Path) -> Result<Vec<String>, String> {
+pub(crate) async fn repo_filter_drivers(root: &Path) -> Result<Vec<String>, String> {
     let out = git_output(
         root,
         None,
@@ -181,6 +182,7 @@ async fn repo_filter_drivers(root: &Path) -> Result<Vec<String>, String> {
             "--get-regexp",
             r"^filter\.",
         ],
+        GIT_TIMEOUT,
     )
     .await?;
     // Fail closed: only "exit 1, nothing printed" means no filters.

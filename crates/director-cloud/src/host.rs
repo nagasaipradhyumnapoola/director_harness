@@ -106,6 +106,9 @@ pub struct RemoteFile {
     /// `file`, `dir`, `link` or `other`.
     pub kind: String,
     pub size: u64,
+    /// What git says about it, when that was asked and is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git: Option<director_tools::GitState>,
 }
 
 /// What a command on a host gave back.
@@ -229,6 +232,23 @@ if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
 else
   grep -r -n -I -i -F --null --exclude-dir=.git -e "$2" . 2>/dev/null
 fi | head -n 400 | head -c 4000000
+exit 0
+"#;
+
+/// What git says about the folder `$1`, as `director_tools::git_status`
+/// asks it here: a marker, where the folder is in its repository, then the
+/// status. Nothing where git could run a program the repository names.
+const GIT_STATUS: &str = r#"
+cd -- "$1" || exit 0
+export GIT_OPTIONAL_LOCKS=0 GIT_TERMINAL_PROMPT=0 GIT_CONFIG_NOSYSTEM=1
+g() { git -c core.fsmonitor=false -c core.untrackedCache=false "$@"; }
+p=$(g rev-parse --show-prefix 2>/dev/null) || exit 0
+c=$(g config --show-scope --name-only --get-regexp '^filter\.' 2>/dev/null)
+r=$?
+[ "$r" -eq 0 ] || { [ "$r" -eq 1 ] && [ -z "$c" ]; } || exit 0
+printf '%s\n' "$c" | grep -Eq '^(local|worktree)[[:space:]]' && exit 0
+printf 'director-git\0%s\0' "$p"
+g status --porcelain=v1 -z --untracked-files=normal --ignored=matching 2>/dev/null
 exit 0
 "#;
 
@@ -799,6 +819,7 @@ mv -f "$t" "$b"
                 kind: c[0].to_owned(),
                 size: c[1].parse().unwrap_or(0),
                 name: c[2].to_owned(),
+                git: None,
             })
             .collect())
     }
@@ -878,6 +899,28 @@ mv -f "$t" "$b"
                 .collect()
         };
         Ok(found)
+    }
+
+    /// What git says about the files of the folder `root`; nothing where
+    /// there is no repository, or git could run a program it names.
+    pub async fn git_status(
+        &self,
+        root: &str,
+    ) -> Result<Option<director_tools::GitStatus>, HostError> {
+        let out = self
+            .files((GIT_STATUS, INSIDE_FOLDER), Some(root), &["."], b"")
+            .await?;
+        let Some(rest) = out.strip_prefix(b"director-git\0") else {
+            return Ok(None);
+        };
+        let Some(at) = rest.iter().position(|b| *b == 0) else {
+            return Ok(None);
+        };
+        let prefix = String::from_utf8_lossy(&rest[..at]);
+        Ok(Some(director_tools::GitStatus::parse(
+            prefix.trim_end(),
+            &rest[at + 1..],
+        )))
     }
 
     /// Moves an entry in the folder `root` to a new path there, which must

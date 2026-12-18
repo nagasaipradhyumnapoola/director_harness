@@ -117,15 +117,32 @@ async fn list(
         Some(h) => {
             let inside = format!("--inside={}", there(&p, h)?);
             let path = if q.path.is_empty() { "." } else { &q.path };
-            let args = ["host", "--json", "ls", &inside, "--", h, path];
+            let args = ["host", "--json", "ls", "--git", &inside, "--", h, path];
             let out = director(&s, &args, &[]).await?;
             serde_json::from_slice::<Vec<Value>>(&out).map_err(ApiError::internal)?
         }
         None => {
             let dir = local(&p, &q.path)?;
-            tokio::task::spawn_blocking(move || entries(&dir).map_err(|e| failed(&dir, &e)))
-                .await
-                .map_err(ApiError::internal)??
+            let (found, git) = tokio::join!(
+                tokio::task::spawn_blocking(move || entries(&dir).map_err(|e| failed(&dir, &e))),
+                director_tools::git_status(&p.repo),
+            );
+            let mut found = found.map_err(ApiError::internal)??;
+            if let Some(g) = git {
+                let at = q.path.trim_matches('/');
+                for e in &mut found {
+                    let name = e["name"].as_str().unwrap_or_default();
+                    let path = if at.is_empty() {
+                        name.to_owned()
+                    } else {
+                        format!("{at}/{name}")
+                    };
+                    if let Some(s) = g.of(&path, e["kind"] == "dir") {
+                        e["git"] = json!(s);
+                    }
+                }
+            }
+            found
         }
     };
     // Folders first, then by name as people read it.

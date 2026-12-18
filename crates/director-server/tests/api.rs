@@ -898,3 +898,56 @@ async fn files_are_found_renamed_and_deleted_inside_the_project_only() {
     assert!(!repo.join("src").exists());
     assert!(tmp.path().join("private.txt").exists());
 }
+
+/// The Files view colours what git says: changed, new and ignored, a folder
+/// by the most of what is in it. Nothing where the repository's own config
+/// names a program git would run.
+#[tokio::test]
+async fn files_show_what_git_says_about_them() {
+    let s = start().await;
+    let tmp = tempfile::tempdir().expect("tmp");
+    let repo = tmp.path().join("app");
+    std::fs::create_dir_all(repo.join("src")).expect("mkdir");
+    std::fs::create_dir_all(repo.join("build")).expect("mkdir");
+    let git = |args: &[&str]| {
+        let ok = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(args)
+            .current_dir(&repo)
+            .stdout(std::process::Stdio::null())
+            .status()
+            .expect("git")
+            .success();
+        assert!(ok, "git {args:?}");
+    };
+    git(&["init", "-q"]);
+    std::fs::write(repo.join(".gitignore"), "build/\n").expect("write");
+    std::fs::write(repo.join("src/kept.rs"), "a").expect("write");
+    std::fs::write(repo.join("src/changed.rs"), "b").expect("write");
+    git(&["add", "-A"]);
+    git(&["commit", "-qm", "one"]);
+    std::fs::write(repo.join("src/changed.rs"), "c").expect("write");
+    std::fs::write(repo.join("src/new.rs"), "d").expect("write");
+    std::fs::write(repo.join("build/out.o"), "e").expect("write");
+    let id = s.add_project(&repo).await;
+    let files = format!("/projects/{id}/files");
+    let git_of = |v: &Value, name: &str| {
+        v.as_array()
+            .and_then(|a| a.iter().find(|e| e["name"] == name))
+            .map(|e| e["git"].clone())
+            .unwrap_or_else(|| panic!("{name} in {v}"))
+    };
+
+    let (_, src) = s.get(&format!("{files}?path=src")).await;
+    assert_eq!(git_of(&src, "kept.rs"), Value::Null, "{src}");
+    assert_eq!(git_of(&src, "changed.rs"), "modified", "{src}");
+    assert_eq!(git_of(&src, "new.rs"), "untracked", "{src}");
+    let (_, top) = s.get(&files).await;
+    assert_eq!(git_of(&top, "src"), "modified", "{top}");
+    assert_eq!(git_of(&top, "build"), "ignored", "{top}");
+    assert_eq!(git_of(&top, ".gitignore"), Value::Null, "{top}");
+
+    git(&["config", "filter.x.clean", "cat"]);
+    let (_, top) = s.get(&files).await;
+    assert_eq!(git_of(&top, "src"), Value::Null, "{top}");
+}

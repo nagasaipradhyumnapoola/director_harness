@@ -85,6 +85,9 @@ pub enum HostCommand {
         /// The path is in this folder, and nothing outside it is shown.
         #[arg(long)]
         inside: Option<String>,
+        /// With what git says about each, for a folder in --inside.
+        #[arg(long, requires = "inside")]
+        git: bool,
     },
     /// Copy a file from the machine.
     Get {
@@ -426,10 +429,28 @@ pub async fn run(args: HostArgs) -> Result<()> {
             say!("{}", String::from_utf8_lossy(&out.stdout).trim_end());
             Ok(())
         }
-        HostCommand::Ls { name, path, inside } => {
-            let files = find(&name)?
-                .list(inside.as_deref(), path.as_deref().unwrap_or("."))
-                .await?;
+        HostCommand::Ls {
+            name,
+            path,
+            inside,
+            git,
+        } => {
+            let h = find(&name)?;
+            let at = path.as_deref().unwrap_or(".");
+            let mut files = h.list(inside.as_deref(), at).await?;
+            if let (true, Some(root)) = (git, inside.as_deref())
+                && let Some(status) = h.git_status(root).await?
+            {
+                // Paths from the folder, as git gave them.
+                let dir = at.trim_start_matches("./").trim_matches('/');
+                for f in &mut files {
+                    let path = match dir {
+                        "" | "." => f.name.clone(),
+                        d => format!("{d}/{}", f.name),
+                    };
+                    f.git = status.of(&path, f.kind == "dir");
+                }
+            }
             if json {
                 return print_json(&files);
             }

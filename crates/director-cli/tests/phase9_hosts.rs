@@ -209,6 +209,7 @@ async fn a_machine_does_the_work(laptop: &mut Laptop, m: &Machine, relay: &str, 
         .await;
     assert_eq!(std::fs::read(&here).expect("read"), bytes);
     stays_inside(laptop, m).await;
+    git_says_what_changed(laptop).await;
     a_recipe_is_checked_and_set_up(laptop, m).await;
     the_orchestrator_uses_the_machine(laptop, m).await;
 
@@ -321,6 +322,67 @@ async fn secrets_reach_the_machine(laptop: &Laptop, m: &Machine, secret: &str) {
     for without in [&[][..], &["--secrets=agents"]] {
         assert_eq!(shell(without, show).await.trim(), "<>");
     }
+}
+
+/// The Files view's colours: what git says about files on the machine, and
+/// nothing from a repository whose own config names a program to run.
+async fn git_says_what_changed(laptop: &Laptop) {
+    let made = laptop
+        .ok(&[
+            "host",
+            "shell",
+            "box",
+            "--",
+            "sh",
+            "-c",
+            "set -e; d=\"$HOME/director-git-probe\"; rm -rf \"$d\"; mkdir -p \"$d/src\" \"$d/build\"; \
+             cd \"$d\"; git init -q; printf 'build/\\n' > .gitignore; echo a > src/kept.rs; \
+             echo b > src/changed.rs; git add -A; \
+             git -c user.name=t -c user.email=t@example.invalid commit -qm one; \
+             echo c >> src/changed.rs; echo d > src/new.rs; echo e > build/out.o; printf '%s' \"$d\"",
+        ])
+        .await;
+    let dir = made.trim().to_owned();
+    let inside = format!("--inside={dir}");
+    let git_of = |v: &Value, name: &str| {
+        v.as_array()
+            .and_then(|a| a.iter().find(|e| e["name"] == name))
+            .map(|e| e["git"].clone())
+            .unwrap_or_else(|| panic!("{name} in {v}"))
+    };
+    let src = laptop
+        .json(&["host", "ls", "--git", &inside, "box", "src"])
+        .await;
+    assert_eq!(git_of(&src, "kept.rs"), Value::Null, "{src}");
+    assert_eq!(git_of(&src, "changed.rs"), "modified", "{src}");
+    assert_eq!(git_of(&src, "new.rs"), "untracked", "{src}");
+    let top = laptop
+        .json(&["host", "ls", "--git", &inside, "box", "."])
+        .await;
+    assert_eq!(git_of(&top, "src"), "modified", "{top}");
+    assert_eq!(git_of(&top, "build"), "ignored", "{top}");
+
+    laptop
+        .ok(&[
+            "host",
+            "shell",
+            "box",
+            "--dir",
+            &dir,
+            "--",
+            "git",
+            "config",
+            "filter.x.clean",
+            "cat",
+        ])
+        .await;
+    let top = laptop
+        .json(&["host", "ls", "--git", &inside, "box", "."])
+        .await;
+    assert_eq!(git_of(&top, "src"), Value::Null, "{top}");
+    laptop
+        .ok(&["host", "shell", "box", "--", "rm", "-rf", &dir])
+        .await;
 }
 
 /// What the app's Files view asks for: files of the project's folder on the

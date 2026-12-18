@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { asText, badName, crumbs, join, MAX_SHOWN, size, split } from "./files";
+import { asText, badName, crumbs, gitLook, join, MAX_SHOWN, size, split } from "./files";
 
 describe("files", () => {
   it("walks from the project down to a folder", () => {
@@ -33,5 +33,15 @@ describe("names", () => {
   it("refuses what cannot be a name in one folder", () => {
     for (const n of ["", " ", ".", "..", "a/b", "a\\b", " a"]) expect(badName(n)).not.toBeNull();
     expect(badName("new name.txt")).toBeNull();
+  });
+});
+
+describe("git", () => {
+  it("colours only what git knows something about, with a word for it", () => {
+    expect(gitLook(undefined)).toBeNull();
+    expect(gitLook("modified")).toEqual({ tone: "text-warning", word: "changed" });
+    expect(gitLook("conflict")?.tone).toBe("text-danger");
+    expect(gitLook("untracked")?.word).toBe("new");
+    expect(gitLook("ignored")?.tone).toBe("text-text-3");
   });
 });

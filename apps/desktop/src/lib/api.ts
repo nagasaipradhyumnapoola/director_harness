@@ -519,7 +519,15 @@ export type Lack = { what: string; needs: string; has: string; fixable: boolean 
 export type RecipeExport = { text: string; file: string; note: string | null };
 
 /** What a folder of a project holds. A link is not followed. */
-export type FileEntry = { name: string; kind: "dir" | "file" | "link" | "other"; size: number };
+/** What git says about a file, or the most of what is in a folder. */
+export type GitState = "ignored" | "untracked" | "added" | "modified" | "conflict";
+export type FileEntry = {
+  name: string;
+  kind: "dir" | "file" | "link" | "other";
+  size: number;
+  /** Absent where it is as committed, or there is no repository. */
+  git?: GitState;
+};
 /** A file whose path holds what was searched for, or a line that does. */
 export type Found = { path: string; line?: number; text?: string };
 
