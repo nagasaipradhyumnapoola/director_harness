@@ -96,6 +96,11 @@ fn the_api_runs_at_login_apart_from_the_app() {
     assert!(!a1.contains(token.trim()), "{a1}");
     assert!(!http(port, "/api/v1/health").contains("proof"));
 
+    // A second one for the same home is refused, and the record stays.
+    let (ok, _, err) = s.director(&["serve", "--port", "0"]);
+    assert!(!ok && err.contains("already runs"), "{err}");
+    assert_eq!(s.record().expect("record")["port"], port);
+
     // Installing again keeps the one that runs.
     let pid = s.record().expect("record")["pid"].clone();
     let again = s.json(&["service", "install"]);

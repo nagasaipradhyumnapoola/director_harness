@@ -491,7 +491,7 @@ impl Board {
         for i in 0..batch.len() {
             visit(i, batch, &keys, &known, &mut state, &mut order)?;
         }
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let mut ids: BTreeMap<usize, String> = BTreeMap::new();
         let now = Utc::now().to_rfc3339();
         for &i in &order {
@@ -509,8 +509,10 @@ impl Board {
             .bind(i64::from(depth))
             .bind(&now)
             .bind(&now)
-            .fetch_one(&mut *tx)
-            .await?;
+            .fetch_all(&mut *tx)
+            .await?
+            .pop()
+            .ok_or(sqlx::Error::RowNotFound)?;
             let id = format!("t{}", row.get::<i64, _>(0));
             sqlx::query("UPDATE items SET id = ? WHERE n = ?")
                 .bind(&id)
@@ -579,7 +581,7 @@ impl Board {
         base_version: &str,
         lease: chrono::Duration,
     ) -> Result<Option<String>> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let now = Utc::now();
         let r = sqlx::query(
             "UPDATE items SET status = 'running', attempts = attempts + 1, base_version = ?, \
@@ -588,8 +590,9 @@ impl Board {
         .bind(base_version)
         .bind(now.to_rfc3339())
         .bind(id)
-        .fetch_optional(&mut *tx)
-        .await?;
+        .fetch_all(&mut *tx)
+        .await?
+        .pop();
         let Some(r) = r else {
             return Ok(None);
         };
@@ -785,8 +788,10 @@ impl Board {
         .bind(kind)
         .bind(item)
         .bind(detail.to_string())
-        .fetch_one(&self.pool)
-        .await?;
+        .fetch_all(&self.pool)
+        .await?
+        .pop()
+        .ok_or(sqlx::Error::RowNotFound)?;
         Ok(r.get(0))
     }
 
@@ -840,8 +845,10 @@ impl Board {
         .bind(kind)
         .bind(body)
         .bind(item)
-        .fetch_one(&self.pool)
-        .await?;
+        .fetch_all(&self.pool)
+        .await?
+        .pop()
+        .ok_or(sqlx::Error::RowNotFound)?;
         Ok(r.get(0))
     }
 

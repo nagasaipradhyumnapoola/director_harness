@@ -10,7 +10,7 @@ use director_contracts::{
 };
 use sqlx::{
     Row, SqlitePool,
-    sqlite::{SqliteConnectOptions, SqlitePoolOptions, SqliteSynchronous},
+    sqlite::{SqliteConnectOptions, SqlitePoolOptions},
 };
 
 const SCHEMA: &str = include_str!("schema.sql");
@@ -44,8 +44,7 @@ impl Journal {
     pub async fn open(path: &Path) -> Result<Self, JournalError> {
         let opts = SqliteConnectOptions::new()
             .filename(path)
-            .create_if_missing(true)
-            .synchronous(SqliteSynchronous::Normal);
+            .create_if_missing(true);
         let pool = crate::sqlite::wal_pool(opts, 4).await?;
         Self::migrate(&pool).await?;
         Ok(Self { pool })

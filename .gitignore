@@ -29,7 +29,7 @@ Thumbs.db
 desktop.ini
 
 # Claude local settings
-.claude/settings.local.json
+.claude/
 
 # Python
 __pycache__/

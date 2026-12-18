@@ -950,13 +950,14 @@ pub(super) async fn auto_sync(s: AppState) {
     let mut seen: std::collections::HashSet<String> = ended_agents(&s).collect();
     loop {
         tick.tick().await;
-        let ended: Vec<(String, String)> =
-            s.0.terminals
-                .list()
-                .into_iter()
-                .filter(|t| t.kind == "agent" && !t.running && seen.insert(t.id.clone()))
-                .map(|t| (t.owner, t.title))
-                .collect();
+        let now = s.0.terminals.list();
+        // A server that runs for weeks forgets terminals that are closed.
+        seen.retain(|id| now.iter().any(|t| &t.id == id));
+        let ended: Vec<(String, String)> = now
+            .into_iter()
+            .filter(|t| t.kind == "agent" && !t.running && seen.insert(t.id.clone()))
+            .map(|t| (t.owner, t.title))
+            .collect();
         for p in projects(&s.0.home) {
             let Some(cfg) = config(&p) else {
                 continue;

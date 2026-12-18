@@ -23,13 +23,61 @@ struct Connection {
 }
 
 struct Api {
-    conn: Connection,
+    conn: Mutex<Connection>,
     stop: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
 }
 
 #[tauri::command]
-fn connection(api: State<'_, Api>) -> Connection {
-    api.conn.clone()
+fn connection(api: State<'_, Api>) -> Result<Connection, String> {
+    api.conn
+        .lock()
+        .map(|c| c.clone())
+        .map_err(|_| "the connection is being changed".to_owned())
+}
+
+/// How often an API this app did not start is asked to prove again that it
+/// holds the token. One that stops answering may be gone, and its port
+/// someone else's: the token is not sent there any longer.
+const RECHECK: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// While the app uses a service's API: when it no longer proves itself,
+/// the app starts its own and its windows load again with that one.
+fn watch_service(app: AppHandle, home: PathBuf, port: u16) {
+    tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::time::sleep(RECHECK).await;
+            if director_server::running(&home).await == Some(port) {
+                continue;
+            }
+            let api = app.state::<Api>();
+            // It blocks on starting the server, which is not done on these
+            // threads.
+            let h = home.clone();
+            let started = tauri::async_runtime::spawn_blocking(move || {
+                embedded(&h).map_err(|e| e.to_string())
+            })
+            .await
+            .ok()
+            .and_then(Result::ok);
+            match (started, api.conn.lock()) {
+                (Some((conn, stop)), Ok(mut c)) => {
+                    *c = conn;
+                    if let Ok(mut s) = api.stop.lock() {
+                        *s = Some(stop);
+                    }
+                }
+                _ => {
+                    // Without an API the windows show that they cannot
+                    // reach one; they never get the old port again.
+                    if let Ok(mut c) = api.conn.lock() {
+                        c.base = "http://127.0.0.1:0/api/v1".into();
+                    }
+                }
+            }
+            let _ = app.emit("connection-changed", ());
+            return;
+        }
+    });
 }
 
 /// Sizes the island to its content (in CSS pixels) and centres it at the
@@ -108,21 +156,39 @@ fn director_exe() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("director"))
 }
 
-fn start_api() -> Result<Api, Box<dyn std::error::Error>> {
+/// The API, and the port of a service's API it uses instead of its own.
+fn start_api() -> Result<(Api, Option<u16>), Box<dyn std::error::Error>> {
     let home = director_core::home::director_home()
         .ok_or("no home directory for Director's state; set DIRECTOR_HOME")?;
     let token = director_server::token(&home)?;
     // One that `director service` runs outlives the app, and its terminals
     // with it.
     if let Some(port) = tauri::async_runtime::block_on(director_server::running(&home)) {
-        return Ok(Api {
-            conn: Connection {
+        let api = Api {
+            conn: Mutex::new(Connection {
                 base: format!("http://127.0.0.1:{port}/api/v1"),
                 token: token.trim().to_owned(),
-            },
+            }),
             stop: Mutex::new(None),
-        });
+        };
+        return Ok((api, Some(port)));
     }
+    let (conn, stop) = embedded(&home)?;
+    Ok((
+        Api {
+            conn: Mutex::new(conn),
+            stop: Mutex::new(Some(stop)),
+        },
+        None,
+    ))
+}
+
+/// Starts the API inside the app, on a free port.
+fn embedded(
+    home: &std::path::Path,
+) -> Result<(Connection, tokio::sync::oneshot::Sender<()>), Box<dyn std::error::Error>> {
+    let home = home.to_path_buf();
+    let token = director_server::token(&home)?;
     let (listener, state) =
         tauri::async_runtime::block_on(director_server::bind(director_server::Config {
             home,
@@ -138,13 +204,13 @@ fn start_api() -> Result<Api, Box<dyn std::error::Error>> {
         })
         .await;
     });
-    Ok(Api {
-        conn: Connection {
+    Ok((
+        Connection {
             base: format!("http://127.0.0.1:{port}/api/v1"),
             token: token.trim().to_owned(),
         },
-        stop: Mutex::new(Some(tx)),
-    })
+        tx,
+    ))
 }
 
 fn main() {
@@ -153,7 +219,11 @@ fn main() {
             connection, island_fit, show_main, quit, stay
         ])
         .setup(|app| {
-            app.manage(start_api()?);
+            let (api, service) = start_api()?;
+            app.manage(api);
+            if let (Some(port), Some(home)) = (service, director_core::home::director_home()) {
+                watch_service(app.handle().clone(), home, port);
+            }
             app.manage(Closing::default());
             WebviewWindowBuilder::new(app, "island", WebviewUrl::App("island.html".into()))
                 .title("Director status")

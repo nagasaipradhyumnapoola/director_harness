@@ -88,6 +88,25 @@ struct Inner {
     terminals: director_terminal::Terminals,
 }
 
+/// Finished runs a server keeps listing: one that runs for weeks as a
+/// service would otherwise keep them all.
+const KEPT_RUNS: usize = 200;
+
+fn forget_old_runs(runs: &mut HashMap<String, RunEntry>) {
+    let mut done: Vec<(chrono::DateTime<chrono::Utc>, String)> = runs
+        .iter()
+        .filter(|(_, e)| e.info.status != "running")
+        .map(|(id, e)| (e.info.started_at, id.clone()))
+        .collect();
+    if done.len() <= KEPT_RUNS {
+        return;
+    }
+    done.sort();
+    for (_, id) in &done[..done.len() - KEPT_RUNS] {
+        runs.remove(id);
+    }
+}
+
 /// A `director run` started through the API.
 #[derive(Debug, Clone, Serialize)]
 struct RunInfo {
@@ -224,7 +243,14 @@ pub async fn serve(
     auto.abort();
     ends.abort();
     terminals.close_all();
-    let _ = std::fs::remove_file(info);
+    // Another server for this home may have written it since.
+    let mine = std::fs::read(&info)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .is_some_and(|v| v["pid"] == std::process::id());
+    if mine {
+        let _ = std::fs::remove_file(info);
+    }
     r
 }
 
@@ -824,6 +850,7 @@ async fn spawn_run(
             e.info.status = status;
             e.info.exit_code = code;
             e.cancel = None;
+            forget_old_runs(&mut runs);
         }
     });
     Ok(info)

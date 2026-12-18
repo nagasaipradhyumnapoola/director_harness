@@ -505,6 +505,11 @@ fn state_path(repo: &Path, explicit: Option<PathBuf>) -> Result<PathBuf> {
 async fn serve(host: std::net::IpAddr, port: u16) -> Result<()> {
     let home = director_core::home::director_home()
         .context("no home directory for Director's state; set DIRECTOR_HOME")?;
+    // Two for one home would take each other's record, and clients would
+    // find only one of them.
+    if let Some(port) = director_server::running(&home).await {
+        anyhow::bail!("Director's API already runs for this home, on port {port}");
+    }
     let (listener, state) = director_server::bind(director_server::Config {
         home: home.clone(),
         exe: std::env::current_exe()?,

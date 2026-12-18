@@ -119,6 +119,11 @@ fn systemd_user() -> bool {
 fn text(entry: &Entry, exe: &Path) -> Result<String> {
     let exe = exe.to_str().context("Director's path is not text")?;
     let home = std::env::var("DIRECTOR_HOME").ok();
+    for p in std::iter::once(exe).chain(home.as_deref()) {
+        if p.chars().any(char::is_control) {
+            bail!("{p:?} has a control character, which no start-up entry can hold");
+        }
+    }
     Ok(match entry {
         Entry::File(_) if cfg!(windows) => {
             let q = |s: &str| s.replace('"', "\"\"");
@@ -155,7 +160,7 @@ fn text(entry: &Entry, exe: &Path) -> Result<String> {
         }
         Entry::Systemd(_) => {
             let env = home
-                .map(|h| format!("Environment=\"DIRECTOR_HOME={}\"\n", h.replace('"', "\\\"")))
+                .map(|h| format!("Environment=\"DIRECTOR_HOME={}\"\n", unit_quote(&h)))
                 .unwrap_or_default();
             format!(
                 "# Written by `director service install`; `director service uninstall` removes it.\n\
@@ -167,7 +172,7 @@ fn text(entry: &Entry, exe: &Path) -> Result<String> {
                  RestartSec=10\n\n\
                  [Install]\n\
                  WantedBy=default.target\n",
-                exe.replace('"', "\\\"")
+                unit_quote(exe)
             )
         }
         Entry::LaunchAgent(_) => {
@@ -200,17 +205,55 @@ fn text(entry: &Entry, exe: &Path) -> Result<String> {
     })
 }
 
-/// A word of a `.desktop` file's `Exec`, quoted as that format wants.
+/// A word of a `.desktop` file's `Exec`, quoted as that format wants. A
+/// `%` there starts a field code, even inside quotes.
 fn desktop_quote(s: &str) -> String {
     let mut out = String::from("\"");
     for c in s.chars() {
-        if matches!(c, '"' | '`' | '$' | '\\') {
-            out.push('\\');
+        match c {
+            '"' | '`' | '$' | '\\' => {
+                out.push('\\');
+                out.push(c);
+            }
+            '%' => out.push_str("%%"),
+            c => out.push(c),
         }
-        out.push(c);
     }
     out.push('"');
     out
+}
+
+/// Text inside double quotes of a systemd unit, where `%` starts a
+/// specifier and `$` a variable, also inside quotes.
+fn unit_quote(s: &str) -> String {
+    let mut out = String::new();
+    for c in s.chars() {
+        match c {
+            '"' | '\\' => {
+                out.push('\\');
+                out.push(c);
+            }
+            '%' => out.push_str("%%"),
+            '$' => out.push_str("$$"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Whether the API that runs for `home` is one this program runs, and not
+/// the desktop app's own.
+fn ours(home: &Path) -> bool {
+    let info = director_server::server_dir(home).join("server.json");
+    let Ok(b) = std::fs::read(info) else {
+        return false;
+    };
+    let v: serde_json::Value = serde_json::from_slice(&b).unwrap_or_default();
+    let exe = std::env::current_exe().ok();
+    v["exe"]
+        .as_str()
+        .zip(exe)
+        .is_some_and(|(e, me)| Path::new(e) == me.as_path())
 }
 
 #[derive(Serialize)]
@@ -264,11 +307,24 @@ async fn install(home: &Path, e: &Entry) -> Result<()> {
         std::fs::create_dir_all(d).with_context(|| format!("creating {}", d.display()))?;
     }
     std::fs::write(p, text(e, &exe)?).with_context(|| format!("writing {}", p.display()))?;
+    // Two for one home would take each other's record.
+    let other = director_server::running(home).await.is_some() && !ours(home);
+    if other {
+        say!(
+            "The desktop app's own API runs now. This one starts at your next login; to start \
+             it sooner, quit the app and run `director service install` again."
+        );
+    }
     match e {
         Entry::Systemd(_) => {
             systemctl(&["daemon-reload"])?;
-            systemctl(&["enable", "--now", SYSTEMD_UNIT])?;
+            if other {
+                systemctl(&["enable", SYSTEMD_UNIT])?;
+            } else {
+                systemctl(&["enable", "--now", SYSTEMD_UNIT])?;
+            }
         }
+        Entry::LaunchAgent(_) if other => {}
         Entry::LaunchAgent(path) => {
             let _ = std::process::Command::new("launchctl")
                 .arg("unload")
@@ -289,6 +345,9 @@ async fn install(home: &Path, e: &Entry) -> Result<()> {
                 start_now(path, &exe)?;
             }
         }
+    }
+    if other {
+        return Ok(());
     }
     // It writes where it listens once it does.
     for _ in 0..40 {
@@ -367,10 +426,8 @@ async fn stop(home: &Path) -> Result<()> {
         .as_str()
         .is_some_and(|e| Path::new(e) == exe.as_path());
     let Some(pid) = v["pid"].as_u64().filter(|_| same) else {
-        bail!(
-            "the API that runs is not one `director service` started (the desktop app's?); \
-             it was left running"
-        );
+        say!("The API that runs now is the desktop app's own; it was left running.");
+        return Ok(());
     };
     let pid = pid.to_string();
     let ok = if cfg!(windows) {
@@ -396,4 +453,15 @@ async fn stop(home: &Path) -> Result<()> {
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
     bail!("process {pid} did not stop")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paths_are_quoted_for_where_they_go() {
+        assert_eq!(unit_quote(r#"/a b/%h/$X/"q"\"#), r#"/a b/%%h/$$X/\"q\"\\"#);
+        assert_eq!(desktop_quote("/a b/%f/$X"), r#""/a b/%%f/\$X""#);
+    }
 }

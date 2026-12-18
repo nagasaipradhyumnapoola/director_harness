@@ -12,19 +12,27 @@ use std::time::Duration;
 
 use sqlx::{
     ConnectOptions, Connection, SqlitePool,
-    sqlite::{SqliteConnectOptions, SqlitePoolOptions},
+    sqlite::{SqliteConnectOptions, SqlitePoolOptions, SqliteSynchronous},
 };
 
 /// How long a connection waits for another's write.
-pub const BUSY: Duration = Duration::from_secs(10);
+/// SQLite keeps no queue of writers: on a slow disk one can wait long
+/// while others take turns.
+pub const BUSY: Duration = Duration::from_secs(30);
 
 /// A pool of `connections` on the file `opts` names, in WAL mode. `opts`
-/// sets no journal mode; a busy timeout is added.
+/// sets no journal mode; a busy timeout is added, and commits wait for the
+/// disk only at checkpoints (`synchronous = NORMAL`): with WAL that cannot
+/// corrupt the file, and loses only the last commits, and only when the
+/// computer itself stops. Each commit waiting for the disk made writers on
+/// a slow one wait past any limit.
 pub async fn wal_pool(
     opts: SqliteConnectOptions,
     connections: u32,
 ) -> Result<SqlitePool, sqlx::Error> {
-    let opts = opts.busy_timeout(BUSY);
+    let opts = opts
+        .busy_timeout(BUSY)
+        .synchronous(SqliteSynchronous::Normal);
     let until = std::time::Instant::now() + BUSY;
     loop {
         match set_wal(&opts).await {

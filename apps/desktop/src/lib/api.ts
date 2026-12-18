@@ -462,6 +462,8 @@ const STORAGE_KEY = "director.connection";
 export async function connect(): Promise<Connection | null> {
   if ("__TAURI_INTERNALS__" in window) {
     const { invoke } = await import("@tauri-apps/api/core");
+    // The app moved to another API: nothing is sent to the old one again.
+    void import("@tauri-apps/api/event").then((e) => e.listen("connection-changed", () => location.reload()));
     return invoke<Connection>("connection");
   }
   const saved = localStorage.getItem(STORAGE_KEY);
