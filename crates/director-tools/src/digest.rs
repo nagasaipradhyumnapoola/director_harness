@@ -85,6 +85,31 @@ pub fn sha256_hex(text: &str) -> String {
     sha256_bytes(text.as_bytes())
 }
 
+/// Hex HMAC-SHA256 of `msg` under `key` (RFC 2104).
+pub fn hmac_sha256_hex(key: &[u8], msg: &[u8]) -> String {
+    const BLOCK: usize = 64;
+    let mut k = [0u8; BLOCK];
+    if key.len() > BLOCK {
+        k[..32].copy_from_slice(&Sha256::digest(key));
+    } else {
+        k[..key.len()].copy_from_slice(key);
+    }
+    let pad = |b: u8| k.map(|x| x ^ b);
+    let mut inner = Sha256::new();
+    inner.update(pad(0x36));
+    inner.update(msg);
+    let mut outer = Sha256::new();
+    outer.update(pad(0x5c));
+    outer.update(inner.finalize());
+    hex(&outer.finalize())
+}
+
+/// Whether two strings are equal, in a time that does not depend on where
+/// they differ.
+pub fn same_secret(a: &str, b: &str) -> bool {
+    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
+}
+
 /// Hex SHA-256 of bytes.
 pub fn sha256_bytes(bytes: &[u8]) -> String {
     hex(&Sha256::digest(bytes))
@@ -351,5 +376,17 @@ mod tests {
         std::fs::create_dir_all(dir.path().join("src/.director")).expect("mkdir");
         std::fs::write(dir.path().join("src/.director/code.py"), "x").expect("write");
         assert_ne!(digest(&ws), before);
+    }
+
+    #[test]
+    fn hmac_matches_rfc_4231() {
+        // Test case 2.
+        assert_eq!(
+            hmac_sha256_hex(b"Jefe", b"what do ya want for nothing?"),
+            "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+        );
+        assert!(same_secret("abc", "abc"));
+        assert!(!same_secret("abc", "abd"));
+        assert!(!same_secret("abc", "abcd"));
     }
 }

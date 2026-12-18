@@ -13,6 +13,7 @@ mod orchestrate_cmd;
 mod profiles_cmd;
 mod providers_cmd;
 mod secrets_cmd;
+mod service_cmd;
 mod sessions_cmd;
 mod skills_cmd;
 mod verified_sync;
@@ -139,6 +140,9 @@ enum Command {
     Environment(environment_cmd::EnvironmentArgs),
     /// What this month costs so far, and is likely to cost by its end.
     Costs(costs_cmd::CostsArgs),
+    /// Run Director's API at login, apart from the desktop app, so
+    /// terminals and work go on after the app is closed.
+    Service(service_cmd::ServiceArgs),
     /// Machines in your own cloud account: sizes and prices, create, what
     /// they cost, delete.
     Machine(machine_cmd::MachineArgs),
@@ -433,6 +437,7 @@ async fn run_command() -> ExitCode {
         Command::Secrets(args) => secrets_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
         Command::Environment(args) => environment_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
         Command::Costs(args) => costs_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
+        Command::Service(args) => service_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
         Command::Machine(args) => machine_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
         Command::Host(args) => host_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
         Command::Runtime(args) => cloud_cmd::runtime_cmd(args)
@@ -513,6 +518,17 @@ async fn serve(host: std::net::IpAddr, port: u16) -> Result<()> {
         director_server::server_dir(&home).join("token").display()
     );
     director_server::serve(listener, state, async {
+        // A service is told to stop with SIGTERM.
+        #[cfg(unix)]
+        if let Ok(mut term) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = term.recv() => {}
+            }
+            return;
+        }
         let _ = tokio::signal::ctrl_c().await;
     })
     .await?;

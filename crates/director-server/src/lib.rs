@@ -205,6 +205,7 @@ pub async fn serve(
         serde_json::to_vec_pretty(&json!({
             "port": addr.port(),
             "pid": std::process::id(),
+            "exe": std::env::current_exe().ok(),
             "started_at": chrono::Utc::now(),
         }))?,
     )?;
@@ -357,8 +358,70 @@ async fn require_token(State(s): State<AppState>, req: Request, next: Next) -> R
     }
 }
 
-async fn health() -> Json<Value> {
-    Json(json!({"ok": true, "version": env!("CARGO_PKG_VERSION")}))
+#[derive(Deserialize)]
+struct Challenge {
+    /// 64 hex digits a client chose at random.
+    nonce: Option<String>,
+}
+
+/// With a nonce, proves that this server holds the install's token: only a
+/// holder can answer, and an answer is good for that nonce only.
+async fn health(State(s): State<AppState>, Query(c): Query<Challenge>) -> Json<Value> {
+    let mut v = json!({"ok": true, "version": env!("CARGO_PKG_VERSION")});
+    if let Some(n) = c.nonce.filter(|n| is_nonce(n)) {
+        v["proof"] = json!(proof(&s.0.token, &n));
+    }
+    Json(v)
+}
+
+fn is_nonce(n: &str) -> bool {
+    n.len() == 64 && n.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn proof(token: &str, nonce: &str) -> String {
+    director_tools::hmac_sha256_hex(
+        token.trim().as_bytes(),
+        format!("director-server:{nonce}").as_bytes(),
+    )
+}
+
+/// The port of a server already serving `home`, as its `server.json` says,
+/// when it proves it holds this home's token for a nonce chosen now. A
+/// record left by one that ended, or a port something else took since,
+/// does not count, also when that one saw an earlier answer. The token is
+/// never sent to find out.
+pub async fn running(home: &Path) -> Option<u16> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let info: Value =
+        serde_json::from_slice(&std::fs::read(server_dir(home).join("server.json")).ok()?).ok()?;
+    let port = u16::try_from(info["port"].as_u64()?).ok()?;
+    let token = std::fs::read_to_string(server_dir(home).join("token")).ok()?;
+    let mut random = [0u8; 32];
+    getrandom::fill(&mut random).ok()?;
+    let nonce: String = random.iter().map(|b| format!("{b:02x}")).collect();
+    let want = proof(&token, &nonce);
+    let ask = async {
+        let mut c = tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port))
+            .await
+            .ok()?;
+        let get = format!(
+            "GET /api/v1/health?nonce={nonce} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+        );
+        c.write_all(get.as_bytes()).await.ok()?;
+        let mut got = Vec::new();
+        c.take(64 * 1024).read_to_end(&mut got).await.ok()?;
+        let text = String::from_utf8_lossy(&got);
+        let body: Value = serde_json::from_str(text.split_once("\r\n\r\n")?.1).ok()?;
+        Some(
+            body["proof"]
+                .as_str()
+                .is_some_and(|p| director_tools::same_secret(p, &want)),
+        )
+    };
+    match tokio::time::timeout(std::time::Duration::from_secs(2), ask).await {
+        Ok(Some(true)) => Some(port),
+        _ => None,
+    }
 }
 
 fn project_id(p: &Project) -> String {

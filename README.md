@@ -230,6 +230,7 @@ director cloud catch-up
 Let another machine do the work while this one is off. `director host` reaches it with your own SSH setup, or through WSL; `director machine` creates one in your own Hetzner or DigitalOcean account, at a price you accept first:
 
 ```bash
+director service install                            # optional: the API at login, so terminals outlive the app
 director host add box ssh me@192.168.1.20           # or: host add ubuntu wsl Ubuntu
 director host deploy box --model <preset/model> --env ANTHROPIC_API_KEY --allow-check "cargo test"
 

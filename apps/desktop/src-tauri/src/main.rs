@@ -112,6 +112,17 @@ fn start_api() -> Result<Api, Box<dyn std::error::Error>> {
     let home = director_core::home::director_home()
         .ok_or("no home directory for Director's state; set DIRECTOR_HOME")?;
     let token = director_server::token(&home)?;
+    // One that `director service` runs outlives the app, and its terminals
+    // with it.
+    if let Some(port) = tauri::async_runtime::block_on(director_server::running(&home)) {
+        return Ok(Api {
+            conn: Connection {
+                base: format!("http://127.0.0.1:{port}/api/v1"),
+                token: token.trim().to_owned(),
+            },
+            stop: Mutex::new(None),
+        });
+    }
     let (listener, state) =
         tauri::async_runtime::block_on(director_server::bind(director_server::Config {
             home,

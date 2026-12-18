@@ -415,3 +415,14 @@ Format: context → decision → consequences. Status `accepted` unless noted. D
   - Done mode can send work that is wrong. Its message says it is the version the agent left, so it is not mistaken for verified work.
   - The count of changed files is a proxy for significance; one large edit of one file waits for others or for a manual push.
 
+## ADR-040 The API can run at login, and the app uses one that runs
+
+- **Date:** 2026-12-18. **Context:** parity rows O-I03 and O-I04: terminals and work should go on after the desktop app is closed, and Director should run as a service.
+- **Decision:**
+  - `director service install` writes what starts `director serve --port 0` at login: a script in the user's Startup folder on Windows, a systemd user unit (or an XDG autostart entry without systemd) on Linux, a LaunchAgent on macOS. None needs administrator rights. It starts the API at once too.
+  - The desktop app first looks for a running API for its home and uses it, instead of its own. One that runs is recognised by a challenge: the app sends `/health` a random nonce, and only a holder of the per-install token can answer with its HMAC of that nonce. The token is never sent to find out, and an answer seen before is no answer to a new nonce, so a program that took the port of one that ended cannot pass for it by replaying.
+  - `director service uninstall` removes the entry and stops the API, but only one this program started: the app's own server is left alone.
+- **Consequences:**
+  - Terminals opened through a service API outlive the app; closing the app no longer ends them. Quitting them is the user's, in the Resources dialog or the terminal itself.
+  - Anyone who can reach the loopback port can learn that a Director API runs there, and get HMACs of nonces they choose. They do not help to learn the token.
+
