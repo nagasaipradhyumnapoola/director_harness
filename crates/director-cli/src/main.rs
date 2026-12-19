@@ -5,6 +5,7 @@ mod cloud_cmd;
 mod costs_cmd;
 mod environment_cmd;
 mod eval_cmd;
+mod files_cmd;
 mod host_cmd;
 mod machine_cmd;
 mod machine_ends;
@@ -140,6 +141,13 @@ enum Command {
     Environment(environment_cmd::EnvironmentArgs),
     /// What this month costs so far, and is likely to cost by its end.
     Costs(costs_cmd::CostsArgs),
+    /// The project's files, here or with --host on one of your machines.
+    Files(files_cmd::FilesArgs),
+    /// A command or a shell in the project's folder, here or with --host.
+    Terminal(files_cmd::TerminalArgs),
+    /// Ports something listens on, here or with --host; or open one of a
+    /// machine's here.
+    Ports(files_cmd::PortsArgs),
     /// Run Director's API at login, apart from the desktop app, so
     /// terminals and work go on after the app is closed.
     Service(service_cmd::ServiceArgs),
@@ -437,6 +445,9 @@ async fn run_command() -> ExitCode {
         Command::Secrets(args) => secrets_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
         Command::Environment(args) => environment_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
         Command::Costs(args) => costs_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
+        Command::Files(args) => files_cmd::files(args).await.map(|()| ExitCode::SUCCESS),
+        Command::Terminal(args) => files_cmd::terminal(args).await.map(|()| ExitCode::SUCCESS),
+        Command::Ports(args) => files_cmd::ports(args).await.map(|()| ExitCode::SUCCESS),
         Command::Service(args) => service_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
         Command::Machine(args) => machine_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
         Command::Host(args) => host_cmd::run(args).await.map(|()| ExitCode::SUCCESS),

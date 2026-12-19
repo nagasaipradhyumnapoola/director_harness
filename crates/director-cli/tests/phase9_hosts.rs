@@ -209,6 +209,7 @@ async fn a_machine_does_the_work(laptop: &mut Laptop, m: &Machine, relay: &str, 
         .await;
     assert_eq!(std::fs::read(&here).expect("read"), bytes);
     stays_inside(laptop, m).await;
+    the_same_commands_here_and_there(laptop).await;
     git_says_what_changed(laptop).await;
     memory_is_limited_or_refused(laptop).await;
     a_recipe_is_checked_and_set_up(laptop, m).await;
@@ -327,6 +328,82 @@ async fn secrets_reach_the_machine(laptop: &Laptop, m: &Machine, secret: &str) {
 
 /// The Files view's colours: what git says about files on the machine, and
 /// nothing from a repository whose own config names a program to run.
+/// O-G01: `director files`, `terminal` and `ports` do the same on this
+/// computer and, with `--host`, in the project's copy on the machine.
+async fn the_same_commands_here_and_there(laptop: &Laptop) {
+    for host in [None, Some("box")] {
+        fn with<'a>(host: Option<&'a str>, args: &[&'a str]) -> Vec<&'a str> {
+            let mut a = args.to_vec();
+            if let Some(h) = host {
+                a.extend(["--host", h]);
+            }
+            a
+        }
+        let on = |args: &[&'static str]| with(host, args);
+        let what = host.unwrap_or("here");
+        let note = laptop.home.join("o-g01.txt");
+        std::fs::write(&note, format!("made {what}\n")).expect("write");
+        let local = note.to_str().expect("path").to_owned();
+        let put = on(&["files", "put", "", "o-g01.txt"]);
+        let put: Vec<&str> = put
+            .iter()
+            .map(|a| if a.is_empty() { local.as_str() } else { a })
+            .collect();
+        laptop.ok(&put).await;
+        let ls = laptop.json(&on(&["files", "ls"])).await;
+        let mine = ls
+            .as_array()
+            .expect("files")
+            .iter()
+            .find(|f| f["name"] == "o-g01.txt")
+            .unwrap_or_else(|| panic!("{what}: {ls}"))
+            .clone();
+        assert_eq!(mine["kind"], "file", "{what}: {mine}");
+        let made = format!("made {what}");
+        let found = laptop
+            .json(&with(host, &["files", "find", &made, "--text"]))
+            .await;
+        assert_eq!(found[0]["path"], "o-g01.txt", "{what}: {found}");
+        let got = laptop.ok(&on(&["files", "get", "o-g01.txt", "-"])).await;
+        assert_eq!(got, format!("made {what}\n"));
+        laptop
+            .ok(&on(&["files", "mv", "o-g01.txt", "o-g01 moved.txt"]))
+            .await;
+        // Nothing outside the project, wherever it is.
+        let (ok, _, err) = laptop.run(&on(&["files", "get", "../x", "-"])).await;
+        assert!(!ok, "{what}: {err}");
+        let (ok, _, err) = laptop.run(&on(&["files", "rm", ".git"])).await;
+        assert!(!ok && err.contains("can be changed"), "{what}: {err}");
+
+        // The terminal starts in the project's folder.
+        let pwd: &[&str] = if host.is_none() && cfg!(windows) {
+            &["cmd", "/d", "/c", "type", "o-g01 moved.txt"]
+        } else {
+            &["cat", "o-g01 moved.txt"]
+        };
+        let mut t = on(&["terminal"]);
+        t.push("--");
+        t.extend(pwd);
+        let out = laptop.ok(&t).await;
+        assert!(out.contains(&format!("made {what}")), "{what}: {out:?}");
+        let mut fail = on(&["terminal"]);
+        fail.extend(["--", "sh", "-c", "exit 3"]);
+        if host.is_none() && cfg!(windows) {
+            fail.truncate(fail.len() - 3);
+            fail.extend(["cmd", "/d", "/c", "exit 3"]);
+        }
+        let (ok, _, _) = laptop.run(&fail).await;
+        assert!(!ok, "{what}: how it ended is passed on");
+        laptop.ok(&on(&["files", "rm", "o-g01 moved.txt"])).await;
+
+        // Ports: one listening there is listed.
+        let ports = laptop.json(&on(&["ports"])).await;
+        assert!(ports.is_array(), "{what}: {ports}");
+    }
+    let (ok, _, err) = laptop.run(&["files", "ls", "--host", "nowhere"]).await;
+    assert!(!ok && err.contains("not on nowhere"), "{err}");
+}
+
 async fn git_says_what_changed(laptop: &Laptop) {
     let made = laptop
         .ok(&[

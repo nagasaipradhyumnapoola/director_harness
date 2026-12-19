@@ -14,13 +14,19 @@ struct Service {
 
 impl Service {
     fn director(&self, args: &[&str]) -> (bool, String, String) {
-        let out = Command::new(env!("CARGO_BIN_EXE_director"))
+        // Tests run on Linux from a copy, with the program beside them.
+        let exe = std::env::var_os("DIRECTOR_TEST_BIN")
+            .map_or_else(|| env!("CARGO_BIN_EXE_director").into(), PathBuf::from);
+        let out = Command::new(exe)
             .args(args)
             .env("DIRECTOR_HOME", &self.home)
             .env("DIRECTOR_AUTOSTART_DIR", &self.place)
             .stdin(Stdio::null())
-            .output()
-            .expect("director");
+            .output();
+        // Drop runs this too: a second panic there would abort the run.
+        let Ok(out) = out else {
+            return (false, String::new(), "director did not start".into());
+        };
         (
             out.status.success(),
             String::from_utf8_lossy(&out.stdout).into_owned(),

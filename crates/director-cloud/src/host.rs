@@ -111,6 +111,44 @@ pub struct RemoteFile {
     pub git: Option<director_tools::GitState>,
 }
 
+impl director_tools::project_files::Named for RemoteFile {
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn is_dir(&self) -> bool {
+        self.kind == "dir"
+    }
+}
+
+/// A TCP port something listens on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Port {
+    pub address: String,
+    pub port: u16,
+}
+
+/// Lists listening TCP sockets, one a line, the local address fourth.
+pub const LISTENING: &str = "if command -v ss >/dev/null 2>&1; then ss -ltnH; else netstat -ltn 2>/dev/null | tail -n +3; fi";
+
+/// What [`LISTENING`] printed: `ss` and `netstat` both put the local
+/// address fourth.
+pub fn listening(text: &str) -> Vec<Port> {
+    let mut v: Vec<Port> = text
+        .lines()
+        .filter_map(|l| {
+            let local = l.split_whitespace().nth(3)?;
+            let (address, port) = local.rsplit_once(':')?;
+            Some(Port {
+                address: address.to_owned(),
+                port: port.parse().ok()?,
+            })
+        })
+        .collect();
+    v.sort_by(|a, b| (a.port, &a.address).cmp(&(b.port, &b.address)));
+    v.dedup();
+    v
+}
+
 /// What a command on a host gave back.
 #[derive(Debug, Clone, Default)]
 pub struct Output {
@@ -938,6 +976,14 @@ mv -f "$t" "$b"
 
     /// Moves an entry in the folder `root` to a new path there, which must
     /// not be taken.
+    /// TCP ports something on the host listens on.
+    pub async fn ports(&self) -> Result<Vec<Port>, HostError> {
+        let out = self
+            .ok(LISTENING, &[], b"", Duration::from_secs(30))
+            .await?;
+        Ok(listening(&String::from_utf8_lossy(&out)))
+    }
+
     pub async fn rename(&self, root: &str, from: &str, to: &str) -> Result<(), HostError> {
         self.files((RENAME, INSIDE_ENTRY), Some(root), &[from, to], b"")
             .await?;

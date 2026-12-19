@@ -330,6 +330,21 @@ pub(crate) fn find(name: &str) -> Result<Host> {
 }
 
 /// The project's secrets that may go to a machine, for `what`.
+/// The project's secrets that may go to `to` on a machine.
+pub(crate) fn machine_secrets(state: &Path, to: LentTo) -> Result<Vec<(String, String)>> {
+    let what = match to {
+        LentTo::All => For::User,
+        LentTo::Agents => For::Agent,
+    };
+    let vars = project_secrets(state, what)?;
+    if vars.is_empty() {
+        eprintln!(
+            "No secret of this project may go there: `director secrets allow <NAME> --machines`."
+        );
+    }
+    Ok(vars)
+}
+
 fn project_secrets(state: &Path, what: For) -> Result<Vec<(String, String)>> {
     let keys = director_providers::keys::default_store();
     secrets::env(state, keys.as_ref(), what, Place::Machine).map_err(|e| anyhow!(e))
@@ -568,19 +583,8 @@ pub async fn run(args: HostArgs) -> Result<()> {
             let lent = match secrets {
                 None => None,
                 Some(to) => {
-                    let what = match to {
-                        LentTo::All => For::User,
-                        LentTo::Agents => For::Agent,
-                    };
                     let state = cloud_cmd::project_state(&repo, state_dir)?;
-                    let vars = project_secrets(&state, what)?;
-                    if vars.is_empty() {
-                        eprintln!(
-                            "No secret of this project may go there: `director secrets allow \
-                             <NAME> --machines`."
-                        );
-                    }
-                    h.lend(&vars).await?
+                    h.lend(&machine_secrets(&state, to)?).await?
                 }
             };
             let status = h
@@ -766,7 +770,7 @@ async fn undeploy(on: OnHost, json: bool) -> Result<()> {
     Ok(())
 }
 
-async fn forward(name: &str, port: u16, local: Option<u16>) -> Result<()> {
+pub(crate) async fn forward(name: &str, port: u16, local: Option<u16>) -> Result<()> {
     let h = find(name)?;
     let local = local.unwrap_or(port);
     let Some(mut c) = h.forward(port, local)? else {

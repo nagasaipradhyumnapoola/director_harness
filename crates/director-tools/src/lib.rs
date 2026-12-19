@@ -9,6 +9,7 @@ pub mod diff;
 mod digest;
 mod fs;
 mod git_state;
+pub mod project_files;
 mod search;
 mod secret;
 mod shell;

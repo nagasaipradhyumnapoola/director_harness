@@ -233,6 +233,9 @@ Let another machine do the work while this one is off. `director host` reaches i
 director service install                            # optional: the API at login, so terminals outlive the app
 director host add box ssh me@192.168.1.20           # or: host add ubuntu wsl Ubuntu
 director host deploy box --model <preset/model> --env ANTHROPIC_API_KEY --allow-check "cargo test"
+director files ls --host box                        # its files there: also get, put, find, mv, rm
+director terminal --host box -- cargo test          # or a shell, in the project's folder there
+director ports --host box                           # what listens there; ports forward 3000 --host box
 
 director machine sizes hetzner
 director machine create box --provider hetzner --size <size> --region <region>
