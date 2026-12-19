@@ -166,41 +166,125 @@ pub fn read(root: &Path, path: &str, max: u64) -> Result<Vec<u8>, FileError> {
     std::fs::read(&file).map_err(|e| FileError::io(path, &e))
 }
 
+/// A file of the project to read, with its size, when it is no larger than
+/// `max`.
+pub fn open(root: &Path, path: &str, max: u64) -> Result<(std::fs::File, u64), FileError> {
+    let file = resolve(root, path)?;
+    let f = std::fs::File::open(&file).map_err(|e| FileError::io(path, &e))?;
+    let m = f.metadata().map_err(|e| FileError::io(path, &e))?;
+    if !m.is_file() {
+        return Err(FileError::Refused(format!("{path} is not a file")));
+    }
+    if m.len() > max {
+        return Err(FileError::Refused(format!(
+            "{path} is larger than {max} bytes"
+        )));
+    }
+    Ok((f, m.len()))
+}
+
 /// Writes a file of the project whole: it is replaced only once all of it
 /// is written. A file that is there is replaced only with `replace`.
 pub fn write(root: &Path, path: &str, bytes: &[u8], replace: bool) -> Result<(), FileError> {
-    let file = entry(root, path)?;
-    // A link is not replaced by an upload: whoever wrote to it meant what
-    // it points to, which may be outside the project.
-    if std::fs::symlink_metadata(&file).is_ok_and(|m| m.file_type().is_symlink()) {
-        return Err(FileError::Refused(format!("{path} is a link")));
-    }
-    let old = std::fs::metadata(&file).ok();
-    if old.as_ref().is_some_and(std::fs::Metadata::is_dir) {
-        return Err(FileError::Refused(format!("{path} is a folder")));
-    }
-    if old.is_some() && !replace {
-        return Err(FileError::Refused(format!("{path} already exists")));
-    }
-    let tmp = file.with_file_name(format!(".director-upload.{}", unique()));
-    // Only a file that was not there: the repository may have a link of
-    // that name, and writing would follow it out of the project.
-    let mut f = std::fs::File::options()
-        .write(true)
-        .create_new(true)
-        .open(&tmp)
+    let mut u = Upload::begin(root, path, replace)?;
+    u.file()
+        .write_all(bytes)
         .map_err(|e| FileError::io(path, &e))?;
-    let written = f.write_all(bytes).and_then(|()| match &old {
-        // A script stays one that can be run.
-        Some(m) => f.set_permissions(m.permissions()),
-        None => Ok(()),
-    });
-    drop(f);
-    let done = written.and_then(|()| std::fs::rename(&tmp, &file));
-    done.map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        FileError::io(path, &e)
-    })
+    u.finish()
+}
+
+/// A file of the project being written, as it arrives: it is put in place
+/// by [`Upload::finish`], and is not there at all until then. Folders it is
+/// in that are not there yet are made, inside the project.
+pub struct Upload {
+    file: Option<std::fs::File>,
+    tmp: PathBuf,
+    dest: PathBuf,
+    shown: String,
+    keep: Option<std::fs::Permissions>,
+}
+
+impl Upload {
+    pub fn begin(root: &Path, path: &str, replace: bool) -> Result<Self, FileError> {
+        let name = entry_path(path)?;
+        // A link of that name that leads out of the project is refused.
+        resolve(root, name)?;
+        if let Some((dir, _)) = name.rsplit_once('/') {
+            // Checked to the deepest folder that is there; the rest is new.
+            let d = resolve(root, dir)?;
+            match std::fs::metadata(&d) {
+                Ok(m) if !m.is_dir() => {
+                    return Err(FileError::Refused(format!("{dir} is not a folder")));
+                }
+                Ok(_) => {}
+                Err(_) => std::fs::create_dir_all(&d).map_err(|e| FileError::io(dir, &e))?,
+            }
+        }
+        let dest = entry(root, name)?;
+        // A link is not replaced by an upload: whoever wrote to it meant
+        // what it points to, which may be outside the project.
+        if std::fs::symlink_metadata(&dest).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(FileError::Refused(format!("{name} is a link")));
+        }
+        let old = std::fs::metadata(&dest).ok();
+        if old.as_ref().is_some_and(std::fs::Metadata::is_dir) {
+            return Err(FileError::Refused(format!("{name} is a folder")));
+        }
+        if old.is_some() && !replace {
+            return Err(FileError::Refused(format!("{name} already exists")));
+        }
+        let tmp = dest.with_file_name(format!(".director-upload.{}", unique()));
+        // Only a file that was not there: the repository may have a link of
+        // that name, and writing would follow it out of the project.
+        let file = std::fs::File::options()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .map_err(|e| FileError::io(name, &e))?;
+        Ok(Self {
+            file: Some(file),
+            tmp,
+            dest,
+            shown: name.to_owned(),
+            // A script stays one that can be run.
+            keep: old.map(|m| m.permissions()),
+        })
+    }
+
+    /// Where the bytes go.
+    pub fn file(&mut self) -> &mut std::fs::File {
+        self.file
+            .as_mut()
+            .expect("an upload is written until it is finished")
+    }
+
+    /// The path in the project, for messages.
+    pub fn shown(&self) -> &str {
+        &self.shown
+    }
+
+    pub fn finish(mut self) -> Result<(), FileError> {
+        let f = self.file.take().expect("finished once");
+        let done = f
+            .sync_all()
+            .and_then(|()| match &self.keep {
+                Some(p) => f.set_permissions(p.clone()),
+                None => Ok(()),
+            })
+            .and_then(|()| {
+                drop(f);
+                std::fs::rename(&self.tmp, &self.dest)
+            });
+        done.map_err(|e| FileError::io(&self.shown, &e))
+    }
+}
+
+impl Drop for Upload {
+    /// One that was not finished leaves nothing behind.
+    fn drop(&mut self) {
+        self.file.take();
+        let _ = std::fs::remove_file(&self.tmp);
+    }
 }
 
 /// A name no other upload of this program uses now.
@@ -273,6 +357,16 @@ mod tests {
             .map(|e| e.name)
             .collect();
         assert_eq!(names, ["dir", "a.txt"], "folders first");
+        write(root, "new/deeper/c.txt", b"c", false).expect("folders made");
+        assert_eq!(read(root, "new/deeper/c.txt", 10).expect("read"), b"c");
+        assert!(
+            write(root, "a.txt/x", b"x", false).is_err(),
+            "a file is no folder"
+        );
+        let u = Upload::begin(root, "gone.txt", false).expect("begin");
+        drop(u);
+        assert!(!root.join("gone.txt").exists());
+        remove(root, "new", true).expect("removed");
         rename(root, "a.txt", "dir/b.txt").expect("moved");
         assert!(matches!(
             read(root, "a.txt", 10),

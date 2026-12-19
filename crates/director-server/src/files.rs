@@ -5,7 +5,7 @@
 
 use std::process::Stdio;
 
-use axum::body::Bytes;
+use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Path as UrlPath, Query, State};
 use axum::http::header;
 use axum::response::{IntoResponse, Response};
@@ -19,8 +19,11 @@ use tokio::io::AsyncWriteExt;
 
 use super::{ApiError, ApiResult, AppState, cloud, hide_window, project};
 
-/// One file is held in memory on its way.
-const MAX: u64 = 64 * 1024 * 1024;
+/// The largest file read or written on this computer. It is streamed, never
+/// held whole.
+const MAX: u64 = 16 * 1024 * 1024 * 1024;
+/// The largest on another machine, which `director host` copies whole.
+const MAX_THERE: u64 = 512 * 1024 * 1024;
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
@@ -30,9 +33,8 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/projects/{id}/files/remove", post(remove))
         .route(
             "/projects/{id}/files/content",
-            get(read)
-                .post(write)
-                .layer(DefaultBodyLimit::max(MAX as usize)),
+            // Counted as it arrives instead.
+            get(read).post(write).layer(DefaultBodyLimit::disable()),
         )
 }
 
@@ -113,28 +115,90 @@ async fn read(
     Query(q): Query<At>,
 ) -> Result<Response, ApiError> {
     let p = project(&s, &id)?;
-    let bytes = match &q.host {
+    let (body, size) = match &q.host {
         Some(h) => {
             let inside = format!("--inside={}", there(&p, h)?);
-            let max = format!("--max-bytes={MAX}");
+            let max = format!("--max-bytes={MAX_THERE}");
             let args = ["host", "get", &inside, &max, "--", h, &q.path, "-"];
-            director(&s, &args, &[]).await?
+            (director_out(&s, &args).await?, None)
         }
         None => {
             let (root, path) = (p.repo.clone(), q.path.clone());
-            blocking(move || files::read(&root, &path, MAX)).await?
+            let (f, size) = blocking(move || files::open(&root, &path, MAX)).await?;
+            let stream = tokio_util::io::ReaderStream::new(tokio::fs::File::from_std(f));
+            (Body::from_stream(stream), Some(size))
         }
     };
-    Ok((
+    let mut r = (
         [
             (header::CONTENT_TYPE, "application/octet-stream"),
             (header::CONTENT_DISPOSITION, "attachment"),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
             (header::CACHE_CONTROL, "no-store"),
         ],
-        bytes,
+        body,
     )
-        .into_response())
+        .into_response();
+    if let Some(n) = size {
+        r.headers_mut()
+            .insert(header::CONTENT_LENGTH, header::HeaderValue::from(n));
+    }
+    Ok(r)
+}
+
+/// What `director` prints, as it prints it. A failure before the first
+/// bytes is an error; one after them cuts the response short, which the
+/// client sees as a broken download.
+async fn director_out(s: &AppState, args: &[&str]) -> Result<Body, ApiError> {
+    use futures_util::StreamExt;
+    let mut cmd = tokio::process::Command::new(&s.0.exe);
+    cmd.args(args)
+        .env("DIRECTOR_HOME", &s.0.home)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    hide_window(&mut cmd);
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| ApiError::internal(format!("starting {}: {e}", s.0.exe.display())))?;
+    let out = child
+        .stdout
+        .take()
+        .ok_or_else(|| ApiError::internal("no output"))?;
+    let mut err = child
+        .stderr
+        .take()
+        .ok_or_else(|| ApiError::internal("no errors"))?;
+    let mut stream = tokio_util::io::ReaderStream::new(out);
+    let first = stream
+        .next()
+        .await
+        .transpose()
+        .map_err(ApiError::internal)?;
+    let ended = async move {
+        let mut said = Vec::new();
+        let _ = tokio::io::AsyncReadExt::read_to_end(&mut err, &mut said).await;
+        match child.wait().await {
+            Ok(st) if st.success() => Ok(()),
+            _ => Err(String::from_utf8_lossy(&said).trim().to_owned()),
+        }
+    };
+    let Some(first) = first else {
+        return match ended.await {
+            Ok(()) => Ok(Body::empty()),
+            Err(said) => Err(cloud::refused(said.as_bytes())),
+        };
+    };
+    let rest = stream.chain(futures_util::stream::once(async move {
+        ended
+            .await
+            .map(|()| axum::body::Bytes::new())
+            .map_err(std::io::Error::other)
+    }));
+    Ok(Body::from_stream(
+        futures_util::stream::once(async move { Ok(first) }).chain(rest),
+    ))
 }
 
 /// Writes the request's body to a file in a folder that is there.
@@ -142,26 +206,61 @@ async fn write(
     State(s): State<AppState>,
     UrlPath(id): UrlPath<String>,
     Query(q): Query<At>,
-    body: Bytes,
+    body: Body,
 ) -> ApiResult {
+    use futures_util::StreamExt;
     let p = project(&s, &id)?;
+    let mut chunks = body.into_data_stream();
+    let mut n: u64 = 0;
     match &q.host {
         Some(h) => {
+            // `director host put` sends it whole, so it is gathered first.
+            let mut all = Vec::new();
+            while let Some(c) = chunks.next().await {
+                let c = c.map_err(|e| ApiError::bad(format!("the upload broke off: {e}")))?;
+                n += c.len() as u64;
+                if n > MAX_THERE {
+                    return Err(too_large(&q.path, MAX_THERE));
+                }
+                all.extend_from_slice(&c);
+            }
             let inside = format!("--inside={}", there(&p, h)?);
             let mut args = vec!["host", "--json", "put", &inside];
             if !q.replace {
                 args.push("--new");
             }
             args.extend(["--", h, "-", &q.path]);
-            director(&s, &args, &body).await?;
+            director(&s, &args, &all).await?;
         }
         None => {
             let (root, path, replace) = (p.repo.clone(), q.path.clone(), q.replace);
-            let bytes = body.clone();
-            blocking(move || files::write(&root, &path, &bytes, replace)).await?;
+            let mut up = blocking(move || files::Upload::begin(&root, &path, replace)).await?;
+            let mut file =
+                tokio::fs::File::from_std(up.file().try_clone().map_err(ApiError::internal)?);
+            while let Some(c) = chunks.next().await {
+                // Dropping `up` removes what was written so far.
+                let c = c.map_err(|e| ApiError::bad(format!("the upload broke off: {e}")))?;
+                n += c.len() as u64;
+                if n > MAX {
+                    return Err(too_large(&q.path, MAX));
+                }
+                file.write_all(&c)
+                    .await
+                    .map_err(|e| ApiError::bad(format!("{}: {e}", up.shown())))?;
+            }
+            file.flush().await.map_err(ApiError::internal)?;
+            drop(file);
+            blocking(move || up.finish()).await?;
         }
     }
-    Ok(Json(json!({"path": q.path, "bytes": body.len()})))
+    Ok(Json(json!({"path": q.path, "bytes": n})))
+}
+
+fn too_large(path: &str, max: u64) -> ApiError {
+    ApiError(
+        axum::http::StatusCode::PAYLOAD_TOO_LARGE,
+        format!("{path} is larger than {} MB", max / 1024 / 1024),
+    )
 }
 
 #[derive(Deserialize)]

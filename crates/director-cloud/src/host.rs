@@ -237,6 +237,18 @@ p="$p/$(basename -- "$2")"
 shift 2; set -- "$p" "$@"
 "#;
 
+/// As [`INSIDE_FILE`], making the folders the file is in where they are not
+/// there yet. The deepest one that is there must be inside; the rest are new.
+const INSIDE_NEW_FILE: &str = r#"
+a=$(dirname -- "$2")
+while [ "$a" != . ] && [ "$a" != / ] && [ ! -e "$root/$a" ] && [ ! -L "$root/$a" ]; do
+  a=$(dirname -- "$a")
+done
+q=$(cd -P -- "$root/$a" 2>/dev/null && pwd -P) || no "$a"
+within "$2" "$q"
+mkdir -p -- "$root/$(dirname -- "$2")" 2>/dev/null || { echo "$(dirname -- "$2") is not a folder" >&2; exit 1; }
+"#;
+
 /// As [`INSIDE_FILE`], for an entry that is moved or removed: a link is
 /// itself the entry, and is not followed. Never the folder itself.
 const INSIDE_ENTRY: &str = r#"
@@ -900,7 +912,14 @@ mv -f "$t" "$b"
     ) -> Result<(), HostError> {
         let size = bytes.len().to_string();
         let how = if replace { "replace" } else { "new" };
-        self.files((WRITE, INSIDE_FILE), root, &[path, &size, how], bytes)
+        // Without a project folder, `WRITE` makes the folders itself.
+        let locate = format!("{INSIDE_NEW_FILE}{INSIDE_FILE}");
+        let locate = if root.is_some() {
+            locate.as_str()
+        } else {
+            INSIDE_FILE
+        };
+        self.files((WRITE, locate), root, &[path, &size, how], bytes)
             .await?;
         Ok(())
     }

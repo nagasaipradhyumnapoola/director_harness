@@ -782,6 +782,27 @@ async fn files_are_read_and_written_inside_the_project_only() {
         "nothing left over: {v}"
     );
 
+    // Folders an upload goes into are made; a file is no folder.
+    assert_eq!(put("new/deeper/c.txt", "false", b"c".to_vec()).await, 200);
+    assert_eq!(get("new/deeper/c.txt").await.1.as_ref(), b"c");
+    assert_eq!(put("Readme.md/x", "false", b"x".to_vec()).await, 400);
+    // Larger than a request could be held whole: streamed both ways.
+    let big: Vec<u8> = (0..=250u8).cycle().take(70 * 1024 * 1024).collect();
+    assert_eq!(put("new/big.bin", "false", big.clone()).await, 200);
+    let r = client
+        .get(&content)
+        .query(&[("path", "new/big.bin")])
+        .bearer_auth(&s.token)
+        .send()
+        .await
+        .expect("get");
+    assert_eq!(r.content_length(), Some(big.len() as u64));
+    assert!(
+        r.bytes().await.expect("bytes") == big,
+        "the same bytes back"
+    );
+    std::fs::remove_dir_all(repo.join("new")).expect("clean");
+
     for bad in ["../private.txt", "src/../../private.txt", "src", ""] {
         assert_eq!(get(bad).await.0, 400, "{bad}");
     }

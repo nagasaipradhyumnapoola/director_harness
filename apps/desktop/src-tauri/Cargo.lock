@@ -1121,10 +1121,12 @@ dependencies = [
  "director-terminal",
  "director-tools",
  "director-vcs",
+ "futures-util",
  "getrandom 0.4.4",
  "serde",
  "serde_json",
  "tokio",
+ "tokio-util",
  "tower-http",
 ]
 

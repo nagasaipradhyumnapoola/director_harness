@@ -583,7 +583,7 @@ export class Client {
     });
     if (!r.ok) {
       const json = (await r.json().catch(() => ({}))) as { error?: string };
-      const large = r.status === 413 ? "That file is larger than 64 MB." : undefined;
+      const large = r.status === 413 ? "That file is too large to send there." : undefined;
       throw new ApiError(r.status, json.error ?? large ?? r.statusText);
     }
     return r;

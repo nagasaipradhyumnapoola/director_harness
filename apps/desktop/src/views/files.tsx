@@ -12,6 +12,38 @@ import { cn } from "@/lib/utils";
 const EVERY_MS = 3000;
 /** Searching waits until the user stops typing for this long. */
 const QUIET_MS = 350;
+/** A larger file is not read to be shown, only when it is downloaded. */
+const SHOWN_MAX = 8 * 1024 * 1024;
+
+/** A file to upload, and its path from the folder it goes to. */
+type Item = { file: File; path: string };
+
+/** What was dropped, with paths from where it was dropped: a folder brings
+ *  all it holds. The entries are taken before the first wait, while the
+ *  drop can still be read. */
+async function dropped(items: DataTransferItemList): Promise<Item[]> {
+  const top = [...items].map((i) => i.webkitGetAsEntry()).filter((e) => e !== null);
+  const out: Item[] = [];
+  const walk = async (e: FileSystemEntry, at: string): Promise<void> => {
+    if (e.isFile) {
+      const file = await new Promise<File>((ok, no) => (e as FileSystemFileEntry).file(ok, no));
+      out.push({ file, path: at + e.name });
+    } else if (e.isDirectory) {
+      const reader = (e as FileSystemDirectoryEntry).createReader();
+      // They come in batches, until an empty one.
+      for (;;) {
+        const batch = await new Promise<FileSystemEntry[]>((ok, no) => reader.readEntries(ok, no));
+        if (!batch.length) break;
+        for (const c of batch) await walk(c, `${at}${e.name}/`);
+      }
+    }
+  };
+  for (const e of top) await walk(e, "");
+  return out;
+}
+
+/** The name in this folder that an upload goes into. */
+const topName = (i: Item) => i.path.split("/")[0]!;
 
 /** The project's files, here and on the machines it is on. */
 export function FilesView({ client, project }: { client: Client; project: Project }) {
@@ -21,7 +53,8 @@ export function FilesView({ client, project }: { client: Client; project: Projec
   const [entries, setEntries] = useState<FileEntry[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [open, setOpen] = useState<string | null>(null);
-  const [asking, setAsking] = useState<File[]>([]);
+  const [asking, setAsking] = useState<Item[]>([]);
+  const [sending, setSending] = useState<string | null>(null);
   const [over, setOver] = useState(false);
   const [query, setQuery] = useState("");
   const [inText, setInText] = useState(false);
@@ -87,21 +120,25 @@ export function FilesView({ client, project }: { client: Client; project: Projec
     setDir(to);
     setOpen(null);
   };
-  const send = (files: File[], replace: boolean) =>
+  const send = (items: Item[], replace: boolean) =>
     run(async () => {
       try {
-        for (const f of files) await client.writeFile(project.id, join(dir, f.name), host, f, replace);
+        for (const [n, i] of items.entries()) {
+          if (items.length > 1) setSending(`${n + 1} of ${items.length}: ${i.path}`);
+          await client.writeFile(project.id, join(dir, i.path), host, i.file, replace);
+        }
       } finally {
+        setSending(null);
         // What is shown of it is old now.
-        if (files.some((f) => f.name === open)) setOpen(null);
+        if (items.some((i) => topName(i) === open)) setOpen(null);
         await load();
       }
     });
-  const upload = (files: File[]) => {
-    if (!files.length || busy) return;
+  const upload = (items: Item[]) => {
+    if (!items.length || busy) return;
     const there = new Set(entries?.map((e) => e.name));
-    if (files.some((f) => there.has(f.name))) setAsking(files);
-    else void send(files, false);
+    if (items.some((i) => there.has(topName(i)))) setAsking(items);
+    else void send(items, false);
   };
 
   return (
@@ -167,11 +204,12 @@ export function FilesView({ client, project }: { client: Client; project: Projec
           multiple
           hidden
           onChange={(e) => {
-            upload([...(e.target.files ?? [])]);
+            upload([...(e.target.files ?? [])].map((file) => ({ file, path: file.name })));
             e.target.value = "";
           }}
         />
       </div>
+      {sending && <div className="border-b border-line px-5 py-1.5 text-[12px] text-text-2">Uploading {sending}</div>}
       {(error ?? failed) && (
         <div role="alert" className="whitespace-pre-wrap border-b border-line px-5 py-2 text-danger">
           {error ?? failed}
@@ -188,12 +226,7 @@ export function FilesView({ client, project }: { client: Client; project: Projec
           onDrop={(e) => {
             e.preventDefault();
             setOver(false);
-            // A dropped folder comes as an item that cannot be read.
-            const files = [...e.dataTransfer.items]
-              .filter((i) => !i.webkitGetAsEntry()?.isDirectory)
-              .map((i) => i.getAsFile())
-              .filter((f) => f !== null);
-            upload(files);
+            dropped(e.dataTransfer.items).then(upload, (err: Error) => setError(err.message));
           }}
         >
           {query.trim() ? (
@@ -277,6 +310,7 @@ export function FilesView({ client, project }: { client: Client; project: Projec
             host={host}
             path={join(dir, open)}
             name={open}
+            size={entries?.find((e) => e.name === open)?.size ?? 0}
           />
         )}
       </div>
@@ -320,11 +354,10 @@ export function FilesView({ client, project }: { client: Client; project: Projec
       )}
       {asking.length > 0 && (
         <Shell
-          title={asking.length === 1 ? `Replace ${asking[0]!.name}?` : "Replace files?"}
-          text={`Already in this folder${host ? ` on ${host}` : ""}: ${asking
-            .filter((f) => entries?.some((e) => e.name === f.name))
-            .map((f) => f.name)
-            .join(", ")}. What it holds now is lost unless a version has it.`}
+          title={asking.length === 1 ? `Replace ${topName(asking[0]!)}?` : "Replace files?"}
+          text={`Already in this folder${host ? ` on ${host}` : ""}: ${[
+            ...new Set(asking.map(topName).filter((n) => entries?.some((e) => e.name === n))),
+          ].join(", ")}. What they hold now is lost unless a version has it; other files in a folder stay.`}
           action="Replace"
           danger
           onClose={() => setAsking([])}
@@ -339,11 +372,14 @@ export function FilesView({ client, project }: { client: Client; project: Projec
   );
 }
 
-function Preview(p: { client: Client; project: string; host: string; path: string; name: string }) {
+function Preview(p: { client: Client; project: string; host: string; path: string; name: string; size: number }) {
   const { client, project, path, host } = p;
+  const large = p.size > SHOWN_MAX;
   const [bytes, setBytes] = useState<Uint8Array<ArrayBuffer> | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [fetching, setFetching] = useState(false);
   useEffect(() => {
+    if (large) return;
     let gone = false;
     client
       .readFile(project, path, host)
@@ -352,12 +388,23 @@ function Preview(p: { client: Client; project: string; host: string; path: strin
     return () => {
       gone = true;
     };
-  }, [client, project, path, host]);
+  }, [client, project, path, host, large]);
 
-  const shown = bytes && asText(bytes);
-  const save = () => {
-    if (!bytes) return;
-    const url = URL.createObjectURL(new Blob([bytes]));
+  const shown = large ? { why: `${size(p.size)}: too large to show here. Download it to open it.` } : bytes && asText(bytes);
+  const save = async () => {
+    let b = bytes;
+    if (!b) {
+      setFetching(true);
+      try {
+        b = await client.readFile(project, path, host);
+      } catch (e) {
+        setError((e as Error).message);
+        return;
+      } finally {
+        setFetching(false);
+      }
+    }
+    const url = URL.createObjectURL(new Blob([b]));
     const a = document.createElement("a");
     a.href = url;
     a.download = p.name;
@@ -369,8 +416,8 @@ function Preview(p: { client: Client; project: string; host: string; path: strin
     <section aria-label={p.name} className="flex w-3/5 min-w-0 flex-col border-l border-line">
       <div className="flex h-11 shrink-0 items-center gap-2 border-b border-line px-4">
         <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-text-1">{p.name}</span>
-        <Button variant="ghost" className="h-8" disabled={!bytes} onClick={save}>
-          <Download /> Download
+        <Button variant="ghost" className="h-8" disabled={(!bytes && !large) || fetching} onClick={() => void save()}>
+          {fetching ? <PixelGlyph tone="shipping" size={12} /> : <Download />} Download
         </Button>
       </div>
       <div className="min-h-0 flex-1 overflow-auto p-4">
