@@ -238,15 +238,17 @@ async fn show(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> ApiRes
         return Ok(Json(json!({ "connected": false })));
     };
     let deployed = deployed(&p);
-    // Storage that is away is something to show, not a failed request.
-    let (status, error) = match cloud(&s, &p, words(["status"]), vec![]).await {
-        Ok(Json(v)) => (v, None),
-        Err(e) => (Value::Null, Some(e.1)),
-    };
+    // Read before the status: a push that is said to be done is then also
+    // in the status, never one step behind it.
     let auto = if cfg["sync"] == "verified" {
         verified(&p).map_or(Value::Null, |v| v["tried"].clone())
     } else {
         json!(s.0.auto.lock().ok().and_then(|m| m.get(&id).cloned()))
+    };
+    // Storage that is away is something to show, not a failed request.
+    let (status, error) = match cloud(&s, &p, words(["status"]), vec![]).await {
+        Ok(Json(v)) => (v, None),
+        Err(e) => (Value::Null, Some(e.1)),
     };
     Ok(Json(json!({
         "connected": true, "config": cfg, "status": status, "error": error,
