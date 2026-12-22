@@ -3,6 +3,7 @@
 //! decides.
 
 pub mod advisor;
+pub mod automations;
 pub mod budget;
 pub mod context;
 pub mod diagnose;

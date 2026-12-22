@@ -284,6 +284,8 @@ Each call replaces the earlier choice. `--checks` is also for runs nobody watche
 
 `director relay serve` runs a small relay for devices without shared storage; `director agents login claude --account work` signs in to a second account in its own folder; `director agents set claude --account work --permissions full` makes it, and that mode, what the next launch uses.
 
+`director automations add deps --schedule "0 2 * * *" --agent claude --task "update dependencies"` runs a task every night while Director's service runs; `--precheck CMD` runs it only when that command succeeds.
+
 `director mcp add github --env GITHUB_TOKEN -- npx -y @modelcontextprotocol/server-github` adds an MCP server once for every agent; the token's value stays in your environment.
 
 `director workspace new NAME` makes a git worktree on its own branch for a parallel task, with the ignored files and shared folders `.director/workspace.toml` names; its setup commands run once you have trusted that file (`director workspace trust --yes`).

@@ -480,3 +480,13 @@ Format: context → decision → consequences. Status `accepted` unless noted. D
   - Runs started with `--agent` give the servers to ACP agents in `session/new` and to Claude Code headless. A review (read-only) run gets none: the repository it reads is untrusted.
 - **Consequences:** other headless agents and agent terminals in the app do not get the list yet; servers that sign in with OAuth are left to each agent.
 
+## ADR-046 Scheduled automations run by the server, from the project's state
+
+- **Date:** 2026-12-22. **Context:** parity row O-G03: tasks on a cron schedule, with a precheck and a grace period for missed runs.
+- **Decision:**
+  - An automation is a task, a model or agent, checks, an optional precheck command and a five-field cron schedule in local time. It is kept in `automations.json` in the project's state folder, never in the repository, so a cloned repository cannot schedule work.
+  - `director automations add|list|remove|pause|resume|run`, and `GET/POST /projects/{id}/automations`, `DELETE .../{name}`, `POST .../{name}/run`.
+  - The server (the background service or the app's) looks every 30 seconds. The latest window since the last one handled runs if it is within the grace period (60 minutes unless set), and is recorded as missed otherwise, so a computer that slept through several windows runs at most once. The window is marked handled before anything starts, so a server stopped half-way does not run it twice.
+  - A precheck that exits non-zero records "nothing to do" and starts no run. A new, changed or resumed automation does not make up for windows before it.
+- **Consequences:** automations run only while a Director server runs for that home; `director service install` keeps one running. RRULE schedules and reusing a session across runs are not supported.
+

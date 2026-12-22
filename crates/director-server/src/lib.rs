@@ -13,6 +13,7 @@
 //! - Nothing proposed by the Advisor runs unless the request confirms it
 //!   and echoes the SHA-256 of the exact task text it showed.
 
+mod automations;
 mod cloud;
 mod environment;
 mod files;
@@ -229,6 +230,7 @@ pub async fn serve(
         }))?,
     )?;
     let auto = tokio::spawn(cloud::auto_sync(state.clone()));
+    let scheduled = tokio::spawn(automations::run_due(state.clone()));
     let ends = tokio::spawn(cloud::end_machines(state.clone()));
     let terminals = state.0.terminals.clone();
     let ending = terminals.clone();
@@ -241,6 +243,7 @@ pub async fn serve(
         .with_graceful_shutdown(shutdown)
         .await;
     auto.abort();
+    scheduled.abort();
     ends.abort();
     terminals.close_all();
     // Another server for this home may have written it since.
@@ -325,6 +328,7 @@ pub fn router(state: AppState) -> Router {
         .route("/sessions/{reference}", get(session))
         .route("/sessions/{reference}/import", post(import_session))
         .route("/stream", get(stream))
+        .merge(automations::routes())
         .merge(cloud::routes())
         .merge(environment::routes())
         .merge(files::routes())
