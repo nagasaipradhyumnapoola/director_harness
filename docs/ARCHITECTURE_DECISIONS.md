@@ -426,3 +426,15 @@ Format: context → decision → consequences. Status `accepted` unless noted. D
   - Terminals opened through a service API outlive the app; closing the app no longer ends them. Quitting them is the user's, in the Resources dialog or the terminal itself.
   - Anyone who can reach the loopback port can learn that a Director API runs there, and get HMACs of nonces they choose. They do not help to learn the token.
 
+## ADR-041 A secret can name where it is kept: 1Password or AWS Secrets Manager
+
+- **Date:** 2026-12-18. **Context:** parity row O-B06: environment variables from AWS Secrets Manager and 1Password, besides the OS keychain.
+- **Decision:**
+  - `director secrets set NAME --reference op://vault/item/field` or `aws-sm://secret-id[#key]` keeps only the reference, in the same list as the other secrets. A value it had in the keychain is deleted. Who gets it is marked as for any other.
+  - The value is fetched each time something starts, with the user's own `op read` or `aws secretsmanager get-secret-value`, signed in as they are. `DIRECTOR_OP_CLI` and `DIRECTOR_AWS_CLI` name another program. `DIRECTOR_SECRET_<NAME>` still wins.
+  - A reference is checked before it is kept: only those two forms, one line, and an AWS id that cannot be read as an option. It goes to the tool as one argument, never through a shell.
+  - A reference that cannot be read stops what would start, with the tool's own message, as a missing keychain value does.
+- **Consequences:**
+  - Work that starts in the night needs the tool to be signed in then; 1Password's desktop sign-in may have locked. `DIRECTOR_SECRET_<NAME>` or a service account is the way there.
+  - The reference names the vault and item. It is shown in `secrets list`, which is not a secret.
+

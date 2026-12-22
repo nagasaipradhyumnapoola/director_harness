@@ -267,3 +267,140 @@ async fn a_runtime_verifies_with_a_secret_and_the_cloud_never_sees_it() {
     assert!(laptop.repo.join("greeting.txt").exists());
     no_file_holds_it(tmp.path());
 }
+
+/// O-B06: a secret kept in 1Password or AWS Secrets Manager is fetched
+/// with the user's own tool when something starts, and stored nowhere here.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_secret_kept_in_a_secret_manager_is_fetched_when_needed() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let d = Device::new(tmp.path(), "laptop", false);
+    let tools = tmp.path().join("tools");
+    std::fs::create_dir_all(&tools).expect("tools");
+    // Stand-ins for `op` and `aws`, which say what they were asked.
+    let (op, aws) = if cfg!(windows) {
+        let op = tools.join("op.cmd");
+        std::fs::write(
+            &op,
+            "@echo off\r\nif not \"%1\"==\"read\" exit /b 2\r\n\
+             if \"%3\"==\"op://Private/db/missing\" (echo no such item 1>&2 & exit /b 1)\r\n\
+             echo op-9f2-value\r\n",
+        )
+        .expect("write");
+        let aws = tools.join("aws.cmd");
+        std::fs::write(
+            &aws,
+            "@echo off\r\necho {\"password\":\"aws-9f2-value\"}\r\n",
+        )
+        .expect("write");
+        (op, aws)
+    } else {
+        let op = tools.join("op");
+        std::fs::write(
+            &op,
+            "#!/bin/sh\n[ \"$1\" = read ] || exit 2\n\
+             [ \"$3\" != op://Private/db/missing ] || { echo no such item >&2; exit 1; }\n\
+             printf op-9f2-value\n",
+        )
+        .expect("write");
+        let aws = tools.join("aws");
+        std::fs::write(
+            &aws,
+            "#!/bin/sh\nprintf '{\"password\":\"aws-9f2-value\"}\\n'\n",
+        )
+        .expect("write");
+        #[cfg(unix)]
+        for f in [&op, &aws] {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(f, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        }
+        (op, aws)
+    };
+    let run = async |args: &[&str]| {
+        let o = tokio::process::Command::new(director_bin())
+            .args(args)
+            .current_dir(&d.repo)
+            .env("DIRECTOR_HOME", &d.home)
+            .env("DIRECTOR_OP_CLI", &op)
+            .env("DIRECTOR_AWS_CLI", &aws)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .await
+            .expect("director");
+        let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+        (o.status.success(), text(&o.stdout), text(&o.stderr))
+    };
+    let ok = async |args: &[&str]| {
+        let (ok, out, err) = run(args).await;
+        assert!(ok, "{args:?}: {out} {err}");
+        out
+    };
+    ok(&[
+        "secrets",
+        "set",
+        "DB_PASS",
+        "--reference",
+        "op://Private/db/password",
+    ])
+    .await;
+    ok(&[
+        "secrets",
+        "set",
+        "API_TOKEN",
+        "--reference",
+        "aws-sm://prod/api#password",
+        "--agents",
+    ])
+    .await;
+    let (bad, _, err) = run(&["secrets", "set", "X", "--reference", "vault://x"]).await;
+    assert!(!bad && err.contains("op://"), "{err}");
+    let shown = ok(&["secrets", "list"]).await;
+    assert!(
+        shown.contains("DB_PASS  (shells; only here; from op://Private/db/password)"),
+        "{shown}"
+    );
+
+    let show: &[&str] = if cfg!(windows) {
+        &["secrets", "run", "--", "cmd", "/c", "set"]
+    } else {
+        &["secrets", "run", "--", "env"]
+    };
+    let out = ok(show).await;
+    assert!(out.contains("DB_PASS=op-9f2-value"), "{out}");
+    assert!(out.contains("API_TOKEN=aws-9f2-value"), "{out}");
+    // Nothing of them is kept here.
+    for e in walk(tmp.path()) {
+        if e.starts_with(&tools) {
+            continue;
+        }
+        let text = std::fs::read(&e).unwrap_or_default();
+        let text = String::from_utf8_lossy(&text);
+        assert!(!text.contains("9f2-value"), "{}", e.display());
+    }
+
+    // A reference the manager cannot read stops what would start.
+    ok(&[
+        "secrets",
+        "set",
+        "DB_PASS",
+        "--reference",
+        "op://Private/db/missing",
+    ])
+    .await;
+    let (started, _, err) = run(show).await;
+    assert!(!started && err.contains("no such item"), "{err}");
+    ok(&["secrets", "remove", "DB_PASS"]).await;
+    ok(&["secrets", "remove", "API_TOKEN"]).await;
+}
+
+fn walk(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            out.extend(walk(&p));
+        } else {
+            out.push(p);
+        }
+    }
+    out
+}

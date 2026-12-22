@@ -96,8 +96,14 @@ enum SecretsCommand {
         #[command(flatten)]
         who: WhoArgs,
         /// Copy the value from this environment variable.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "reference")]
         from_env: Option<String>,
+        /// Keep no value here: fetch it each time from 1Password
+        /// (`op://vault/item/field`, with `op`) or AWS Secrets Manager
+        /// (`aws-sm://secret-id`, or `#key` for one key of a JSON secret,
+        /// with `aws`), signed in as you are.
+        #[arg(long)]
+        reference: Option<String>,
     },
     /// Say who gets a secret that exists: exactly who is named here, and
     /// your own shells.
@@ -145,13 +151,33 @@ pub async fn run(args: SecretsArgs) -> Result<()> {
                 println!("no secrets; add one with `director secrets set NAME`");
             }
             for s in all.iter().filter(|_| !json) {
-                println!("{}  ({})", s.name, describe(s.who));
+                match &s.from {
+                    Some(r) => println!("{}  ({}; from {r})", s.name, describe(s.who)),
+                    None => println!("{}  ({})", s.name, describe(s.who)),
+                }
             }
         }
         SecretsCommand::Set {
             name,
             who,
             from_env,
+            reference: Some(r),
+        } => {
+            let _ = from_env;
+            let keys = default_store();
+            let who = Some(who.who()).filter(|w| *w != Who::default());
+            let who =
+                secrets::set_from(&state, keys.as_ref(), &name, &r, who).map_err(|e| anyhow!(e))?;
+            println!("{name} is read from {r} each time ({})", describe(who));
+            if who.machines {
+                copies(&state, &name)?;
+            }
+        }
+        SecretsCommand::Set {
+            name,
+            who,
+            from_env,
+            reference: None,
         } => {
             let value = read_value(&name, from_env.as_deref())?;
             let keys = default_store();

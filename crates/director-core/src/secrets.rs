@@ -8,6 +8,13 @@
 //! A `DIRECTOR_SECRET_<NAME>` variable wins over the keychain, as with
 //! model keys. Where there is no keychain, on a server or in CI, it is the
 //! way to give the checks a secret.
+//!
+//! A secret can instead name where its value is kept: an item of 1Password
+//! (`op://vault/item/field`) or of AWS Secrets Manager
+//! (`aws-sm://secret-id`, or `aws-sm://secret-id#key` for one key of a JSON
+//! secret). The value is fetched each time something starts, with the
+//! user's own `op` or `aws` command and their sign-in, and never stored
+//! here.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
@@ -22,8 +29,165 @@ pub const FILE: &str = "secrets.json";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Secret {
     pub name: String,
+    /// Where the value is kept instead of the keychain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
     #[serde(flatten)]
     pub who: Who,
+}
+
+/// A value kept in a secret manager.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reference {
+    /// `op://vault/item/field`, read with `op read`.
+    OnePassword(String),
+    /// `aws-sm://secret-id#key`, read with `aws secretsmanager`.
+    Aws { id: String, key: Option<String> },
+}
+
+/// How long the user's tool has to give a value, unlock prompt included.
+const FETCH_LIMIT: std::time::Duration = std::time::Duration::from_secs(120);
+
+impl Reference {
+    pub fn parse(r: &str) -> Result<Self, String> {
+        let bad = |why: &str| Err(format!("{r:?}: {why}"));
+        if r.chars().any(|c| c.is_control()) {
+            return bad("a reference is one line of text");
+        }
+        if let Some(rest) = r.strip_prefix("op://") {
+            if rest.split('/').filter(|p| !p.is_empty()).count() < 3 {
+                return bad("1Password references are op://vault/item/field");
+            }
+            return Ok(Self::OnePassword(r.to_owned()));
+        }
+        if let Some(rest) = r.strip_prefix("aws-sm://") {
+            let (id, key) = match rest.split_once('#') {
+                Some((id, k)) if !k.is_empty() => (id, Some(k.to_owned())),
+                Some(_) => return bad("say which key after #"),
+                None => (rest, None),
+            };
+            // Names and ARNs; nothing a command line could take for an option.
+            let ok = !id.is_empty()
+                && !id.starts_with('-')
+                && id
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "/_+=.@-:".contains(c));
+            if !ok {
+                return bad("not the name or ARN of an AWS secret");
+            }
+            return Ok(Self::Aws {
+                id: id.to_owned(),
+                key,
+            });
+        }
+        bad("a reference starts with op:// (1Password) or aws-sm:// (AWS Secrets Manager)")
+    }
+
+    /// The program, its arguments, and the variable that names another
+    /// program to use.
+    fn command(&self) -> (&'static str, Vec<String>, &'static str) {
+        match self {
+            Self::OnePassword(r) => (
+                "op",
+                vec!["read".into(), "--no-newline".into(), r.clone()],
+                "DIRECTOR_OP_CLI",
+            ),
+            Self::Aws { id, .. } => (
+                "aws",
+                [
+                    "secretsmanager",
+                    "get-secret-value",
+                    "--secret-id",
+                    id,
+                    "--query",
+                    "SecretString",
+                    "--output",
+                    "text",
+                ]
+                .map(String::from)
+                .to_vec(),
+                "DIRECTOR_AWS_CLI",
+            ),
+        }
+    }
+
+    /// The value, from what the program printed.
+    fn value(&self, printed: &str) -> Result<String, String> {
+        let text = printed.trim_end_matches(['\r', '\n']);
+        match self {
+            Self::Aws { id, key: Some(k) } => {
+                let v: serde_json::Value = serde_json::from_str(text).map_err(|_| {
+                    format!("the AWS secret {id} is not JSON, so it has no key {k}")
+                })?;
+                match &v[k] {
+                    serde_json::Value::String(s) => Ok(s.clone()),
+                    serde_json::Value::Null => Err(format!("the AWS secret {id} has no key {k}")),
+                    other => Ok(other.to_string()),
+                }
+            }
+            _ => Ok(text.to_owned()),
+        }
+    }
+
+    /// Fetches the value with the user's own command line tool.
+    pub fn fetch(&self) -> Result<String, String> {
+        let (program, args, var) = self.command();
+        let exe = std::env::var_os(var).map_or_else(|| PathBuf::from(program), PathBuf::from);
+        let mut c = std::process::Command::new(&exe);
+        c.args(&args)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        // Not the other secrets this process was given.
+        for n in director_tools::given_names() {
+            c.env_remove(n);
+        }
+        let mut child = c.spawn().map_err(|e| {
+            format!(
+                "could not run {program} to read a secret: {e} (is it installed and signed in?)"
+            )
+        })?;
+        // Read as it comes, so a full pipe cannot stop the program.
+        let pipe = |r: Option<Box<dyn std::io::Read + Send>>| {
+            std::thread::spawn(move || {
+                let mut b = Vec::new();
+                if let Some(mut r) = r {
+                    let _ = r.read_to_end(&mut b);
+                }
+                b
+            })
+        };
+        let stdout = pipe(child.stdout.take().map(|o| Box::new(o) as _));
+        let stderr = pipe(child.stderr.take().map(|o| Box::new(o) as _));
+        // An unlock prompt nobody answers must not hold a run forever.
+        let until = std::time::Instant::now() + FETCH_LIMIT;
+        let status = loop {
+            match child.try_wait().map_err(|e| e.to_string())? {
+                Some(st) => break st,
+                None if std::time::Instant::now() >= until => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!(
+                        "{program} did not answer within {} seconds",
+                        FETCH_LIMIT.as_secs()
+                    ));
+                }
+                None => std::thread::sleep(std::time::Duration::from_millis(50)),
+            }
+        };
+        let out = stdout.join().unwrap_or_default();
+        let err = stderr.join().unwrap_or_default();
+        if !status.success() {
+            let said = String::from_utf8_lossy(&err);
+            let said: String = said.trim().chars().take(300).collect();
+            return Err(format!("{program} could not read the secret: {said}"));
+        }
+        let v = self.value(&String::from_utf8_lossy(&out))?;
+        if v.is_empty() {
+            return Err(format!("{program} gave an empty value"));
+        }
+        Ok(v)
+    }
 }
 
 /// Who gets a secret besides the user's own shells. All off unless asked
@@ -141,6 +305,11 @@ pub fn set(
     if let Some(v) = value.filter(|v| who.checks && !v.is_empty()) {
         SecretEnv::new(vec![(name.to_owned(), v.to_owned())])?;
     }
+    let from = match (value, at.and_then(|i| all.get(i))) {
+        // A value replaces where it was kept.
+        (Some(_), _) | (None, None) => None,
+        (None, Some(s)) => s.from.clone(),
+    };
     match value {
         Some("") => return Err("the value is empty".into()),
         Some(v) if v.contains('\0') => return Err("a value cannot contain a null character".into()),
@@ -152,6 +321,46 @@ pub fn set(
     }
     let s = Secret {
         name: name.to_owned(),
+        from,
+        who,
+    };
+    match at {
+        Some(i) => all[i] = s,
+        None => all.push(s),
+    }
+    all.sort_by(|a, b| a.name.cmp(&b.name));
+    save(state, &all)?;
+    Ok(who)
+}
+
+/// Adds a secret whose value is kept in a secret manager, or changes one to
+/// that: a value it had in the keychain is deleted.
+pub fn set_from(
+    state: &Path,
+    keys: &dyn KeyStore,
+    name: &str,
+    reference: &str,
+    who: Option<Who>,
+) -> Result<Who, String> {
+    check_name(name)?;
+    Reference::parse(reference)?;
+    let _one = CHANGE.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut all = list(state)?;
+    let at = all.iter().position(|s| s.name.eq_ignore_ascii_case(name));
+    if let Some(s) = at.and_then(|i| all.get(i))
+        && s.name != name
+    {
+        return Err(format!("there is already a secret called {}", s.name));
+    }
+    let had = at.and_then(|i| all.get(i)).cloned();
+    if had.as_ref().is_some_and(|s| s.from.is_none()) {
+        keys.delete(&entry(state, name))
+            .map_err(|e| format!("{} did not delete {name}: {e}", keys.describe()))?;
+    }
+    let who = who.or(had.map(|s| s.who)).unwrap_or_default();
+    let s = Secret {
+        name: name.to_owned(),
+        from: Some(reference.to_owned()),
         who,
     };
     match at {
@@ -170,8 +379,10 @@ pub fn remove(state: &Path, keys: &dyn KeyStore, name: &str) -> Result<bool, Str
     let Some(i) = all.iter().position(|s| s.name == name) else {
         return Ok(false);
     };
-    keys.delete(&entry(state, name))
-        .map_err(|e| format!("{} did not delete {name}: {e}", keys.describe()))?;
+    if all[i].from.is_none() {
+        keys.delete(&entry(state, name))
+            .map_err(|e| format!("{} did not delete {name}: {e}", keys.describe()))?;
+    }
     all.remove(i);
     save(state, &all)?;
     Ok(true)
@@ -198,6 +409,15 @@ fn value(
 ) -> Result<String, String> {
     if let Some((_, v)) = given.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)) {
         return Ok(v.clone());
+    }
+    if let Some(r) = list(state)?
+        .into_iter()
+        .find(|s| s.name == name)
+        .and_then(|s| s.from)
+    {
+        return Reference::parse(&r)?
+            .fetch()
+            .map_err(|e| format!("the secret {name}: {e}"));
     }
     match keys.get(&entry(state, name)) {
         Ok(Some(v)) => Ok(v),
@@ -413,5 +633,63 @@ mod tests {
         let e = one(d.path(), &keys, "HERE", Place::Machine).expect_err("stays");
         assert!(e.contains("may not leave"), "{e}");
         assert!(one(d.path(), &keys, "OTHER", Place::Here).is_err());
+    }
+
+    #[test]
+    fn references_name_where_a_value_is_kept() {
+        assert!(Reference::parse("op://Private/Item/password").is_ok());
+        assert!(Reference::parse("op://Private/Item").is_err());
+        assert_eq!(
+            Reference::parse("aws-sm://prod/db#password"),
+            Ok(Reference::Aws {
+                id: "prod/db".into(),
+                key: Some("password".into())
+            })
+        );
+        for bad in [
+            "aws-sm://--help",
+            "aws-sm://a b",
+            "aws-sm://x#",
+            "vault://x",
+            "op://a/b/c\nd",
+        ] {
+            assert!(Reference::parse(bad).is_err(), "{bad}");
+        }
+        let aws = Reference::parse("aws-sm://prod/db#password").expect("parse");
+        assert_eq!(
+            aws.value("{\"password\":\"pw1\",\"port\":5432}\n"),
+            Ok("pw1".into())
+        );
+        assert!(aws.value("{}").is_err());
+        assert!(aws.value("plain").is_err());
+        let whole = Reference::parse("aws-sm://token").expect("parse");
+        assert_eq!(whole.value("abc\r\n"), Ok("abc".into()));
+        let (program, args, _) = whole.command();
+        assert_eq!(program, "aws");
+        assert!(args.windows(2).any(|w| w == ["--secret-id", "token"]));
+    }
+
+    #[test]
+    fn a_reference_is_kept_instead_of_a_value() {
+        let d = tempfile::tempdir().expect("tmp");
+        let keys = MemoryKeys::default();
+        set(d.path(), &keys, "TOKEN", Some("in-keychain"), Some(AGENTS)).expect("set");
+        set_from(d.path(), &keys, "TOKEN", "op://v/i/f", None).expect("from");
+        let s = &list(d.path()).expect("list")[0];
+        assert_eq!(s.from.as_deref(), Some("op://v/i/f"));
+        assert_eq!(s.who, AGENTS, "who gets it stays");
+        assert!(
+            keys.get(&entry(d.path(), "TOKEN")).expect("get").is_none(),
+            "the old value is gone"
+        );
+        // Allowing more keeps the reference; a value replaces it.
+        set(d.path(), &keys, "TOKEN", None, Some(Who::default())).expect("allow");
+        assert!(list(d.path()).expect("list")[0].from.is_some());
+        // Given in the environment, it wins without asking 1Password.
+        let given = [("TOKEN".to_owned(), "env".to_owned())];
+        assert_eq!(value(d.path(), &keys, "TOKEN", &given), Ok("env".into()));
+        set(d.path(), &keys, "TOKEN", Some("back"), None).expect("value");
+        assert!(list(d.path()).expect("list")[0].from.is_none());
+        assert!(set_from(d.path(), &keys, "TOKEN", "nope://x", None).is_err());
     }
 }
