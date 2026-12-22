@@ -8,13 +8,16 @@ import { Field, Segments, Shell, useRequest } from "@/components/form";
 import { LiveDot } from "@/components/glyph";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import type { Client, HostRow, Launchers, Load, Project, TerminalInfo } from "@/lib/api";
+import type { Client, HostRow, Launchers, Load, Project, QuickCommand, TerminalInfo } from "@/lib/api";
 import { cpu, type LinkState, memory, memoryLimit, TerminalLink } from "@/lib/terminal";
 import { cn } from "@/lib/utils";
 import { SecretsDialog } from "@/views/secrets";
 
 /** How often the Resource Manager looks again. */
 const LOOK_MS = 3000;
+
+/** The choice that adds a quick command instead of opening a saved one. */
+const NEW = "\u0000new";
 
 /** The size a program starts with; the view sends its own at once. */
 const START = { cols: 100, rows: 30 };
@@ -322,7 +325,11 @@ function NewTerminalDialog({
   const [found, setFound] = useState<Launchers | null>(null);
   const [hosts, setHosts] = useState<HostRow[]>([]);
   const [host, setHost] = useState(HERE);
-  const [kind, setKind] = useState<"shell" | "agent">("shell");
+  const [kind, setKind] = useState<"shell" | "agent" | "saved">("shell");
+  const [saved, setSaved] = useState<QuickCommand[]>([]);
+  const [pickSaved, setPickSaved] = useState("");
+  const [newName, setNewName] = useState("");
+  const [newCommand, setNewCommand] = useState("");
   const [shell, setShell] = useState("");
   const [agent, setAgent] = useState("");
   const [prompt, setPrompt] = useState("");
@@ -335,12 +342,21 @@ function NewTerminalDialog({
       .launchers()
       .then(setFound)
       .catch(() => setFound({ shells: [], agents: [] }));
+    void client
+      .quickCommands(project.id)
+      .then(setSaved)
+      .catch(() => setSaved([]));
     // Without them there is still this computer.
     void client
       .hosts()
       .then((h) => setHosts(h.hosts))
       .catch(() => {});
-  }, [client]);
+  }, [client, project.id]);
+
+  // The first saved one, or a new one when there is none.
+  const savedName = saved.some((q) => q.name === pickSaved) ? pickSaved : (saved[0]?.name ?? NEW);
+  const adding = kind === "saved" && savedName === NEW;
+  const newReady = newName.trim() !== "" && newCommand.trim() !== "";
 
   // What a machine has is not known until it is tried.
   const agents = found?.agents.filter((a) => host !== HERE || a.installed) ?? [];
@@ -357,15 +373,24 @@ function NewTerminalDialog({
       } and keeps running until you end it or quit Director.`}
       error={error ?? capped.why}
       busy={busy}
-      disabled={!found || (kind === "agent" && !chosen) || capped.why !== undefined}
+      disabled={!found || (kind === "agent" && !chosen) || (adding && !newReady) || capped.why !== undefined}
       action="Open"
       onClose={onClose}
       onAction={() =>
         void run(async () => {
-          const what =
-            kind === "agent"
-              ? { agent: chosen, prompt: prompt.trim() || undefined }
-              : { shell: host === HERE ? shell || undefined : undefined };
+          let what: { agent?: string; prompt?: string; shell?: string; command?: string };
+          if (kind === "saved") {
+            let name = savedName;
+            if (adding) {
+              name = newName.trim();
+              await client.saveQuickCommand(project.id, { name, command: newCommand.trim() });
+            }
+            what = { command: name };
+          } else if (kind === "agent") {
+            what = { agent: chosen, prompt: prompt.trim() || undefined };
+          } else {
+            what = { shell: host === HERE ? shell || undefined : undefined };
+          }
           onOpened(
             await client.openTerminal(project.id, {
               ...what,
@@ -384,6 +409,7 @@ function NewTerminalDialog({
         options={[
           ["shell", "Shell"],
           ["agent", "Agent"],
+          ["saved", "Saved"],
         ]}
       />
       {hosts.length > 0 && (
@@ -432,6 +458,33 @@ function NewTerminalDialog({
         ) : (
           found && <div className="text-text-2">None of the agents Director knows is installed on this computer.</div>
         ))}
+      {kind === "saved" && (
+        <>
+          <label className="block text-[12px] text-text-2">
+            Quick command
+            <select value={savedName} onChange={(e) => setPickSaved(e.target.value)} className={pick}>
+              {saved.map((q) => (
+                <option key={q.name} value={q.name}>
+                  {q.name}: {q.command ?? `${q.agent ?? ""}${q.prompt ? `, "${q.prompt}"` : ""}`}
+                </option>
+              ))}
+              <option value={NEW}>New quick command</option>
+            </select>
+          </label>
+          {adding && (
+            <>
+              <Field label="Name" value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="test" />
+              <Field
+                label="Command"
+                value={newCommand}
+                onChange={(e) => setNewCommand(e.target.value)}
+                placeholder="cargo test"
+                hint="Saved for this project. It runs in a shell in the project's folder each time you open it."
+              />
+            </>
+          )}
+        </>
+      )}
       <Field
         label="Memory limit (optional)"
         placeholder="No limit"

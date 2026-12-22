@@ -98,6 +98,8 @@ pub struct Spec {
     /// the user: the program may be showing a question instead, such as
     /// whether it may work in this folder.
     pub prefill: Option<String>,
+    /// Press Enter after `prefill`: for a command the user saved to run.
+    pub submit: bool,
     /// The most memory its programs may use together, in bytes. Where it
     /// runs here, Director ends it when it goes over; elsewhere the program
     /// limits itself, and this is only shown.
@@ -281,9 +283,10 @@ impl Terminals {
             lock(&w.master).take();
             w.changed();
         });
+        let submit = spec.submit;
         if let Some(text) = spec.prefill.filter(|t| !t.trim().is_empty()) {
             let p = s.clone();
-            tokio::spawn(async move { prefill(&p, &text).await });
+            tokio::spawn(async move { prefill(&p, &text, submit).await });
         }
         all.insert(id, s);
         Ok(info)
@@ -535,7 +538,7 @@ fn typed(text: &str, brackets: bool) -> Vec<u8> {
 
 /// Puts `text` on the input line once the program has drawn itself and gone
 /// quiet, or after a while if it never does.
-async fn prefill(s: &Session, text: &str) {
+async fn prefill(s: &Session, text: &str, submit: bool) {
     let mut seen = s.changed.subscribe();
     let wait = async {
         loop {
@@ -549,6 +552,9 @@ async fn prefill(s: &Session, text: &str) {
     };
     let _ = tokio::time::timeout(Duration::from_secs(15), wait).await;
     let _ = s.send(typed(text, s.brackets.load(Ordering::SeqCst))).await;
+    if submit {
+        let _ = s.send(b"\r".to_vec()).await;
+    }
 }
 
 /// Ends the terminal when its programs together use more than `limit`.

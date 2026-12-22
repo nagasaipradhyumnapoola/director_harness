@@ -4,6 +4,7 @@ mod advisor_cmd;
 mod agents_cmd;
 mod automations_cmd;
 mod cloud_cmd;
+mod commands_cmd;
 mod costs_cmd;
 mod environment_cmd;
 mod eval_cmd;
@@ -156,6 +157,8 @@ enum Command {
     Ports(files_cmd::PortsArgs),
     /// Tasks that run on a schedule.
     Automations(automations_cmd::AutomationsArgs),
+    /// Quick Commands: commands and agent launches saved by project.
+    Commands(commands_cmd::CommandsArgs),
     /// MCP servers added once, for every agent.
     Mcp(mcp_cmd::McpArgs),
     /// Workspaces as git worktrees, each on its own branch.
@@ -466,6 +469,7 @@ async fn run_command() -> ExitCode {
         Command::Terminal(args) => files_cmd::terminal(args).await.map(|()| ExitCode::SUCCESS),
         Command::Ports(args) => files_cmd::ports(args).await.map(|()| ExitCode::SUCCESS),
         Command::Automations(args) => automations_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
+        Command::Commands(args) => commands_cmd::run(args).await,
         Command::Mcp(args) => mcp_cmd::run(args).map(|()| ExitCode::SUCCESS),
         Command::Workspace(args) => workspace_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
         Command::Service(args) => service_cmd::run(args).await.map(|()| ExitCode::SUCCESS),

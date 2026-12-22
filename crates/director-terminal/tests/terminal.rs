@@ -22,6 +22,7 @@ fn spec(program: &str, args: &[&str]) -> Spec {
         without: Vec::new(),
         size: SIZE,
         prefill: None,
+        submit: false,
         memory_limit: None,
         here: true,
     }
@@ -65,6 +66,24 @@ async fn ended(a: &mut Attached) -> Option<u32> {
     })
     .await
     .expect("it ends")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_saved_command_is_typed_and_run() {
+    let t = Terminals::default();
+    let mut s = shell();
+    // Typed into the shell once it is up, and run: the shell expands the
+    // variable, so the joined word shows it ran rather than only echoed.
+    s.prefill = Some(if cfg!(windows) {
+        "echo ran-%DIRECTOR_TEST_WORD%-it".into()
+    } else {
+        "echo ran-$DIRECTOR_TEST_WORD-it".into()
+    });
+    s.submit = true;
+    let id = t.open(s).expect("open").id;
+    let mut a = t.attach(&id, 0).expect("attach");
+    until(&mut a, "ran-pear-it").await;
+    t.close(&id).expect("close");
 }
 
 #[tokio::test(flavor = "multi_thread")]

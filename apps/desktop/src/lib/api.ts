@@ -503,8 +503,18 @@ export type Launchers = {
   shells: { id: string; name: string }[];
   agents: { id: string; name: string; installed: boolean }[];
 };
+/** A command or agent launch saved by project (ADR-047). */
+export type QuickCommand = {
+  name: string;
+  command?: string;
+  agent?: string;
+  prompt?: string;
+};
+
 export type NewTerminal = {
   shell?: string;
+  /** A quick command's name: a shell that runs it, or its agent. */
+  command?: string;
   agent?: string;
   prompt?: string;
   /** A machine's name; this computer without it. */
@@ -777,6 +787,11 @@ export class Client {
   terminals = (project: string) => this.call<TerminalInfo[]>("GET", `/projects/${project}/terminals`);
   openTerminal = (project: string, t: NewTerminal) =>
     this.call<TerminalInfo>("POST", `/projects/${project}/terminals`, t);
+  quickCommands = (project: string) => this.call<QuickCommand[]>("GET", `/projects/${project}/commands`);
+  saveQuickCommand = (project: string, q: QuickCommand) =>
+    this.call<QuickCommand>("POST", `/projects/${project}/commands`, q);
+  removeQuickCommand = (project: string, name: string) =>
+    this.call<unknown>("POST", `/projects/${project}/commands/${encodeURIComponent(name)}/remove`, {});
   environment = (project: string) => this.call<RecipeFile>("GET", `/projects/${project}/environment`);
   initEnvironment = (project: string) => this.call<{ wrote: string }>("POST", `/projects/${project}/environment/init`, {});
   /** What this computer, or a machine, lacks for the project. */

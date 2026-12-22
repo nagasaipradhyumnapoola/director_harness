@@ -14,6 +14,7 @@ use axum::{Json, Router};
 use director_agents::registry::{AGENTS, AgentSpec, find};
 use director_agents::{detect, shim};
 use director_core::home::Project;
+use director_core::quick_commands::{self, QuickCommand};
 use director_core::secrets::{self, For, Place, Who};
 use director_terminal::{Attached, Event, Info, Size, Spec, TerminalError};
 use serde::Deserialize;
@@ -30,6 +31,14 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/projects/{id}/terminals", get(list).post(open))
         .route("/projects/{id}/terminals/{terminal}/close", post(close))
         .route("/projects/{id}/terminals/{terminal}/attach", get(attach))
+        .route(
+            "/projects/{id}/commands",
+            get(list_commands).post(put_command),
+        )
+        .route(
+            "/projects/{id}/commands/{name}/remove",
+            post(remove_command),
+        )
         .route("/projects/{id}/secrets", get(list_secrets).post(set_secret))
         .route("/projects/{id}/secrets/{name}/remove", post(remove_secret))
 }
@@ -154,6 +163,8 @@ struct Open {
     agent: Option<String>,
     /// The agent's first prompt.
     prompt: Option<String>,
+    /// A quick command of the project's, by name (ADR-047).
+    command: Option<String>,
     /// One of the user's machines, instead of this computer.
     host: Option<String>,
     /// The recipe's setup instead of a shell.
@@ -200,10 +211,29 @@ impl Open {
 async fn open(
     State(s): State<AppState>,
     UrlPath(id): UrlPath<String>,
-    Json(b): Json<Open>,
+    Json(mut b): Json<Open>,
 ) -> Result<Json<Info>, ApiError> {
     let p = project(&s, &id)?;
-    let spec = match (&b.setup, &b.host) {
+    // A saved command is a shell that runs it; a saved launch, its agent.
+    let mut saved: Option<(String, String)> = None;
+    if let Some(name) = b.command.take() {
+        if b.agent.is_some() || b.shell.is_some() || b.setup.is_some() || b.prompt.is_some() {
+            return Err(ApiError::bad("a quick command comes alone"));
+        }
+        let q = quick_commands::load(&p.state_dir)
+            .map_err(ApiError::internal)?
+            .into_iter()
+            .find(|q| q.name == name)
+            .ok_or_else(|| ApiError::missing(format!("no quick command `{name}`")))?;
+        match q.command {
+            Some(c) => saved = Some((q.name, c)),
+            None => {
+                b.agent = q.agent;
+                b.prompt = q.prompt;
+            }
+        }
+    }
+    let mut spec = match (&b.setup, &b.host) {
         (Some(set), _) => setup(&s, &p, set, b.size)?,
         (None, Some(h)) => on_host(&s, &p, h, &b)?,
         (None, None) => {
@@ -222,7 +252,42 @@ async fn open(
             spec
         }
     };
+    if let Some((name, c)) = saved {
+        spec.title = name;
+        spec.prefill = Some(c);
+        spec.submit = true;
+    }
     Ok(Json(s.0.terminals.open(spec)?))
+}
+
+async fn list_commands(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> ApiResult {
+    let p = project(&s, &id)?;
+    let all = quick_commands::load(&p.state_dir).map_err(ApiError::internal)?;
+    Ok(Json(serde_json::to_value(all).map_err(ApiError::internal)?))
+}
+
+async fn put_command(
+    State(s): State<AppState>,
+    UrlPath(id): UrlPath<String>,
+    Json(q): Json<QuickCommand>,
+) -> ApiResult {
+    let p = project(&s, &id)?;
+    if let Some(a) = &q.agent {
+        agent(a)?;
+    }
+    quick_commands::put(&p.state_dir, q.clone()).map_err(ApiError::bad)?;
+    Ok(Json(json!(q)))
+}
+
+async fn remove_command(
+    State(s): State<AppState>,
+    UrlPath((id, name)): UrlPath<(String, String)>,
+) -> ApiResult {
+    let p = project(&s, &id)?;
+    if !quick_commands::remove(&p.state_dir, &name).map_err(ApiError::internal)? {
+        return Err(ApiError::missing(format!("no quick command `{name}`")));
+    }
+    Ok(Json(json!({ "removed": name })))
 }
 
 /// Names only. There is no way to read a value back.
@@ -300,6 +365,7 @@ fn here(p: &Project, b: &Open) -> Result<Spec, ApiError> {
         without: director_tools::given_names(),
         size: b.size,
         prefill: None,
+        submit: false,
         memory_limit: b.memory()?,
         here: true,
     };
@@ -391,6 +457,7 @@ fn setup(s: &AppState, p: &Project, b: &Setup, size: Size) -> Result<Spec, ApiEr
         without: Vec::new(),
         size,
         prefill: None,
+        submit: false,
         memory_limit: None,
         // The setup itself runs on the machine.
         here: b.host.is_none(),
@@ -439,6 +506,7 @@ fn on_host(s: &AppState, p: &Project, host: &str, b: &Open) -> Result<Spec, ApiE
         without: Vec::new(),
         size: b.size,
         prefill,
+        submit: false,
         memory_limit: limit,
         here: false,
     })

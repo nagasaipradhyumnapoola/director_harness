@@ -58,7 +58,7 @@ Orca read: 2026-12-10. Director's column last updated: 2026-12-15.
 | ID | Orca feature (source) | Director today | Gap and plan | Phase | Acceptance test |
 |---|---|---|---|---|---|
 | O-C01 | xterm.js terminal with panes, tabs, search, link actions, copy context, reset (terminal) | Partial: shells and agents in tabs, local, over SSH and in WSL, with search, copy, replay after a lost connection and resizing | Split panes; links; copying a selection as context for a chat | 9 (remote) / 10 (app) | `a_terminal_goes_on_without_its_client`, `crates/director-terminal/tests/terminal.rs` |
-| O-C02 | Agent launch commands, Quick Commands (terminal) | Missing | Saved commands per project | 10 | Quick Command runs in the workspace |
+| O-C02 | Agent launch commands, Quick Commands (terminal) | Implemented: quick commands and agent launches saved by project (`director commands`, the API, the app's New terminal), run in a terminal in the project's folder, here or on a machine (ADR-047) | None | 10 | `a_saved_command_is_typed_and_run`, `quick_commands_are_kept_by_name_and_checked` |
 | O-C03 | OSC 52 clipboard, inline images, kitty keyboard protocol (terminal) | Missing | xterm.js addons | 10 | TUI copy reaches the clipboard |
 | O-C04 | Drop files and screenshots into the terminal (terminal) | Missing | Paste path or upload to remote host | 10 | dropped image path appears |
 | O-C05 | Themes, Ghostty and Warp theme import, contrast (terminal) | Missing | Theme import into the dark style | 10 | Ghostty theme imports |

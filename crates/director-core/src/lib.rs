@@ -17,6 +17,7 @@ pub mod memory;
 pub mod policy;
 pub mod profile;
 pub mod prompt;
+pub mod quick_commands;
 pub mod recipe;
 pub mod requirements;
 pub mod review;

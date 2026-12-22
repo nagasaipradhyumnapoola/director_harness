@@ -490,3 +490,13 @@ Format: context → decision → consequences. Status `accepted` unless noted. D
   - A precheck that exits non-zero records "nothing to do" and starts no run. A new, changed or resumed automation does not make up for windows before it.
 - **Consequences:** automations run only while a Director server runs for that home; `director service install` keeps one running. RRULE schedules and reusing a session across runs are not supported.
 
+## ADR-047 Quick Commands are saved by project and run in a terminal
+
+- **Date:** 2026-12-22. **Context:** parity row O-C02: saved commands and agent launches per project.
+- **Decision:**
+  - A quick command is a one-line command, or an agent with an optional first prompt. It is kept in `commands.json` in the project's state folder, not in the repository, so a cloned repository cannot add a command that runs when a button is pressed.
+  - `director commands add|list|remove|run` and `GET/POST /projects/{id}/commands`, `POST .../{name}/remove`. Opening a terminal with `command: NAME` starts a shell in the project's folder (here or on a machine), types the command and presses Enter; a saved launch starts its agent with its prompt.
+  - The app's New terminal has a Saved choice: it lists the project's quick commands and saves a new one.
+  - Pressing Enter is a separate switch of the terminal (`submit`): the first prompt of an agent is still only typed, since the agent may be asking something first.
+- **Consequences:** `director commands run` runs only saved commands; saved agent launches open from the app.
+
