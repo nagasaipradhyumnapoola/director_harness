@@ -107,6 +107,49 @@ pub const fn tokens(text: &str) -> usize {
     text.len().div_ceil(4)
 }
 
+/// The files a repository keeps its instructions for agents in.
+pub const INSTRUCTION_FILES: &[&str] = &["AGENTS.md", "CLAUDE.md"];
+/// How much of each is shown; the agent can read the rest.
+const INSTRUCTIONS_MAX: usize = 8 * 1024;
+
+/// The repository's instruction files, as one block, and how many there
+/// were. A link of that name is not followed; a file with the same text as
+/// one already shown (a `CLAUDE.md` copied from `AGENTS.md`) is shown once.
+fn instructions(root: &Path) -> (String, usize) {
+    let mut s = String::new();
+    let mut seen: Vec<String> = Vec::new();
+    for name in INSTRUCTION_FILES {
+        let p = root.join(name);
+        if !std::fs::symlink_metadata(&p).is_ok_and(|m| m.is_file()) {
+            continue;
+        }
+        let Ok(t) = std::fs::read_to_string(&p) else {
+            continue;
+        };
+        let t = t.trim().to_owned();
+        if t.is_empty() || seen.contains(&t) {
+            continue;
+        }
+        if seen.is_empty() {
+            s.push_str(
+                "\nThe repository's instructions for agents (follow them unless the task, the checks or the protected paths say otherwise):\n",
+            );
+        }
+        let body = if t.len() > INSTRUCTIONS_MAX {
+            format!(
+                "{}\n(cut at {} KB; read {name} for the rest)",
+                prompt::clip(&t, INSTRUCTIONS_MAX),
+                INSTRUCTIONS_MAX / 1024
+            )
+        } else {
+            t.clone()
+        };
+        let _ = write!(s, "\n## {name}\n{body}\n");
+        seen.push(t);
+    }
+    (s, seen.len())
+}
+
 fn section(name: &str, text: &str, items: usize, omitted: usize, pinned: bool) -> ContextSection {
     ContextSection {
         name: name.into(),
@@ -237,6 +280,16 @@ pub async fn compile(
             }
             sections.push(section("memory", &block, used, omitted, false));
             text.push_str(&block);
+        }
+    }
+
+    // The repository's own instructions for agents (O-A12). An external
+    // agent reads these files itself.
+    if native {
+        let (s, n) = instructions(root);
+        if n > 0 {
+            sections.push(section("instructions", &s, n, 0, true));
+            text.push_str(&s);
         }
     }
 
@@ -446,6 +499,31 @@ mod tests {
         );
         assert!(recall(&m, &json!({})).await.1);
         assert!(recall(&m, &json!({"id": "nope"})).await.1);
+    }
+
+    #[tokio::test]
+    async fn the_repository_s_instructions_reach_director_s_own_runs() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let rule = "Never edit generated files under gen/.";
+        std::fs::write(dir.path().join("AGENTS.md"), format!("# Rules\n{rule}\n")).expect("w");
+        // The same text again is shown once.
+        std::fs::write(dir.path().join("CLAUDE.md"), format!("# Rules\n{rule}\n")).expect("w");
+        let goal = GoalContract::from_objective("do x", vec![]);
+        let c = compile(&goal, &TaskContext::default(), dir.path(), true).await;
+        assert_eq!(c.text.matches(rule).count(), 1, "{}", c.text);
+        assert!(
+            c.sections
+                .iter()
+                .any(|s| s.name == "instructions" && s.pinned)
+        );
+        // An external agent reads them itself.
+        let c = compile(&goal, &TaskContext::default(), dir.path(), false).await;
+        assert!(!c.text.contains(rule));
+        // A long file is cut, and says where the rest is.
+        std::fs::write(dir.path().join("AGENTS.md"), "x".repeat(20_000)).expect("w");
+        std::fs::remove_file(dir.path().join("CLAUDE.md")).expect("rm");
+        let c = compile(&goal, &TaskContext::default(), dir.path(), true).await;
+        assert!(c.text.contains("read AGENTS.md for the rest") && c.text.len() < 12_000);
     }
 
     #[tokio::test]

@@ -461,3 +461,22 @@ Format: context → decision → consequences. Status `accepted` unless noted. D
   - Paths in the file stay inside the project; links inside a copied folder are not followed.
 - **Consequences:** native copies stay what workers use (Phase 8); worktrees are for the user's and external agents' parallel tasks. The app view and terminal defaults come later.
 
+## ADR-044 Agent accounts are config folders; permission defaults per agent
+
+- **Date:** 2026-12-22. **Context:** parity rows O-A03 (permission default per agent) and O-A05 (switching Claude Code and Codex accounts without signing in again).
+- **Decision:**
+  - `director agents set ID [--permissions edits|full] [--account NAME|default]` writes `agents.toml` in Director's home. `director run --agent ID` uses that mode unless `--agent-permissions` says otherwise.
+  - An account is a folder in Director's home passed with the CLI's own documented variable: `CLAUDE_CONFIG_DIR` for Claude Code, `CODEX_HOME` for Codex. `director agents login ID --account NAME` makes it (readable by the user only) and starts the CLI there so the user signs in with the CLI itself. Director never opens what the CLI keeps in it.
+  - Runs (headless and ACP) and agent terminals in the app get the chosen account's folder. An account that is chosen but not set up stops the launch rather than running as the default account.
+  - Agents without a documented folder variable have no accounts. Antigravity is one, so O-A06 stays open.
+- **Consequences:** two accounts can run side by side; switching is choosing a folder for the next launch. Agent terminals in the app do not yet start with the permission mode, since the registry has no interface flags for it.
+
+## ADR-045 MCP servers are added once, for every agent
+
+- **Date:** 2026-12-22. **Context:** parity row O-A13: one list of MCP servers per host, shared by every agent.
+- **Decision:**
+  - `director mcp add NAME -- COMMAND ARGS` or `--url https://...` writes `mcp.toml` in Director's home; `list` and `remove` go with it. A URL is https, or http on this computer.
+  - A server's environment is given by name (`--env GITHUB_TOKEN`). Values are never written down: ACP sessions get them from Director's environment over the agent's pipe; Claude Code gets a temporary `--mcp-config` file naming `${VAR}`, which it expands itself, removed when the run ends.
+  - Runs started with `--agent` give the servers to ACP agents in `session/new` and to Claude Code headless. A review (read-only) run gets none: the repository it reads is untrusted.
+- **Consequences:** other headless agents and agent terminals in the app do not get the list yet; servers that sign in with OAuth are left to each agent.
+

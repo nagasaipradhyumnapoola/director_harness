@@ -93,6 +93,7 @@ pub async fn run_acp(
 
     // npm installs agents on Windows as .cmd wrappers; start what they wrap.
     let mut cmd = crate::shim::command(exe, &args);
+    cmd.envs(inv.env.iter().map(|(k, v)| (k, v)));
     // Agents keep their own logins and API keys: env is passed through as-is.
     cmd.current_dir(ws.root())
         .stdin(Stdio::piped())
@@ -118,6 +119,9 @@ pub async fn run_acp(
     });
 
     let mut driver = Driver::new(ws, inv.permissions, lines);
+    if let Some(s) = inv.servers() {
+        driver.mcp = crate::mcp::acp_servers(s);
+    }
     let turn = tokio::time::timeout(inv.timeout, driver.drive(stdout, stdin, inv.prompt)).await;
 
     // An ACP server keeps running after the turn; stop it and its children.
@@ -165,6 +169,8 @@ fn tail(bytes: &[u8]) -> String {
 /// run it against an in-process fake agent.
 struct Driver<'a> {
     ws: &'a Workspace,
+    /// MCP servers for `session/new`, as ACP takes them (ADR-045).
+    mcp: Value,
     permissions: AgentPermissions,
     lines: mpsc::UnboundedSender<AgentLine>,
     next_id: u64,
@@ -185,6 +191,7 @@ impl<'a> Driver<'a> {
     ) -> Self {
         Self {
             ws,
+            mcp: Value::Array(Vec::new()),
             permissions,
             lines,
             next_id: 0,
@@ -244,7 +251,7 @@ impl<'a> Driver<'a> {
                 &mut reader,
                 &mut writer,
                 "session/new",
-                json!({"cwd": self.ws.root(), "mcpServers": []}),
+                json!({"cwd": self.ws.root(), "mcpServers": self.mcp}),
             )
             .await?;
         let session_id = session["sessionId"]

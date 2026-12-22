@@ -1,6 +1,7 @@
 //! `director` command-line client.
 
 mod advisor_cmd;
+mod agents_cmd;
 mod cloud_cmd;
 mod costs_cmd;
 mod environment_cmd;
@@ -9,6 +10,7 @@ mod files_cmd;
 mod host_cmd;
 mod machine_cmd;
 mod machine_ends;
+mod mcp_cmd;
 mod memory_cmd;
 mod orchestrate_cmd;
 mod profiles_cmd;
@@ -61,8 +63,10 @@ enum Command {
     Run(Box<RunArgs>),
     /// List supported agent CLIs and which are installed.
     Agents {
-        #[arg(long)]
+        #[arg(long, global = true)]
         json: bool,
+        #[command(subcommand)]
+        action: Option<agents_cmd::AgentsAction>,
     },
     /// Model providers: presets, accounts, keys (OS keychain), model
     /// discovery, local servers and agent CLI logins.
@@ -149,6 +153,8 @@ enum Command {
     /// Ports something listens on, here or with --host; or open one of a
     /// machine's here.
     Ports(files_cmd::PortsArgs),
+    /// MCP servers added once, for every agent.
+    Mcp(mcp_cmd::McpArgs),
     /// Workspaces as git worktrees, each on its own branch.
     Workspace(workspace_cmd::WorkspaceArgs),
     /// Run Director's API at login, apart from the desktop app, so
@@ -280,8 +286,9 @@ struct RunArgs {
     /// Model passed to the external agent's own --model flag.
     #[arg(long, requires = "agent")]
     agent_model: Option<String>,
-    #[arg(long, value_enum, default_value = "edits", requires = "agent")]
-    agent_permissions: Permissions,
+    /// Default: what `director agents set` chose for the agent, else edits.
+    #[arg(long, value_enum, requires = "agent")]
+    agent_permissions: Option<Permissions>,
     /// How to talk to the agent CLI.
     #[arg(long, value_enum, default_value = "auto", requires = "agent")]
     agent_transport: TransportArg,
@@ -419,7 +426,11 @@ async fn run_command() -> ExitCode {
     let cli = Cli::parse();
     let result = match cli.command {
         Command::Run(args) => run(*args).await,
-        Command::Agents { json } => agents(json).map(|()| ExitCode::SUCCESS),
+        Command::Agents { json, action: None } => agents(json).map(|()| ExitCode::SUCCESS),
+        Command::Agents {
+            json,
+            action: Some(a),
+        } => agents_cmd::run(a, json).await.map(|()| ExitCode::SUCCESS),
         Command::Providers(args) => providers_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
         Command::Serve { port, host } => serve(host, port).await.map(|()| ExitCode::SUCCESS),
         Command::Status {
@@ -451,6 +462,7 @@ async fn run_command() -> ExitCode {
         Command::Files(args) => files_cmd::files(args).await.map(|()| ExitCode::SUCCESS),
         Command::Terminal(args) => files_cmd::terminal(args).await.map(|()| ExitCode::SUCCESS),
         Command::Ports(args) => files_cmd::ports(args).await.map(|()| ExitCode::SUCCESS),
+        Command::Mcp(args) => mcp_cmd::run(args).map(|()| ExitCode::SUCCESS),
         Command::Workspace(args) => workspace_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
         Command::Service(args) => service_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
         Command::Machine(args) => machine_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
@@ -898,16 +910,33 @@ async fn run(args: RunArgs) -> Result<ExitCode> {
 
     let backend = match (&provider, agent) {
         (Some(p), _) => Backend::Native(p),
-        (None, Some((spec, exe, transport))) => Backend::External {
-            spec,
-            exe,
-            transport,
-            model: args.agent_model.clone(),
-            permissions: match args.agent_permissions {
-                Permissions::Edits => AgentPermissions::Edits,
-                Permissions::Full => AgentPermissions::Full,
-            },
-        },
+        (None, Some((spec, exe, transport))) => {
+            // What the user chose for this agent, unless this run says.
+            let home = director_core::home::director_home();
+            let (chosen, env, mcp) = match &home {
+                Some(h) => (
+                    director_agents::settings::permissions(h, spec.id)
+                        .map_err(anyhow::Error::msg)?,
+                    director_agents::settings::launch_env(h, spec.id)
+                        .map_err(anyhow::Error::msg)?,
+                    Some(director_agents::mcp::load(h).map_err(anyhow::Error::msg)?),
+                ),
+                None => (None, Vec::new(), None),
+            };
+            Backend::External {
+                spec,
+                exe,
+                transport,
+                model: args.agent_model.clone(),
+                permissions: match args.agent_permissions {
+                    Some(Permissions::Edits) => AgentPermissions::Edits,
+                    Some(Permissions::Full) => AgentPermissions::Full,
+                    None => chosen.unwrap_or(AgentPermissions::Edits),
+                },
+                env,
+                mcp,
+            }
+        }
         (None, None) => bail!("pass --model or --agent"),
     };
     let tier = match (args.model_tier, args.model.as_deref()) {

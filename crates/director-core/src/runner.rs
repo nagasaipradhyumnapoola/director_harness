@@ -152,6 +152,10 @@ pub enum Backend<'a> {
         model: Option<String>,
         permissions: AgentPermissions,
         transport: AgentTransport,
+        /// The account's folder, in the agent's own variable (ADR-044).
+        env: Vec<(String, std::ffi::OsString)>,
+        /// MCP servers the user added for every agent (ADR-045).
+        mcp: Option<director_agents::mcp::Registry>,
     },
 }
 
@@ -348,6 +352,8 @@ pub async fn run_task_with(
                 model,
                 permissions,
                 transport,
+                env,
+                mcp,
             } => {
                 let inv_prompt = prompt::external_prompt(&compiled.text, repair.as_deref());
                 let timeout = kernel
@@ -360,6 +366,8 @@ pub async fn run_task_with(
                     model: model.as_deref(),
                     permissions: *permissions,
                     timeout,
+                    env,
+                    mcp: mcp.as_ref(),
                 };
                 external_attempt(kernel, toolbox, spec, exe, *transport, &inv, cancel).await?
             }

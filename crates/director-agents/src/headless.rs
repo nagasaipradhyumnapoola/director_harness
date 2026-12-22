@@ -1,6 +1,6 @@
 //! Runs an external agent CLI non-interactively and streams its output.
 
-use std::{path::Path, process::Stdio, time::Duration};
+use std::{ffi::OsString, path::Path, process::Stdio, time::Duration};
 
 use director_contracts::Usage;
 use serde::Serialize;
@@ -34,6 +34,21 @@ pub struct AgentInvocation<'a> {
     pub model: Option<&'a str>,
     pub permissions: AgentPermissions,
     pub timeout: Duration,
+    /// Added to the agent's environment: the folder of the account it runs
+    /// as (ADR-044).
+    pub env: &'a [(String, OsString)],
+    /// MCP servers the user added for every agent (ADR-045). Never given to
+    /// a read-only (review) run: the repository it reads is untrusted.
+    pub mcp: Option<&'a crate::mcp::Registry>,
+}
+
+impl AgentInvocation<'_> {
+    /// The servers this run gets: none for a review.
+    pub fn servers(&self) -> Option<&std::collections::BTreeMap<String, crate::mcp::McpServer>> {
+        self.mcp
+            .map(|r| &r.servers)
+            .filter(|s| !s.is_empty() && self.permissions != AgentPermissions::ReadOnly)
+    }
 }
 
 /// One line of agent output, parsed when it is JSON.
@@ -87,6 +102,15 @@ pub fn build_args(spec: &AgentSpec, inv: &AgentInvocation<'_>) -> Result<Vec<Str
     Ok(args)
 }
 
+/// A file removed when the run ends, however it ends.
+struct RemoveOnDrop(std::path::PathBuf);
+
+impl Drop for RemoveOnDrop {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 /// Runs the agent in `cwd`, sending each stdout line to `lines`.
 /// The process tree is killed on timeout.
 pub async fn run(
@@ -96,11 +120,31 @@ pub async fn run(
     inv: &AgentInvocation<'_>,
     lines: mpsc::UnboundedSender<AgentLine>,
 ) -> Result<AgentOutcome, AgentError> {
-    let args = build_args(spec, inv)?;
+    let mut args = build_args(spec, inv)?;
+    // Claude Code reads the servers from a file; it names variables, holds
+    // no values, and is removed when the run ends.
+    // Kept until the run ends: the guard removes the file then.
+    let _mcp_file = match (spec.id, inv.servers()) {
+        ("claude", Some(s)) => {
+            let f = std::env::temp_dir().join(format!(
+                "director-mcp-{}-{}.json",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_nanos())
+            ));
+            std::fs::write(&f, crate::mcp::claude_config(s).to_string())
+                .map_err(|e| AgentError::Spawn(spec.id, e.to_string()))?;
+            args.extend(["--mcp-config".to_owned(), f.to_string_lossy().into_owned()]);
+            Some(RemoveOnDrop(f))
+        }
+        _ => None,
+    };
     let output = spec.headless.map_or(OutputDialect::Text, |h| h.output);
     let via_stdin = spec.headless.is_some_and(|h| h.stdin_prompt.is_some());
     // npm installs agents on Windows as .cmd wrappers; start what they wrap.
     let mut cmd = crate::shim::command(exe, &args);
+    cmd.envs(inv.env.iter().map(|(k, v)| (k, v)));
     // Agents keep their own logins and API keys: env is passed through as-is.
     cmd.current_dir(cwd)
         .stdin(if via_stdin {
@@ -271,6 +315,8 @@ mod tests {
     fn builds_claude_args_with_model_and_edit_permissions() {
         let spec = find("claude").expect("claude");
         let inv = AgentInvocation {
+            env: &[],
+            mcp: None,
             prompt: "fix the bug",
             model: Some("sonnet"),
             permissions: AgentPermissions::Edits,
@@ -291,6 +337,8 @@ mod tests {
     #[test]
     fn read_only_runs_use_the_review_flags() {
         let inv = AgentInvocation {
+            env: &[],
+            mcp: None,
             prompt: "review this",
             model: None,
             permissions: AgentPermissions::ReadOnly,
@@ -360,6 +408,8 @@ mod tests {
         let long = format!("c {}\n", "x".repeat(40)).repeat(1000);
         let prompt = format!("a line\nb \"quoted\" & %PATH%\n{long}");
         let inv = AgentInvocation {
+            env: &[],
+            mcp: None,
             prompt: &prompt,
             model: None,
             permissions: AgentPermissions::Edits,
@@ -381,6 +431,8 @@ mod tests {
     fn detect_only_agents_cannot_run_headless() {
         let spec = find("trae").expect("trae");
         let inv = AgentInvocation {
+            env: &[],
+            mcp: None,
             prompt: "x",
             model: None,
             permissions: AgentPermissions::Edits,

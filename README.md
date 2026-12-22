@@ -282,7 +282,11 @@ director secrets allow DATABASE_URL --agents             # agents you start in a
 
 Each call replaces the earlier choice. `--checks` is also for runs nobody watches. The model and its own commands never get the value, and it is hidden in what the checks print. The checks do run code the model wrote, so use a test account. Deploy again after a change: a machine keeps what it was given. Where there is no keychain, set `DIRECTOR_SECRET_DATABASE_URL` instead.
 
-`director relay serve` runs a small relay for devices without shared storage; `director workspace new NAME` makes a git worktree on its own branch for a parallel task, with the ignored files and shared folders `.director/workspace.toml` names; its setup commands run once you have trusted that file (`director workspace trust --yes`).
+`director relay serve` runs a small relay for devices without shared storage; `director agents login claude --account work` signs in to a second account in its own folder; `director agents set claude --account work --permissions full` makes it, and that mode, what the next launch uses.
+
+`director mcp add github --env GITHUB_TOKEN -- npx -y @modelcontextprotocol/server-github` adds an MCP server once for every agent; the token's value stays in your environment.
+
+`director workspace new NAME` makes a git worktree on its own branch for a parallel task, with the ignored files and shared folders `.director/workspace.toml` names; its setup commands run once you have trusted that file (`director workspace trust --yes`).
 
 `director cloud pair phone` prints a link that opens its web client on a phone, where tasks are queued and the files and changes of the cloud version can be read.
 

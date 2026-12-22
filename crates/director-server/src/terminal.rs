@@ -213,6 +213,12 @@ async fn open(
                 .into_iter()
                 .map(|(k, v)| (k, v.into()))
                 .collect();
+            // An agent runs as the account the user chose for it (ADR-044).
+            if let Some(a) = &b.agent {
+                spec.env.extend(
+                    director_agents::settings::launch_env(&s.0.home, a).map_err(ApiError::bad)?,
+                );
+            }
             spec
         }
     };

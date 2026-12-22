@@ -215,6 +215,8 @@ async fn ask_agent(
         .max_wall_ms
         .map_or(a.timeout, |ms| a.timeout.min(Duration::from_millis(ms)));
     let inv = AgentInvocation {
+        env: &[],
+        mcp: None,
         prompt: &prompt,
         model: a.model.as_deref(),
         permissions: AgentPermissions::ReadOnly,
