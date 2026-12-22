@@ -158,6 +158,11 @@ async fn costs_come_from_the_records_and_unknown_ones_are_said() {
     );
 
     // One project that cannot be read is named; the rest still counts.
+    // A write-ahead log left by the journal would still hold page 1, and
+    // SQLite reads that before the file itself.
+    for side in ["director.db-wal", "director.db-shm"] {
+        let _ = std::fs::remove_file(b.join(side));
+    }
     std::fs::write(b.join("director.db"), b"not a database, only some text").expect("write");
     let v: Value = serde_json::from_str(&costs(home, true)).expect("json");
     near(&v["models"]["so_far"], 2.5);
