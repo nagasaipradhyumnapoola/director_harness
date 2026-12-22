@@ -47,6 +47,11 @@
     </form>
   </section>
 
+  <h2 class="section">Files</h2>
+  <input id="file-filter" class="mono" type="search" placeholder="Filter files" aria-label="Filter files" autocomplete="off">
+  <ul id="files" class="list files"></ul>
+  <p id="files-note" class="muted mono"></p>
+
   <h2 class="section">Tasks</h2>
   <ul id="jobs" class="list"></ul>
   <p id="no-jobs" class="muted center" hidden>No tasks yet.</p>
@@ -54,11 +59,18 @@
   <dialog id="job-dialog">
     <form method="dialog" class="dialog-head"><h3 id="job-title"></h3><button class="ghost" aria-label="Close">Close</button></form>
     <div id="job-body"></div>
+    <div id="changes-head" class="label" hidden></div>
+    <ul id="changes" class="list files"></ul>
     <ul id="messages" class="list small"></ul>
     <form id="send-message" autocomplete="off">
       <input id="message" maxlength="2000" placeholder="Message for this task" required>
       <button type="submit" class="primary">Send</button>
     </form>
+  </dialog>
+
+  <dialog id="file-dialog">
+    <form method="dialog" class="dialog-head"><h3 id="file-title" class="mono"></h3><button class="ghost" aria-label="Close">Close</button></form>
+    <pre id="file-body" class="mono"></pre>
   </dialog>
 
   <footer><button id="forget" class="ghost danger">Unpair this phone</button></footer>

@@ -130,6 +130,8 @@ pub struct PushReport {
     pub bytes: u64,
     pub head_seq: u64,
     pub up_to_date: bool,
+    /// A phone can look at the version's files (ADR-042).
+    pub browsable: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -423,12 +425,14 @@ impl Cloud {
                 .map_err(|_| CloudError::Invalid(format!("cloud head {cv} is not a version id")))?;
             if cloud == *version && fence.is_none() {
                 let (h, _) = head.as_ref().expect("head");
+                let browsable = self.publish_browse(vcs, version).await;
                 return Ok(PushReport {
                     version: cv.to_owned(),
                     uploaded: 0,
                     bytes: 0,
                     head_seq: h.seq,
                     up_to_date: true,
+                    browsable,
                 });
             }
             let descends =
@@ -500,6 +504,8 @@ impl Cloud {
         {
             return Err(CloudError::MissingRemote(missing.to_hex()));
         }
+        // Before the head moves, so a phone that sees it finds the files.
+        let browsable = self.publish_browse(vcs, version).await;
         let (mut next, cond) = match head {
             Some((h, tag)) => (h, Put::IfMatch(tag)),
             None => (
@@ -532,7 +538,55 @@ impl Cloud {
             bytes,
             head_seq: next.seq,
             up_to_date: false,
+            browsable,
         })
+    }
+
+    /// Writes what a phone needs to look at `version` and its first parent:
+    /// an index of the files and copies of the small text ones (ADR-042).
+    /// Best effort: a relay that refuses it leaves the push as it was, and
+    /// the phone says the files were not sent.
+    async fn publish_browse(&self, vcs: &Vcs, version: &ObjectId) -> bool {
+        self.try_browse(vcs, version).await.is_ok()
+    }
+
+    async fn try_browse(&self, vcs: &Vcs, version: &ObjectId) -> Result<(), CloudError> {
+        let mut have: BTreeSet<String> = self.list("t/").await?.into_iter().collect();
+        let indexed: BTreeSet<String> = self.list("b/").await?.into_iter().collect();
+        let mut budget = crate::browse::PUSH_TEXT_MAX;
+        let parent = vcs
+            .version(version)?
+            .parents
+            .first()
+            .copied()
+            .filter(|p| vcs.knows_version(p).unwrap_or(false));
+        for v in std::iter::once(*version).chain(parent) {
+            if indexed.contains(&v.to_hex()) {
+                continue;
+            }
+            let b = crate::browse::prepare(vcs, &v, &have, &mut budget)?;
+            for (blob, bytes) in b.copies {
+                let key = self.key(&format!("t/{blob}"));
+                match self
+                    .store
+                    .put(&key, self.sealer.seal(&key, &bytes)?, Put::IfAbsent)
+                    .await
+                {
+                    Ok(_) | Err(StoreError::Conflict) => {
+                        have.insert(blob);
+                    }
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            match self
+                .write(&format!("b/{}", v.to_hex()), &b.index, Put::IfAbsent)
+                .await
+            {
+                Ok(_) | Err(CloudError::Store(StoreError::Conflict)) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
     }
 
     /// Records `token` as the newest lease of `job`, so a worker holding an

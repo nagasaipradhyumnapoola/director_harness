@@ -384,7 +384,7 @@ async fn an_interrupted_upload_publishes_nothing_and_resumes() {
             std::fs::write(a.repo.join(format!("new{i}.txt")), format!("{i}\n")).expect("write");
         }
         let second = a.save("second").await;
-        let before = store.list("").await.expect("list").len();
+        let before = objects(&store).await;
 
         let line: Arc<dyn ObjectStore> = Arc::new(Dropping {
             inner: store.clone(),
@@ -396,7 +396,7 @@ async fn an_interrupted_upload_publishes_nothing_and_resumes() {
             break;
         }
         cuts += 1;
-        let sent = store.list("").await.expect("list").len() - before;
+        let sent = objects(&store).await - before;
 
         let (head, _) = a.cloud.head().await.expect("head").expect("a head");
         assert_eq!(head.version, Some(first.to_hex()), "cut at {cut}");
@@ -414,7 +414,7 @@ async fn an_interrupted_upload_publishes_nothing_and_resumes() {
             .push(&a.vcs, &second, &[], None)
             .await
             .expect("resumed");
-        let total = store.list("").await.expect("list").len() - before;
+        let total = objects(&store).await - before;
         assert_eq!(r.uploaded, total - sent, "only what was missing, cut {cut}");
         b.cloud
             .catch_up(&b.vcs, &b.repo, &b.state, Strategy::Manual)
@@ -802,4 +802,16 @@ async fn allowing_a_file_does_not_allow_what_it_held_before() {
         .push(&a.vcs, &now, &all, None)
         .await
         .expect("each was allowed");
+}
+
+/// Version objects in the store: what a resumed upload counts. What a
+/// phone reads (ADR-042) is written besides them.
+async fn objects(store: &Arc<dyn ObjectStore>) -> usize {
+    store
+        .list("")
+        .await
+        .expect("list")
+        .iter()
+        .filter(|k| k.contains("/o/"))
+        .count()
 }

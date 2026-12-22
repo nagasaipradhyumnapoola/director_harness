@@ -77,7 +77,8 @@ async fn devices_share_a_project_through_the_relay() {
     .await
     .expect("checkpoint")
     .id;
-    cloud.push(&vcs, &v, &[], None).await.expect("push");
+    let pushed = cloud.push(&vcs, &v, &[], None).await.expect("push");
+    assert!(pushed.browsable, "a phone can look at the files");
 
     // The relay's disk holds no plaintext.
     let disk = FolderStore::new(tmp.path().join("relay/store")).expect("disk");
@@ -112,6 +113,30 @@ async fn devices_share_a_project_through_the_relay() {
     assert_eq!(
         std::fs::read_to_string(repo2.join("a.txt")).expect("read"),
         "hello\n"
+    );
+
+    // The phone lists the version's files and reads a copy, which matches
+    // the SHA-256 in the index (ADR-042).
+    let sealer = director_cloud::seal::Sealer::new(&p.key).expect("sealer");
+    let phone = RelayStore::new(&p.relay, &p.token).expect("phone");
+    let open = |k: String, b: Vec<u8>| sealer.open(&k, &b).expect("open");
+    let ik = format!("p/{project}/b/{}", v.to_hex());
+    let (b, _) = phone.get(&ik).await.expect("get").expect("index");
+    let index: director_cloud::browse::Index =
+        serde_json::from_slice(&open(ik, b)).expect("index json");
+    let a = index
+        .files
+        .iter()
+        .find(|f| f.path == "a.txt")
+        .expect("a.txt listed");
+    assert!(a.text);
+    let tk = format!("p/{project}/t/{}", a.blob);
+    let (b, _) = phone.get(&tk).await.expect("get").expect("copy");
+    let text = open(tk, b);
+    assert_eq!(text, b"hello\n");
+    assert_eq!(
+        director_tools::sha256_hex(std::str::from_utf8(&text).expect("utf8")),
+        a.sha256
     );
 
     // Tokens are confined to their project and stop working when revoked.

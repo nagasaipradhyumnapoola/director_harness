@@ -77,4 +77,16 @@ dialog::backdrop { background: rgba(0,0,0,.6); }
 #send-message { flex-direction: row; margin-top: 12px; }
 #send-message input { flex: 1; }
 footer { margin-top: 32px; text-align: center; }
+#file-filter { margin-bottom: 8px; }
+.list.files { gap: 2px; }
+.file { display: flex; gap: 10px; align-items: center; padding: 8px 12px; border-radius: 8px; background: var(--s1); cursor: pointer; }
+.file:hover { background: var(--s3); }
+.file .grow { color: var(--t1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file.none .grow { color: var(--t3); }
+.op { width: 14px; font-family: "Geist Mono", ui-monospace, monospace; font-size: 12px; text-align: center; }
+.op.A { color: var(--ok); } .op.D { color: var(--bad); } .op.M { color: var(--warn); }
+#changes-head { margin-top: 4px; }
+#file-title { overflow-wrap: anywhere; font-size: 13px; }
+#file-body { margin: 8px 0 0; max-height: 70vh; overflow: auto; background: var(--s1); border-radius: 10px; padding: 10px 12px; color: var(--t2); white-space: pre; }
+#file-body .add { color: var(--ok); } #file-body .del { color: var(--bad); } #file-body .gap { color: var(--t3); }
 @media (prefers-reduced-motion: reduce) { .glyph.live i { animation: none; opacity: .8; } }

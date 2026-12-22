@@ -7,6 +7,7 @@
 //! hosts; Director operates no service of its own. Every value is
 //! encrypted on the device before it leaves ([`seal`]).
 
+pub mod browse;
 pub mod catalog;
 pub mod folder;
 pub mod forecast;

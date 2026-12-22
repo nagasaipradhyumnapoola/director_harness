@@ -438,3 +438,15 @@ Format: context → decision → consequences. Status `accepted` unless noted. D
   - Work that starts in the night needs the tool to be signed in then; 1Password's desktop sign-in may have locked. `DIRECTOR_SECRET_<NAME>` or a service account is the way there.
   - The reference names the vault and item. It is shown in `secrets list`, which is not a secret.
 
+## ADR-042 A phone looks at files and changes from what a push leaves for it
+
+- **Date:** 2026-12-22. **Context:** parity row O-I07: files and diffs in the mobile web client. The version store's objects are compressed with zstd, which a browser cannot read, and the relay only stores sealed objects.
+- **Decision:**
+  - Each push also writes, sealed with the project key like every object, an index of the pushed version and of its first parent (`b/<version>`: paths, sizes, SHA-256, parents, description) and a plain copy of each new text file up to 512 KB (`t/<blob>`), at most 64 MB of copies per push.
+  - The phone lists and filters the files of the cloud version, opens a text file, and shows a task's changes against the version before it, with a line diff computed on the phone. Every copy is checked against the SHA-256 in the index before it is shown.
+  - This is best effort: a push that cannot write it still succeeds and reports `browsable: false`; the phone says the files were not sent. A device writes these keys only once, like objects.
+- **Consequences:**
+  - Small text files are stored twice in the cloud; binary and large files are listed but not copied.
+  - A paired device holds the project key and could write a misleading index first. Paired devices are the user's own; the SHA-256 check guards against the relay, not against them.
+  - The terminal on a phone needs a live connection the relay does not give; it is not part of this.
+

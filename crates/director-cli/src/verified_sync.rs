@@ -262,6 +262,7 @@ async fn there(vcs: &Vcs, cloud: &Cloud, version: ObjectId) -> Result<Option<Pus
         bytes: 0,
         head_seq: head.seq,
         up_to_date: true,
+        browsable: false,
     }))
 }
 

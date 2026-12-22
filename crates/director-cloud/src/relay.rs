@@ -250,7 +250,8 @@ fn device_may_write(key: &str, cond: &Put) -> bool {
     let create_only = matches!(cond, Put::IfAbsent);
     let cas = matches!(cond, Put::IfAbsent | Put::IfMatch(_));
     match rest.as_slice() {
-        ["o", _] | ["j", _, "job" | "result"] | ["j", _, "m", _] => create_only,
+        // What a phone reads to look at files (ADR-042) is written once too.
+        ["o" | "b" | "t", _] | ["j", _, "job" | "result"] | ["j", _, "m", _] => create_only,
         ["head"] | ["j", _, "lease"] => cas,
         ["rt", _] => true,
         _ => false,
@@ -832,6 +833,10 @@ mod tests {
     fn devices_write_only_the_way_their_role_needs() {
         let tag = || Put::IfMatch(Etag("ab".into()));
         assert!(device_may_write("p/x/o/abcd", &Put::IfAbsent));
+        assert!(device_may_write("p/x/b/abcd", &Put::IfAbsent));
+        assert!(device_may_write("p/x/t/abcd", &Put::IfAbsent));
+        assert!(!device_may_write("p/x/b/abcd", &Put::Any));
+        assert!(!device_may_write("p/x/t/abcd", &tag()));
         assert!(!device_may_write("p/x/o/abcd", &Put::Any));
         assert!(!device_may_write("p/x/o/abcd", &tag()));
         assert!(device_may_write("p/x/head", &tag()));

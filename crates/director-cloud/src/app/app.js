@@ -72,6 +72,13 @@ async function client(p) {
       const plain = await s.open(key, new Uint8Array(await r.arrayBuffer()));
       return JSON.parse(dec.decode(plain));
     },
+    async bytes(rest) {
+      const key = base + rest;
+      const r = await fetch(`/v1/o/${key}`, { headers: auth, cache: "no-store" });
+      if (r.status === 404) return null;
+      if (!r.ok) throw new Error(`relay: ${r.status}`);
+      return s.open(key, new Uint8Array(await r.arrayBuffer()));
+    },
     async create(rest, value) {
       const key = base + rest;
       const body = await s.seal(key, enc.encode(JSON.stringify(value)));
@@ -87,6 +94,129 @@ async function client(p) {
     },
   };
   return api;
+}
+
+async function sha256hex(bytes) {
+  const d = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+  return [...d].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+// A file's text, checked against the index it is listed in: the relay
+// cannot swap one file for another.
+async function readText(api, f) {
+  if (!f || !f.text) return null;
+  const b = await api.bytes(`t/${f.blob}`);
+  if (!b) return null;
+  if ((await sha256hex(b)) !== f.sha256) throw new Error(`${f.path} does not match its index`);
+  return dec.decode(b);
+}
+
+// The lines of `a` and `b` as [op, line] pairs (" ", "-", "+"), with three
+// lines of context around the part that differs; null when the part is
+// too long to compare on a phone.
+export function lineDiff(a, b) {
+  const x = a.split("\n");
+  const y = b.split("\n");
+  let s = 0;
+  while (s < x.length && s < y.length && x[s] === y[s]) s++;
+  let e = 0;
+  while (e < x.length - s && e < y.length - s && x[x.length - 1 - e] === y[y.length - 1 - e]) e++;
+  const xs = x.slice(s, x.length - e);
+  const ys = y.slice(s, y.length - e);
+  const n = xs.length;
+  const m = ys.length;
+  if (n * m > 4_000_000) return null;
+  const w = m + 1;
+  const t = new Uint32Array((n + 1) * w);
+  for (let i = n - 1; i >= 0; i--) {
+    for (let j = m - 1; j >= 0; j--) {
+      t[i * w + j] = xs[i] === ys[j] ? t[(i + 1) * w + j + 1] + 1 : Math.max(t[(i + 1) * w + j], t[i * w + j + 1]);
+    }
+  }
+  const ops = [];
+  for (let k = Math.max(0, s - 3); k < s; k++) ops.push([" ", x[k]]);
+  let i = 0;
+  let j = 0;
+  while (i < n || j < m) {
+    if (i < n && j < m && xs[i] === ys[j]) {
+      ops.push([" ", xs[i]]);
+      i++;
+      j++;
+    } else if (i < n && (j === m || t[(i + 1) * w + j] >= t[i * w + j + 1])) {
+      // Removed lines before added ones, as diffs show them.
+      ops.push(["-", xs[i]]);
+      i++;
+    } else {
+      ops.push(["+", ys[j]]);
+      j++;
+    }
+  }
+  for (let k = x.length - e; k < Math.min(x.length, x.length - e + 3); k++) ops.push([" ", x[k]]);
+  return ops;
+}
+
+// What changed between two indexes: added, modified and deleted paths.
+export function changes(before, after) {
+  const old = new Map((before ? before.files : []).map((f) => [f.path, f]));
+  const out = [];
+  for (const f of after.files) {
+    const o = old.get(f.path);
+    if (!o) out.push({ op: "A", path: f.path, old: null, now: f });
+    else if (o.sha256 !== f.sha256) out.push({ op: "M", path: f.path, old: o, now: f });
+    old.delete(f.path);
+  }
+  for (const o of old.values()) out.push({ op: "D", path: o.path, old: o, now: null });
+  return out.sort((p, q) => p.path.localeCompare(q.path));
+}
+
+function size(n) {
+  if (n < 1024) return `${n} B`;
+  if (n < 1048576) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / 1048576).toFixed(1)} MB`;
+}
+
+// Shows lines in the file dialog; a diff colours what was added and removed
+// and folds long runs that stayed the same.
+function showLines(title, lines) {
+  $("file-title").textContent = title;
+  const pre = $("file-body");
+  pre.replaceChildren();
+  let same = 0;
+  const flush = (run) => {
+    for (const [op, line] of run) {
+      const span = document.createElement("span");
+      span.className = op === "+" ? "add" : op === "-" ? "del" : "";
+      span.textContent = `${op}${line}\n`;
+      pre.append(span);
+    }
+  };
+  let run = [];
+  for (const l of lines) {
+    if (l[0] === " ") {
+      run.push(l);
+      same++;
+      continue;
+    }
+    if (same > 8) {
+      flush(run.slice(0, 3));
+      const gap = document.createElement("span");
+      gap.className = "gap";
+      gap.textContent = `… ${same - 6} lines the same\n`;
+      pre.append(gap);
+      flush(run.slice(-3));
+    } else flush(run);
+    run = [];
+    same = 0;
+    flush([l]);
+  }
+  flush(same > 3 ? run.slice(0, 3) : run);
+  if (!$("file-dialog").open) $("file-dialog").showModal();
+}
+
+function showText(title, text) {
+  $("file-title").textContent = title;
+  $("file-body").replaceChildren(document.createTextNode(text));
+  if (!$("file-dialog").open) $("file-dialog").showModal();
 }
 
 function jobState(view) {
@@ -170,6 +300,93 @@ async function main() {
   const api = await client(p);
   let current = null;
   let views = [];
+  let index = null;
+  let indexOf = null;
+
+  function renderFiles() {
+    const ul = $("files");
+    ul.replaceChildren();
+    if (!index) {
+      $("files-note").textContent = indexOf
+        ? "The files of this version were not sent to the phone."
+        : "";
+      return;
+    }
+    const q = $("file-filter").value.trim().toLowerCase();
+    const hits = index.files.filter((f) => !q || f.path.toLowerCase().includes(q));
+    for (const f of hits.slice(0, 100)) {
+      const li = document.createElement("li");
+      li.className = "file" + (f.text ? "" : " none");
+      li.tabIndex = 0;
+      const name = document.createElement("span");
+      name.className = "grow mono";
+      name.textContent = f.path;
+      const sz = document.createElement("span");
+      sz.className = "muted mono";
+      sz.textContent = size(f.size);
+      li.append(name, sz);
+      const open = () => openFile(f);
+      li.addEventListener("click", open);
+      li.addEventListener("keydown", (e) => e.key === "Enter" && open());
+      ul.append(li);
+    }
+    const more = hits.length > 100 ? ` · first 100 of ${hits.length} shown` : "";
+    $("files-note").textContent = `${index.files.length} files${index.truncated ? "+" : ""}${more}`;
+  }
+
+  async function openFile(f) {
+    try {
+      const text = await readText(api, f);
+      showText(f.path, text ?? "No copy on the phone: it is not text, or larger than 512 KB.");
+    } catch (e) {
+      island("Not shown", String(e.message || e), "bad");
+    }
+  }
+
+  async function openChange(c) {
+    try {
+      const [a, b] = await Promise.all([readText(api, c.old), readText(api, c.now)]);
+      if ((c.old && a == null) || (c.now && b == null)) {
+        showText(c.path, "No copy on the phone: it is not text, or larger than 512 KB.");
+        return;
+      }
+      const ops = lineDiff(a ?? "", b ?? "");
+      if (ops) showLines(c.path, ops);
+      else showText(c.path, "Too many changed lines to compare on a phone.");
+    } catch (e) {
+      island("Not shown", String(e.message || e), "bad");
+    }
+  }
+
+  async function showChanges(version) {
+    const ul = $("changes");
+    ul.replaceChildren();
+    $("changes-head").hidden = true;
+    if (!version) return;
+    const after = await api.get(`b/${version}`);
+    if (!after) return;
+    const before = after.parents.length ? await api.get(`b/${after.parents[0]}`) : null;
+    if (after.parents.length && !before) return;
+    const list = changes(before, after);
+    $("changes-head").hidden = false;
+    $("changes-head").textContent = list.length ? `Changes (${list.length})` : "No changes";
+    for (const c of list.slice(0, 200)) {
+      const li = document.createElement("li");
+      li.className = "file";
+      li.tabIndex = 0;
+      const op = document.createElement("span");
+      op.className = `op ${c.op}`;
+      op.textContent = c.op;
+      const name = document.createElement("span");
+      name.className = "grow mono";
+      name.textContent = c.path;
+      li.append(op, name);
+      li.addEventListener("click", () => openChange(c));
+      li.addEventListener("keydown", (e) => e.key === "Enter" && openChange(c));
+      ul.append(li);
+    }
+  }
+  $("file-filter").addEventListener("input", renderFiles);
 
   async function openJob(v) {
     current = v;
@@ -185,6 +402,7 @@ async function main() {
       dl.append(dt, dd);
     }
     $("job-body").replaceChildren(dl);
+    showChanges(v.result && v.result.version).catch((e) => island("Not shown", String(e.message || e), "bad"));
     const msgs = (await Promise.all(v.msgKeys.map((k) => api.get(k)))).filter(Boolean);
     msgs.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
     $("messages").replaceChildren(
@@ -202,6 +420,12 @@ async function main() {
       const [head, list] = await Promise.all([api.get("head"), loadJobs(api)]);
       views = list;
       renderHead(head);
+      const hv = head && head.version;
+      if (hv !== indexOf) {
+        index = hv ? await api.get(`b/${hv}`) : null;
+        indexOf = hv || null;
+        renderFiles();
+      }
       renderJobs(views, openJob);
       const running = views.filter((v) => jobState(v) === "running").length;
       island(running ? "Working" : "Up to date", running ? `${running} running` : `${views.length} tasks`, running ? "live" : "ok");
