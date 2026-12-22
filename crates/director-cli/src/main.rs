@@ -20,6 +20,7 @@ mod skills_cmd;
 mod verified_sync;
 mod versions_cmd;
 mod worker_cmd;
+mod workspace_cmd;
 
 use std::{
     path::{Path, PathBuf},
@@ -148,6 +149,8 @@ enum Command {
     /// Ports something listens on, here or with --host; or open one of a
     /// machine's here.
     Ports(files_cmd::PortsArgs),
+    /// Workspaces as git worktrees, each on its own branch.
+    Workspace(workspace_cmd::WorkspaceArgs),
     /// Run Director's API at login, apart from the desktop app, so
     /// terminals and work go on after the app is closed.
     Service(service_cmd::ServiceArgs),
@@ -448,6 +451,7 @@ async fn run_command() -> ExitCode {
         Command::Files(args) => files_cmd::files(args).await.map(|()| ExitCode::SUCCESS),
         Command::Terminal(args) => files_cmd::terminal(args).await.map(|()| ExitCode::SUCCESS),
         Command::Ports(args) => files_cmd::ports(args).await.map(|()| ExitCode::SUCCESS),
+        Command::Workspace(args) => workspace_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
         Command::Service(args) => service_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
         Command::Machine(args) => machine_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
         Command::Host(args) => host_cmd::run(args).await.map(|()| ExitCode::SUCCESS),

@@ -450,3 +450,14 @@ Format: context → decision → consequences. Status `accepted` unless noted. D
   - A paired device holds the project key and could write a misleading index first. Paired devices are the user's own; the SHA-256 check guards against the relay, not against them.
   - The terminal on a phone needs a live connection the relay does not give; it is not part of this.
 
+## ADR-043 Workspaces as git worktrees, set up from a file the user trusts
+
+- **Date:** 2026-12-22. **Context:** parity rows O-B01 to O-B03: one git worktree per task, copied ignored files and shared folders, setup and archive scripts.
+- **Decision:**
+  - `director workspace new NAME [--from REF]` adds a git worktree on a new branch (`director/NAME`, or `branch_prefix`) in Director's home, apart from the project. `list` and `remove` go with it; `remove` deletes the branch only when git says it is merged, so unmerged work stays on its branch.
+  - `.director/workspace.toml` names `copy` (ignored files such as `.env`, also read from `.worktreeinclude`), `share` (folders such as `node_modules`, linked, as junctions on Windows) and `setup` and `archive` commands.
+  - The commands are the project's code. They run only after `director workspace trust --yes`, which records the file's SHA-256 in Director's home; a changed file is not trusted until trusted again. A cloned repository runs nothing by being opened.
+  - Shared links are removed, link only, before git deletes a workspace: deleting through one would empty the main checkout's folder.
+  - Paths in the file stay inside the project; links inside a copied folder are not followed.
+- **Consequences:** native copies stay what workers use (Phase 8); worktrees are for the user's and external agents' parallel tasks. The app view and terminal defaults come later.
+

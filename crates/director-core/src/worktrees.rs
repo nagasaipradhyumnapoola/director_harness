@@ -1,0 +1,564 @@
+//! Workspaces as git worktrees (parity rows O-B01 to O-B03, ADR-043).
+//!
+//! A workspace is a git worktree of the project on its own branch, kept in
+//! Director's home. `.director/workspace.toml` says what a new one gets:
+//! files that git ignores copied over (`.env`), folders shared with the
+//! main checkout (`node_modules`), and commands run in it on creation and
+//! before removal. Those commands are the project's code: they run only
+//! once the user has trusted that exact file, and again only after it
+//! changes and is trusted again.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use director_tools::{CommandOutput, Workspace, diff::git_output, run_shell, sha256_hex};
+use serde::{Deserialize, Serialize};
+
+pub const FILE: &str = ".director/workspace.toml";
+/// Orca's and others' list of ignored files to copy, one path a line.
+pub const INCLUDE: &str = ".worktreeinclude";
+const GIT: Duration = Duration::from_secs(120);
+const SCRIPT: Duration = Duration::from_secs(30 * 60);
+
+#[derive(Debug, Default, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    /// Run in a new workspace, in order; the first that fails stops them.
+    #[serde(default)]
+    pub setup: Vec<String>,
+    /// Run in a workspace before it is removed.
+    #[serde(default)]
+    pub archive: Vec<String>,
+    /// Files or folders git ignores, copied from the main checkout.
+    #[serde(default)]
+    pub copy: Vec<String>,
+    /// Folders linked to the main checkout's, not copied.
+    #[serde(default)]
+    pub share: Vec<String>,
+    /// Put before the workspace's name to make its branch.
+    #[serde(default)]
+    pub branch_prefix: Option<String>,
+}
+
+impl Config {
+    fn prefix(&self) -> &str {
+        self.branch_prefix.as_deref().unwrap_or("director/")
+    }
+}
+
+/// The project's workspace file, and its text (empty when there is none).
+pub fn load(repo: &Path) -> Result<(Config, String), String> {
+    let text = match std::fs::read_to_string(repo.join(FILE)) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(format!("reading {FILE}: {e}")),
+    };
+    let mut c: Config = toml::from_str(&text).map_err(|e| format!("{FILE}: {e}"))?;
+    if let Ok(more) = std::fs::read_to_string(repo.join(INCLUDE)) {
+        c.copy.extend(
+            more.lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty() && !l.starts_with('#'))
+                .map(str::to_owned),
+        );
+    }
+    if c.prefix()
+        .chars()
+        .any(|ch| ch.is_whitespace() || ch.is_control() || "~^:?*[\\".contains(ch))
+    {
+        return Err(format!("{FILE}: branch_prefix is not a branch name"));
+    }
+    Ok((c, text))
+}
+
+fn project_key(repo: &Path) -> Result<String, String> {
+    let canon = repo
+        .canonicalize()
+        .map_err(|e| format!("{}: {e}", repo.display()))?;
+    Ok(sha256_hex(&canon.to_string_lossy())[..16].to_owned())
+}
+
+fn trust_file(home: &Path, repo: &Path) -> Result<PathBuf, String> {
+    Ok(home
+        .join("trust")
+        .join("workspace")
+        .join(project_key(repo)?))
+}
+
+/// Whether the user trusted this exact workspace file for this project.
+pub fn trusted(home: &Path, repo: &Path, text: &str) -> bool {
+    trust_file(home, repo)
+        .ok()
+        .and_then(|f| std::fs::read_to_string(f).ok())
+        .is_some_and(|d| d.trim() == sha256_hex(text))
+}
+
+/// Records that the user read `text` and lets its commands run.
+pub fn trust(home: &Path, repo: &Path, text: &str) -> Result<(), String> {
+    let f = trust_file(home, repo)?;
+    if let Some(d) = f.parent() {
+        std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(&f, sha256_hex(text)).map_err(|e| e.to_string())
+}
+
+/// Where this project's workspaces are.
+pub fn root(home: &Path, repo: &Path) -> Result<PathBuf, String> {
+    Ok(home.join("worktrees").join(project_key(repo)?))
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct Info {
+    pub name: String,
+    pub path: PathBuf,
+    pub branch: Option<String>,
+    pub head: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Created {
+    pub workspace: Info,
+    pub copied: Vec<String>,
+    pub shared: Vec<String>,
+    /// What each setup command printed, in order.
+    pub setup: Vec<Ran>,
+    /// There were setup commands, and the file was not trusted.
+    pub setup_skipped: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Ran {
+    pub command: String,
+    pub ok: bool,
+    pub output: String,
+}
+
+fn check_name(name: &str) -> Result<(), String> {
+    let ok = !name.is_empty()
+        && name.len() <= 64
+        && !name.starts_with(['-', '.'])
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c));
+    if ok {
+        Ok(())
+    } else {
+        Err(format!(
+            "{name:?}: a workspace name is letters, digits, . _ and -"
+        ))
+    }
+}
+
+async fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
+    let out = git_output(dir, None, args, GIT).await?;
+    if !out.status.success() {
+        return Err(format!(
+            "git {}: {}",
+            args.first().unwrap_or(&""),
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// A path the workspace file names, inside the main checkout.
+fn inside(repo: &Path, path: &str) -> Result<(PathBuf, String), String> {
+    let rel = path.trim_matches('/').to_owned();
+    if rel.is_empty() || rel.split('/').any(|p| p == ".." || p == ".") || rel.starts_with(".git") {
+        return Err(format!("{FILE}: {path:?} is not a path in the project"));
+    }
+    let full = Workspace::new(repo)
+        .and_then(|w| w.resolve(&rel))
+        .map_err(|e| format!("{FILE}: {path:?}: {e}"))?;
+    Ok((full, rel))
+}
+
+fn copy_all(from: &Path, to: &Path) -> std::io::Result<()> {
+    let m = std::fs::symlink_metadata(from)?;
+    if m.is_dir() {
+        std::fs::create_dir_all(to)?;
+        for e in std::fs::read_dir(from)? {
+            let e = e?;
+            copy_all(&e.path(), &to.join(e.file_name()))?;
+        }
+        Ok(())
+    } else if m.file_type().is_symlink() {
+        // Links are not followed: they could lead anywhere.
+        Ok(())
+    } else {
+        if let Some(d) = to.parent() {
+            std::fs::create_dir_all(d)?;
+        }
+        std::fs::copy(from, to).map(|_| ())
+    }
+}
+
+/// A folder in the workspace that is the main checkout's own.
+fn link_dir(target: &Path, link: &Path) -> Result<(), String> {
+    if let Some(d) = link.parent() {
+        std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, link).map_err(|e| e.to_string())
+    }
+    #[cfg(windows)]
+    {
+        // A junction needs no special right, unlike a symbolic link.
+        // `mklink` takes no forward slashes, which a home set with them has.
+        let win = |p: &Path| p.to_string_lossy().replace('/', "\\");
+        let ok = std::process::Command::new("cmd")
+            .args(["/d", "/c", "mklink", "/J"])
+            .arg(win(link))
+            .arg(win(target))
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map_err(|e| e.to_string())?
+            .success();
+        if ok {
+            Ok(())
+        } else {
+            Err(format!("could not link {}", link.display()))
+        }
+    }
+}
+
+/// Removes a link the workspace was given, never what it leads to.
+fn unlink(link: &Path) -> std::io::Result<()> {
+    let m = match std::fs::symlink_metadata(link) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    if is_link(&m) {
+        // On Windows a junction is a folder to remove; elsewhere a file.
+        std::fs::remove_dir(link).or_else(|_| std::fs::remove_file(link))
+    } else {
+        Ok(())
+    }
+}
+
+fn is_link(m: &std::fs::Metadata) -> bool {
+    if m.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const REPARSE_POINT: u32 = 0x400;
+        m.file_attributes() & REPARSE_POINT != 0
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+async fn run_all(commands: &[String], dir: &Path) -> Vec<Ran> {
+    let mut out = Vec::new();
+    for c in commands {
+        let r = run_shell(c, dir, SCRIPT).await;
+        let (ok, output) = match r {
+            Ok(CommandOutput {
+                exit_code,
+                timed_out,
+                output,
+            }) => (exit_code == Some(0) && !timed_out, output),
+            Err(e) => (false, e.to_string()),
+        };
+        out.push(Ran {
+            command: c.clone(),
+            ok,
+            output: output
+                .chars()
+                .rev()
+                .take(4000)
+                .collect::<String>()
+                .chars()
+                .rev()
+                .collect(),
+        });
+        if !ok {
+            break;
+        }
+    }
+    out
+}
+
+/// A new workspace `name`, on a new branch from `from` (the checkout's
+/// current commit by default).
+pub async fn create(
+    home: &Path,
+    repo: &Path,
+    name: &str,
+    from: Option<&str>,
+) -> Result<Created, String> {
+    check_name(name)?;
+    let (c, text) = load(repo)?;
+    if let Some(f) = from
+        && (f.starts_with('-') || f.chars().any(char::is_control))
+    {
+        return Err(format!("{f:?} is not something to start from"));
+    }
+    let path = root(home, repo)?.join(name);
+    if path.exists() {
+        return Err(format!("there is already a workspace called {name}"));
+    }
+    std::fs::create_dir_all(path.parent().unwrap_or(&path)).map_err(|e| e.to_string())?;
+    let branch = format!("{}{name}", c.prefix());
+    let p = path.to_string_lossy().into_owned();
+    git(
+        repo,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            &branch,
+            "--",
+            &p,
+            from.unwrap_or("HEAD"),
+        ],
+    )
+    .await?;
+    let mut copied = Vec::new();
+    for item in &c.copy {
+        let (src, rel) = inside(repo, item)?;
+        let dst = path.join(&rel);
+        if src.exists() && !dst.exists() {
+            copy_all(&src, &dst).map_err(|e| format!("copying {rel}: {e}"))?;
+            copied.push(rel);
+        }
+    }
+    let mut shared = Vec::new();
+    for item in &c.share {
+        let (src, rel) = inside(repo, item)?;
+        let dst = path.join(&rel);
+        if src.is_dir() && std::fs::symlink_metadata(&dst).is_err() {
+            link_dir(&src, &dst)?;
+            shared.push(rel);
+        }
+    }
+    let ok = trusted(home, repo, &text);
+    let setup = if ok {
+        run_all(&c.setup, &path).await
+    } else {
+        Vec::new()
+    };
+    let workspace = list(home, repo)
+        .await?
+        .into_iter()
+        .find(|w| w.name == name)
+        .ok_or("git made no worktree")?;
+    Ok(Created {
+        workspace,
+        copied,
+        shared,
+        setup,
+        setup_skipped: !ok && !c.setup.is_empty(),
+    })
+}
+
+/// The project's workspaces.
+pub async fn list(home: &Path, repo: &Path) -> Result<Vec<Info>, String> {
+    let r = root(home, repo)?;
+    let r = r.canonicalize().unwrap_or(r);
+    let text = git(repo, &["worktree", "list", "--porcelain"]).await?;
+    let mut out = Vec::new();
+    for block in text.split("\n\n") {
+        let mut path = None;
+        let mut head = String::new();
+        let mut branch = None;
+        for l in block.lines() {
+            if let Some(p) = l.strip_prefix("worktree ") {
+                path = Some(PathBuf::from(p));
+            } else if let Some(h) = l.strip_prefix("HEAD ") {
+                head = h.to_owned();
+            } else if let Some(b) = l.strip_prefix("branch ") {
+                branch = Some(b.trim_start_matches("refs/heads/").to_owned());
+            }
+        }
+        let Some(p) = path else { continue };
+        let canon = p.canonicalize().unwrap_or_else(|_| p.clone());
+        if canon.parent() == Some(r.as_path()) {
+            out.push(Info {
+                name: canon
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                path: p,
+                branch,
+                head,
+            });
+        }
+    }
+    Ok(out)
+}
+
+#[derive(Debug, Serialize)]
+pub struct Removed {
+    pub archive: Vec<Ran>,
+    /// The branch was deleted: it was merged, or the user said so.
+    pub branch_deleted: bool,
+    pub branch: Option<String>,
+}
+
+/// Removes workspace `name`: archive commands (when trusted), then its
+/// shared links, then the worktree. Its branch goes too when it is merged
+/// and `keep_branch` is not set; unmerged work is kept on it.
+pub async fn remove(
+    home: &Path,
+    repo: &Path,
+    name: &str,
+    keep_branch: bool,
+    force: bool,
+) -> Result<Removed, String> {
+    check_name(name)?;
+    let (c, text) = load(repo)?;
+    let w = list(home, repo)
+        .await?
+        .into_iter()
+        .find(|w| w.name == name)
+        .ok_or_else(|| format!("there is no workspace called {name}"))?;
+    let archive = if trusted(home, repo, &text) {
+        run_all(&c.archive, &w.path).await
+    } else {
+        Vec::new()
+    };
+    if archive.iter().any(|r| !r.ok) && !force {
+        return Err(format!(
+            "an archive command failed; {name} was kept (--force removes it anyway)"
+        ));
+    }
+    // Before git deletes the folder: deleting through a link would empty
+    // the main checkout's own folder.
+    for item in &c.share {
+        if let Ok((_, rel)) = inside(repo, item) {
+            unlink(&w.path.join(rel)).map_err(|e| format!("unlinking {item}: {e}"))?;
+        }
+    }
+    let p = w.path.to_string_lossy().into_owned();
+    let mut args = vec!["worktree", "remove"];
+    if force {
+        args.push("--force");
+    }
+    args.extend(["--", p.as_str()]);
+    git(repo, &args).await?;
+    let mut branch_deleted = false;
+    if let Some(b) = w.branch.as_deref().filter(|_| !keep_branch) {
+        branch_deleted = git(repo, &["branch", "-d", "--", b]).await.is_ok();
+    }
+    Ok(Removed {
+        archive,
+        branch_deleted,
+        branch: w.branch,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sh(dir: &Path, args: &[&str]) {
+        let ok = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("git")
+            .status
+            .success();
+        assert!(ok, "git {args:?}");
+    }
+
+    #[tokio::test]
+    async fn workspaces_get_copies_links_and_trusted_setup() {
+        let t = tempfile::tempdir().expect("tmp");
+        let home = t.path().join("home");
+        let repo = t.path().join("repo");
+        std::fs::create_dir_all(repo.join(".director")).expect("dirs");
+        sh(&repo, &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join(".gitignore"), ".env\nnode_modules/\nmade.txt\n").expect("w");
+        std::fs::write(
+            repo.join(FILE),
+            "setup = [\"echo hi> made.txt\"]\ncopy = [\".env\"]\nshare = [\"node_modules\"]\n",
+        )
+        .expect("w");
+        std::fs::write(repo.join("a.txt"), "a\n").expect("w");
+        sh(&repo, &["add", "-A"]);
+        sh(&repo, &["commit", "-q", "-m", "one"]);
+        std::fs::write(repo.join(".env"), "X=1\n").expect("w");
+        std::fs::create_dir_all(repo.join("node_modules/pkg")).expect("w");
+        std::fs::write(repo.join("node_modules/pkg/index.js"), "x").expect("w");
+
+        // Not trusted yet: the setup does not run.
+        let a = create(&home, &repo, "one", None).await.expect("create");
+        assert!(a.setup_skipped && a.setup.is_empty());
+        assert_eq!(a.copied, [".env"]);
+        assert_eq!(a.shared, ["node_modules"]);
+        let ws = &a.workspace.path;
+        assert_eq!(
+            std::fs::read_to_string(ws.join(".env")).expect("env"),
+            "X=1\n"
+        );
+        assert!(ws.join("node_modules/pkg/index.js").is_file(), "shared");
+        assert!(!ws.join("made.txt").exists());
+        assert_eq!(a.workspace.branch.as_deref(), Some("director/one"));
+
+        // Trusted: it runs. Changed afterwards: it does not.
+        let (_, text) = load(&repo).expect("load");
+        trust(&home, &repo, &text).expect("trust");
+        let b = create(&home, &repo, "two", None).await.expect("create");
+        assert!(
+            b.setup.iter().all(|r| r.ok) && !b.setup_skipped,
+            "{:?}",
+            b.setup
+        );
+        assert!(b.workspace.path.join("made.txt").is_file());
+        std::fs::write(repo.join(FILE), "setup = [\"echo changed> made.txt\"]\n").expect("w");
+        let c = create(&home, &repo, "three", None).await.expect("create");
+        assert!(c.setup_skipped);
+
+        let mut names: Vec<String> = list(&home, &repo)
+            .await
+            .expect("list")
+            .into_iter()
+            .map(|w| w.name)
+            .collect();
+        names.sort();
+        assert_eq!(names, ["one", "three", "two"]);
+
+        // Removing one leaves the main checkout's shared folder whole, and
+        // deletes the branch, which holds nothing new.
+        std::fs::write(repo.join(FILE), "share = [\"node_modules\"]\n").expect("w");
+        let r = remove(&home, &repo, "one", false, false)
+            .await
+            .expect("remove");
+        assert!(r.branch_deleted);
+        assert!(
+            repo.join("node_modules/pkg/index.js").is_file(),
+            "the main checkout keeps it"
+        );
+        assert!(!ws.exists());
+
+        // Names and starting points that are not one are refused.
+        for bad in ["", "-x", "../x", "a b", ".hidden"] {
+            assert!(create(&home, &repo, bad, None).await.is_err(), "{bad}");
+        }
+        assert!(
+            create(&home, &repo, "four", Some("--orphan"))
+                .await
+                .is_err()
+        );
+        assert!(create(&home, &repo, "two", None).await.is_err(), "taken");
+    }
+}

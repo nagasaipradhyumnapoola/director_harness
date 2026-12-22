@@ -120,7 +120,9 @@ async fn git(root: &Path, index: Option<&Path>, args: &[&str]) -> Result<String,
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-pub(crate) async fn git_output(
+/// Runs git in `root` with the same safe environment as the agent's
+/// shell: no fsmonitor, no prompts, no optional locks, a time limit.
+pub async fn git_output(
     root: &Path,
     index: Option<&Path>,
     args: &[&str],
