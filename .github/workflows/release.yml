@@ -86,7 +86,8 @@ jobs:
       - run: npm ci
         working-directory: apps/desktop
       # Unsigned: installers are signed once the project has signing keys.
-      - run: npx --yes @tauri-apps/cli@2 build
+      # The CLI pinned in package.json, checked by npm ci against the lockfile.
+      - run: npm run tauri -- build
         working-directory: apps/desktop
       - uses: actions/upload-artifact@v4
         with:

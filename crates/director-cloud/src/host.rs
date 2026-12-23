@@ -128,19 +128,25 @@ pub struct Port {
 }
 
 /// Lists listening TCP sockets, one a line, the local address fourth.
-pub const LISTENING: &str = "if command -v ss >/dev/null 2>&1; then ss -ltnH; else netstat -ltn 2>/dev/null | tail -n +3; fi";
+/// macOS's `netstat` has no `-l` or `-t`: all TCP sockets, kept when the
+/// state (sixth) is LISTEN.
+pub const LISTENING: &str = "if command -v ss >/dev/null 2>&1; then ss -ltnH; \
+elif [ \"$(uname)\" = Darwin ]; then netstat -anp tcp | awk '$6 == \"LISTEN\"'; \
+else netstat -ltn 2>/dev/null | tail -n +3; fi";
 
 /// What [`LISTENING`] printed: `ss` and `netstat` both put the local
-/// address fourth.
+/// address fourth, as `127.0.0.1:8080` or, on macOS, `127.0.0.1.8080`.
 pub fn listening(text: &str) -> Vec<Port> {
     let mut v: Vec<Port> = text
         .lines()
         .filter_map(|l| {
             let local = l.split_whitespace().nth(3)?;
-            let (address, port) = local.rsplit_once(':')?;
-            Some(Port {
-                address: address.to_owned(),
-                port: port.parse().ok()?,
+            [':', '.'].iter().find_map(|sep| {
+                let (address, port) = local.rsplit_once(*sep)?;
+                Some(Port {
+                    address: address.to_owned(),
+                    port: port.parse().ok()?,
+                })
             })
         })
         .collect();
@@ -1662,5 +1668,18 @@ mod tests {
         assert_eq!(h.hosts.len(), 1);
         assert_eq!(h.get("box").expect("box").describe(), "ssh c@d");
         assert!(h.get("other").is_err());
+    }
+    #[test]
+    fn listening_sockets_are_read_from_ss_and_both_netstats() {
+        let ss = "LISTEN 0 4096 127.0.0.1:8080 0.0.0.0:*\nLISTEN 0 128 [::]:22 [::]:*\n";
+        let mac = "tcp4 0 0 127.0.0.1.49187 *.* LISTEN\ntcp6 0 0 ::1.5173 *.* LISTEN\ntcp46 0 0 *.3000 *.* LISTEN\n";
+        let got = |t: &str| {
+            listening(t)
+                .into_iter()
+                .map(|p| format!("{} {}", p.address, p.port))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(got(ss), ["[::] 22", "127.0.0.1 8080"]);
+        assert_eq!(got(mac), ["* 3000", "::1 5173", "127.0.0.1 49187"]);
     }
 }

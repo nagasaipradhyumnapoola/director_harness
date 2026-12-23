@@ -16,7 +16,7 @@ director-vcs = { version = "0.1.0", path = "../director-vcs" }
 getrandom = "0.4"
 ignore = "0.4.30"
 regex = "1.13.2"
-serde = { version = "1.0.229", features = ["derive"] }
+serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite-bundled"] }
 thiserror = "2.0.21"
