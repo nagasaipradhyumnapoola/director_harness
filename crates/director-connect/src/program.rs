@@ -88,6 +88,19 @@ pub(crate) async fn run(
     input: Option<&str>,
     limit: Duration,
 ) -> Result<Ran, Trouble> {
+    run_with(programs, which, repo, args, input, limit, &[]).await
+}
+
+/// The same with more in its environment.
+pub(crate) async fn run_with(
+    programs: &Programs,
+    which: Which,
+    repo: &Path,
+    args: &[&str],
+    input: Option<&str>,
+    limit: Duration,
+    env: &[(&str, &str)],
+) -> Result<Ran, Trouble> {
     let exe = match which {
         Which::Git => &programs.git,
         Which::Gh => &programs.gh,
@@ -123,7 +136,8 @@ pub(crate) async fn run(
         .env("NO_PROMPT", "1")
         .env("PAGER", "")
         .env("NO_COLOR", "1")
-        .env("LC_ALL", "C.UTF-8");
+        .env("LC_ALL", "C.UTF-8")
+        .envs(env.iter().copied());
     if which == Which::Git {
         // Paths are the names of files, never patterns.
         cmd.env("GIT_LITERAL_PATHSPECS", "1");

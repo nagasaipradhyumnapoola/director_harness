@@ -8,7 +8,7 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 
 use crate::Programs;
-use crate::program::{Ran, Which, run};
+use crate::program::{Ran, Which, run_with};
 use crate::trouble::{Kind, Trouble};
 
 const LOCAL: Duration = Duration::from_secs(120);
@@ -186,7 +186,28 @@ impl Side {
     }
 }
 
+/// Commands that read or write the files or the index, and so would run a
+/// filter program the repository's configuration names.
+const TOUCHES_FILES: &[&str] = &[
+    "status",
+    "diff",
+    "add",
+    "reset",
+    "checkout",
+    "rm",
+    "commit",
+    "pull",
+    "merge",
+    "rebase",
+    "cherry-pick",
+    "revert",
+    "stash",
+];
+/// Commands that reach the remote because the user asked for it.
+const REMOTE_ONES: &[&str] = &["fetch", "pull", "push", "ls-remote"];
+
 impl Git<'_> {
+    /// Every git command goes through here, and so through its checks.
     async fn raw(
         &self,
         args: &[&str],
@@ -196,13 +217,57 @@ impl Git<'_> {
         // Not the repository's own monitor: it would be a program it names.
         let mut all = vec!["-c", "core.fsmonitor=false"];
         all.extend(args);
-        run(self.programs, Which::Git, self.repo, &all, input, limit).await
+        let command = args.iter().find(|a| !a.starts_with('-')).copied();
+        if command.is_some_and(|c| TOUCHES_FILES.contains(&c)) {
+            self.safe_to_read().await?;
+        }
+        // A partial clone fetches what it lacks with a program its
+        // configuration names. Only a command meant to reach the remote may.
+        let env: &[(&str, &str)] = if command.is_some_and(|c| REMOTE_ONES.contains(&c)) {
+            &[]
+        } else {
+            &[("GIT_NO_LAZY_FETCH", "1")]
+        };
+        run_with(
+            self.programs,
+            Which::Git,
+            self.repo,
+            &all,
+            input,
+            limit,
+            env,
+        )
+        .await
     }
 
     /// Looking at a folder must not run what is in it. A clone never brings
     /// filter programs along, but a copied `.git` folder can.
     async fn safe_to_read(&self) -> Result<(), Trouble> {
-        let named = director_tools::repo_filter_drivers(self.repo)
+        Self::no_filters(self.repo).await
+    }
+
+    /// The same for the submodules at or under `paths`: staging one makes
+    /// git look at its files, with its configuration.
+    async fn safe_submodules(&self, paths: &[String]) -> Result<(), Trouble> {
+        let out = self.ask(&["ls-files", "--stage", "-z"], LOCAL).await?;
+        for l in out.split('\0').filter(|l| l.starts_with("160000 ")) {
+            let Some((_, at)) = l.split_once('\t') else {
+                continue;
+            };
+            let near = |p: &String| {
+                let p = p.trim_end_matches('/');
+                p == "." || p == at || at.strip_prefix(p).is_some_and(|r| r.starts_with('/'))
+            };
+            let sub = self.repo.join(at);
+            if paths.iter().any(near) && sub.join(".git").exists() {
+                Self::no_filters(&sub).await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn no_filters(repo: &Path) -> Result<(), Trouble> {
+        let named = director_tools::repo_filter_drivers(repo)
             .await
             .map_err(|e| Trouble::read("git", &e))?;
         if named.is_empty() {
@@ -236,7 +301,6 @@ impl Git<'_> {
     }
 
     pub async fn status(&self) -> Result<Status, Trouble> {
-        self.safe_to_read().await?;
         let r = self
             .raw(
                 &[
@@ -245,6 +309,8 @@ impl Git<'_> {
                     "--porcelain=v2",
                     "--branch",
                     "--untracked-files=all",
+                    // Git would look inside them with their configuration.
+                    "--ignore-submodules=dirty",
                     "-z",
                 ],
                 None,
@@ -287,7 +353,6 @@ impl Git<'_> {
         staged: bool,
         ignore_space: bool,
     ) -> Result<String, Trouble> {
-        self.safe_to_read().await?;
         let mut args = vec!["diff", "--no-ext-diff", "--no-textconv", "--no-color"];
         if let Some(p) = path.filter(|_| !staged) {
             // Only what git itself lists: `--no-index` reads any file.
@@ -304,6 +369,7 @@ impl Git<'_> {
                 return Ok(director_tools::bound(&r.text(), MAX_DIFF).0);
             }
         }
+        args.push("--ignore-submodules=dirty");
         if staged {
             args.push("--cached");
         }
@@ -348,7 +414,7 @@ impl Git<'_> {
     }
 
     pub async fn stage(&self, paths: &[String]) -> Result<(), Trouble> {
-        self.safe_to_read().await?;
+        self.safe_submodules(paths).await?;
         self.on(&["add", "-A"], paths).await
     }
 
@@ -409,6 +475,28 @@ impl Git<'_> {
             .map(str::to_owned)
     }
 
+    /// The default branch as the remote itself says now. What this
+    /// repository remembers of it may be missing or old, and a forced push
+    /// must not guess.
+    async fn default_on(&self, remote: &str) -> Result<String, Trouble> {
+        let said = self
+            .ask(&["ls-remote", "--symref", "--", remote, "HEAD"], REMOTE)
+            .await?;
+        said.lines()
+            .find_map(|l| l.strip_prefix("ref: refs/heads/")?.strip_suffix("\tHEAD"))
+            .map(str::to_owned)
+            .ok_or_else(|| {
+                Trouble::new(
+                    Kind::Protected,
+                    "git",
+                    format!(
+                        "{remote} does not say which branch is its default, so Director does not \
+                         force-push."
+                    ),
+                )
+            })
+    }
+
     async fn remote(&self) -> Result<String, Trouble> {
         let all = self.ask(&["remote"], LOCAL).await?;
         let mut names = all.lines().map(str::trim).filter(|n| !n.is_empty());
@@ -467,10 +555,8 @@ impl Git<'_> {
         let lease = format!("--force-with-lease=refs/heads/{branch}");
         let mut args = vec!["push", "-u"];
         if force {
-            let default = self.default_branch(&remote).await;
-            if default.as_deref() == Some(branch.as_str())
-                || (default.is_none() && matches!(branch.as_str(), "main" | "master"))
-            {
+            let default = self.default_on(&remote).await?;
+            if default == branch {
                 return Err(Trouble::new(
                     Kind::Protected,
                     "git",

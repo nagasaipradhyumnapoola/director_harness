@@ -188,6 +188,108 @@ async fn a_change_is_staged_committed_pushed_and_a_conflict_settled() {
     );
 }
 
+/// Looking at a repository, and staging in it, runs no program that its own
+/// configuration or a submodule's names.
+#[tokio::test]
+async fn a_repository_names_no_program_to_run_and_no_default_is_guessed() {
+    let t = tempfile::tempdir().expect("tmp");
+    let (repo, sub, ran) = (
+        t.path().join("repo"),
+        t.path().join("repo").join("lib"),
+        t.path().join("ran"),
+    );
+    let touch = format!("touch '{}'", ran.to_string_lossy().replace('\\', "/"));
+    new_repo(&repo);
+    new_repo(&sub);
+    write(&sub, ".gitattributes", "* filter=x\n");
+    write(&sub, "a.txt", "one\n");
+    sh(&sub, &["add", "."]);
+    sh(&sub, &["commit", "-q", "-m", "sub"]);
+    write(&repo, "b.txt", "one\n");
+    sh(&repo, &["add", "."]);
+    sh(&repo, &["commit", "-q", "-m", "first"]);
+    let programs = Programs::on_path();
+    let git = Git {
+        programs: &programs,
+        repo: &repo,
+    };
+    // Same size, another time: git has to read the file to know.
+    sh(
+        &sub,
+        &["config", "filter.x.clean", &format!("{touch}; cat")],
+    );
+    write(&sub, "a.txt", "two\n");
+    write(&repo, "b.txt", "two\n");
+    let s = git.status().await.expect("status");
+    assert_eq!(s.changes.len(), 1, "{:?}", s.changes);
+    git.diff(None, false, false).await.expect("diff");
+    let e = git.stage(&["lib".into()]).await.expect_err("its filter");
+    assert!(e.message.contains("filter.x.clean"), "{e}");
+    git.stage(&["b.txt".into()]).await.expect("another file");
+    assert!(!ran.exists(), "the submodule's filter ran");
+
+    // The repository's own: every command that reads files refuses.
+    sh(
+        &repo,
+        &["config", "filter.y.clean", &format!("{touch}; cat")],
+    );
+    write(&repo, ".git/info/attributes", "* filter=y\n");
+    assert!(git.unstage(&["b.txt".into()]).await.is_err());
+    assert!(git.commit("no").await.is_err());
+    assert!(git.pull().await.is_err());
+    sh(&repo, &["config", "--unset", "filter.y.clean"]);
+    assert!(!ran.exists(), "the repository's filter ran");
+
+    // A missing object is not fetched with a program it names.
+    let id = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&repo)
+        .args(["rev-parse", "HEAD:b.txt"])
+        .output()
+        .expect("id");
+    let id = String::from_utf8_lossy(&id.stdout).trim().to_owned();
+    let object = repo.join(".git/objects").join(&id[..2]).join(&id[2..]);
+    let mut may = std::fs::metadata(&object).expect("object").permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    may.set_readonly(false);
+    std::fs::set_permissions(&object, may).expect("writable");
+    std::fs::remove_file(&object).expect("remove");
+    for (k, v) in [
+        ("core.repositoryformatversion", "1"),
+        ("extensions.partialClone", "origin"),
+        ("remote.origin.promisor", "true"),
+        ("remote.origin.url", "ssh://127.0.0.1/x"),
+        ("core.sshCommand", touch.as_str()),
+    ] {
+        sh(&repo, &["config", k, v]);
+    }
+    assert!(git.blob("b.txt", false).await.expect("blob").is_none());
+    assert!(!ran.exists(), "a lazy fetch ran its program");
+
+    // The remote's default is `trunk`, which this clone never learned.
+    let (bare, work) = (t.path().join("bare"), t.path().join("work"));
+    let bare_name = bare.to_string_lossy().into_owned();
+    sh(
+        t.path(),
+        &["init", "-q", "--bare", "-b", "trunk", &bare_name],
+    );
+    new_repo(&work);
+    sh(&work, &["switch", "-q", "-c", "trunk"]);
+    write(&work, "a", "a");
+    sh(&work, &["add", "."]);
+    sh(&work, &["commit", "-q", "-m", "first"]);
+    sh(&work, &["remote", "add", "origin", &bare_name]);
+    let git = Git {
+        programs: &programs,
+        repo: &work,
+    };
+    let e = git.push(true).await.expect_err("it says nothing yet");
+    assert_eq!(e.kind, TroubleKind::Protected, "{e}");
+    git.push(false).await.expect("first push");
+    let e = git.push(true).await.expect_err("the default");
+    assert!(e.message.contains("trunk is the default"), "{e}");
+}
+
 #[tokio::test]
 async fn a_project_in_a_subfolder_sees_new_files_and_many_at_once() {
     let t = tempfile::tempdir().expect("tmp");
