@@ -500,3 +500,21 @@ Format: context → decision → consequences. Status `accepted` unless noted. D
   - Pressing Enter is a separate switch of the terminal (`submit`): the first prompt of an agent is still only typed, since the agent may be asking something first.
 - **Consequences:** `director commands run` runs only saved commands; saved agent launches open from the app.
 
+## ADR-048 RSI: deterministic authority, a model that proposes
+
+- **Date:** 2026-12-23. **Context:** Phase 11 (spec §47–50, §128; exit tests §145–147). RSI improves a project towards an objective the user gives. It must stay bounded, must not be the project head, and must not weaken evaluators, widen its own permissions, hide regressions or change protected security systems.
+- **Decision:** a new crate, `director-rsi`, split like the Orchestrator: deterministic code holds the authority, and the model only reads and proposes.
+  - **Configuration** (`<state>/rsi/config.json`): the objective, the metrics (pass or a number; one primary, others mandatory or not; noise floor, tolerance, target), protected paths, what a broken mandatory property gets (reject or escalate), repeats, the budget and RSI's own model. Only the user changes it (`director rsi set`, `metric add`). The model has no tool that writes it, the project, or anything else.
+  - **Independent evaluation:** Director runs the metrics itself in a fresh copy of each version, never in the experiment's copy and never by the agent that made the change. Each metric is measured `repeats` times. A number from a command that failed is not trusted.
+  - **Verdict, fixed rules in order:**
+    1. A candidate that changed a protected path is rejected unmeasured. Protected means the configuration's paths, the project's protected policy paths and `.director/` always.
+    2. Measurements taken under other evaluators (a different fingerprint of metrics, protected paths, repeats and break rule) are not compared, so loosening an evaluator never turns a failure into a pass.
+    3. A broken mandatory property that held at the base is rejected, or escalated if so configured, whatever the gain.
+    4. No gain beyond max(min_effect, 2× the larger spread) is rejected.
+    5. A gain that made another metric worse beyond its tolerance is escalated, never preserved.
+  - **Cycle:** research (with web pages only when allowed, https to public addresses only, no redirects followed), a baseline recorded as a version, generations of hypotheses prioritised by expected gain over cost and never retried, experiments as ordinary workers in copies (bounded concurrency), evaluation, verdict, lessons both ways, the next generation built on the best kept candidate. It stops on the target, the iteration, generation, token or time budget, diminishing returns (`patience` generations below `min_gain`), no new hypotheses, or Ctrl-C.
+  - **Archive** (`<state>/rsi/archive.db`): baselines, cycles, every candidate with its parent (lineage), file list, measurements, verdict and usage, and lessons. Candidate files are kept as a file list over the project's version store, so experiments never move the project's head.
+  - **Modes (§50):** with the Orchestrator off, kept candidates wait for `director rsi promote`. With it on, each kept or escalated candidate goes to the Orchestrator as a `recommendation` message with its evidence (baseline, measurements, changed files). RSI creates no work items and integrates nothing.
+  - **Promotion:** the candidate's whole lineage is merged with the project as it is now, and the merged result is measured again. Every mandatory metric must hold before anything is written; an escalated candidate needs `--accept-escalated`.
+- **Consequences:** text from the web or the repository can steer what RSI proposes, but not what it can do: experiments run with the project's refused commands in copies, evaluators cannot be changed, and nothing reaches the project without a fresh measurement and the user. Skill and execution-profile evolution and changes to RSI's own strategy (meta-level) need evaluation on held-out tasks; they are left out of `prioritize` until that exists. RSI's model calls and its workers' calls are counted under `rsi` in `director costs`.
+

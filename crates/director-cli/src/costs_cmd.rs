@@ -55,6 +55,7 @@ enum What {
     Orchestrator,
     Workers,
     Skills,
+    Rsi,
 }
 
 impl What {
@@ -64,6 +65,7 @@ impl What {
             By::Orchestrator => Self::Orchestrator,
             By::Worker => Self::Workers,
             By::Skills => Self::Skills,
+            By::Rsi => Self::Rsi,
         }
     }
 
@@ -75,6 +77,7 @@ impl What {
             Self::Orchestrator => format!("{n} Orchestrator call{s}"),
             Self::Workers => format!("{n} worker call{s}"),
             Self::Skills => format!("{n} skill assistant call{s}"),
+            Self::Rsi => format!("{n} RSI call{s}"),
         }
     }
 }

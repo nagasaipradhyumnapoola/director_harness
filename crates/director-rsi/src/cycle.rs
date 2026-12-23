@@ -1,0 +1,697 @@
+//! The controlled improvement cycle (spec §49): understand the goal,
+//! research, take a baseline, propose, prioritise, experiment in isolation,
+//! evaluate independently, compare, keep or reject, learn, repeat within
+//! the limits.
+//!
+//! Without the Orchestrator, RSI runs its experiments itself and keeps the
+//! better candidates for the user to promote. With it, RSI also sends each
+//! kept candidate to the Orchestrator as an evidence-backed
+//! recommendation; the Orchestrator decides what the project does. RSI
+//! never changes the project: experiments run in copies, and their results
+//! reach it only through `promote`, which the user runs.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use chrono::Utc;
+use director_contracts::Usage;
+use director_core::context::HostTools;
+use director_orchestrator::board::{Board, Item, Status};
+use director_orchestrator::worker::{Executor, Job};
+use director_tools::Workspace;
+use director_vcs::{Checkpoint, CheckpointKind, Flat, ObjectId, Vcs};
+use futures_util::stream::{self, StreamExt};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use tokio::sync::Mutex;
+use tokio_util::sync::CancellationToken;
+
+use crate::archive::{Archive, Kind};
+use crate::budget::{self, Spent, Stop};
+use crate::config::{Config, Direction, MetricKind};
+use crate::evaluate::{self, Measurement};
+use crate::strategist::{Brief, Hypothesis, Strategist};
+use crate::verdict::{self, Verdict};
+use crate::{RsiError, scratch};
+
+/// The operating mode (spec §50).
+pub enum Mode {
+    /// Goal-oriented improvement: RSI alone.
+    Independent,
+    /// With the Orchestrator, which keeps operational authority.
+    WithOrchestrator(Board),
+}
+
+impl Mode {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Independent => "independent",
+            Self::WithOrchestrator(_) => "orchestrated",
+        }
+    }
+}
+
+/// Everything one cycle needs.
+pub struct Plan<'a> {
+    pub repo: &'a Path,
+    pub state_dir: &'a Path,
+    pub cfg: &'a Config,
+    pub strategist: &'a dyn Strategist,
+    pub executor: Arc<dyn Executor>,
+    pub mode: Mode,
+    pub cancel: CancellationToken,
+    /// The project's protected policy paths.
+    pub policy_protected: Vec<String>,
+    /// Commands the project forbids its workers.
+    pub deny_commands: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Report {
+    pub cycle: String,
+    pub mode: String,
+    pub stop: Stop,
+    pub spent: Spent,
+    /// Candidates and how each ended.
+    pub candidates: Vec<(String, String)>,
+    /// The best candidate kept, with its gain over its base.
+    pub best: Option<(String, f64)>,
+    /// Candidates sent to the Orchestrator.
+    pub recommended: Vec<String>,
+}
+
+/// What an experiment starts from: the baseline or a kept candidate.
+#[derive(Clone)]
+struct Base {
+    /// A version id, or the candidate's id.
+    label: String,
+    /// The candidate it is, for the lineage of what is built on it.
+    candidate: Option<String>,
+    files: Flat,
+    measurements: Vec<Measurement>,
+}
+
+/// A worker's tools beyond the project: none. An experiment's worker has
+/// nobody to message; it reports through its result.
+#[derive(Debug)]
+struct NoBus;
+
+#[director_providers::async_trait]
+impl HostTools for NoBus {
+    fn specs(&self) -> Vec<director_contracts::ToolSpec> {
+        Vec::new()
+    }
+    async fn call(&self, name: &str, _args: &serde_json::Value) -> (String, bool) {
+        (format!("{name} is not a tool of this run"), true)
+    }
+}
+
+/// Where a candidate's files are kept: its full file list, the contents in
+/// the project's version store.
+pub fn files_path(state_dir: &Path, candidate: &str) -> PathBuf {
+    crate::config::dir(state_dir)
+        .join("candidates")
+        .join(format!("{candidate}.json"))
+}
+
+pub fn load_files(state_dir: &Path, candidate: &str) -> Result<Flat, RsiError> {
+    let b = std::fs::read(files_path(state_dir, candidate))?;
+    serde_json::from_slice(&b).map_err(|e| RsiError::Other(format!("{candidate}: {e}")))
+}
+
+fn tokens(u: &Usage) -> u64 {
+    u.tokens_in + u.tokens_out
+}
+
+/// Whether the primary metric has reached its target.
+pub fn target_reached(cfg: &Config, m: &[Measurement]) -> bool {
+    let Some(p) = cfg.primary() else { return false };
+    let Some(t) = p.target else { return false };
+    let Some(v) = m
+        .iter()
+        .find(|x| x.metric == p.name)
+        .filter(|x| x.held())
+        .and_then(Measurement::mean)
+    else {
+        return false;
+    };
+    match p.direction {
+        Direction::Higher => v >= t,
+        Direction::Lower => v <= t,
+    }
+}
+
+fn describe(cfg: &Config) -> String {
+    cfg.metrics
+        .iter()
+        .map(|m| {
+            let what = match &m.kind {
+                MetricKind::Pass => "passes when `{}` exits 0".replace("{}", &m.command),
+                MetricKind::Number { .. } => format!(
+                    "the number `{}` prints, {} is better",
+                    m.command,
+                    if m.direction == Direction::Higher {
+                        "higher"
+                    } else {
+                        "lower"
+                    }
+                ),
+            };
+            let role = if m.primary {
+                " (primary: the objective's measure)"
+            } else if m.mandatory {
+                " (must hold)"
+            } else {
+                ""
+            };
+            format!("- {}: {what}{role}", m.name)
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn measured(m: &[Measurement]) -> String {
+    m.iter()
+        .map(|x| match x.mean() {
+            Some(v) if x.held() => format!("- {}: {v}", x.metric),
+            Some(v) => format!("- {}: {v} (not every run was clean)", x.metric),
+            None => format!(
+                "- {}: no reading ({})",
+                x.metric,
+                x.tail.lines().last().unwrap_or("").trim()
+            ),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn key(title: &str) -> String {
+    title
+        .to_lowercase()
+        .chars()
+        .filter(|c| c.is_alphanumeric() || c.is_whitespace())
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The hypotheses worth trying, best value first: new, with a task, and
+/// no more than `n`. Strategy changes are left out: RSI's own way of
+/// working changes only through the held-out evaluation of `evolve`.
+pub fn prioritize(
+    mut hyps: Vec<Hypothesis>,
+    tried: &BTreeSet<String>,
+    n: usize,
+) -> Vec<Hypothesis> {
+    let mut seen = tried.clone();
+    hyps.retain(|h| {
+        !h.change.trim().is_empty()
+            && h.kind != Kind::Strategy
+            && h.expected_gain.is_finite()
+            && seen.insert(key(&h.title))
+    });
+    let value = |h: &Hypothesis| h.expected_gain / h.cost.clamp(0.5, 5.0);
+    hyps.sort_by(|a, b| value(b).total_cmp(&value(a)));
+    hyps.truncate(n);
+    hyps
+}
+
+struct Shared<'a> {
+    plan: &'a Plan<'a>,
+    vcs: &'a Vcs,
+    archive: &'a Archive,
+    cycle: &'a str,
+    generation: u32,
+    base: &'a Base,
+    spent: &'a Mutex<Spent>,
+}
+
+/// One experiment: a worker makes the change in a copy of the base, then
+/// Director measures the result in another copy and judges it.
+async fn experiment(s: &Shared<'_>, h: Hypothesis) -> Result<(String, Verdict), RsiError> {
+    let plan = s.plan;
+    let cfg = plan.cfg;
+    let text = format!("{}\n\n{}", h.title, h.change);
+    let id = s
+        .archive
+        .add_candidate(
+            s.cycle,
+            s.generation,
+            s.base.candidate.as_deref(),
+            h.kind,
+            &text,
+            &s.base.label,
+        )
+        .await?;
+    let dir = scratch(plan.state_dir, &format!("exp-{id}"))?;
+    let copy = dir.join("copy");
+    std::fs::create_dir_all(&copy)?;
+    let ws = Workspace::new(&copy).map_err(|e| RsiError::Other(e.to_string()))?;
+    s.vcs.materialize_files(&s.base.files, &ws)?;
+
+    let protected = cfg.protected_paths(&plan.policy_protected);
+    let objective = format!(
+        "{}\n\nWhy: {}\n\nYou are running an experiment for Director's improvement strategist, in an \
+         isolated copy of the project. Make the change above and nothing else. Do not change these \
+         paths: {}. Director measures the result itself afterwards.",
+        h.change,
+        if h.rationale.is_empty() {
+            "it should improve the objective"
+        } else {
+            &h.rationale
+        },
+        protected.join(", ")
+    );
+    let now = Utc::now();
+    let item = Item {
+        id: id.clone(),
+        parent: None,
+        created_by: "rsi".into(),
+        title: h.title.clone(),
+        objective,
+        // The worker aims to keep what must hold; Director checks again.
+        checks: cfg
+            .metrics
+            .iter()
+            .filter(|m| m.mandatory && m.kind == MetricKind::Pass)
+            .map(|m| m.command.clone())
+            .collect(),
+        depends_on: Vec::new(),
+        status: Status::Running,
+        attempts: 1,
+        depth: 0,
+        worker: Some(id.clone()),
+        base_version: Some(s.base.label.clone()),
+        version: None,
+        note: None,
+        guidance: None,
+        created_at: now,
+        updated_at: now,
+    };
+    let job = Job {
+        item,
+        worker: id.clone(),
+        workspace: copy.clone(),
+        state_dir: dir.join("state"),
+        bus: Arc::new(NoBus),
+        max_calls: cfg.budget.worker_calls,
+        max_minutes: cfg.budget.worker_minutes,
+        deny_commands: plan.deny_commands.clone(),
+    };
+    let outcome = plan.executor.run(job, plan.cancel.child_token()).await;
+    s.spent.lock().await.tokens += tokens(&outcome.usage);
+
+    let cand = s.vcs.capture(&ws)?.files;
+    let ch = director_vcs::tree::changes(&s.base.files, &cand);
+    let changed: Vec<String> = ch
+        .added
+        .iter()
+        .chain(&ch.modified)
+        .chain(&ch.removed)
+        .cloned()
+        .collect();
+    let _ = std::fs::remove_dir_all(&dir);
+    if changed.is_empty() {
+        let why = format!(
+            "it changed nothing{}",
+            outcome
+                .failure
+                .as_deref()
+                .map(|f| format!(" ({f})"))
+                .unwrap_or_default()
+        );
+        s.archive.failed(&id, &why, &outcome.usage).await?;
+        s.archive
+            .learn(Some(&id), false, &format!("{}: {why}", h.title))
+            .await?;
+        return Ok((id, Verdict::Reject { reason: why }));
+    }
+    let list = serde_json::to_vec(&cand).map_err(|e| RsiError::Other(e.to_string()))?;
+    let path = files_path(plan.state_dir, &id);
+    std::fs::create_dir_all(path.parent().unwrap_or(plan.state_dir))?;
+    std::fs::write(&path, &list)?;
+    let digest = director_tools::sha256_bytes(&list);
+
+    // Measured where nothing of the experiment ran.
+    let eval = scratch(plan.state_dir, &format!("eval-{id}"))?;
+    let ews = Workspace::new(&eval).map_err(|e| RsiError::Other(e.to_string()))?;
+    s.vcs.materialize_files(&cand, &ews)?;
+    let m = evaluate::measure(cfg, &eval).await;
+    let _ = std::fs::remove_dir_all(&eval);
+
+    let fp = cfg.fingerprint();
+    let v = verdict::judge(
+        cfg,
+        &fp,
+        &s.base.measurements,
+        &fp,
+        &m,
+        &changed,
+        &plan.policy_protected,
+    );
+    s.archive
+        .judged(&id, &digest, &changed, &fp, &m, &v, &outcome.usage)
+        .await?;
+    let lesson = match &v {
+        Verdict::Preserve { notes, .. } => format!("{}: kept, {}", h.title, notes.join("; ")),
+        Verdict::Reject { reason } => format!("{}: rejected, {reason}", h.title),
+        Verdict::Escalate { reason, .. } => format!("{}: escalated, {reason}", h.title),
+    };
+    s.archive
+        .learn(Some(&id), matches!(v, Verdict::Preserve { .. }), &lesson)
+        .await?;
+    Ok((id, v))
+}
+
+/// Runs one cycle to its end.
+pub async fn run(plan: Plan<'_>) -> Result<Report, RsiError> {
+    let cfg = plan.cfg;
+    cfg.check()?;
+    let vcs = crate::versions(plan.repo, plan.state_dir)?;
+    let archive = Archive::open(plan.state_dir).await?;
+    let fp = cfg.fingerprint();
+    let baseline = match archive.latest_baseline().await? {
+        Some(b) if b.fingerprint == fp => b,
+        _ => crate::take_baseline(plan.repo, plan.state_dir, cfg).await?,
+    };
+    let base_id = baseline
+        .version
+        .parse::<ObjectId>()
+        .map_err(|e| RsiError::Other(format!("baseline {}: {e}", baseline.version)))?;
+    let cycle = archive
+        .start_cycle(&cfg.objective, plan.mode.name(), &baseline.id)
+        .await?;
+    let mut base = Base {
+        label: baseline.version.clone(),
+        candidate: None,
+        files: vcs.files(&base_id)?,
+        measurements: baseline.measurements.clone(),
+    };
+    let spent = Mutex::new(Spent::new(Utc::now()));
+    let protected = cfg.protected_paths(&plan.policy_protected);
+    let mut report = Report {
+        cycle: cycle.clone(),
+        mode: plan.mode.name().into(),
+        stop: Stop::Stopped,
+        spent: Spent::new(Utc::now()),
+        candidates: Vec::new(),
+        best: None,
+        recommended: Vec::new(),
+    };
+
+    let brief = |base: &Base, tried: String, lessons: String, research, generation, wanted| Brief {
+        objective: cfg.objective.clone(),
+        metrics: describe(cfg),
+        measured: measured(&base.measurements),
+        protected: protected.clone(),
+        tried,
+        lessons,
+        research,
+        generation,
+        wanted,
+    };
+
+    // Understand the goal and research it.
+    let research = match plan
+        .strategist
+        .research(&brief(&base, String::new(), String::new(), None, 0, 0))
+        .await
+    {
+        Ok((r, u)) => {
+            spent.lock().await.tokens += tokens(&u);
+            archive
+                .learn(
+                    None,
+                    true,
+                    &format!(
+                        "Research: requires {}; gaps: {}",
+                        r.requires,
+                        r.gaps.join("; ")
+                    ),
+                )
+                .await?;
+            Some(r)
+        }
+        Err(e) => {
+            archive
+                .learn(None, false, &format!("Research failed: {e}"))
+                .await?;
+            None
+        }
+    };
+
+    let mut generation = 0u32;
+    let stop = loop {
+        if plan.cancel.is_cancelled() {
+            break Stop::Stopped;
+        }
+        let reached = target_reached(cfg, &base.measurements);
+        if let Some(s) = budget::stop(&cfg.budget, &*spent.lock().await, Utc::now(), reached) {
+            break s;
+        }
+        generation += 1;
+        let all = archive.candidates(None).await?;
+        let tried: BTreeSet<String> = all
+            .iter()
+            .map(|c| key(c.hypothesis.lines().next().unwrap_or("")))
+            .collect();
+        let tried_text = all
+            .iter()
+            .rev()
+            .take(30)
+            .map(|c| {
+                format!(
+                    "- {} [{}]",
+                    c.hypothesis.lines().next().unwrap_or(""),
+                    c.status
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let lessons = archive
+            .knowledge(20)
+            .await?
+            .iter()
+            .map(|l| {
+                format!(
+                    "- {}{}",
+                    if l.positive { "" } else { "(negative) " },
+                    l.statement
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let left = {
+            let s = spent.lock().await;
+            cfg.budget.max_iterations.saturating_sub(s.iterations)
+        };
+        let wanted = cfg.budget.per_generation.min(left);
+        let proposed = plan
+            .strategist
+            .propose(&brief(
+                &base,
+                tried_text,
+                lessons,
+                research.clone(),
+                generation,
+                wanted,
+            ))
+            .await;
+        let hyps = match proposed {
+            Ok((h, u)) => {
+                spent.lock().await.tokens += tokens(&u);
+                prioritize(h, &tried, wanted as usize)
+            }
+            Err(e) => {
+                archive
+                    .learn(
+                        None,
+                        false,
+                        &format!("Generation {generation}: no proposals ({e})"),
+                    )
+                    .await?;
+                Vec::new()
+            }
+        };
+        if hyps.is_empty() {
+            break Stop::DiminishingReturns;
+        }
+        spent.lock().await.iterations += u32::try_from(hyps.len()).unwrap_or(u32::MAX);
+
+        let shared = Shared {
+            plan: &plan,
+            vcs: &vcs,
+            archive: &archive,
+            cycle: &cycle,
+            generation,
+            base: &base,
+            spent: &spent,
+        };
+        let results: Vec<Result<(String, Verdict), RsiError>> = stream::iter(hyps)
+            .map(|h| experiment(&shared, h))
+            .buffer_unordered(cfg.budget.concurrency.max(1) as usize)
+            .collect()
+            .await;
+
+        let mut best: Option<(String, f64)> = None;
+        for r in results {
+            // One experiment that could not run is a lesson, not the end of
+            // the cycle.
+            let (id, v) = match r {
+                Ok(x) => x,
+                Err(e) => {
+                    archive
+                        .learn(
+                            None,
+                            false,
+                            &format!("Generation {generation}: an experiment could not run: {e}"),
+                        )
+                        .await?;
+                    continue;
+                }
+            };
+            report.candidates.push((id.clone(), v.name().into()));
+            match &v {
+                Verdict::Preserve { gain, .. } => {
+                    if best.as_ref().is_none_or(|(_, g)| gain > g) {
+                        best = Some((id.clone(), *gain));
+                    }
+                }
+                Verdict::Escalate { .. } | Verdict::Reject { .. } => {}
+            }
+            // With the Orchestrator, kept and escalated candidates become
+            // its decisions, with their evidence.
+            if let Mode::WithOrchestrator(board) = &plan.mode
+                && !matches!(v, Verdict::Reject { .. })
+            {
+                let c = archive.candidate(&id).await?;
+                let body = json!({
+                    "candidate": id,
+                    "verdict": v,
+                    "hypothesis": c.as_ref().map(|c| c.hypothesis.clone()),
+                    "changed": c.as_ref().map(|c| c.changed.clone()),
+                    "baseline": base.measurements,
+                    "measured": c.as_ref().map(|c| c.measurements.clone()),
+                    "promote": format!("director rsi promote {id}"),
+                });
+                board
+                    .send(
+                        "rsi",
+                        "orchestrator",
+                        "recommendation",
+                        &body.to_string(),
+                        None,
+                    )
+                    .await
+                    .map_err(|e| RsiError::Other(e.to_string()))?;
+                archive.set_status(&id, "recommended").await?;
+                report.recommended.push(id.clone());
+            }
+        }
+        {
+            let mut s = spent.lock().await;
+            s.generations += 1;
+            s.gains.push(best.as_ref().map_or(0.0, |(_, g)| *g));
+        }
+        // The next generation builds on the best kept candidate.
+        if let Some((id, gain)) = best {
+            if report.best.as_ref().is_none_or(|(_, g)| gain > *g) {
+                report.best = Some((id.clone(), gain));
+            }
+            if let Some(c) = archive.candidate(&id).await? {
+                base = Base {
+                    label: id.clone(),
+                    candidate: Some(id.clone()),
+                    files: load_files(plan.state_dir, &id)?,
+                    measurements: c.measurements,
+                };
+            }
+        }
+    };
+    report.stop = stop;
+    report.spent = spent.into_inner();
+    archive
+        .end_cycle(&cycle, stop.says(), &report.spent)
+        .await?;
+    archive.close().await;
+    Ok(report)
+}
+
+/// Applies a kept candidate to the project, after its whole lineage is
+/// merged with the project as it is now and measured again: every
+/// mandatory property must hold on the merged result. Only the user runs
+/// this (or the Orchestrator's verified work does the same through its
+/// workers); an escalated candidate needs `accept_escalated`.
+pub async fn promote(
+    repo: &Path,
+    state_dir: &Path,
+    cfg: &Config,
+    candidate: &str,
+    accept_escalated: bool,
+) -> Result<ObjectId, RsiError> {
+    let archive = Archive::open(state_dir).await?;
+    let c = archive
+        .candidate(candidate)
+        .await?
+        .ok_or_else(|| RsiError::Other(format!("no candidate {candidate}")))?;
+    let ok = match c.status.as_str() {
+        "preserved" | "recommended" => {
+            !matches!(c.verdict, Some(Verdict::Escalate { .. })) || accept_escalated
+        }
+        "escalated" => accept_escalated,
+        _ => false,
+    };
+    if !ok {
+        archive.close().await;
+        return Err(RsiError::Other(format!(
+            "{candidate} is {}: only a kept candidate is promoted (an escalated one with --accept-escalated)",
+            c.status
+        )));
+    }
+    let line = archive.lineage(candidate).await?;
+    let root = line
+        .first()
+        .map_or(c.base_version.clone(), |r| r.base_version.clone());
+    let base = root
+        .parse::<ObjectId>()
+        .map_err(|e| RsiError::Other(format!("{root}: {e}")))?;
+    let files = load_files(state_dir, candidate)?;
+    let vcs = crate::versions(repo, state_dir)?;
+    let ws = Workspace::new(repo).map_err(|e| RsiError::Other(e.to_string()))?;
+    let plan = vcs.plan_integration(&ws, &base, &files, &format!("RSI candidate {candidate}"))?;
+    if !plan.conflicts.is_empty() {
+        archive.close().await;
+        return Err(RsiError::Other(format!(
+            "it conflicts with changes the project made since: {}",
+            plan.conflicts.join(", ")
+        )));
+    }
+    let eval = scratch(state_dir, &format!("promote-{candidate}"))?;
+    let ews = Workspace::new(&eval).map_err(|e| RsiError::Other(e.to_string()))?;
+    vcs.materialize_files(&plan.result, &ews)?;
+    let m = evaluate::measure(cfg, &eval).await;
+    let _ = std::fs::remove_dir_all(&eval);
+    if let Some(broken) = cfg
+        .metrics
+        .iter()
+        .filter(|x| x.mandatory)
+        .find(|x| !m.iter().any(|y| y.metric == x.name && y.held()))
+    {
+        archive.close().await;
+        return Err(RsiError::Other(format!(
+            "{} does not hold on the project with the candidate merged in; nothing was changed",
+            broken.name
+        )));
+    }
+    let mut cp = Checkpoint::new(
+        CheckpointKind::Verified,
+        format!("RSI: {}", c.hypothesis.lines().next().unwrap_or(candidate)),
+    );
+    cp.created_by = "rsi".into();
+    let v = vcs.apply_integration(&ws, &plan, cp)?;
+    archive.set_status(candidate, "promoted").await?;
+    archive.close().await;
+    Ok(v)
+}

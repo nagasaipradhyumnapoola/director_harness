@@ -122,6 +122,8 @@ pub enum By {
     Orchestrator,
     Worker,
     Skills,
+    /// RSI's research and its experiments' workers.
+    Rsi,
 }
 
 /// One model call made outside a run.

@@ -290,6 +290,25 @@ What is missing, and what the exit tests do not show:
 10. **Surfaces.** `director cloud ...`, `director runtime ...`, `director relay serve`; the local API; the desktop app's Cloud view with Push to Cloud and Catch Up.
 11. **Exit tests.** §149 provisioning on user-owned compute with cost visibility; §150 laptop-off continuation end to end; §151 manual-only privacy; §152 sync conflicts; §153 interrupted transfers; §154 multiple devices and stale-worker fencing; §155 SSH, WSL and self-hosted runtimes.
 
+## Phase 11 breakdown
+
+Goal (§128, §47–50): RSI improves a project towards an objective while the Orchestrator keeps authority. Exit tests §145–147. Design: ADR-048.
+
+Status as of 2026-12-23:
+
+| Part | State | Where |
+|---|---|---|
+| Configuration, budgets, stop conditions, diminishing returns | built | `director-rsi` `config.rs`, `budget.rs` |
+| Independent evaluation, verdict with integrity rules | built | `evaluate.rs`, `verdict.rs` |
+| Candidate archive, lineage, lessons, cycles | built | `archive.rs` |
+| Goal research, hypotheses, guarded web reading | built | `strategist.rs` |
+| Cycle: baseline, isolated experiments, generations, recommendations to the Orchestrator, promotion | built | `cycle.rs`; `director rsi` |
+| Exit tests §145, §146, §147 | pass, with a scripted model and worker on real metric commands and copies | `crates/director-rsi/tests/phase11_rsi.rs` |
+| Skill and execution-profile evolution, meta-level strategy changes on held-out tasks | not built | ADR-048 |
+| RSI in the desktop app | not built | |
+
+What the exit tests do not show: no cycle ran on a real model (no API keys here). Benchmark discovery is the model's research; nothing checks what it finds.
+
 ## Blocked on user
 
 - Licence choice (ADR-011).

@@ -184,6 +184,25 @@ director orchestrate set --machine box     # workers run on this machine of your
 
 The desktop app's **Orchestrator** view shows the plan as a tree of items and workers, the messages between agents and the events. From it you can pause, approve, cancel, and message the Orchestrator.
 
+### RSI
+
+An optional strategist that works towards one objective you give it, such as "reduce token consumption" or "make the parser faster". It is not the project head. It researches, takes a baseline, proposes changes and tries each in an isolated copy. It keeps only what Director's own measurements show is better.
+
+- **You set the measures.** Metrics are commands Director runs in a fresh copy of each version: one primary (the objective's measure), others that must never get worse. RSI cannot change them, its budget or the paths you protect. A change to a protected path is rejected unmeasured.
+- **A gain never hides a break.** A candidate that improves the score but fails a must-hold metric is rejected (or escalated, if you choose). One that makes another metric worse is escalated. Noise is not a gain.
+- **Bounded.** Experiments, generations, minutes, tokens and diminishing returns all end a cycle. Every candidate, its lineage and what it taught are kept.
+- **Nothing reaches the project on its own.** Without the Orchestrator you promote a candidate yourself, after Director measures it again merged with the project as it is now. With the Orchestrator on, RSI sends it recommendations with the evidence, and the Orchestrator decides.
+
+```powershell
+director rsi set --objective "Make the parser faster" --model anthropic/claude-sonnet-4-5 --protect benches/
+director rsi metric add speed --command "cargo bench -q parse" --number --pattern "time: (\d+)" --lower --primary --min-effect 2
+director rsi metric add tests --command "cargo test -q" --mandatory
+director rsi enable
+director rsi run
+director rsi archive
+director rsi promote k-20261223-...
+```
+
 ### Desktop app and local API
 
 - **`director serve`** is a loopback-only HTTP API with a WebSocket event stream, used by the desktop app.

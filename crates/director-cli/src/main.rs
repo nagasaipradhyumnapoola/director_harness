@@ -17,6 +17,7 @@ mod memory_cmd;
 mod orchestrate_cmd;
 mod profiles_cmd;
 mod providers_cmd;
+mod rsi_cmd;
 mod secrets_cmd;
 mod service_cmd;
 mod sessions_cmd;
@@ -159,6 +160,8 @@ enum Command {
     Automations(automations_cmd::AutomationsArgs),
     /// Quick Commands: commands and agent launches saved by project.
     Commands(commands_cmd::CommandsArgs),
+    /// RSI: improvement towards an objective, in isolated experiments.
+    Rsi(rsi_cmd::RsiArgs),
     /// MCP servers added once, for every agent.
     Mcp(mcp_cmd::McpArgs),
     /// Workspaces as git worktrees, each on its own branch.
@@ -470,6 +473,7 @@ async fn run_command() -> ExitCode {
         Command::Ports(args) => files_cmd::ports(args).await.map(|()| ExitCode::SUCCESS),
         Command::Automations(args) => automations_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
         Command::Commands(args) => commands_cmd::run(args).await,
+        Command::Rsi(args) => rsi_cmd::run(args).await,
         Command::Mcp(args) => mcp_cmd::run(args).map(|()| ExitCode::SUCCESS),
         Command::Workspace(args) => workspace_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
         Command::Service(args) => service_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
