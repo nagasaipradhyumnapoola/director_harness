@@ -1,7 +1,7 @@
 //! The Git side of a project (parity row O-F04): what changed, staging,
 //! committing, pushing, the graph of commits, and conflicts.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -215,9 +215,15 @@ impl Git<'_> {
         limit: Duration,
     ) -> Result<Ran, Trouble> {
         // Not the repository's own monitor: it would be a program it names.
-        let mut all = vec!["-c", "core.fsmonitor=false"];
-        all.extend(args);
+        // And a path is that path, whatever `*` or `:(top)` is in its name.
+        let mut all = vec!["-c", "core.fsmonitor=false", "--literal-pathspecs"];
         let command = args.iter().find(|a| !a.starts_with('-')).copied();
+        // Staging is no reason to run a hook; git has one for every change of
+        // the index.
+        if command.is_some_and(|c| c == "add" || c == "reset") {
+            all.extend(["-c", "core.hooksPath=/dev/null"]);
+        }
+        all.extend(args);
         if command.is_some_and(|c| TOUCHES_FILES.contains(&c)) {
             self.safe_to_read().await?;
         }
@@ -247,21 +253,58 @@ impl Git<'_> {
     }
 
     /// The same for the submodules at or under `paths`: staging one makes
-    /// git look at its files, with its configuration.
+    /// git look at its files, and those of the submodules in it, each with
+    /// its own configuration.
     async fn safe_submodules(&self, paths: &[String]) -> Result<(), Trouble> {
-        let out = self.ask(&["ls-files", "--stage", "-z"], LOCAL).await?;
-        for l in out.split('\0').filter(|l| l.starts_with("160000 ")) {
-            let Some((_, at)) = l.split_once('\t') else {
-                continue;
-            };
-            let near = |p: &String| {
-                let p = p.trim_end_matches('/');
-                p == "." || p == at || at.strip_prefix(p).is_some_and(|r| r.starts_with('/'))
-            };
-            let sub = self.repo.join(at);
-            if paths.iter().any(near) && sub.join(".git").exists() {
-                Self::no_filters(&sub).await?;
+        let mut at = 0;
+        while at < paths.len() {
+            // As many as fit a command line on Windows.
+            let mut size = 0;
+            let n = paths[at..]
+                .iter()
+                .take_while(|p| {
+                    size += p.len() + 3;
+                    size < 20_000
+                })
+                .count()
+                .max(1);
+            for sub in self.submodules(&paths[at..at + n]).await? {
+                self.safe_inside(sub, 0).await?;
             }
+            at += n;
+        }
+        Ok(())
+    }
+
+    /// The checked-out submodules at or under `paths`, or all of them.
+    /// Git says which: it reads a path here as it does in `git add`.
+    async fn submodules(&self, paths: &[String]) -> Result<Vec<PathBuf>, Trouble> {
+        let mut args = vec!["ls-files", "--stage", "-z", "--"];
+        args.extend(paths.iter().map(String::as_str));
+        let out = self.ask(&args, LOCAL).await?;
+        Ok(out
+            .split('\0')
+            .filter(|l| l.starts_with("160000 "))
+            .filter_map(|l| Some(self.repo.join(l.split_once('\t')?.1)))
+            // One that cannot be looked at counts as there.
+            .filter(|p| p.join(".git").try_exists().unwrap_or(true))
+            .collect())
+    }
+
+    async fn safe_inside(&self, sub: PathBuf, depth: u8) -> Result<(), Trouble> {
+        if depth > 8 {
+            return Err(Trouble::other(
+                "git",
+                "The submodules are nested too deep to check.",
+            ));
+        }
+        Self::no_filters(&sub).await?;
+        let git = Git {
+            programs: self.programs,
+            repo: &sub,
+        };
+        for s in git.submodules(&[]).await? {
+            Box::pin(self.safe_inside(s, depth + 1)).await?;
         }
         Ok(())
     }
@@ -475,7 +518,38 @@ impl Git<'_> {
             .map(str::to_owned)
     }
 
-    /// The default branch as the remote itself says now. What this
+    /// Every address a push to `remote` goes to, which need not be the one
+    /// it is fetched from.
+    async fn pushed_to(&self, remote: &str) -> Result<Vec<String>, Trouble> {
+        let said = self
+            .ask(&["remote", "get-url", "--push", "--all", remote], LOCAL)
+            .await?;
+        let all: Vec<String> = said.lines().map(str::to_owned).collect();
+        for url in &all {
+            // Asked by its address, git may rewrite it once more
+            // (`url.<base>.insteadOf`) and so ask another server.
+            let asked = self
+                .ask(&["ls-remote", "--get-url", "--", url], LOCAL)
+                .await?;
+            if asked.trim_end_matches(['\r', '\n']) != url {
+                return Err(Trouble::new(
+                    Kind::Protected,
+                    "git",
+                    format!(
+                        "The configuration rewrites the address {remote} is pushed to, so \
+                         Director cannot ask it for its default branch and does not \
+                         force-push."
+                    ),
+                ));
+            }
+        }
+        if all.is_empty() {
+            return Err(Trouble::other("git", format!("{remote} has no address.")));
+        }
+        Ok(all)
+    }
+
+    /// The default branch as the server itself says now. What this
     /// repository remembers of it may be missing or old, and a forced push
     /// must not guess.
     async fn default_on(&self, remote: &str) -> Result<String, Trouble> {
@@ -489,10 +563,8 @@ impl Git<'_> {
                 Trouble::new(
                     Kind::Protected,
                     "git",
-                    format!(
-                        "{remote} does not say which branch is its default, so Director does not \
-                         force-push."
-                    ),
+                    "The server does not say which branch is its default, so Director does \
+                         not force-push.",
                 )
             })
     }
@@ -555,13 +627,14 @@ impl Git<'_> {
         let lease = format!("--force-with-lease=refs/heads/{branch}");
         let mut args = vec!["push", "-u"];
         if force {
-            let default = self.default_on(&remote).await?;
-            if default == branch {
-                return Err(Trouble::new(
-                    Kind::Protected,
-                    "git",
-                    format!("{branch} is the default branch; Director does not force-push it."),
-                ));
+            for url in self.pushed_to(&remote).await? {
+                if self.default_on(&url).await? == branch {
+                    return Err(Trouble::new(
+                        Kind::Protected,
+                        "git",
+                        format!("{branch} is the default branch; Director does not force-push it."),
+                    ));
+                }
             }
             args.extend([lease.as_str(), "--force-if-includes"]);
         }

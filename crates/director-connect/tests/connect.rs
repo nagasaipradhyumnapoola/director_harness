@@ -227,6 +227,57 @@ async fn a_repository_names_no_program_to_run_and_no_default_is_guessed() {
     assert!(e.message.contains("filter.x.clean"), "{e}");
     git.stage(&["b.txt".into()]).await.expect("another file");
     assert!(!ran.exists(), "the submodule's filter ran");
+    // However the path is written, and from wherever.
+    std::fs::create_dir_all(repo.join("app")).expect("mkdir");
+    let from_app = Git {
+        programs: &programs,
+        repo: &repo.join("app"),
+    };
+    for p in ["./lib", "lib/", "app/../lib", "."] {
+        assert!(git.stage(&[p.into()]).await.is_err(), "{p}");
+    }
+    assert!(from_app.stage(&["../lib".into()]).await.is_err());
+    for p in ["LIB", "l*", ":(icase)LIB", ":/"] {
+        let _ = git.stage(&[p.into()]).await;
+        let _ = from_app.stage(&[p.into()]).await;
+    }
+    assert!(!ran.exists(), "the submodule's filter ran");
+    // One inside it is looked at as well.
+    sh(&sub, &["config", "--unset", "filter.x.clean"]);
+    let deep = sub.join("deep");
+    new_repo(&deep);
+    write(&deep, ".gitattributes", "* filter=z\n");
+    write(&deep, "c.txt", "one\n");
+    sh(&deep, &["add", "."]);
+    sh(&deep, &["commit", "-q", "-m", "deep"]);
+    sh(&sub, &["add", "deep"]);
+    sh(&sub, &["commit", "-q", "-m", "with deep"]);
+    sh(
+        &deep,
+        &["config", "filter.z.clean", &format!("{touch}; cat")],
+    );
+    write(&deep, "c.txt", "two\n");
+    let e = git.stage(&["lib".into()]).await.expect_err("deeper");
+    assert!(e.message.contains("filter.z.clean"), "{e}");
+    sh(&deep, &["config", "--unset", "filter.z.clean"]);
+    git.stage(&["lib".into()]).await.expect("nothing left");
+    // Nor does staging run a hook.
+    let hook = repo.join(".git/hooks/post-index-change");
+    write(
+        &repo,
+        ".git/hooks/post-index-change",
+        &format!("#!/bin/sh\n{touch}\n"),
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).expect("mode");
+    }
+    write(&repo, "b.txt", "three\n");
+    git.stage(&["b.txt".into()]).await.expect("stage");
+    git.unstage(&["b.txt".into()]).await.expect("unstage");
+    assert!(!ran.exists(), "a hook ran");
+    std::fs::remove_file(&hook).expect("remove");
 
     // The repository's own: every command that reads files refuses.
     sh(
@@ -288,6 +339,38 @@ async fn a_repository_names_no_program_to_run_and_no_default_is_guessed() {
     git.push(false).await.expect("first push");
     let e = git.push(true).await.expect_err("the default");
     assert!(e.message.contains("trunk is the default"), "{e}");
+
+    // What counts is where it is pushed, each of those places.
+    let other = t.path().join("other");
+    let other_name = other.to_string_lossy().into_owned();
+    sh(
+        t.path(),
+        &["init", "-q", "--bare", "-b", "side", &other_name],
+    );
+    sh(&work, &["switch", "-q", "-c", "side"]);
+    git.push(false).await.expect("side");
+    git.push(true).await.expect("not the default there");
+    sh(&work, &["push", "-q", &other_name, "side"]);
+    for urls in [vec![&other_name], vec![&bare_name, &other_name]] {
+        let _ = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&work)
+            .args(["config", "--unset-all", "remote.origin.pushurl"])
+            .status();
+        for u in urls {
+            sh(&work, &["config", "--add", "remote.origin.pushurl", u]);
+        }
+        let e = git.push(true).await.expect_err("the default there");
+        assert!(e.message.contains("side is the default"), "{e}");
+    }
+    // An address that asking would rewrite again is not asked.
+    sh(&work, &["config", "--unset-all", "remote.origin.pushurl"]);
+    sh(&work, &["config", "remote.origin.pushurl", "first:x"]);
+    for (from, to) in [("first:x", "second:x"), ("second:x", bare_name.as_str())] {
+        sh(&work, &["config", &format!("url.{to}.insteadOf"), from]);
+    }
+    let e = git.push(true).await.expect_err("rewritten");
+    assert!(e.message.contains("rewrites"), "{e}");
 }
 
 #[tokio::test]
@@ -326,6 +409,24 @@ async fn a_project_in_a_subfolder_sees_new_files_and_many_at_once() {
         Some(b"one\n".to_vec())
     );
     assert_eq!(git.blob("new.txt", false).await.expect("blob"), None);
+
+    // A name that looks like a pattern is still only that file.
+    for n in ["a[1].txt", "a1.txt"] {
+        write(&app, n, "x\n");
+    }
+    git.stage(&["a[1].txt".into()]).await.expect("stage");
+    let s = git.status().await.expect("status");
+    let staged: Vec<&str> = s
+        .changes
+        .iter()
+        .filter(|c| c.staged.is_some())
+        .map(|c| c.path.as_str())
+        .collect();
+    assert_eq!(staged, ["a[1].txt"]);
+    git.unstage(&["a[1].txt".into()]).await.expect("unstage");
+    for n in ["a[1].txt", "a1.txt"] {
+        std::fs::remove_file(app.join(n)).expect("remove");
+    }
 
     let many: Vec<String> = (0..700)
         .map(|i| format!("{}-{i}.txt", "a-rather-long-file-name-for-a-command-line"))
