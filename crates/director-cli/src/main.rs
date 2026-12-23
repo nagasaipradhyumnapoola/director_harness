@@ -979,9 +979,19 @@ async fn run(args: RunArgs) -> Result<ExitCode> {
         open_failures,
         tier,
     });
-    let selection = match args.profile {
-        ProfileArg::Auto => auto,
-        p => director_core::profile::Selection {
+    // A default the project set (an RSI profile change it promoted)
+    // stands in for the automatic choice.
+    let saved = state_path(&repo, args.state_dir.clone())
+        .ok()
+        .and_then(|d| director_core::profile::saved_default(&d));
+    let selection = match (args.profile, saved) {
+        (ProfileArg::Auto, Some((profile, by))) => director_core::profile::Selection {
+            category: auto.category,
+            profile,
+            reasons: vec![format!("the project's default profile, set by {by}")],
+        },
+        (ProfileArg::Auto, None) => auto,
+        (p, _) => director_core::profile::Selection {
             category: auto.category,
             profile: match p {
                 ProfileArg::Auto | ProfileArg::Standard => Profile::Standard,

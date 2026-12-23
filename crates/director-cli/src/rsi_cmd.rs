@@ -3,8 +3,10 @@
 //! researches, experiments in isolated copies and keeps what independent
 //! evaluation shows is better. Only `promote` changes the project.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Args, Subcommand};
@@ -13,9 +15,10 @@ use director_core::spending::By;
 use director_orchestrator::board::Board;
 use director_orchestrator::worker::NativeExecutor;
 use director_providers::ModelProvider;
-use director_rsi::archive::Archive;
+use director_rsi::archive::{Archive, Kind};
 use director_rsi::config::{self, Config, Direction, Metric, MetricKind, OnBreak};
 use director_rsi::cycle::{self, Mode, Plan};
+use director_rsi::evolve::{HeldOutRunner, HeldOutTask, TaskResult, Variant};
 use director_rsi::strategist::ModelStrategist;
 use tokio_util::sync::CancellationToken;
 
@@ -147,14 +150,147 @@ enum RsiCommand {
         #[arg(long, default_value_t = 30)]
         limit: u32,
     },
-    /// Applies a kept candidate to the project, after measuring it again
-    /// merged with the project as it is now.
+    /// Applies a kept candidate: a project change after measuring it again
+    /// merged with the project as it is now; a skill or profile change to
+    /// the project's skills or default profile.
     Promote {
         candidate: String,
         /// Promote a candidate whose gain came with a regression.
         #[arg(long)]
         accept_escalated: bool,
     },
+    /// Tasks held out from research: skill and profile changes are judged
+    /// on them, and the strategist never sees them.
+    HeldOut {
+        #[command(subcommand)]
+        command: HeldOutCommand,
+    },
+    /// RSI's own way of looking for improvements: proposals and trials.
+    Strategy {
+        #[command(subcommand)]
+        command: StrategyCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum HeldOutCommand {
+    /// Adds a task; it counts as done only when every check passes.
+    Add {
+        task: String,
+        #[arg(long = "check", required = true)]
+        checks: Vec<String>,
+    },
+    /// Removes a task by its number in `list`.
+    Remove {
+        number: usize,
+    },
+    List,
+}
+
+#[derive(Subcommand)]
+enum StrategyCommand {
+    /// The kept strategy, the one on trial and those proposed.
+    Show,
+    /// Runs a proposed strategy for the next cycles. It is kept only if
+    /// they do as well as the kept strategy's latest cycles.
+    Trial { candidate: String },
+    /// Ends a trial; the kept strategy stays.
+    Stop,
+}
+
+/// Runs a held-out task as `director run` would, in the copy it is given,
+/// with its own state folder.
+struct CliRunner {
+    model: String,
+    /// The project's state, for the profile it runs with now.
+    state: PathBuf,
+    minutes: u64,
+    calls: u32,
+}
+
+#[director_providers::async_trait]
+impl HeldOutRunner for CliRunner {
+    async fn run(&self, copy: &Path, task: &HeldOutTask, variant: &Variant) -> TaskResult {
+        let Ok(exe) = std::env::current_exe() else {
+            return TaskResult::default();
+        };
+        let state = copy.with_extension("state");
+        let skills = copy.with_extension("skill");
+        let mut cmd = tokio::process::Command::new(exe);
+        cmd.arg("run")
+            .arg("--repo")
+            .arg(copy)
+            .arg("--state-dir")
+            .arg(&state)
+            .arg("--task")
+            .arg(&task.task)
+            .arg("--model")
+            .arg(&self.model)
+            .arg("--json")
+            .arg("--no-sync")
+            .arg("--max-minutes")
+            .arg(self.minutes.to_string())
+            .arg("--max-calls")
+            .arg(self.calls.to_string());
+        for c in &task.checks {
+            cmd.arg("--check").arg(c);
+        }
+        // The current harness runs with the profile the project uses now.
+        let saved = director_core::profile::saved_default(&self.state).map(|(p, _)| p.as_str());
+        match variant {
+            Variant::Profile { name } => {
+                cmd.arg("--profile").arg(name);
+            }
+            Variant::Skill { name, text } => {
+                let dir = skills.join(name);
+                let wrote = std::fs::create_dir_all(&dir).and_then(|()| {
+                    std::fs::write(dir.join(director_core::skills::SKILL_FILE), text)
+                });
+                if wrote.is_err() {
+                    return TaskResult::default();
+                }
+                cmd.arg("--skill").arg(&dir);
+                if let Some(p) = saved {
+                    cmd.arg("--profile").arg(p);
+                }
+            }
+            Variant::Current => {
+                if let Some(p) = saved {
+                    cmd.arg("--profile").arg(p);
+                }
+            }
+        }
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        let limit = Duration::from_secs(self.minutes.saturating_mul(60).saturating_add(120));
+        let out = tokio::time::timeout(limit, cmd.output()).await;
+        let _ = std::fs::remove_dir_all(&state);
+        let _ = std::fs::remove_dir_all(&skills);
+        match out {
+            Ok(Ok(o)) => result_of(&String::from_utf8_lossy(&o.stdout)),
+            _ => TaskResult::default(),
+        }
+    }
+}
+
+/// The result line `director run --json` prints last.
+fn result_of(stdout: &str) -> TaskResult {
+    stdout
+        .lines()
+        .rev()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .find(|v| v["type"] == "result")
+        .map(|v| {
+            let r = &v["result"];
+            let n = |k: &str| r["usage"][k].as_u64().unwrap_or(0);
+            TaskResult {
+                verified: r["state"] == "VERIFIED",
+                tokens: n("tokens_in") + n("tokens_out"),
+            }
+        })
+        .unwrap_or_default()
 }
 
 fn apply(c: &mut Config, a: SetArgs) {
@@ -414,6 +550,12 @@ pub async fn run(args: RsiArgs) -> Result<std::process::ExitCode> {
                 cancel,
                 policy_protected: policies.protect.clone(),
                 deny_commands: policies.deny_commands.clone(),
+                held_out: Some(Arc::new(CliRunner {
+                    model: model.clone(),
+                    state: state.clone(),
+                    minutes: c.budget.worker_minutes,
+                    calls: c.budget.worker_calls,
+                })),
             })
             .await?;
             if json {
@@ -429,6 +571,14 @@ pub async fn run(args: RsiArgs) -> Result<std::process::ExitCode> {
                     }
                     Some((id, g)) => println!("Best: {id}, +{g:.4}, sent to the Orchestrator."),
                     None => println!("Nothing was better than the baseline."),
+                }
+                for id in &r.strategies {
+                    println!(
+                        "Strategy proposed: {id}. `director rsi strategy trial {id}` tries it."
+                    );
+                }
+                if let Some(s) = &r.strategy {
+                    println!("Strategy trial ended: {s}.");
                 }
             }
         }
@@ -497,10 +647,133 @@ pub async fn run(args: RsiArgs) -> Result<std::process::ExitCode> {
             candidate,
             accept_escalated,
         } => {
-            let c = load(&state)?;
-            let v = cycle::promote(&repo, &state, &c, &candidate, accept_escalated).await?;
-            println!("Applied as version {}.", v.short());
+            let a = Archive::open(&state).await?;
+            let kind = a.candidate(&candidate).await?.map(|k| k.kind);
+            a.close().await;
+            match kind {
+                Some(Kind::Skill | Kind::Profile) => {
+                    let said =
+                        cycle::promote_harness(&repo, &state, &candidate, accept_escalated).await?;
+                    println!("Applied: {said}.");
+                }
+                Some(Kind::Strategy) => bail!(
+                    "a strategy is tried, not promoted: `director rsi strategy trial {candidate}`"
+                ),
+                _ => {
+                    let c = load(&state)?;
+                    let v = cycle::promote(&repo, &state, &c, &candidate, accept_escalated).await?;
+                    println!("Applied as version {}.", v.short());
+                }
+            }
         }
+        RsiCommand::HeldOut { command } => {
+            let mut c = load(&state)?;
+            match command {
+                HeldOutCommand::Add { task, checks } => {
+                    c.held_out.push(HeldOutTask { task, checks });
+                    config::save(&state, &c)?;
+                    println!(
+                        "{} held-out task(s). The strategist never sees them.",
+                        c.held_out.len()
+                    );
+                }
+                HeldOutCommand::Remove { number } => {
+                    if number == 0 || number > c.held_out.len() {
+                        bail!("there is no held-out task {number}");
+                    }
+                    c.held_out.remove(number - 1);
+                    config::save(&state, &c)?;
+                    println!("Removed.");
+                }
+                HeldOutCommand::List => {
+                    if json {
+                        print(&c.held_out)?;
+                    } else if c.held_out.is_empty() {
+                        println!("(none)");
+                    } else {
+                        for (i, t) in c.held_out.iter().enumerate() {
+                            println!("{}. {} ({})", i + 1, t.task, t.checks.join("; "));
+                        }
+                    }
+                }
+            }
+        }
+        RsiCommand::Strategy { command } => match command {
+            StrategyCommand::Show => {
+                let s = director_rsi::strategy::load(&state)?;
+                let a = Archive::open(&state).await?;
+                let proposed: Vec<_> = a
+                    .candidates(None)
+                    .await?
+                    .into_iter()
+                    .filter(|k| k.kind == Kind::Strategy)
+                    .collect();
+                a.close().await;
+                if json {
+                    print(&serde_json::json!({ "state": s, "proposed": proposed }))?;
+                } else {
+                    match &s.current {
+                        Some(k) => println!(
+                            "Kept: {} since {}\n  {}",
+                            k.id,
+                            k.since.format("%Y-%m-%d"),
+                            k.text
+                        ),
+                        None => println!("Kept: none (the model's own judgement)"),
+                    }
+                    if let Some(t) = &s.trial {
+                        println!(
+                            "On trial for {} cycles: {}\n  {}",
+                            t.cycles, t.strategy.id, t.strategy.text
+                        );
+                    }
+                    for k in &proposed {
+                        println!(
+                            "{} [{}] {}",
+                            k.id,
+                            k.status,
+                            k.hypothesis.lines().next().unwrap_or("")
+                        );
+                    }
+                }
+            }
+            StrategyCommand::Trial { candidate } => {
+                let c = load(&state)?;
+                let t = director_rsi::strategy::start_trial(&state, &c, &candidate).await?;
+                println!(
+                    "{} runs for the next {} cycles, then is kept or rolled back.",
+                    t.strategy.id, t.cycles
+                );
+            }
+            StrategyCommand::Stop => {
+                if director_rsi::strategy::stop_trial(&state).await? {
+                    println!("Trial ended; the kept strategy stays.");
+                } else {
+                    println!("No strategy is on trial.");
+                }
+            }
+        },
     }
     Ok(std::process::ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_held_out_run_is_read_from_its_result_line() {
+        let out = "{\"type\":\"event\",\"event\":{}}\n\
+                   {\"type\":\"result\",\"result\":{\"state\":\"VERIFIED\",\"usage\":{\"tokens_in\":30,\"tokens_out\":12}}}\n";
+        assert_eq!(
+            result_of(out),
+            TaskResult {
+                verified: true,
+                tokens: 42
+            }
+        );
+        let failed = "{\"type\":\"result\",\"result\":{\"state\":\"FAILED\",\"usage\":{}}}";
+        assert!(!result_of(failed).verified);
+        assert_eq!(result_of("not json"), TaskResult::default());
+    }
 }

@@ -192,6 +192,49 @@ export type Timeline = {
   versions: TimelineRow[];
 };
 
+/** RSI (spec §47–50, ADR-048). */
+export type RsiMeasurement = { metric: string; values: number[]; ok: boolean[]; tail: string };
+export type RsiVerdict =
+  | { verdict: "preserve"; gain: number; notes: string[] }
+  | { verdict: "reject"; reason: string }
+  | { verdict: "escalate"; reason: string; gain: number };
+export type RsiMetric = { name: string; command: string; primary: boolean; mandatory: boolean };
+export type RsiConfig = {
+  enabled: boolean;
+  objective: string;
+  metrics: RsiMetric[];
+  protected: string[];
+  model: string | null;
+  web_research: boolean;
+  held_out: { task: string; checks: string[] }[];
+  budget: { max_iterations: number; max_generations: number; concurrency: number };
+};
+export type RsiCandidate = {
+  id: string;
+  cycle: string;
+  generation: number;
+  parent: string | null;
+  kind: "project" | "skill" | "profile" | "strategy";
+  hypothesis: string;
+  status: string;
+  changed: string[];
+  measurements: RsiMeasurement[];
+  verdict: RsiVerdict | null;
+  started_at: string;
+};
+export type RsiStrategy = { id: string; text: string; since: string };
+export type RsiState = {
+  config: RsiConfig | null;
+  valid?: string | null;
+  baseline?: { at: string; version: string; measurements: RsiMeasurement[] } | null;
+  fresh?: boolean;
+  candidates: RsiCandidate[];
+  lessons: { at: string; candidate: string | null; positive: boolean; statement: string }[];
+  strategy: { current: RsiStrategy | null; trial: { strategy: RsiStrategy; cycles: number } | null };
+  mode?: "independent" | "orchestrated";
+  running: boolean;
+};
+
 /** The Orchestrator's board (spec §50). */
 export type WorkStatus =
   | "pending"
@@ -405,7 +448,7 @@ export type Cost = { so_far: number; by_end: number | null };
 /** USD per million tokens. */
 export type ModelPrice = { input_per_mtok: number; output_per_mtok: number; cached_input_per_mtok: number | null };
 export type CostPart = {
-  what: "runs" | "advisor" | "orchestrator" | "workers" | "skills";
+  what: "runs" | "advisor" | "orchestrator" | "workers" | "skills" | "rsi";
   so_far: number;
   count: number;
   without_cost: number;
@@ -656,6 +699,24 @@ export class Client {
       `/projects/${project}/versions/${version}/restore`,
       { paths },
     );
+  rsi = (project: string) =>
+    this.call<RsiState>("GET", `/projects/${project}/rsi`).then((v) => ({
+      ...v,
+      candidates: v.candidates ?? [],
+      lessons: v.lessons ?? [],
+      strategy: v.strategy ?? { current: null, trial: null },
+    }));
+  rsiControl = (project: string, action: "enable" | "disable") =>
+    this.call<{ enabled: boolean }>("POST", `/projects/${project}/rsi/control`, { action });
+  rsiRun = (project: string) => this.call<RunInfo>("POST", `/projects/${project}/rsi/run`, {});
+  rsiPromote = (project: string, candidate: string, accept_escalated: boolean) =>
+    this.call<{ applied: string }>(
+      "POST",
+      `/projects/${project}/rsi/candidates/${encodeURIComponent(candidate)}/promote`,
+      { accept_escalated },
+    );
+  rsiStrategy = (project: string, action: "trial" | "stop", candidate?: string) =>
+    this.call<unknown>("POST", `/projects/${project}/rsi/strategy`, { action, candidate });
   orchestrator = (project: string) => this.call<OrchestratorBoard>("GET", `/projects/${project}/orchestrator`);
   orchestratorControl = (project: string, action: "enable" | "disable" | "pause" | "resume") =>
     this.call<{ settings: OrchestratorSettings }>("POST", `/projects/${project}/orchestrator/control`, { action });

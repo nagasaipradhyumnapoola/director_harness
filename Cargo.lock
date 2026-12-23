@@ -894,6 +894,7 @@ dependencies = [
  "director-core",
  "director-orchestrator",
  "director-providers",
+ "director-rsi",
  "director-terminal",
  "director-tools",
  "director-vcs",

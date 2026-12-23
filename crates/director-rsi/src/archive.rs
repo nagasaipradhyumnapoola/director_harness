@@ -32,7 +32,8 @@ CREATE TABLE IF NOT EXISTS cycles (
     mode TEXT NOT NULL,
     baseline TEXT NOT NULL,
     stop TEXT,
-    spent TEXT
+    spent TEXT,
+    strategy TEXT
 );
 CREATE TABLE IF NOT EXISTS candidates (
     id TEXT PRIMARY KEY,
@@ -138,6 +139,8 @@ pub struct Cycle {
     pub baseline: String,
     pub stop: Option<String>,
     pub spent: Option<Value>,
+    /// The strategy it ran with.
+    pub strategy: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -180,6 +183,10 @@ impl Archive {
             .create_if_missing(true);
         let pool = director_core::sqlite::wal_pool(opts, 2).await?;
         sqlx::raw_sql(SCHEMA).execute(&pool).await?;
+        // Archives from before strategies; the column exists otherwise.
+        let _ = sqlx::query("ALTER TABLE cycles ADD COLUMN strategy TEXT")
+            .execute(&pool)
+            .await;
         Ok(Self { pool })
     }
 
@@ -237,16 +244,23 @@ impl Archive {
         Ok(r.as_ref().map(Self::baseline_from))
     }
 
-    pub async fn start_cycle(&self, objective: &str, mode: &str, baseline: &str) -> Result<String> {
+    pub async fn start_cycle(
+        &self,
+        objective: &str,
+        mode: &str,
+        baseline: &str,
+        strategy: Option<&str>,
+    ) -> Result<String> {
         let c = id("c")?;
         sqlx::query(
-            "INSERT INTO cycles (id, started_at, objective, mode, baseline) VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO cycles (id, started_at, objective, mode, baseline, strategy) VALUES (?, ?, ?, ?, ?, ?)",
         )
         .bind(&c)
         .bind(Utc::now().to_rfc3339())
         .bind(objective)
         .bind(mode)
         .bind(baseline)
+        .bind(strategy)
         .execute(&self.pool)
         .await?;
         Ok(c)
@@ -280,8 +294,76 @@ impl Archive {
                 spent: r
                     .get::<Option<String>, _>("spent")
                     .and_then(|s| serde_json::from_str(&s).ok()),
+                strategy: r.get("strategy"),
             })
             .collect())
+    }
+
+    /// Records a strategy a cycle proposed; it is not run.
+    pub async fn propose_strategy(
+        &self,
+        cycle: &str,
+        generation: u32,
+        hypothesis: &str,
+        base_version: &str,
+    ) -> Result<String> {
+        let c = id("k")?;
+        sqlx::query(
+            "INSERT INTO candidates (id, cycle, generation, kind, hypothesis, base_version, status, started_at) \
+             VALUES (?, ?, ?, 'strategy', ?, ?, 'proposed', ?)",
+        )
+        .bind(&c)
+        .bind(cycle)
+        .bind(i64::from(generation))
+        .bind(hypothesis)
+        .bind(base_version)
+        .bind(Utc::now().to_rfc3339())
+        .execute(&self.pool)
+        .await?;
+        Ok(c)
+    }
+
+    /// A strategy's status: `proposed`, `on trial`, `accepted`, `rolled
+    /// back` or `replaced`.
+    pub async fn mark(&self, strategy: &str, status: &str) -> Result<bool> {
+        let r = sqlx::query("UPDATE candidates SET status = ? WHERE id = ? AND kind = 'strategy'")
+            .bind(status)
+            .bind(strategy)
+            .execute(&self.pool)
+            .await?;
+        Ok(r.rows_affected() == 1)
+    }
+
+    /// How the latest `last` finished cycles run with a strategy (none: no
+    /// strategy) did: project candidates tried and kept, and their gain.
+    pub async fn record(&self, strategy: Option<&str>, last: u32) -> Result<crate::evolve::Record> {
+        let cycles: Vec<String> = sqlx::query_scalar(
+            "SELECT id FROM cycles WHERE ended_at IS NOT NULL AND strategy IS ? \
+             ORDER BY started_at DESC LIMIT ?",
+        )
+        .bind(strategy)
+        .bind(i64::from(last))
+        .fetch_all(&self.pool)
+        .await?;
+        let mut rec = crate::evolve::Record {
+            cycles: u32::try_from(cycles.len()).unwrap_or(u32::MAX),
+            ..Default::default()
+        };
+        for c in &cycles {
+            for k in self.candidates(Some(c)).await? {
+                if k.kind != Kind::Project || k.status == "running" {
+                    continue;
+                }
+                rec.tried += 1;
+                if matches!(k.status.as_str(), "preserved" | "recommended" | "promoted") {
+                    rec.kept += 1;
+                    if let Some(Verdict::Preserve { gain, .. }) = k.verdict {
+                        rec.gain += gain;
+                    }
+                }
+            }
+        }
+        Ok(rec)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -490,7 +572,7 @@ mod tests {
             Some(b.id.clone())
         );
         let c = a
-            .start_cycle("faster", "independent", &b.id)
+            .start_cycle("faster", "independent", &b.id, None)
             .await
             .expect("cycle");
         let first = a

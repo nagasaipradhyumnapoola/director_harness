@@ -39,7 +39,10 @@ async fn list(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> ApiRes
 struct NewAutomation {
     name: String,
     schedule: String,
+    #[serde(default)]
     task: String,
+    #[serde(default)]
+    rsi: bool,
     #[serde(default)]
     checks: Vec<String>,
     #[serde(default)]
@@ -68,7 +71,12 @@ async fn save(
     let a = Automation {
         name: b.name,
         schedule: b.schedule,
-        task: b.task,
+        task: if b.rsi {
+            super::rsi::RUN_LABEL.into()
+        } else {
+            b.task
+        },
+        rsi: b.rsi,
         checks: b.checks,
         model: b.model,
         agent: b.agent,
@@ -166,6 +174,12 @@ async fn fire(s: &AppState, p: &Project, a: &Automation) -> Outcome {
             }
             Err(e) => return out("failed", None, format!("the precheck did not start: {e}")),
         }
+    }
+    if a.rsi {
+        return match super::rsi::start_cycle(s, p).await {
+            Ok(r) => out("started", Some(r.id), String::new()),
+            Err(e) => out("failed", None, e.1),
+        };
     }
     match spawn_run(
         s,

@@ -31,6 +31,7 @@ use crate::archive::{Archive, Kind};
 use crate::budget::{self, Spent, Stop};
 use crate::config::{Config, Direction, MetricKind};
 use crate::evaluate::{self, Measurement};
+use crate::evolve::{self, HeldOutRunner, Variant};
 use crate::strategist::{Brief, Hypothesis, Strategist};
 use crate::verdict::{self, Verdict};
 use crate::{RsiError, scratch};
@@ -65,6 +66,9 @@ pub struct Plan<'a> {
     pub policy_protected: Vec<String>,
     /// Commands the project forbids its workers.
     pub deny_commands: Vec<String>,
+    /// Runs the held-out tasks skill and profile changes are judged on;
+    /// without it those changes are not tried.
+    pub held_out: Option<Arc<dyn HeldOutRunner>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -79,6 +83,10 @@ pub struct Report {
     pub best: Option<(String, f64)>,
     /// Candidates sent to the Orchestrator.
     pub recommended: Vec<String>,
+    /// Strategies proposed, recorded for the user.
+    pub strategies: Vec<String>,
+    /// What became of a strategy on trial, if its trial ended.
+    pub strategy: Option<String>,
 }
 
 /// What an experiment starts from: the baseline or a kept candidate.
@@ -197,9 +205,9 @@ fn key(title: &str) -> String {
         .join(" ")
 }
 
-/// The hypotheses worth trying, best value first: new, with a task, and
-/// no more than `n`. Strategy changes are left out: RSI's own way of
-/// working changes only through the held-out evaluation of `evolve`.
+/// The hypotheses worth trying, best value first: new, complete, and no
+/// more than `n`. Strategy changes are left out: they are recorded for the
+/// user and change RSI's way of working only through a trial (`strategy`).
 pub fn prioritize(
     mut hyps: Vec<Hypothesis>,
     tried: &BTreeSet<String>,
@@ -207,10 +215,23 @@ pub fn prioritize(
 ) -> Vec<Hypothesis> {
     let mut seen = tried.clone();
     hyps.retain(|h| {
-        !h.change.trim().is_empty()
-            && h.kind != Kind::Strategy
-            && h.expected_gain.is_finite()
-            && seen.insert(key(&h.title))
+        let complete = match h.kind {
+            Kind::Project => !h.change.trim().is_empty(),
+            Kind::Skill => {
+                h.skill
+                    .as_deref()
+                    .is_some_and(director_core::skills::valid_name)
+                    && h.text.as_deref().is_some_and(|t| !t.trim().is_empty())
+            }
+            Kind::Profile => h.profile.as_deref().is_some_and(|p| {
+                p != "bare"
+                    && director_core::profile::Profile::ALL
+                        .iter()
+                        .any(|x| x.as_str() == p)
+            }),
+            Kind::Strategy => false,
+        };
+        complete && h.expected_gain.is_finite() && seen.insert(key(&h.title))
     });
     let value = |h: &Hypothesis| h.expected_gain / h.cost.clamp(0.5, 5.0);
     hyps.sort_by(|a, b| value(b).total_cmp(&value(a)));
@@ -226,6 +247,91 @@ struct Shared<'a> {
     generation: u32,
     base: &'a Base,
     spent: &'a Mutex<Spent>,
+}
+
+/// One skill or profile change, judged on the held-out tasks: each runs in
+/// a fresh copy of the base with the current harness and with the change.
+/// Nothing of the project changes, and the strategist never sees the tasks.
+async fn harness_experiment(
+    s: &Shared<'_>,
+    h: Hypothesis,
+    runner: &dyn HeldOutRunner,
+) -> Result<(String, Verdict), RsiError> {
+    let plan = s.plan;
+    let variant = match h.kind {
+        Kind::Skill => Variant::Skill {
+            name: h.skill.clone().unwrap_or_default(),
+            text: h.text.clone().unwrap_or_default(),
+        },
+        _ => Variant::Profile {
+            name: h.profile.clone().unwrap_or_default(),
+        },
+    };
+    let text = format!("{}\n\n{}", h.title, h.change);
+    let id = s
+        .archive
+        .add_candidate(
+            s.cycle,
+            s.generation,
+            s.base.candidate.as_deref(),
+            h.kind,
+            &text,
+            &s.base.label,
+        )
+        .await?;
+    let (files, vcs, state) = (&s.base.files, s.vcs, plan.state_dir);
+    let compared = evolve::compare(&plan.cfg.held_out, runner, &variant, |i, which| {
+        let dir = scratch(state, &format!("held-{id}-{i}-{which}"))?;
+        let ws = Workspace::new(&dir).map_err(|e| RsiError::Other(e.to_string()))?;
+        vcs.materialize_files(files, &ws)?;
+        Ok(dir)
+    })
+    .await;
+    let cmp = match compared {
+        Ok(c) => c,
+        Err(e) => {
+            s.archive.failed(&id, &e.to_string(), &json!(null)).await?;
+            return Err(e);
+        }
+    };
+    let verdict = match cmp.decision.as_str() {
+        "accepted" => Verdict::Preserve {
+            gain: cmp.gain,
+            notes: vec![cmp.reason.clone()],
+        },
+        "escalated" => Verdict::Escalate {
+            reason: cmp.reason.clone(),
+            gain: cmp.gain,
+        },
+        _ => Verdict::Reject {
+            reason: cmp.reason.clone(),
+        },
+    };
+    s.spent.lock().await.tokens += cmp
+        .current
+        .iter()
+        .chain(&cmp.variant)
+        .map(|r| r.tokens)
+        .sum::<u64>();
+    s.archive
+        .judged(
+            &id,
+            "",
+            &[],
+            &plan.cfg.fingerprint(),
+            &[],
+            &verdict,
+            &json!({"variant": variant, "comparison": cmp}),
+        )
+        .await?;
+    s.archive
+        .learn(
+            Some(&id),
+            matches!(verdict, Verdict::Preserve { .. }),
+            &format!("{} ({} change): {}", h.title, h.kind.as_str(), cmp.reason),
+        )
+        .await?;
+    Ok((id, verdict))
 }
 
 /// One experiment: a worker makes the change in a copy of the base, then
@@ -380,8 +486,27 @@ pub async fn run(plan: Plan<'_>) -> Result<Report, RsiError> {
         .version
         .parse::<ObjectId>()
         .map_err(|e| RsiError::Other(format!("baseline {}: {e}", baseline.version)))?;
+    // The Orchestrator's decisions on earlier recommendations are lessons.
+    if let Mode::WithOrchestrator(board) = &plan.mode {
+        let said = board
+            .take_inbox("rsi")
+            .await
+            .map_err(|e| RsiError::Other(e.to_string()))?;
+        for m in said {
+            archive
+                .learn(None, true, &format!("The Orchestrator decided: {}", m.body))
+                .await?;
+        }
+    }
+    // RSI's own way of looking, kept by the user or on trial.
+    let active = crate::strategy::load(plan.state_dir)?.active().cloned();
     let cycle = archive
-        .start_cycle(&cfg.objective, plan.mode.name(), &baseline.id)
+        .start_cycle(
+            &cfg.objective,
+            plan.mode.name(),
+            &baseline.id,
+            active.as_ref().map(|s| s.id.as_str()),
+        )
         .await?;
     let mut base = Base {
         label: baseline.version.clone(),
@@ -399,6 +524,8 @@ pub async fn run(plan: Plan<'_>) -> Result<Report, RsiError> {
         candidates: Vec::new(),
         best: None,
         recommended: Vec::new(),
+        strategies: Vec::new(),
+        strategy: None,
     };
 
     let brief = |base: &Base, tried: String, lessons: String, research, generation, wanted| Brief {
@@ -411,6 +538,7 @@ pub async fn run(plan: Plan<'_>) -> Result<Report, RsiError> {
         research,
         generation,
         wanted,
+        strategy: active.as_ref().map(|s| s.text.clone()),
     };
 
     // Understand the goal and research it.
@@ -502,6 +630,17 @@ pub async fn run(plan: Plan<'_>) -> Result<Report, RsiError> {
         let hyps = match proposed {
             Ok((h, u)) => {
                 spent.lock().await.tokens += tokens(&u);
+                // Strategies are recorded for the user, never run.
+                let mut fresh = tried.clone();
+                for st in h.iter().filter(|h| h.kind == Kind::Strategy) {
+                    if !st.change.trim().is_empty() && fresh.insert(key(&st.title)) {
+                        let text = format!("{}\n\n{}", st.title, st.change);
+                        let id = archive
+                            .propose_strategy(&cycle, generation, &text, &base.label)
+                            .await?;
+                        report.strategies.push(id);
+                    }
+                }
                 prioritize(h, &tried, wanted as usize)
             }
             Err(e) => {
@@ -515,10 +654,35 @@ pub async fn run(plan: Plan<'_>) -> Result<Report, RsiError> {
                 Vec::new()
             }
         };
-        if hyps.is_empty() {
+        // Skill and profile changes are judged on held-out tasks, project
+        // changes by the metrics.
+        let (harness, hyps): (Vec<_>, Vec<_>) = hyps
+            .into_iter()
+            .partition(|h| matches!(h.kind, Kind::Skill | Kind::Profile));
+        let runner = plan.held_out.clone().filter(|_| !cfg.held_out.is_empty());
+        let harness = if runner.is_some() {
+            harness
+        } else {
+            for h in &harness {
+                archive
+                    .learn(
+                        None,
+                        false,
+                        &format!(
+                            "{} was not tried: a {} change is judged on held-out tasks, and there are none",
+                            h.title,
+                            h.kind.as_str()
+                        ),
+                    )
+                    .await?;
+            }
+            Vec::new()
+        };
+        if hyps.is_empty() && harness.is_empty() {
             break Stop::DiminishingReturns;
         }
-        spent.lock().await.iterations += u32::try_from(hyps.len()).unwrap_or(u32::MAX);
+        spent.lock().await.iterations +=
+            u32::try_from(hyps.len() + harness.len()).unwrap_or(u32::MAX);
 
         let shared = Shared {
             plan: &plan,
@@ -534,9 +698,20 @@ pub async fn run(plan: Plan<'_>) -> Result<Report, RsiError> {
             .buffer_unordered(cfg.budget.concurrency.max(1) as usize)
             .collect()
             .await;
+        // Each runs every held-out task twice: one at a time.
+        let mut judged_harness = Vec::new();
+        if let Some(r) = &runner {
+            for h in harness {
+                judged_harness.push(harness_experiment(&shared, h, r.as_ref()).await);
+            }
+        }
 
         let mut best: Option<(String, f64)> = None;
-        for r in results {
+        let judged = results
+            .into_iter()
+            .map(|r| (r, true))
+            .chain(judged_harness.into_iter().map(|r| (r, false)));
+        for (r, project) in judged {
             // One experiment that could not run is a lesson, not the end of
             // the cycle.
             let (id, v) = match r {
@@ -553,13 +728,12 @@ pub async fn run(plan: Plan<'_>) -> Result<Report, RsiError> {
                 }
             };
             report.candidates.push((id.clone(), v.name().into()));
-            match &v {
-                Verdict::Preserve { gain, .. } => {
-                    if best.as_ref().is_none_or(|(_, g)| gain > g) {
-                        best = Some((id.clone(), *gain));
-                    }
-                }
-                Verdict::Escalate { .. } | Verdict::Reject { .. } => {}
+            // Only a project candidate is built on.
+            if let Verdict::Preserve { gain, .. } = &v
+                && project
+                && best.as_ref().is_none_or(|(_, g)| gain > g)
+            {
+                best = Some((id.clone(), *gain));
             }
             // With the Orchestrator, kept and escalated candidates become
             // its decisions, with their evidence.
@@ -574,6 +748,7 @@ pub async fn run(plan: Plan<'_>) -> Result<Report, RsiError> {
                     "changed": c.as_ref().map(|c| c.changed.clone()),
                     "baseline": base.measurements,
                     "measured": c.as_ref().map(|c| c.measurements.clone()),
+                    "evidence": c.as_ref().and_then(|c| c.usage.clone()),
                     "promote": format!("director rsi promote {id}"),
                 });
                 board
@@ -615,8 +790,83 @@ pub async fn run(plan: Plan<'_>) -> Result<Report, RsiError> {
     archive
         .end_cycle(&cycle, stop.says(), &report.spent)
         .await?;
+    report.strategy = crate::strategy::settle(plan.state_dir, &archive).await?;
     archive.close().await;
     Ok(report)
+}
+
+/// Applies a kept skill or profile change: the skill becomes the
+/// project's (`.director/skills/<name>/SKILL.md`), the profile the
+/// project's default for runs that choose one automatically. Only the user
+/// runs this.
+pub async fn promote_harness(
+    repo: &Path,
+    state_dir: &Path,
+    candidate: &str,
+    accept_escalated: bool,
+) -> Result<String, RsiError> {
+    let archive = Archive::open(state_dir).await?;
+    let result = apply_harness(&archive, repo, state_dir, candidate, accept_escalated).await;
+    archive.close().await;
+    result
+}
+
+async fn apply_harness(
+    archive: &Archive,
+    repo: &Path,
+    state_dir: &Path,
+    candidate: &str,
+    accept_escalated: bool,
+) -> Result<String, RsiError> {
+    let c = archive
+        .candidate(candidate)
+        .await?
+        .ok_or_else(|| RsiError::Other(format!("no candidate {candidate}")))?;
+    let ok = match c.status.as_str() {
+        "preserved" | "recommended" => true,
+        "escalated" => accept_escalated,
+        _ => false,
+    };
+    if !ok {
+        return Err(RsiError::Other(format!(
+            "{candidate} is {}: only a kept candidate is promoted (an escalated one with --accept-escalated)",
+            c.status
+        )));
+    }
+    let variant: Variant = c
+        .usage
+        .as_ref()
+        .and_then(|u| serde_json::from_value(u["variant"].clone()).ok())
+        .ok_or_else(|| RsiError::Other(format!("{candidate} records no change to apply")))?;
+    let said = match variant {
+        Variant::Skill { name, text } => {
+            if !director_core::skills::valid_name(&name) {
+                return Err(RsiError::Other(format!("{name} is not a skill name")));
+            }
+            let dir = director_core::skills::project_root(repo).join(&name);
+            std::fs::create_dir_all(&dir)?;
+            std::fs::write(dir.join(director_core::skills::SKILL_FILE), text)?;
+            format!(
+                "skill {name} written to {}; project skills are used once you trust them",
+                dir.display()
+            )
+        }
+        Variant::Profile { name } => {
+            let p = director_core::profile::Profile::ALL
+                .into_iter()
+                .find(|p| p.as_str() == name)
+                .ok_or_else(|| RsiError::Other(format!("{name} is not a profile")))?;
+            director_core::profile::save_default(
+                state_dir,
+                p,
+                &format!("RSI candidate {candidate}"),
+            )?;
+            format!("runs that choose their profile automatically now use {name}")
+        }
+        Variant::Current => return Err(RsiError::Other("nothing to apply".into())),
+    };
+    archive.set_status(candidate, "promoted").await?;
+    Ok(said)
 }
 
 /// Applies a kept candidate to the project, after its whole lineage is
@@ -636,6 +886,13 @@ pub async fn promote(
         .candidate(candidate)
         .await?
         .ok_or_else(|| RsiError::Other(format!("no candidate {candidate}")))?;
+    if c.kind != Kind::Project {
+        archive.close().await;
+        return Err(RsiError::Other(format!(
+            "{candidate} is a {} change, applied with promote_harness",
+            c.kind.as_str()
+        )));
+    }
     let ok = match c.status.as_str() {
         "preserved" | "recommended" => {
             !matches!(c.verdict, Some(Verdict::Escalate { .. })) || accept_escalated

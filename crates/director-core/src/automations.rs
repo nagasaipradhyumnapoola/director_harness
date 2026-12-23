@@ -145,7 +145,12 @@ impl Cron {
 pub struct Automation {
     pub name: String,
     pub schedule: String,
+    /// The task; for an RSI cycle, a label.
+    #[serde(default)]
     pub task: String,
+    /// Runs an RSI cycle (`director rsi run`) instead of a task.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rsi: bool,
     #[serde(default)]
     pub checks: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -198,6 +203,10 @@ pub enum Due {
 impl Automation {
     pub fn check(&self) -> Result<Cron, String> {
         check_name(&self.name)?;
+        if self.rsi {
+            // RSI's own model and budget apply.
+            return Cron::parse(&self.schedule);
+        }
         if self.task.trim().is_empty() {
             return Err("the task is empty".into());
         }
@@ -339,6 +348,7 @@ mod tests {
             name: "nightly".into(),
             schedule: "0 2 * * *".into(),
             task: "update dependencies".into(),
+            rsi: false,
             checks: vec![],
             model: None,
             agent: Some("claude".into()),

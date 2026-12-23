@@ -17,6 +17,7 @@ mod automations;
 mod cloud;
 mod environment;
 mod files;
+mod rsi;
 mod terminal;
 
 use std::collections::HashMap;
@@ -332,6 +333,7 @@ pub fn router(state: AppState) -> Router {
         .merge(cloud::routes())
         .merge(environment::routes())
         .merge(files::routes())
+        .merge(rsi::routes())
         .merge(terminal::routes())
         .layer(middleware::from_fn_with_state(state.clone(), require_token));
     Router::new()
@@ -795,6 +797,25 @@ async fn spawn_run(
         }
         args.push(format!("--check={c}"));
     }
+    spawn_director(
+        s,
+        repo,
+        state_dir,
+        args,
+        &task.chars().take(200).collect::<String>(),
+    )
+    .await
+}
+
+/// Starts `director` with these arguments for a project, logged and listed
+/// with the runs under `label`.
+async fn spawn_director(
+    s: &AppState,
+    repo: &Path,
+    state_dir: &Path,
+    args: Vec<String>,
+    label: &str,
+) -> Result<RunInfo, ApiError> {
     let logs = state_dir.join("runs");
     std::fs::create_dir_all(&logs).map_err(ApiError::internal)?;
     let started_at = chrono::Utc::now();
@@ -821,7 +842,7 @@ async fn spawn_run(
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default(),
-        task: task.chars().take(200).collect(),
+        task: label.to_owned(),
         pid: child.id().unwrap_or(0),
         log,
         started_at,

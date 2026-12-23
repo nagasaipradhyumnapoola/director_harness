@@ -1,4 +1,4 @@
-import { Boxes, Clock, Cloud, FolderPlus, History, MessageSquare, Network, PlugZap, FolderOpen, SquareTerminal } from "lucide-react";
+import { Boxes, Clock, Cloud, FlaskConical, FolderPlus, History, MessageSquare, Network, PlugZap, FolderOpen, SquareTerminal } from "lucide-react";
 import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from "react";
 import { LiveDot, PixelGlyph } from "@/components/glyph";
 import { Button } from "@/components/ui/button";
@@ -11,6 +11,7 @@ import { CloudView } from "@/views/cloud";
 import { EnvironmentView } from "@/views/environment";
 import { LeaveReminder } from "@/views/leave";
 import { OrchestratorView } from "@/views/orchestrator";
+import { RsiView } from "@/views/rsi";
 import { ProvidersView } from "@/views/providers";
 import { FilesView } from "@/views/files";
 import { SessionsView } from "@/views/sessions";
@@ -20,7 +21,7 @@ import { VersionsView } from "@/views/versions";
 // The terminal emulator is as big as the rest of the app.
 const TerminalsView = lazy(() => import("@/views/terminals").then((m) => ({ default: m.TerminalsView })));
 
-type View = "chat" | "orchestrator" | "files" | "terminals" | "environment" | "versions" | "cloud" | "sessions" | "providers";
+type View = "chat" | "orchestrator" | "rsi" | "files" | "terminals" | "environment" | "versions" | "cloud" | "sessions" | "providers";
 const PROJECT_KEY = "director.project";
 
 export function App() {
@@ -104,6 +105,7 @@ function Shell({ conn }: { conn: Connection }) {
   const nav: { id: View; label: string; icon: typeof MessageSquare }[] = [
     { id: "chat", label: "Advisor", icon: MessageSquare },
     { id: "orchestrator", label: "Orchestrator", icon: Network },
+    { id: "rsi", label: "RSI", icon: FlaskConical },
     { id: "files", label: "Files", icon: FolderOpen },
     { id: "terminals", label: "Terminal", icon: SquareTerminal },
     { id: "environment", label: "Environment", icon: Boxes },
@@ -187,6 +189,8 @@ function Shell({ conn }: { conn: Connection }) {
           <ProvidersView client={client} />
         ) : view === "orchestrator" && project ? (
           <OrchestratorView client={client} project={project} />
+        ) : view === "rsi" && project ? (
+          <RsiView client={client} project={project} />
         ) : view === "files" && project ? (
           <FilesView key={project.id} client={client} project={project} />
         ) : view === "terminals" && project ? (

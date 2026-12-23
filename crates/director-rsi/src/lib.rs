@@ -16,7 +16,9 @@ pub mod budget;
 pub mod config;
 pub mod cycle;
 pub mod evaluate;
+pub mod evolve;
 pub mod strategist;
+pub mod strategy;
 pub mod verdict;
 
 use std::path::{Path, PathBuf};

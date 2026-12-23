@@ -50,6 +50,15 @@ pub struct Hypothesis {
     pub cost: f64,
     #[serde(default = "project")]
     pub kind: Kind,
+    /// For a skill change: the skill's name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skill: Option<String>,
+    /// For a skill change: the whole new `SKILL.md`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// For a profile change: the execution profile to run work with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
 }
 
 const fn one() -> f64 {
@@ -77,6 +86,9 @@ pub struct Brief {
     pub generation: u32,
     /// How many hypotheses are wanted.
     pub wanted: u32,
+    /// How to look for improvements: the strategy the user kept, or one on
+    /// trial.
+    pub strategy: Option<String>,
 }
 
 impl Brief {
@@ -109,6 +121,9 @@ impl Brief {
         }
         if !self.lessons.is_empty() {
             s.push_str(&format!("\nLessons:\n{}\n", self.lessons));
+        }
+        if let Some(st) = &self.strategy {
+            s.push_str(&format!("\nHow to look for improvements here:\n{st}\n"));
         }
         s
     }
@@ -270,7 +285,14 @@ impl Strategist for ModelStrategist {
             "rationale": {"type": "string"},
             "expected_gain": {"type": "number"},
             "cost": {"type": "number", "description": "1 small to 5 large"},
-            "kind": {"type": "string", "enum": ["project", "skill", "profile"]}},
+            "kind": {"type": "string", "enum": ["project", "skill", "profile", "strategy"],
+                "description": "project: a change to the project. skill: a skill's new instructions, judged on \
+                    tasks you never see. profile: an execution profile to run work with. strategy: a better way \
+                    for you to look for improvements; it is only recorded for the user."},
+            "skill": {"type": "string", "description": "For kind skill: the skill's name."},
+            "text": {"type": "string", "description": "For kind skill: the whole new SKILL.md."},
+            "profile": {"type": "string", "enum": ["direct", "standard", "diagnostic", "high-assurance"],
+                "description": "For kind profile."}},
             "required": ["title", "change", "expected_gain"]});
         let finish = tool(
             "propose",

@@ -203,6 +203,17 @@ director rsi archive
 director rsi promote k-20261223-...
 ```
 
+Skill and profile changes RSI proposes are judged on tasks you hold out, which its strategist never sees: each runs with the current harness and with the change, and a change that loses a task that worked before is not kept. Changes to how RSI itself looks for improvements are only recorded; you start a trial, and after a few cycles it is kept only if they did as well as before.
+
+```powershell
+director rsi held-out add "Add a --verbose flag" --check "cargo test -q cli"
+director rsi strategy show
+director rsi strategy trial k-20261223-...
+director automations add nightly-rsi --schedule "0 2 * * *" --rsi
+```
+
+The desktop app's **RSI** view shows the objective, the baseline, every candidate with its verdict, the strategy and what cycles learned. From it you can turn RSI on or off, start a cycle, apply a kept candidate and try a strategy.
+
 ### Desktop app and local API
 
 - **`director serve`** is a loopback-only HTTP API with a WebSocket event stream, used by the desktop app.

@@ -4,6 +4,8 @@
 //! what it is worth, and the selector can start with the least that is
 //! enough.
 
+use std::path::Path;
+
 use serde::Serialize;
 
 use crate::review::ReviewMode;
@@ -255,6 +257,29 @@ impl Scaffold {
         }
         self
     }
+}
+
+/// Where a project keeps its default profile, in its state folder.
+const DEFAULT_FILE: &str = "profile.json";
+
+/// The project's default profile for runs that choose one automatically,
+/// and who set it: promoting an RSI profile change does.
+pub fn saved_default(state_dir: &Path) -> Option<(Profile, String)> {
+    let b = std::fs::read(state_dir.join(DEFAULT_FILE)).ok()?;
+    let v: serde_json::Value = serde_json::from_slice(&b).ok()?;
+    let name = v["profile"].as_str()?;
+    let p = Profile::ALL.into_iter().find(|p| p.as_str() == name)?;
+    Some((p, v["set_by"].as_str().unwrap_or("").to_owned()))
+}
+
+pub fn save_default(state_dir: &Path, p: Profile, set_by: &str) -> std::io::Result<()> {
+    std::fs::create_dir_all(state_dir)?;
+    let v = serde_json::json!({
+        "profile": p.as_str(),
+        "set_by": set_by,
+        "at": chrono::Utc::now().to_rfc3339(),
+    });
+    std::fs::write(state_dir.join(DEFAULT_FILE), serde_json::to_vec_pretty(&v)?)
 }
 
 impl Profile {

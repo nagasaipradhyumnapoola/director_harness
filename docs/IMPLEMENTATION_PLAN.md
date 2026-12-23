@@ -304,10 +304,13 @@ Status as of 2026-12-23:
 | Goal research, hypotheses, guarded web reading | built | `strategist.rs` |
 | Cycle: baseline, isolated experiments, generations, recommendations to the Orchestrator, promotion | built | `cycle.rs`; `director rsi` |
 | Exit tests §145, §146, §147 | pass, with a scripted model and worker on real metric commands and copies | `crates/director-rsi/tests/phase11_rsi.rs` |
-| Skill and execution-profile evolution, meta-level strategy changes on held-out tasks | not built | ADR-048 |
-| RSI in the desktop app | not built | |
+| Skill and execution-profile evolution on held-out tasks, strategy trials over future cycles | built | `evolve.rs`, `strategy.rs`; `director rsi held-out`, `director rsi strategy`; ADR-049 |
+| Orchestrator integration: recommendations in its prompt, decisions back to RSI | built | `director-orchestrator` `agent.rs`, `cycle.rs` |
+| Scheduling | built | `director automations add --rsi` |
+| RSI in the desktop app | built | `director-server` `rsi.rs`, `views/rsi.tsx` |
+| Tests | the exit tests, harness and strategy evolution, the API | `phase11_rsi.rs`, `phase11_evolve.rs`, `director-cli/tests/phase11_api.rs` |
 
-What the exit tests do not show: no cycle ran on a real model (no API keys here). Benchmark discovery is the model's research; nothing checks what it finds.
+What the exit tests do not show: no cycle ran on a real model (no API keys here), and no held-out task ran through a real `director run`. Benchmark discovery is the model's research; nothing checks what it finds.
 
 ## Blocked on user
 

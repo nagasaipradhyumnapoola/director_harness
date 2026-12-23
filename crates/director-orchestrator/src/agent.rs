@@ -44,6 +44,12 @@ work has ended.\n\
 retry_work with concrete guidance, or cancel_work and plan a different approach.\n\
 - Answer workers' questions with message. Escalate decisions only the user can make with \
 escalate.\n\
+- When RSI, the improvement strategist, is on, it sends you recommendations (kind \
+recommendation): a candidate change it kept, with its measurements against the baseline and the \
+files it changed. You decide. Adopt one by planning a work item that makes that change (workers \
+and the integration checks apply it as usual), pass it to the user with escalate (they can apply \
+it as measured with `director rsi promote <candidate>`), or decline it with message to `rsi` \
+saying why, which RSI learns from. RSI never plans or applies work itself.\n\
 - Call finish with a summary once the goal is met and nothing is pending or running.";
 
 /// What the Orchestrator reads and acts on.
@@ -115,7 +121,8 @@ pub fn tools() -> Vec<ToolSpec> {
         ),
         tool(
             "message",
-            "Send a message to a work item's worker (read in its run) or to `user`.",
+            "Send a message to a work item's worker (read in its run), to `user`, or to `rsi` \
+             (your decision on its recommendations).",
             json!({"to": {"type": "string"}, "body": {"type": "string"}}),
             &["to", "body"],
         ),
@@ -418,18 +425,19 @@ async fn run_tool(
             if body.is_empty() {
                 return Err("a message needs a body".into());
             }
-            if to != "user" && board.item(to).await.map_err(|e| e.to_string())?.is_none() {
+            let other = to == "user" || to == "rsi";
+            if !other && board.item(to).await.map_err(|e| e.to_string())?.is_none() {
                 return Err(format!(
-                    "`{to}` is not a work item; address a work item id or `user`"
+                    "`{to}` is not a work item; address a work item id, `user` or `rsi`"
                 ));
             }
-            let kind = if to == "user" {
-                "escalation"
-            } else {
-                "direction"
+            let kind = match to {
+                "user" => "escalation",
+                "rsi" => "decision",
+                _ => "direction",
             };
             board
-                .send("orchestrator", to, kind, body, (to != "user").then_some(to))
+                .send("orchestrator", to, kind, body, (!other).then_some(to))
                 .await
                 .map_err(|e| e.to_string())?;
             Ok(format!("sent to {to}"))

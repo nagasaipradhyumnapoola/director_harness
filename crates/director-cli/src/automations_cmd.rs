@@ -28,8 +28,12 @@ enum AutomationsCommand {
         /// every day, "*/30 9-17 * * 1-5" every half hour of a working day.
         #[arg(long)]
         schedule: String,
-        #[arg(long)]
-        task: String,
+        #[arg(long, required_unless_present = "rsi")]
+        task: Option<String>,
+        /// Runs an RSI cycle (`director rsi run`) with RSI's own model and
+        /// budget, instead of a task.
+        #[arg(long, conflicts_with_all = ["task", "model", "agent", "checks"])]
+        rsi: bool,
         #[arg(long, conflicts_with = "agent")]
         model: Option<String>,
         #[arg(long)]
@@ -83,6 +87,7 @@ pub async fn run(args: AutomationsArgs) -> Result<()> {
             name,
             schedule,
             task,
+            rsi,
             model,
             agent,
             checks,
@@ -94,7 +99,12 @@ pub async fn run(args: AutomationsArgs) -> Result<()> {
             let a = Automation {
                 name: name.clone(),
                 schedule,
-                task,
+                task: if rsi {
+                    "RSI cycle".into()
+                } else {
+                    task.unwrap_or_default()
+                },
+                rsi,
                 checks,
                 model,
                 agent,

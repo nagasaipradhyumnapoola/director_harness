@@ -154,6 +154,17 @@ pub struct Config {
     /// Whether research may read the web; the project alone otherwise.
     #[serde(default)]
     pub web_research: bool,
+    /// Tasks held out from research, never shown to the strategist: skill
+    /// and profile changes are judged on them.
+    #[serde(default)]
+    pub held_out: Vec<crate::evolve::HeldOutTask>,
+    /// Cycles a new strategy runs on trial before it is judged.
+    #[serde(default = "default_trial_cycles")]
+    pub strategy_trial_cycles: u32,
+}
+
+const fn default_trial_cycles() -> u32 {
+    3
 }
 
 const fn default_repeats() -> u32 {
@@ -172,6 +183,8 @@ impl Config {
             budget: Budget::default(),
             model: None,
             web_research: false,
+            held_out: Vec::new(),
+            strategy_trial_cycles: default_trial_cycles(),
         }
     }
 

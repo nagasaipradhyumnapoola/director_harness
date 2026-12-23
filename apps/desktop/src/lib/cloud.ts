@@ -125,6 +125,7 @@ const CALLS: Record<CostPart["what"], [string, string]> = {
   orchestrator: ["Orchestrator call", "Orchestrator calls"],
   workers: ["worker call", "worker calls"],
   skills: ["skill assistant call", "skill assistant calls"],
+  rsi: ["RSI call", "RSI calls"],
 };
 
 /** What the money went to: "3 runs, 12 Advisor calls". */

@@ -36,6 +36,9 @@ fn h(title: &str) -> Hypothesis {
         expected_gain: 5.0,
         cost: 1.0,
         kind: Kind::Project,
+        skill: None,
+        text: None,
+        profile: None,
     }
 }
 
@@ -170,6 +173,7 @@ fn plan<'a>(root: &'a Path, repo: &'a Path, cfg: &'a Config, mode: Mode) -> Plan
         cancel: CancellationToken::new(),
         policy_protected: Vec::new(),
         deny_commands: Vec::new(),
+        held_out: None,
     }
 }
 
@@ -270,6 +274,17 @@ async fn with_the_orchestrator_rsi_recommends_and_does_not_decide() {
     let state = t.path().join("state");
     std::fs::create_dir_all(&state).expect("state");
     let board = Board::open(&state).await.expect("board");
+    // A decision on an earlier recommendation.
+    board
+        .send(
+            "orchestrator",
+            "rsi",
+            "decision",
+            "declined k-old: it touches the API",
+            None,
+        )
+        .await
+        .expect("send");
     let r = cycle::run(plan(
         &state,
         &repo,
@@ -299,6 +314,15 @@ async fn with_the_orchestrator_rsi_recommends_and_does_not_decide() {
     // Authority stays with the Orchestrator: RSI created no work and
     // changed nothing in the project.
     assert!(board.items().await.expect("items").is_empty());
+    let a = Archive::open(&state).await.expect("archive");
+    let lessons = a.knowledge(50).await.expect("lessons");
+    assert!(
+        lessons
+            .iter()
+            .any(|l| l.statement == "The Orchestrator decided: declined k-old: it touches the API"),
+        "{lessons:?}"
+    );
+    a.close().await;
     assert_eq!(read(&repo.join("score.txt")), "10");
 }
 
