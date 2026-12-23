@@ -15,6 +15,12 @@ Sources: the Orca parity matrix (`docs/ORCA_PARITY_MATRIX.md`, generated from it
 | B-05 | Installer signing | Windows code-signing certificate, Apple Developer ID and notarization. Installers are built unsigned. |
 | B-06 | First release | Pushing a `v*` tag publishes binaries and installers (`.github/workflows/release.yml`); it is the owner's call when. |
 
+## Technical debt
+
+| ID | What | Why it waits |
+|---|---|---|
+| T-01 | Replace `chrono` | Unmaintained (RUSTSEC-2026-0543), not vulnerable; ignored in `deny.toml` with this reason. Its RFC 3339 timestamps are in stored records and the API, so the replacement must read what is already stored. |
+
 ## Built, never run against the real thing
 
 | ID | What | Tested with |

@@ -11,7 +11,12 @@ version = 2
 # (such as the GTK bindings Tauri uses on Linux) are tracked upstream.
 unmaintained = "workspace"
 yanked = "deny"
-ignore = []
+ignore = [
+    # Unmaintained, not vulnerable, and no maintained release exists. Its
+    # timestamps are in Director's stored and API formats, so replacing it
+    # is a change of its own: backlog T-01.
+    { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained; replacement tracked as backlog T-01" },
+]
 
 [bans]
 multiple-versions = "allow"

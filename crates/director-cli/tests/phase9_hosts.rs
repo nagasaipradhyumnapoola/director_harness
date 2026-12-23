@@ -12,6 +12,10 @@
 //!   `DIRECTOR_TEST_LINUX_BIN=<director built for Linux>` run it in that
 //!   distribution. It writes under `~/.director` there and cleans up.
 
+// The machine tests run on Linux (an ssh stand-in) and Windows (WSL);
+// macOS has neither, so their helpers are unused there.
+#![cfg_attr(target_os = "macos", allow(dead_code, unused_imports))]
+
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;

@@ -556,19 +556,24 @@ impl Board {
         to: Status,
         note: Option<&str>,
     ) -> Result<bool> {
-        let from: Vec<String> = from.iter().map(|s| format!("'{}'", s.as_str())).collect();
+        if from.is_empty() {
+            return Ok(false);
+        }
+        // Only the number of placeholders varies; every value is bound.
         let q = format!(
             "UPDATE items SET status = ?, note = COALESCE(?, note), updated_at = ? \
              WHERE id = ? AND status IN ({})",
-            from.join(",")
+            vec!["?"; from.len()].join(",")
         );
-        let r = sqlx::query(&q)
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(q))
             .bind(to.as_str())
             .bind(note)
             .bind(Utc::now().to_rfc3339())
-            .bind(id)
-            .execute(&self.pool)
-            .await?;
+            .bind(id);
+        for s in from {
+            query = query.bind(s.as_str());
+        }
+        let r = query.execute(&self.pool).await?;
         Ok(r.rows_affected() == 1)
     }
 

@@ -73,9 +73,12 @@ impl Journal {
         }
         if found < DB_SCHEMA_VERSION {
             sqlx::raw_sql(SCHEMA).execute(pool).await?;
-            sqlx::raw_sql(&format!("PRAGMA user_version = {DB_SCHEMA_VERSION}"))
-                .execute(pool)
-                .await?;
+            // A compile-time integer; PRAGMA takes no bound parameters.
+            sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                "PRAGMA user_version = {DB_SCHEMA_VERSION}"
+            )))
+            .execute(pool)
+            .await?;
         }
         Ok(())
     }

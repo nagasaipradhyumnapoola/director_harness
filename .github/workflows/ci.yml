@@ -38,12 +38,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # rust-version: the container needs the toolchain rust-toolchain.toml pins.
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
+          rust-version: "1.97.0"
           command: check
           command-arguments: advisories bans sources
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
+          rust-version: "1.97.0"
           manifest-path: apps/desktop/src-tauri/Cargo.toml
           command: check
           command-arguments: --config deny.toml advisories bans sources

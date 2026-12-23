@@ -85,4 +85,6 @@ A pass over every surface added in Phases 9 to 11, and the checks that now run o
 | Automations | A schedule runs something unintended | Saved by the user in the state folder, not the repository; a precheck decides whether to run | `phase10_automations.rs` |
 | Quick Commands | A cloned repository adds commands | Kept in the state folder, not the repository | `quick_commands_are_kept_by_name_and_checked` |
 
+**What the first run found.** RUSTSEC-2026-0459: the SQLite bundled with sqlx 0.8 (before 3.54) could return uninitialized memory for a crafted database and write-ahead-log pair. Fixed by moving to sqlx 0.9, which bundles SQLite 3.54.1; Director now enables only the bundled SQLite, so loading SQLite extensions is no longer compiled in. sqlx 0.9 also refuses SQL built at runtime unless marked: the one place that spliced values into SQL (board status transitions, values from a fixed enum) now binds them. RUSTSEC-2026-0543 (chrono unmaintained) is ignored with its reason (backlog T-01).
+
 **Still open.** Commands models run are not sandboxed by the operating system (the open item above). Installers are unsigned (B-05). `SHA256SUMS` proves a download matches the release, not who made the release: signing releases needs the project's own keys.
