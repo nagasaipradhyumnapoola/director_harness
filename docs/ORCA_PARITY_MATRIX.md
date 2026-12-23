@@ -14,7 +14,7 @@ Spec §5 and §162. Orca is the functional reference; its interface is not copie
 
 **Columns.** Platforms are Windows, macOS and Linux unless stated. "Phase" is the Director phase that builds the gap (`docs/IMPLEMENTATION_PLAN.md`). Verification evidence is the named test once the row is Implemented; it is filled in as rows close, and §162's final pass checks every row.
 
-Orca read: 2026-12-10. Director's column last updated: 2026-12-15.
+Orca read: 2026-12-10. Director's column last updated: 2026-12-23.
 
 ## A. Agents
 
@@ -88,14 +88,14 @@ Orca read: 2026-12-10. Director's column last updated: 2026-12-15.
 
 | ID | Orca feature (source) | Director today | Gap and plan | Phase | Acceptance test |
 |---|---|---|---|---|---|
-| O-F01 | Diff viewer: combined diffs, image comparison, HTML preview, whitespace, file tree (review/diff-viewer) | Partial: version compare and file diff in CLI and app | Image and HTML diffs, file tree | 10 | image diff side by side |
-| O-F02 | Annotate hunks and send one batched prompt to the agent (review/annotate-ai-diff) | Missing | Line-anchored comments batched into a run | 10 | two comments become one prompt |
-| O-F03 | Line-level AI vs human attribution (review/attribution) | Partial: every native version records `created_by` (`user`, `agent:<name>`) | Line-level blame over native versions | 10 | blame shows agent lines |
-| O-F04 | Stage, commit, force-push with lease, AI commit and PR text, Git Graph, conflict resolution (review/commit-push) | Partial: native versions, merges and conflict handling without Git | Git source-control panel for Git projects | 10 | commit and push from the app |
-| O-F05 | GitHub and GitLab PRs, stacked PRs, CI checks, issues, Projects, auto-merge (review/github) | Missing | `gh` / `glab` backed review panel | 10 | CI status of the workspace's PR |
-| O-F06 | Jira Cloud and Server (review/jira) | Missing | Jira connector | 10 | issue linked to a workspace |
-| O-F07 | Linear issues, boards, agent CLI (review/linear) | Missing | Linear connector and CLI | 10 | Linear issue linked to a workspace |
-| O-F08 | GitHub CLI error triage and API budget (github-errors) | Missing | Arrives with O-F05 | 10 | rate limit explained |
+| O-F01 | Diff viewer: combined diffs, image comparison, HTML preview, whitespace, file tree (review/diff-viewer) | Implemented: the app's Review view shows one file or all of them together, staged or not, as a file tree, with or without space changes; pictures before and after side by side; an HTML page before and after without its scripts (ADR-051) | None | 10 | `review.test.ts`, `a_change_is_reviewed_commented_and_committed`; pictures and pages checked by hand in the app |
+| O-F02 | Annotate hunks and send one batched prompt to the agent (review/annotate-ai-diff) | Implemented: comments on lines, in the app's diff or with `director comments`; all of them become one run, and each is found again when its lines moved | None | 10 | `two_comments_become_one_task_that_follows_its_lines`, `a_change_is_commented_committed_pushed_and_attributed` |
+| O-F03 | Line-level AI vs human attribution (review/attribution) | Implemented: `director versions blame` and the app show for every line the version, and the person or agent, that wrote it | None | 10 | `lines_are_followed_to_the_version_and_author_that_wrote_them` |
+| O-F04 | Stage, commit, force-push with lease, AI commit and PR text, Git Graph, conflict resolution (review/commit-push) | Implemented: `director git` and the app stage, commit, fetch, pull, push, replace a remote branch only when nobody changed it, draw the commit graph, settle conflicts, and draft commit and pull request text with a model or an agent | None | 10 | `a_change_is_staged_committed_pushed_and_a_conflict_settled`, `a_change_is_commented_committed_pushed_and_attributed` |
+| O-F05 | GitHub and GitLab PRs, stacked PRs, CI checks, issues, Projects, auto-merge (review/github) | Partial: pull and merge requests with checks, stacks, opening, retargeting, merging and merging when ready, and issues, through `gh` and `glab` (tested with stand-ins); GitHub Projects are read with `director pr board` | GitHub Projects in the app, and moving their cards | 10 | `a_pull_request_shows_its_checks_and_limits_are_explained`, `a_merge_request_on_gitlab_shows_its_jobs` |
+| O-F06 | Jira Cloud and Server (review/jira) | Implemented: Jira Cloud and Server with the user's own token; list, search, comment, move, and start an issue as a workspace linked to it (tested with a stand-in server) | None | 10 | `an_issue_becomes_a_linked_workspace`, `linear_and_jira_issues_are_listed_moved_and_commented` |
+| O-F07 | Linear issues, boards, agent CLI (review/linear) | Partial: Linear issues with the user's own key, in the app and with `director issues`, which agents can call: list, search, comment, move, and start one as a workspace linked to it (tested with a stand-in server) | A board of the issues by state | 10 | `an_issue_becomes_a_linked_workspace`, `linear_and_jira_issues_are_listed_moved_and_commented` |
+| O-F08 | GitHub CLI error triage and API budget (github-errors) | Implemented: failures of `git`, `gh` and `glab` are told apart (not installed, not signed in, no right, rate limit with the time it ends, protected branch, conflict, network) and say what to do; `director pr allowance` shows what is left of GitHub's limits | None | 10 | `failures_are_explained_with_what_to_do`, `a_pull_request_shows_its_checks_and_limits_are_explained` |
 | O-F09 | AI code review | Exceeds: built-in CodeRabbit-style review (`director review`) | none | — | Phase 2 review tests |
 
 ## G. CLI and automation

@@ -82,6 +82,9 @@ A pass over every surface added in Phases 9 to 11, and the checks that now run o
 | RSI held-out tasks | The strategist fits its own test | Held-out tasks never enter a brief | `phase11_evolve.rs` asserts on every brief |
 | `director update` | A swapped or tampered binary | https only (loopback for local testing), redirects only to https, SHA-256 from the release's `SHA256SUMS` must match before anything is replaced, pre-releases never offered | `phase12_update.rs`, `update_cmd.rs` tests |
 | Release workflow | A token with write access used beyond publishing | `contents: write` only in the publishing job, which runs only for `v*` tags | Review |
+| Git repositories | A cloned repository's own configuration runs a program when it is only looked at | No fsmonitor; status, diff and staging refused when the repository names filter programs; paths are literal (ADR-051) | `director-connect/tests/connect.rs` |
+| Linear and Jira keys | A key leaks or goes to another server | Keychain or environment, never returned by the API; https or loopback only; redirects not followed | `a_change_is_reviewed_commented_and_committed` |
+| Issue text | Somebody writes instructions for the agent into an issue | Quoted and marked as other people's words. A model can still be misled, so the run's permissions and checks are what limit it | `an_issue_becomes_a_name_and_a_quoted_task` |
 | Automations | A schedule runs something unintended | Saved by the user in the state folder, not the repository; a precheck decides whether to run | `phase10_automations.rs` |
 | Quick Commands | A cloned repository adds commands | Kept in the state folder, not the repository | `quick_commands_are_kept_by_name_and_checked` |
 

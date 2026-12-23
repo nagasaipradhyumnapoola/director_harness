@@ -768,6 +768,7 @@ dependencies = [
  "clap",
  "director-agents",
  "director-cloud",
+ "director-connect",
  "director-contracts",
  "director-core",
  "director-orchestrator",
@@ -812,6 +813,24 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "thiserror 2.0.21",
+ "tokio",
+ "url",
+]
+
+[[package]]
+name = "director-connect"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "director-agents",
+ "director-core",
+ "director-providers",
+ "director-tools",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
  "tokio",
  "url",
 ]
@@ -919,6 +938,7 @@ dependencies = [
  "axum",
  "chrono",
  "director-agents",
+ "director-connect",
  "director-contracts",
  "director-core",
  "director-orchestrator",

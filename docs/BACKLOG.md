@@ -32,6 +32,7 @@ Sources: the Orca parity matrix (`docs/ORCA_PARITY_MATRIX.md`, generated from it
 | R-05 | The release workflow | Not run yet (needs a tag or a manual run) |
 | R-06 | Desktop app on macOS and Linux | Installers built by CI; not opened by hand |
 | R-07 | Exported environment Dockerfile | Not built: Docker was not running |
+| R-08 | GitHub, GitLab, Linear and Jira (`director pr`, `issues`) | Stand-in `gh` and `glab`, stand-in servers |
 
 ## Spec acceptance tests without a passing test
 
@@ -51,7 +52,7 @@ Sources: the Orca parity matrix (`docs/ORCA_PARITY_MATRIX.md`, generated from it
 |---|---|---|
 | O-I08 | Store distribution of mobile apps | Web client meanwhile |
 
-### Missing (37)
+### Missing (32)
 
 | ID | Orca feature | Gap and plan |
 |---|---|---|
@@ -74,11 +75,6 @@ Sources: the Orca parity matrix (`docs/ORCA_PARITY_MATRIX.md`, generated from it
 | O-E03 | Profiles, cookie import, identity, passkeys, password manager, extensions | Isolated profiles; cookie import from installed browsers with consent |
 | O-E04 | Design Mode: click or annotate an element, send DOM, CSS, screenshot and notes to the agent | Element picker feeding the chat |
 | O-E05 | Memory Saver, share page as artifact | Tab sleep; export snapshot |
-| O-F02 | Annotate hunks and send one batched prompt to the agent | Line-anchored comments batched into a run |
-| O-F05 | GitHub and GitLab PRs, stacked PRs, CI checks, issues, Projects, auto-merge | `gh` / `glab` backed review panel |
-| O-F06 | Jira Cloud and Server | Jira connector |
-| O-F07 | Linear issues, boards, agent CLI | Linear connector and CLI |
-| O-F08 | GitHub CLI error triage and API budget | Arrives with O-F05 |
 | O-G04 | Desktop computer use via accessibility trees and screenshots | Computer-use tool on Windows (UI Automation), macOS (AX), Linux (AT-SPI) |
 | O-G05 | Mobile emulator control | Android emulator via `adb`; iOS simulator via `simctl` on macOS |
 | O-H01 | Bots: create, give a job, schedule, groups, step in | Bots on top of runs and automations |
@@ -93,7 +89,7 @@ Sources: the Orca parity matrix (`docs/ORCA_PARITY_MATRIX.md`, generated from it
 | O-J08 | Managed configuration via OS policies | Policy file per OS read at start, locking settings |
 | O-J13 | Localization | UI strings catalogue |
 
-### Partial (32)
+### Partial (31)
 
 | ID | Orca feature | Gap and plan |
 |---|---|---|
@@ -114,9 +110,8 @@ Sources: the Orca parity matrix (`docs/ORCA_PARITY_MATRIX.md`, generated from it
 | O-B09 | Workspace status comments and card statuses from agents | `director` command for agents to post status to their task card |
 | O-C01 | xterm.js terminal with panes, tabs, search, link actions, copy context, reset | Split panes; links; copying a selection as context for a chat |
 | O-C07 | Resource Manager terminals, memory limits | Memory and processor use of terminals on other machines |
-| O-F01 | Diff viewer: combined diffs, image comparison, HTML preview, whitespace, file tree | Image and HTML diffs, file tree |
-| O-F03 | Line-level AI vs human attribution | Line-level blame over native versions |
-| O-F04 | Stage, commit, force-push with lease, AI commit and PR text, Git Graph, conflict resolution | Git source-control panel for Git projects |
+| O-F05 | GitHub and GitLab PRs, stacked PRs, CI checks, issues, Projects, auto-merge | GitHub Projects in the app, and moving their cards |
+| O-F07 | Linear issues, boards, agent CLI | A board of the issues by state |
 | O-G03 | Scheduled automations: cron and RRULE, prechecks, missed-run grace, session reuse | RRULE schedules, session reuse, automations in the app |
 | O-H04 | Bot security: who can ask, untrusted content, secrets, revocation | Per-bot allowlist of requesters |
 | O-I01 | Four ways to run: local, SSH, Remote Server, per-workspace Cloud VM | A machine per workspace; a run on a real account |

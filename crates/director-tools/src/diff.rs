@@ -173,7 +173,7 @@ pub async fn base_commit(root: &Path) -> Option<String> {
 
 /// Filter drivers defined by the repository itself (not the user's global
 /// config). Their commands would run on `git add`.
-pub(crate) async fn repo_filter_drivers(root: &Path) -> Result<Vec<String>, String> {
+pub async fn repo_filter_drivers(root: &Path) -> Result<Vec<String>, String> {
     let out = git_output(
         root,
         None,

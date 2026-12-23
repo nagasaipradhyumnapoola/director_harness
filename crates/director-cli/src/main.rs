@@ -17,6 +17,7 @@ mod memory_cmd;
 mod orchestrate_cmd;
 mod profiles_cmd;
 mod providers_cmd;
+mod review_cmd;
 mod rsi_cmd;
 mod secrets_cmd;
 mod service_cmd;
@@ -167,6 +168,17 @@ enum Command {
     Update(update_cmd::UpdateArgs),
     /// MCP servers added once, for every agent.
     Mcp(mcp_cmd::McpArgs),
+    /// The project's Git: status, staging, commits, push, conflicts.
+    Git(review_cmd::GitArgs),
+    /// Pull requests on GitHub (`gh`) and GitLab (`glab`): checks, stacks,
+    /// opening, merging when ready.
+    Pr(review_cmd::PrArgs),
+    /// Issues on GitHub, GitLab, Linear and Jira, and workspaces for them.
+    Issues(review_cmd::IssuesArgs),
+    /// Connects Linear and Jira with your own keys.
+    Connect(review_cmd::ConnectArgs),
+    /// Comments on lines of a change, sent to an agent as one task.
+    Comments(review_cmd::CommentsArgs),
     /// Workspaces as git worktrees, each on its own branch.
     Workspace(workspace_cmd::WorkspaceArgs),
     /// Run Director's API at login, apart from the desktop app, so
@@ -479,6 +491,11 @@ async fn run_command() -> ExitCode {
         Command::Rsi(args) => rsi_cmd::run(args).await,
         Command::Update(args) => update_cmd::run(args).await,
         Command::Mcp(args) => mcp_cmd::run(args).map(|()| ExitCode::SUCCESS),
+        Command::Git(args) => review_cmd::git(args).await.map(|()| ExitCode::SUCCESS),
+        Command::Pr(args) => review_cmd::pr(args).await.map(|()| ExitCode::SUCCESS),
+        Command::Issues(args) => review_cmd::issues(args).await.map(|()| ExitCode::SUCCESS),
+        Command::Connect(args) => review_cmd::connect(args).map(|()| ExitCode::SUCCESS),
+        Command::Comments(args) => review_cmd::comments(args).await.map(|()| ExitCode::SUCCESS),
         Command::Workspace(args) => workspace_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
         Command::Service(args) => service_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
         Command::Machine(args) => machine_cmd::run(args).await.map(|()| ExitCode::SUCCESS),

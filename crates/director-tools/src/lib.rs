@@ -19,7 +19,7 @@ use director_contracts::{ToolCall, ToolObservation, ToolSpec, ToolStatus};
 use serde_json::{Value, json};
 
 pub use bound::bound;
-pub use diff::{WorkspaceDiff, base_commit, is_secret_path, workspace_diff};
+pub use diff::{WorkspaceDiff, base_commit, is_secret_path, repo_filter_drivers, workspace_diff};
 pub use digest::{
     ContentDigest, DIGEST_SCOPE, ScopedFile, canonical_protected, digest, digest_async,
     digest_root, hash_file, hmac_sha256_hex, is_protected, normalize_protected, protected_digest,
@@ -29,7 +29,7 @@ pub use digest::{
 pub use git_state::{GitState, GitStatus, STATUS_ARGS, git_status};
 pub use search::{Found, MAX_FOUND, find as find_files, holds, shown_line};
 pub use secret::{GIVEN, SecretEnv, given_names};
-pub use shell::{CommandOutput, denied_by, kill_tree, run_check, run_shell};
+pub use shell::{CommandOutput, denied_by, is_secret_env, kill_tree, run_check, run_shell};
 pub use workspace::{Workspace, WorkspaceError};
 
 /// Errors a tool reports back to the model (not fatal to the run).

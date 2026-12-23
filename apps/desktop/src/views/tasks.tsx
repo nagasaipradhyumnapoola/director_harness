@@ -8,7 +8,7 @@ import { ago, eventLine, stateLook } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 const KEEP = 200;
-const TARGET_KEY = "director.run.target";
+export const TARGET_KEY = "director.run.target";
 
 /** The right rail: the project's tasks, a live activity timeline from the
  *  event stream, and a box to start a task. */

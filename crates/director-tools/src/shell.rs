@@ -36,7 +36,8 @@ const SECRET_MARKERS: &[&str] = &[
     "CERT",
 ];
 
-fn is_secret_env(name: &str) -> bool {
+/// Whether a variable is named like a credential.
+pub fn is_secret_env(name: &str) -> bool {
     let n = name.to_ascii_uppercase();
     SECRET_MARKERS.iter().any(|m| n.contains(m))
 }

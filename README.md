@@ -171,6 +171,24 @@ director versions restore <version> --path src/app.rs
 
 The desktop app's **Time Machine** shows the same history: every branch, who made each version on which device, what changed, and whether it is verified. It can save a version or restore one.
 
+### Review: Git, pull requests and issues
+
+For projects that use Git, the app's **Review** view and these commands cover the way from a change to a merged pull request (ADR-051).
+
+- **See the change:** a file tree and diffs, pictures and HTML pages before and after, and who wrote each line, a person or an agent.
+- **Comment on lines** and send all comments to an agent or a model as one task.
+- **Commit and push,** with a drafted message if you want one. A forced push is refused if somebody else pushed, and always on the default branch.
+- **Pull requests** on GitHub and GitLab through `gh` and `glab`, with their own logins: checks, stacks, merge when ready.
+- **Issues** on GitHub, GitLab, Linear and Jira. Starting one makes a workspace on its own branch, linked to the issue.
+
+```powershell
+director git status; director git stage src/app.rs; director git commit -m "fix: totals"
+director comments add src/app.rs 12-15 -m "Handle an empty list"; director comments send --agent codex
+director versions blame src/app.rs
+director pr open --base main --write --agent codex; director pr merge 7 --when-ready
+director connect linear; director issues --on linear start ENG-12
+```
+
 ### The Orchestrator
 
 An optional project head that plans work, gives it to workers, supervises them and integrates what they verify. It never changes the project itself.
@@ -350,7 +368,7 @@ Rust + Tokio, SQLite (SQLx, FTS5), Axum local API, Tauri 2 + React + TypeScript 
 |---|---|
 | [MASTER_REQUIREMENTS](docs/MASTER_REQUIREMENTS.md) | Requirements R-001…R-096 with phase and acceptance test |
 | [ARCHITECTURE](docs/ARCHITECTURE.md) | Process model, layers, storage |
-| [ARCHITECTURE_DECISIONS](docs/ARCHITECTURE_DECISIONS.md) | ADR-001…ADR-050 |
+| [ARCHITECTURE_DECISIONS](docs/ARCHITECTURE_DECISIONS.md) | ADR-001…ADR-051 |
 | [RUNTIME_CONTRACTS](docs/RUNTIME_CONTRACTS.md) | Records, state machine, local API draft |
 | [SECURITY_MODEL](docs/SECURITY_MODEL.md) | Trust boundaries, threats, defaults |
 | [HARNESS_RESEARCH](docs/HARNESS_RESEARCH.md) | Benchmarks and harness research with sources |

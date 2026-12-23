@@ -988,3 +988,226 @@ async fn files_show_what_git_says_about_them() {
     let (_, top) = s.get(&files).await;
     assert_eq!(git_of(&top, "src"), Value::Null, "{top}");
 }
+
+/// The Review view: what changed, a commit, comments on lines that become
+/// one task, who wrote a line, and a plain answer when there is no remote.
+#[tokio::test]
+async fn a_change_is_reviewed_commented_and_committed() {
+    let s = start().await;
+    let tmp = tempfile::tempdir().expect("tmp");
+    let repo = tmp.path().join("app");
+    std::fs::create_dir_all(&repo).expect("mkdir");
+    let git = |args: &[&str]| {
+        let ok = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&repo)
+            .stdout(std::process::Stdio::null())
+            .status()
+            .expect("git")
+            .success();
+        assert!(ok, "git {args:?}");
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["config", "user.name", "t"]);
+    git(&["config", "user.email", "t@example.invalid"]);
+    git(&["config", "commit.gpgsign", "false"]);
+    git(&["config", "core.autocrlf", "false"]);
+    std::fs::write(repo.join("a.txt"), "one\ntwo\n").expect("write");
+    git(&["add", "-A"]);
+    git(&["commit", "-qm", "one"]);
+    let id = s.add_project(&repo).await;
+    let at = format!("/projects/{id}");
+    s.post(&format!("{at}/versions"), json!({"message": "first"}))
+        .await;
+    std::fs::write(repo.join("a.txt"), "one\nTWO\n").expect("write");
+
+    let (code, g) = s.get(&format!("{at}/git")).await;
+    assert_eq!(code, 200, "{g}");
+    assert_eq!(g["status"]["branch"], "main");
+    assert_eq!(g["status"]["changes"][0]["unstaged"], "modified");
+    assert_eq!(g["host"], Value::Null);
+    let (_, d) = s.get(&format!("{at}/git/diff?path=a.txt")).await;
+    assert!(
+        d["diff"].as_str().is_some_and(|d| d.contains("+TWO")),
+        "{d}"
+    );
+    let old = reqwest::Client::new()
+        .get(format!("{}{at}/git/blob?path=a.txt&side=head", s.base))
+        .bearer_auth(&s.token)
+        .send()
+        .await
+        .expect("blob");
+    assert_eq!(old.headers()["x-content-type-options"], "nosniff");
+    assert_eq!(old.text().await.expect("text"), "one\ntwo\n");
+
+    // Two comments, one of them taken back.
+    let c = format!("{at}/comments");
+    let (code, _) = s
+        .post(
+            &c,
+            json!({"path": "a.txt", "line": 2, "body": "why capitals?"}),
+        )
+        .await;
+    assert_eq!(code, 200);
+    s.post(&c, json!({"path": "a.txt", "line": 1, "body": "no"}))
+        .await;
+    let (code, _) = s
+        .post(&c, json!({"path": "../x", "line": 1, "body": "outside"}))
+        .await;
+    assert_eq!(code, 400);
+    s.post(&format!("{c}/remove"), json!({"ids": [2]})).await;
+    let (_, list) = s.get(&c).await;
+    assert_eq!(list.as_array().map(Vec::len), Some(1), "{list}");
+    // A run that cannot start keeps them.
+    let (code, _) = s.post(&format!("{c}/send"), json!({})).await;
+    assert_ne!(code, 200);
+    let (_, list) = s.get(&c).await;
+    assert_eq!(list.as_array().map(Vec::len), Some(1), "{list}");
+
+    // A tracker's key is stored, and never comes back.
+    let (code, _) = s
+        .post(
+            "/connections",
+            json!({"tracker": "jira", "url": "http://jira.example.invalid", "key": "k-123"}),
+        )
+        .await;
+    assert_eq!(code, 400, "a key does not go over plain http");
+    let (code, _) = s
+        .post(
+            "/connections",
+            json!({"tracker": "jira", "url": "https://jira.example.invalid/", "key": "k-123"}),
+        )
+        .await;
+    assert_eq!(code, 200);
+    let (_, c) = s.get("/connections").await;
+    assert_eq!(c["jira"]["url"], "https://jira.example.invalid");
+    assert!(!c.to_string().contains("k-123"));
+    let saved = std::fs::read_to_string(s.home.join("connections.json")).expect("saved");
+    assert!(!saved.contains("k-123"), "{saved}");
+    s.post("/connections/jira/remove", json!({})).await;
+    assert_eq!(s.get("/connections").await.1["jira"], Value::Null);
+
+    let (code, b) = s.get(&format!("{at}/blame?path=a.txt")).await;
+    assert_eq!(code, 200, "{b}");
+    assert_eq!(b[0]["by"], "user", "{b}");
+    assert_eq!(b[1]["version"], Value::Null, "not saved yet: {b}");
+
+    let act = format!("{at}/git/do");
+    let (code, r) = s
+        .post(&act, json!({"action": "stage", "paths": ["a.txt"]}))
+        .await;
+    assert_eq!(code, 200, "{r}");
+    assert_eq!(r["status"]["changes"][0]["staged"], "modified");
+    let (code, r) = s
+        .post(
+            &act,
+            json!({"action": "commit", "message": "feat: capitals"}),
+        )
+        .await;
+    assert_eq!(code, 200, "{r}");
+    assert_eq!(r["status"]["changes"], json!([]));
+    let (_, log) = s.get(&format!("{at}/git/graph")).await;
+    assert_eq!(log[0]["subject"], "feat: capitals");
+
+    let (code, e) = s.post(&act, json!({"action": "push"})).await;
+    assert_eq!(code, 400);
+    assert!(
+        e["error"].as_str().is_some_and(|e| e.contains("no remote")),
+        "{e}"
+    );
+    assert_eq!(s.post(&act, json!({"action": "clean"})).await.0, 400);
+}
+
+/// Parity O-F06 and O-F07: an issue, wherever it is kept, becomes a workspace
+/// on its own branch that says what it is about.
+#[tokio::test]
+async fn an_issue_becomes_a_linked_workspace() {
+    use axum::extract::Path as At;
+    use axum::routing::{get, post};
+
+    let app = axum::Router::new()
+        .route(
+            "/rest/api/2/issue/{key}",
+            get(|At(key): At<String>| async move {
+                axum::Json(json!({"key": key, "fields": {
+                    "summary": "Totals are wrong", "description": "Seen: 3.",
+                    "status": {"name": "Open"}, "labels": []}}))
+            }),
+        )
+        .route(
+            "/graphql",
+            post(|| async {
+                axum::Json(json!({"data": {"issue": {
+                    "identifier": "ENG-1", "title": "Slow start", "description": "d",
+                    "url": "https://linear.example.invalid/ENG-1", "state": {"name": "Todo"},
+                    "assignee": null, "labels": {"nodes": []}}}}))
+            }),
+        );
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let there = format!("http://{}", l.local_addr().expect("addr"));
+    tokio::spawn(async move { axum::serve(l, app).await });
+
+    let s = start().await;
+    let tmp = tempfile::tempdir().expect("tmp");
+    let repo = tmp.path().join("app");
+    std::fs::create_dir_all(&repo).expect("mkdir");
+    std::fs::write(repo.join("a.txt"), "one\n").expect("write");
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["config", "user.name", "t"],
+        &["config", "user.email", "t@example.invalid"],
+        &["config", "commit.gpgsign", "false"],
+        &["add", "-A"],
+        &["commit", "-qm", "one"],
+    ] {
+        let ok = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&repo)
+            .status()
+            .expect("git")
+            .success();
+        assert!(ok, "git {args:?}");
+    }
+    let id = s.add_project(&repo).await;
+    let at = format!("/projects/{id}");
+
+    std::fs::write(
+        s.home.join("connections.json"),
+        json!({"linear": {"url": format!("{there}/graphql")}}).to_string(),
+    )
+    .expect("connections");
+    for b in [
+        json!({"tracker": "linear", "key": "k"}),
+        json!({"tracker": "jira", "url": there, "key": "k"}),
+    ] {
+        assert_eq!(s.post("/connections", b).await.0, 200);
+    }
+
+    for (tracker, key, title) in [
+        ("jira", "OPS-5", "Totals are wrong"),
+        ("linear", "ENG-1", "Slow start"),
+    ] {
+        let (code, r) = s
+            .post(&format!("{at}/issues/{tracker}/{key}/start"), json!({}))
+            .await;
+        assert_eq!(code, 200, "{r}");
+        assert_eq!(r["run"], Value::Null, "nobody was asked to work on it");
+        assert!(r["task"].as_str().is_some_and(|t| t.contains(title)), "{r}");
+        let w = r["workspace"]["workspace"]["name"].as_str().expect("name");
+        let (_, g) = s.get(&format!("{at}/git?workspace={w}")).await;
+        assert_eq!(g["issue"]["key"], key, "{g}");
+        assert_eq!(g["issue"]["tracker"], tracker);
+        assert_ne!(g["status"]["branch"], "main");
+
+        // A comment made in the workspace stays there.
+        let c = json!({"workspace": w, "path": "a.txt", "line": 1, "body": "b"});
+        assert_eq!(s.post(&format!("{at}/comments"), c).await.0, 200);
+        let (_, there) = s.get(&format!("{at}/comments?workspace={w}")).await;
+        assert_eq!(there.as_array().map(Vec::len), Some(1));
+        assert_eq!(s.get(&format!("{at}/comments")).await.1, json!([]));
+    }
+    let (_, g) = s.get(&format!("{at}/git")).await;
+    assert_eq!(g["issue"], Value::Null, "main is about no issue");
+}

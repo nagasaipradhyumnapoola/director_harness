@@ -17,6 +17,7 @@ mod automations;
 mod cloud;
 mod environment;
 mod files;
+mod review;
 mod rsi;
 mod terminal;
 
@@ -333,6 +334,7 @@ pub fn router(state: AppState) -> Router {
         .merge(cloud::routes())
         .merge(environment::routes())
         .merge(files::routes())
+        .merge(review::routes())
         .merge(rsi::routes())
         .merge(terminal::routes())
         .layer(middleware::from_fn_with_state(state.clone(), require_token));
@@ -767,6 +769,10 @@ fn hide_window(cmd: &mut tokio::process::Command) {
     let _ = cmd;
 }
 
+/// A longer task goes to the run in a file: a whole command line on Windows
+/// is at most 32,767 characters.
+const MAX_TASK_ARG: usize = 8_000;
+
 async fn spawn_run(
     s: &AppState,
     repo: &Path,
@@ -783,9 +789,21 @@ async fn spawn_run(
         "run".to_owned(),
         "--repo".to_owned(),
         repo.display().to_string(),
-        format!("--task={task}"),
         "--json".to_owned(),
     ];
+    if task.len() <= MAX_TASK_ARG {
+        args.push(format!("--task={task}"));
+    } else {
+        // Kept with the run's log: it is what the run was asked to do.
+        let dir = state_dir.join("runs");
+        std::fs::create_dir_all(&dir).map_err(ApiError::internal)?;
+        let file = dir.join(format!(
+            "{}.task.md",
+            &director_tools::sha256_hex(task)[..16]
+        ));
+        std::fs::write(&file, task).map_err(ApiError::internal)?;
+        args.push(format!("--task-file={}", file.display()));
+    }
     match (model, agent) {
         (Some(m), None) => args.push(target_arg("model", m)?),
         (None, Some(a)) => args.push(target_arg("agent", a)?),

@@ -10,6 +10,7 @@
 //! and merging first take a recovery checkpoint of the working tree when it
 //! has changes, and restoring makes a new version instead of moving back.
 
+pub mod blame;
 pub mod diff3;
 pub mod refs;
 pub mod store;
@@ -27,6 +28,7 @@ use chrono::Utc;
 use director_tools::Workspace;
 use serde::{Deserialize, Serialize};
 
+pub use blame::BlameLine;
 pub use refs::{Head, Refs};
 pub use store::{Kind, ObjectId, Store};
 pub use tree::{Changes, EntryKind, FileState, Flat};

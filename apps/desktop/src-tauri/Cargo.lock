@@ -1027,6 +1027,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "director-connect"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "director-agents",
+ "director-core",
+ "director-providers",
+ "director-tools",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "director-contracts"
 version = "0.1.0"
 dependencies = [
@@ -1138,6 +1154,7 @@ dependencies = [
  "axum",
  "chrono",
  "director-agents",
+ "director-connect",
  "director-contracts",
  "director-core",
  "director-orchestrator",
@@ -3783,6 +3800,7 @@ dependencies = [
  "rustls-platform-verifier",
  "serde",
  "serde_json",
+ "serde_urlencoded",
  "sync_wrapper",
  "tokio",
  "tokio-rustls",

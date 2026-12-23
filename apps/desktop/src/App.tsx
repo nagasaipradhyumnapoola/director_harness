@@ -1,4 +1,4 @@
-import { Boxes, Clock, Cloud, FlaskConical, FolderPlus, History, MessageSquare, Network, PlugZap, FolderOpen, SquareTerminal } from "lucide-react";
+import { Boxes, Clock, Cloud, FlaskConical, FolderPlus, History, MessageSquare, Network, PlugZap, FolderOpen, GitPullRequest, SquareTerminal } from "lucide-react";
 import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from "react";
 import { LiveDot, PixelGlyph } from "@/components/glyph";
 import { Button } from "@/components/ui/button";
@@ -14,6 +14,7 @@ import { OrchestratorView } from "@/views/orchestrator";
 import { RsiView } from "@/views/rsi";
 import { ProvidersView } from "@/views/providers";
 import { FilesView } from "@/views/files";
+import { ReviewView } from "@/views/review";
 import { SessionsView } from "@/views/sessions";
 import { TaskPanel } from "@/views/tasks";
 import { VersionsView } from "@/views/versions";
@@ -21,7 +22,7 @@ import { VersionsView } from "@/views/versions";
 // The terminal emulator is as big as the rest of the app.
 const TerminalsView = lazy(() => import("@/views/terminals").then((m) => ({ default: m.TerminalsView })));
 
-type View = "chat" | "orchestrator" | "rsi" | "files" | "terminals" | "environment" | "versions" | "cloud" | "sessions" | "providers";
+type View = "chat" | "orchestrator" | "rsi" | "files" | "review" | "terminals" | "environment" | "versions" | "cloud" | "sessions" | "providers";
 const PROJECT_KEY = "director.project";
 
 export function App() {
@@ -107,6 +108,7 @@ function Shell({ conn }: { conn: Connection }) {
     { id: "orchestrator", label: "Orchestrator", icon: Network },
     { id: "rsi", label: "RSI", icon: FlaskConical },
     { id: "files", label: "Files", icon: FolderOpen },
+    { id: "review", label: "Review", icon: GitPullRequest },
     { id: "terminals", label: "Terminal", icon: SquareTerminal },
     { id: "environment", label: "Environment", icon: Boxes },
     { id: "versions", label: "Time Machine", icon: Clock },
@@ -193,6 +195,8 @@ function Shell({ conn }: { conn: Connection }) {
           <RsiView client={client} project={project} />
         ) : view === "files" && project ? (
           <FilesView key={project.id} client={client} project={project} />
+        ) : view === "review" && project ? (
+          <ReviewView key={project.id} client={client} project={project} />
         ) : view === "terminals" && project ? (
           <Suspense fallback={null}>
             <TerminalsView key={project.id} client={client} project={project} />

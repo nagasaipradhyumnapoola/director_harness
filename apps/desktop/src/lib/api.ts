@@ -620,6 +620,84 @@ export type Secret = {
   machines: boolean;
 };
 
+export type GitChange = {
+  path: string;
+  from?: string;
+  staged?: string;
+  unstaged?: string;
+  conflict: boolean;
+};
+export type GitView = {
+  status: {
+    branch: string | null;
+    head: string | null;
+    upstream: string | null;
+    ahead: number;
+    behind: number;
+    operation: string | null;
+    changes: GitChange[];
+  };
+  issue: { tracker: Tracker; key: string; title: string; url: string } | null;
+  host: "github" | "gitlab" | null;
+  workspaces: { name: string; path: string; branch: string | null }[];
+};
+export type GitCommit = {
+  id: string;
+  parents: string[];
+  author: string;
+  at: string | null;
+  subject: string;
+  refs: string[];
+};
+export type GitAction =
+  | "stage"
+  | "unstage"
+  | "commit"
+  | "fetch"
+  | "pull"
+  | "push"
+  | "force-push"
+  | "continue"
+  | "abort"
+  | "resolve";
+export type Pull = {
+  number: number;
+  title: string;
+  body?: string;
+  url: string;
+  state: string;
+  draft: boolean;
+  head: string;
+  base: string;
+  author: string;
+  review?: string;
+  mergeable?: boolean;
+  auto_merge: boolean;
+  checks: { name: string; state: "passed" | "failed" | "running" | "skipped"; url?: string }[];
+};
+export type Tracker = "github" | "gitlab" | "linear" | "jira";
+export type Issue = {
+  tracker: Tracker;
+  key: string;
+  title: string;
+  body?: string;
+  url: string;
+  state: string;
+  assignee?: string;
+  labels: string[];
+};
+export type LineComment = { id: number; path: string; line: number; end: number; quote: string; body: string };
+export type BlameLine = {
+  line: number;
+  text: string;
+  version: string | null;
+  by: string | null;
+  at: string | null;
+  description: string | null;
+};
+/** Who writes or works: a model, or an installed agent. */
+export type Who = { model: string } | { agent: string };
+
 export class Client {
   constructor(readonly conn: Connection) {}
 
@@ -677,6 +755,95 @@ export class Client {
     if (!r.ok) throw new ApiError(r.status, json.error ?? r.statusText);
     return json as T;
   }
+
+  private at = (q: Record<string, string | undefined>) => {
+    const set = Object.entries(q).filter((e): e is [string, string] => !!e[1]);
+    return set.length ? `?${new URLSearchParams(set)}` : "";
+  };
+  git = (project: string, workspace: string) =>
+    this.call<GitView>("GET", `/projects/${project}/git${this.at({ workspace })}`);
+  gitDiff = (project: string, workspace: string, path: string, staged: boolean, ignoreSpace: boolean) =>
+    this.call<{ diff: string }>(
+      "GET",
+      `/projects/${project}/git/diff${this.at({
+        workspace,
+        path,
+        staged: staged ? "true" : "",
+        ignore_space: ignoreSpace ? "true" : "",
+      })}`,
+    ).then((d) => d.diff);
+  /** One copy of a file, or null where it is not there. */
+  gitBlob = async (project: string, workspace: string, path: string, side: "head" | "index" | "work") => {
+    const r = await fetch(`${this.conn.base}/projects/${project}/git/blob${this.at({ workspace, path, side })}`, {
+      headers: { Authorization: `Bearer ${this.conn.token}` },
+    });
+    if (r.status === 404) return null;
+    if (!r.ok) {
+      const json = (await r.json().catch(() => ({}))) as { error?: string };
+      throw new ApiError(r.status, json.error ?? r.statusText);
+    }
+    return new Uint8Array(await r.arrayBuffer());
+  };
+  gitGraph = (project: string, workspace: string) =>
+    this.call<GitCommit[]>("GET", `/projects/${project}/git/graph${this.at({ workspace, limit: "200" })}`);
+  gitDo = (
+    project: string,
+    workspace: string,
+    action: GitAction,
+    o: { paths?: string[]; message?: string; keep?: "ours" | "theirs" | "edited" } = {},
+  ) => this.call<unknown>("POST", `/projects/${project}/git/do`, { workspace, action, ...o });
+  draftCommit = (project: string, workspace: string, who: Who) =>
+    this.call<{ message: string }>("POST", `/projects/${project}/git/draft`, { workspace, ...who });
+  pulls = (project: string, workspace: string) =>
+    this.call<{ pulls: Pull[]; stack: Pull[] }>("GET", `/projects/${project}/pulls${this.at({ workspace })}`);
+  currentPull = (project: string, workspace: string) =>
+    this.call<Pull | null>("GET", `/projects/${project}/pulls/current${this.at({ workspace })}`);
+  openPull = (
+    project: string,
+    workspace: string,
+    b: { title: string; body: string; base?: string; draft: boolean },
+  ) => this.call<Pull>("POST", `/projects/${project}/pulls`, { workspace, ...b });
+  draftPull = (project: string, workspace: string, base: string, who: Who) =>
+    this.call<{ title: string; body: string }>("POST", `/projects/${project}/pulls/draft`, { workspace, base, ...who });
+  pullDo = (
+    project: string,
+    number: number,
+    action: "merge" | "hold" | "retarget",
+    b: { method?: string; when_ready?: boolean; base?: string } = {},
+  ) => this.call<Pull>("POST", `/projects/${project}/pulls/${number}/${action}`, b);
+  issues = (project: string, tracker: Tracker, search: string) =>
+    this.call<Issue[]>("GET", `/projects/${project}/issues${this.at({ tracker, search })}`);
+  issue = (project: string, tracker: Tracker, key: string) =>
+    this.call<{ issue: Issue; states: string[] }>(
+      "GET",
+      `/projects/${project}/issues/${tracker}/${encodeURIComponent(key)}`,
+    );
+  issueDo = (project: string, i: Issue, action: "comment" | "move", b: { message?: string; state?: string }) =>
+    this.call<Issue>("POST", `/projects/${project}/issues/${i.tracker}/${encodeURIComponent(i.key)}/${action}`, b);
+  startIssue = (project: string, i: Issue, who: Who | null) =>
+    this.call<{ workspace: { workspace: { name: string; path: string } }; run: RunInfo | null }>(
+      "POST",
+      `/projects/${project}/issues/${i.tracker}/${encodeURIComponent(i.key)}/start`,
+      who ?? {},
+    );
+  comments = (project: string, workspace: string) =>
+    this.call<LineComment[]>("GET", `/projects/${project}/comments${this.at({ workspace })}`);
+  addComment = (project: string, workspace: string, c: { path: string; line: number; end?: number; body: string }) =>
+    this.call<LineComment>("POST", `/projects/${project}/comments`, { workspace, ...c });
+  removeComments = (project: string, workspace: string, ids: number[]) =>
+    this.call<unknown>("POST", `/projects/${project}/comments/remove`, { workspace, ids });
+  sendComments = (project: string, workspace: string, who: Who) =>
+    this.call<{ run: RunInfo; comments: number }>("POST", `/projects/${project}/comments/send`, { workspace, ...who });
+  blame = (project: string, path: string) =>
+    this.call<BlameLine[]>("GET", `/projects/${project}/blame${this.at({ path })}`);
+  connections = () =>
+    this.call<{ linear: boolean; jira: { url: string; email?: string } | null; keychain: string }>(
+      "GET",
+      "/connections",
+    );
+  connectTracker = (b: { tracker: "linear" | "jira"; url?: string; email?: string; key: string }) =>
+    this.call<unknown>("POST", "/connections", b);
+  disconnectTracker = (name: "linear" | "jira") => this.call<unknown>("POST", `/connections/${name}/remove`, {});
 
   status = () => this.call<Island>("GET", "/status");
   projects = () => this.call<Project[]>("GET", "/projects");

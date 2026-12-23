@@ -100,6 +100,9 @@ pub enum VersionsCommand {
         #[arg(long)]
         file: Option<String>,
     },
+    /// Who wrote each line of a file, a person or an agent, and in which
+    /// version.
+    Blame { path: String },
     /// Bring back a version, or only some files or folders of it. Unsaved
     /// work is kept in a recovery checkpoint first, and the result is a new
     /// version: no history is lost.
@@ -448,6 +451,24 @@ pub async fn run(args: VersionsArgs) -> Result<std::process::ExitCode> {
                     for f in list {
                         say!("  {label} {f}");
                     }
+                }
+            }
+        }
+        VersionsCommand::Blame { path } => {
+            let lines = open(&p)?.blame(&p.ws, &path)?;
+            if json {
+                println!("{}", serde_json::to_string(&lines)?);
+            } else {
+                for l in lines {
+                    say!(
+                        "{:<9} {:<18} {:>5} {}",
+                        l.version
+                            .as_deref()
+                            .map_or("unsaved", |v| v.get(..8).unwrap_or(v)),
+                        l.by.as_deref().unwrap_or("-"),
+                        l.line,
+                        l.text
+                    );
                 }
             }
         }
