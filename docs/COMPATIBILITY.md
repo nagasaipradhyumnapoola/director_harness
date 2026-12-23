@@ -1,0 +1,63 @@
+# Compatibility matrix
+
+What Director runs on and works with, and how each was checked. "Tested" means an automated test in this repository runs it; "stand-in" means the test talks to a local imitation of the real service; "not tried" means nothing here has run it. Spec §129. Last updated 2026-12-23.
+
+## Operating systems
+
+| Platform | CLI and server | Desktop app | How it is checked |
+|---|---|---|---|
+| Windows 11 x86_64 | Tested | Built and checked by hand in its web view; installers built by the release workflow | Full suite on every push (`windows-latest`); the developer machine |
+| Linux x86_64 (glibc) | Tested | Installers (deb, AppImage) built by the release workflow; not run by hand | Full suite on every push (`ubuntu-latest`); WSL on the developer machine |
+| Linux x86_64 (static, musl) | Built, without the OS keychain (keys come from the environment) | No | `linux-static` job runs `director --version`; used by the SWE-bench adapter |
+| macOS arm64 | Tested from 2026-12-23 | Installer (dmg) built by the release workflow, unsigned; not run by hand | Full suite on every push (`macos-latest`) |
+| macOS x86_64 | Cross-built by the release workflow | Not built | Build only |
+
+Installers are not signed yet: Windows SmartScreen and macOS Gatekeeper warn on first launch. Signing needs the project's own certificates (backlog B-12).
+
+## Toolchains
+
+| What | Version |
+|---|---|
+| Rust | 1.97.0 (pinned in `rust-toolchain.toml` and CI), edition 2024 |
+| Node.js (desktop UI build) | 24 |
+| Tauri | 2 |
+| Python (benchmark adapter only) | 3.12 |
+
+## Model providers
+
+All speak HTTP APIs Director calls directly. Each preset is tested against a stand-in server; none was called for real from this repository (no keys here).
+
+| Preset | API | Checked |
+|---|---|---|
+| anthropic | Anthropic Messages | Stand-in |
+| openai | OpenAI Chat Completions | Stand-in |
+| gemini | Gemini generateContent | Stand-in |
+| openrouter, groq, deepseek, xai, mistral, together, fireworks, cerebras, moonshot, qwen, zai, minimax | OpenAI-compatible | Stand-in (shared client) |
+| ollama, lmstudio, vllm, llamacpp | OpenAI-compatible on this computer | Stand-in; local servers were not started by the tests |
+| openai-compatible | Any OpenAI-compatible server at a URL you give | Stand-in |
+
+## Agent CLIs
+
+Every agent CLI in Orca's catalogue is in the registry (`director agents`), 46 launch commands. Their launches, arguments, first prompts, permission flags, account folders (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`) and MCP configuration are tested with stand-in programs. None was launched for real by the tests. Session import reads the documented on-disk formats of Claude Code and Codex, tested with sample sessions.
+
+## Storage, compute and connectivity (Phase 9)
+
+| What | Checked |
+|---|---|
+| A folder (external drive, network share) | Tested |
+| S3-compatible storage (Amazon S3, R2, B2, Wasabi, MinIO, GCS interoperability) | Stand-in implementing Signature V4 and conditional writes |
+| Director's relay | Tested (real relay in-process) |
+| SSH hosts | Stand-in; key-based login only |
+| WSL | Tested where WSL exists |
+| Hetzner Cloud, DigitalOcean | Stand-ins of their APIs; no machine was created |
+
+## Editors, terminals and browsers
+
+| What | Checked |
+|---|---|
+| Terminal: PowerShell, cmd, bash, zsh through a pseudo-terminal | Tested on Windows and Linux |
+| In-app browser preview | Desktop web view; checked by hand |
+
+## Known gaps
+
+What is not supported or not checked is in `docs/BACKLOG.md`, which is the complete list of remaining requirements.

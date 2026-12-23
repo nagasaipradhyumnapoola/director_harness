@@ -312,6 +312,27 @@ Status as of 2026-12-23:
 
 What the exit tests do not show: no cycle ran on a real model (no API keys here), and no held-out task ran through a real `director run`. Benchmark discovery is the model's research; nothing checks what it finds.
 
+## Phase 12 breakdown
+
+Goal (§129): production hardening, each step a working increment, with every remaining requirement in a complete backlog and no placeholder marked complete.
+
+Status as of 2026-12-23:
+
+| Step | State | Where |
+|---|---|---|
+| Cross-platform verification | Full suite on Windows, Linux and macOS on every push | `.github/workflows/ci.yml` |
+| Security audits | cargo-deny and npm audit on every push; a review of every surface added since Phase 9 | `deny.toml`, `docs/SECURITY_MODEL.md` |
+| Performance optimization | Measured, then the slow part fixed: the first checkpoint of 10,000 files went from 35.4 s to 13.1 s by reading and storing files in parallel, each object still flushed before it is published | `director-vcs` `tree.rs`, `tests/perf.rs` |
+| Recovery testing | Interrupted RSI cycles are closed and their candidates failed; two cycles never run at once; with the existing supervisor, transfer and fencing tests | `archive.rs` `recover`, `docs/ACCEPTANCE.md` §160 |
+| Cloud billing behavior | The cost governor's tests against stand-ins (Phase 9); no real account | B-04 |
+| Installer packages | Built by the release workflow for Windows, macOS and Linux, unsigned | `.github/workflows/release.yml` |
+| Update system | `director update` with checksum verification | `update_cmd.rs`, ADR-050 |
+| Documentation | Compatibility matrix, acceptance map, backlog, security audit | `docs/COMPATIBILITY.md`, `docs/ACCEPTANCE.md`, `docs/BACKLOG.md` |
+| Compatibility matrix | Written from what the tests run | `docs/COMPATIBILITY.md` |
+| Regression suites | Every phase's exit tests run on every push on three systems | CI |
+| Final parity audit | 19 of 89 rows complete; the other 70 listed with their gaps | `docs/BACKLOG.md` |
+| Reproducible benchmarks | The adapter and evaluation harness pin their tasks; a run needs keys and a container runtime | B-02 |
+
 ## Blocked on user
 
 - Licence choice (ADR-011).

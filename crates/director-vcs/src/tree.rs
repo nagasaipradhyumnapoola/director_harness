@@ -127,6 +127,115 @@ fn is_exec(_: &std::fs::Metadata) -> bool {
     false
 }
 
+/// A file the stat cache could not vouch for: it is read and hashed.
+struct Pending {
+    rel: String,
+    path: PathBuf,
+    is_symlink: bool,
+    kind: EntryKind,
+    size: u64,
+    mtime_ns: u128,
+}
+
+/// What reading one pending file gave.
+enum Read {
+    /// Kept out of the version; the digest records why.
+    Unreadable {
+        rel: String,
+        digest: String,
+    },
+    Stored {
+        rel: String,
+        entry: IndexEntry,
+    },
+}
+
+fn read_one(p: &Pending, hasher: &Store, store: Option<&Store>) -> Result<Read, VcsError> {
+    let unreadable = |digest: String| Read::Unreadable {
+        rel: p.rel.clone(),
+        digest,
+    };
+    let hashed_ns = nanos(SystemTime::now());
+    let (bytes, sha) = if p.is_symlink {
+        match std::fs::read_link(&p.path) {
+            Ok(t) => (
+                t.to_string_lossy().into_owned().into_bytes(),
+                director_tools::symlink_hash(&t),
+            ),
+            Err(e) => return Ok(unreadable(director_tools::unreadable_hash(e.kind()))),
+        }
+    } else if p.size > crate::store::MAX_OBJECT {
+        // Too large to keep: the digest still sees its real content.
+        return Ok(unreadable(director_tools::hash_file(&p.path, false)));
+    } else {
+        match std::fs::read(&p.path) {
+            Ok(b) => {
+                let sha = director_tools::sha256_bytes(&b);
+                (b, sha)
+            }
+            Err(e) => return Ok(unreadable(director_tools::unreadable_hash(e.kind()))),
+        }
+    };
+    let id = match store {
+        Some(s) => s.put(Kind::Blob, &bytes)?,
+        None => hasher.id_of(Kind::Blob, &bytes),
+    };
+    Ok(Read::Stored {
+        rel: p.rel.clone(),
+        entry: IndexEntry {
+            size: p.size,
+            mtime_ns: p.mtime_ns,
+            hashed_ns,
+            state: FileState {
+                kind: p.kind,
+                id,
+                size: bytes.len() as u64,
+                sha256: sha,
+            },
+        },
+    })
+}
+
+/// Below this many files to read, threads cost more than they save.
+const PARALLEL_FROM: usize = 64;
+
+/// Reads the pending files, in parallel when there are many: each new
+/// object is still flushed before it is published, and storing one is the
+/// slow part of a first checkpoint. Results keep the files' order.
+fn read_all(
+    pending: &[Pending],
+    hasher: &Store,
+    store: Option<&Store>,
+) -> Vec<Result<Read, VcsError>> {
+    let threads = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZero::get)
+        .min(8);
+    if threads <= 1 || pending.len() < PARALLEL_FROM {
+        return pending.iter().map(|p| read_one(p, hasher, store)).collect();
+    }
+    let chunk = pending.len().div_ceil(threads);
+    std::thread::scope(|sc| {
+        let handles: Vec<_> = pending
+            .chunks(chunk)
+            .map(|c| {
+                sc.spawn(move || {
+                    c.iter()
+                        .map(|p| read_one(p, hasher, store))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|h| {
+                h.join().unwrap_or_else(|_| {
+                    vec![Err(VcsError::Invalid("reading the project failed".into()))]
+                })
+            })
+            .collect()
+    })
+}
+
 /// Reads the working tree. With `store`, new blobs are written (a
 /// checkpoint); without, ids are only computed (status, diff).
 pub fn scan(
@@ -137,6 +246,7 @@ pub fn scan(
 ) -> Result<Scan, VcsError> {
     let mut out = Scan::default();
     let mut fresh = BTreeMap::new();
+    let mut pending = Vec::new();
     for f in director_tools::scoped_files(ws) {
         let meta = match std::fs::symlink_metadata(&f.path) {
             Ok(m) => m,
@@ -169,62 +279,30 @@ pub fn scan(
             fresh.insert(f.rel, e.clone());
             continue;
         }
-        let hashed_ns = nanos(SystemTime::now());
-        let (bytes, sha) = if f.is_symlink {
-            match std::fs::read_link(&f.path) {
-                Ok(t) => (
-                    t.to_string_lossy().into_owned().into_bytes(),
-                    director_tools::symlink_hash(&t),
-                ),
-                Err(e) => {
-                    out.digest_files
-                        .insert(f.rel.clone(), director_tools::unreadable_hash(e.kind()));
-                    out.unreadable.push(f.rel);
-                    continue;
-                }
-            }
-        } else if size > crate::store::MAX_OBJECT {
-            // Too large to keep: the digest still sees its real content.
-            out.digest_files
-                .insert(f.rel.clone(), director_tools::hash_file(&f.path, false));
-            out.unreadable.push(f.rel);
-            continue;
-        } else {
-            match std::fs::read(&f.path) {
-                Ok(b) => {
-                    let sha = director_tools::sha256_bytes(&b);
-                    (b, sha)
-                }
-                Err(e) => {
-                    out.digest_files
-                        .insert(f.rel.clone(), director_tools::unreadable_hash(e.kind()));
-                    out.unreadable.push(f.rel);
-                    continue;
-                }
-            }
-        };
-        let id = match store {
-            Some(s) => s.put(Kind::Blob, &bytes)?,
-            None => hasher.id_of(Kind::Blob, &bytes),
-        };
-        let state = FileState {
+        pending.push(Pending {
+            rel: f.rel,
+            path: f.path,
+            is_symlink: f.is_symlink,
             kind,
-            id,
-            size: bytes.len() as u64,
-            sha256: sha,
-        };
-        out.digest_files.insert(f.rel.clone(), state.sha256.clone());
-        out.files.insert(f.rel.clone(), state.clone());
-        fresh.insert(
-            f.rel,
-            IndexEntry {
-                size,
-                mtime_ns,
-                hashed_ns,
-                state,
-            },
-        );
+            size,
+            mtime_ns,
+        });
     }
+    for r in read_all(&pending, hasher, store) {
+        match r? {
+            Read::Unreadable { rel, digest } => {
+                out.digest_files.insert(rel.clone(), digest);
+                out.unreadable.push(rel);
+            }
+            Read::Stored { rel, entry } => {
+                out.digest_files
+                    .insert(rel.clone(), entry.state.sha256.clone());
+                out.files.insert(rel.clone(), entry.state.clone());
+                fresh.insert(rel, entry);
+            }
+        }
+    }
+    out.unreadable.sort();
     index.entries = fresh;
     Ok(out)
 }

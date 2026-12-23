@@ -529,3 +529,10 @@ Format: context → decision → consequences. Status `accepted` unless noted. D
   - **The app** has an RSI view: objective, metrics and baseline, candidates with their verdicts, the strategy and lessons. It can turn RSI on or off, start a cycle (`director rsi run`, listed with the runs), promote a candidate, and start or end a strategy trial. Automations can run a cycle on a schedule (`director automations add --rsi`).
 - **Consequences:** a skill or profile change costs two runs per held-out task, so they run one at a time. The current-harness arm runs in a fresh state folder, so project skills not yet trusted there are not used in either arm. Held-out tasks reach the workers' models, never RSI's strategist.
 
+## ADR-050 Releases and updates without a hosted service
+
+- **Date:** 2026-12-23. **Context:** Phase 12 (spec §129) asks for installer packages and an update system. Director has no servers of its own, and the user's machines should not trust anything they cannot check.
+- **Decision:**
+  - **Releases are GitHub releases.** A `v*` tag runs `.github/workflows/release.yml`: the CLI for Linux (static), Windows and macOS (arm64 and x86_64), the desktop installers Tauri builds (msi and exe, dmg, deb and AppImage), and a `SHA256SUMS` over all of them. Run by hand, the workflow builds everything as artifacts and publishes nothing.
+  - **`director update`** asks the releases API set at build time (`DIRECTOR_RELEASES_URL`; release builds point at their own repository, other builds need `--source`), offers only a newer non-pre-release version, downloads the binary for this platform and `SHA256SUMS` over https, and replaces itself only when the checksum matches. On Windows the running binary is moved aside first. `--check` only reports.
+- **Consequences:** no update server to run or trust beyond GitHub. Checksums prove integrity against the release, not authorship; signed releases and signed installers wait for the project's keys (backlog B-05). The desktop app does not update itself yet; its installers come from the same release.

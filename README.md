@@ -14,6 +14,13 @@ Build from source (Rust stable):
 cargo build --release
 ```
 
+Or take a release: each one has the CLI for Linux, Windows and macOS, the desktop app's installers (not yet signed) and `SHA256SUMS`. An installed release updates itself, checking the download against `SHA256SUMS` first:
+
+```sh
+director update --check
+director update
+```
+
 Run a task with a model, verified by a check command. The provider key comes from the environment, e.g. `ANTHROPIC_API_KEY`:
 
 ```sh
@@ -343,7 +350,7 @@ Rust + Tokio, SQLite (SQLx, FTS5), Axum local API, Tauri 2 + React + TypeScript 
 |---|---|
 | [MASTER_REQUIREMENTS](docs/MASTER_REQUIREMENTS.md) | Requirements R-001…R-096 with phase and acceptance test |
 | [ARCHITECTURE](docs/ARCHITECTURE.md) | Process model, layers, storage |
-| [ARCHITECTURE_DECISIONS](docs/ARCHITECTURE_DECISIONS.md) | ADR-001…ADR-038 |
+| [ARCHITECTURE_DECISIONS](docs/ARCHITECTURE_DECISIONS.md) | ADR-001…ADR-050 |
 | [RUNTIME_CONTRACTS](docs/RUNTIME_CONTRACTS.md) | Records, state machine, local API draft |
 | [SECURITY_MODEL](docs/SECURITY_MODEL.md) | Trust boundaries, threats, defaults |
 | [HARNESS_RESEARCH](docs/HARNESS_RESEARCH.md) | Benchmarks and harness research with sources |
@@ -351,6 +358,9 @@ Rust + Tokio, SQLite (SQLx, FTS5), Axum local API, Tauri 2 + React + TypeScript 
 | [IMPLEMENTATION_PLAN](docs/IMPLEMENTATION_PLAN.md) | Phases 0–12 and the breakdowns of Phases 1 to 6 |
 | [UI_STYLE_PROMPT](docs/design/UI_STYLE_PROMPT.md) | Visual style, tokens, status island |
 | [ORCA_PARITY_MATRIX](docs/ORCA_PARITY_MATRIX.md) | Every Orca feature against Director: status, gap, phase, acceptance test |
+| [ACCEPTANCE](docs/ACCEPTANCE.md) | Each of the spec's acceptance tests and the tests that carry it out |
+| [COMPATIBILITY](docs/COMPATIBILITY.md) | Systems, toolchains, providers and agents, and how each was checked |
+| [BACKLOG](docs/BACKLOG.md) | Every requirement not yet complete |
 | [ORCA_UI_REFERENCE](docs/design/ORCA_UI_REFERENCE.md) | UI and interaction inspiration |
 
 ## License

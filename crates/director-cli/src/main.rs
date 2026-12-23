@@ -22,6 +22,7 @@ mod secrets_cmd;
 mod service_cmd;
 mod sessions_cmd;
 mod skills_cmd;
+mod update_cmd;
 mod verified_sync;
 mod versions_cmd;
 mod worker_cmd;
@@ -162,6 +163,8 @@ enum Command {
     Commands(commands_cmd::CommandsArgs),
     /// RSI: improvement towards an objective, in isolated experiments.
     Rsi(rsi_cmd::RsiArgs),
+    /// Installs a newer release, checked against its published checksums.
+    Update(update_cmd::UpdateArgs),
     /// MCP servers added once, for every agent.
     Mcp(mcp_cmd::McpArgs),
     /// Workspaces as git worktrees, each on its own branch.
@@ -474,6 +477,7 @@ async fn run_command() -> ExitCode {
         Command::Automations(args) => automations_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
         Command::Commands(args) => commands_cmd::run(args).await,
         Command::Rsi(args) => rsi_cmd::run(args).await,
+        Command::Update(args) => update_cmd::run(args).await,
         Command::Mcp(args) => mcp_cmd::run(args).map(|()| ExitCode::SUCCESS),
         Command::Workspace(args) => workspace_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
         Command::Service(args) => service_cmd::run(args).await.map(|()| ExitCode::SUCCESS),

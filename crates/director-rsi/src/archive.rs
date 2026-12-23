@@ -277,6 +277,49 @@ impl Archive {
         Ok(())
     }
 
+    /// Before a cycle starts. One that never ended and started longer ago
+    /// than `stale` was interrupted (a crash, a closed laptop): it is closed
+    /// as such and its running candidates failed, so the archive and the
+    /// lessons stay true. One that started more recently is still running
+    /// and is returned: two cycles never run at once.
+    pub async fn recover(&self, stale: chrono::Duration) -> Result<Option<Cycle>> {
+        let now = Utc::now();
+        let open: Vec<Cycle> = self
+            .cycles()
+            .await?
+            .into_iter()
+            .filter(|c| c.ended_at.is_none())
+            .collect();
+        for c in &open {
+            if now - c.started_at < stale {
+                return Ok(Some(c.clone()));
+            }
+        }
+        for c in &open {
+            sqlx::query(
+                "UPDATE candidates SET status = 'failed', ended_at = ?, \
+                 verdict = '{\"verdict\":\"reject\",\"reason\":\"interrupted\"}' \
+                 WHERE cycle = ? AND status = 'running'",
+            )
+            .bind(now.to_rfc3339())
+            .bind(&c.id)
+            .execute(&self.pool)
+            .await?;
+            sqlx::query("UPDATE cycles SET ended_at = ?, stop = 'interrupted' WHERE id = ?")
+                .bind(now.to_rfc3339())
+                .bind(&c.id)
+                .execute(&self.pool)
+                .await?;
+            self.learn(
+                None,
+                false,
+                &format!("Cycle {} was interrupted before it ended", c.id),
+            )
+            .await?;
+        }
+        Ok(None)
+    }
+
     pub async fn cycles(&self) -> Result<Vec<Cycle>> {
         let rows = sqlx::query("SELECT * FROM cycles ORDER BY started_at DESC")
             .fetch_all(&self.pool)
@@ -621,6 +664,55 @@ mod tests {
         assert_eq!(
             a.cycles().await.expect("cycles")[0].stop.as_deref(),
             Some("iterations")
+        );
+        a.close().await;
+    }
+    #[tokio::test]
+    async fn an_interrupted_cycle_is_closed_and_a_live_one_blocks_another() {
+        let t = tempfile::tempdir().expect("tmp");
+        let a = Archive::open(t.path()).await.expect("open");
+        let c = a
+            .start_cycle("faster", "independent", "b-1", None)
+            .await
+            .expect("cycle");
+        let k = a
+            .add_candidate(&c, 1, None, Kind::Project, "cache\n\ndo it", "v1")
+            .await
+            .expect("candidate");
+        // Recent: still running, and it blocks another cycle.
+        let live = a
+            .recover(chrono::Duration::minutes(30))
+            .await
+            .expect("recover");
+        assert_eq!(live.map(|l| l.id), Some(c.clone()));
+        assert_eq!(
+            a.candidate(&k).await.expect("k").expect("k").status,
+            "running"
+        );
+        // Long gone: closed as interrupted, its candidate failed.
+        assert!(
+            a.recover(chrono::Duration::zero())
+                .await
+                .expect("recover")
+                .is_none()
+        );
+        let k = a.candidate(&k).await.expect("k").expect("k");
+        assert_eq!(k.status, "failed");
+        assert!(
+            matches!(k.verdict, Some(Verdict::Reject { ref reason }) if reason == "interrupted")
+        );
+        let cy = a.cycles().await.expect("cycles");
+        assert_eq!(cy[0].stop.as_deref(), Some("interrupted"));
+        assert!(
+            a.knowledge(5).await.expect("l")[0]
+                .statement
+                .contains("interrupted")
+        );
+        assert!(
+            a.recover(chrono::Duration::zero())
+                .await
+                .expect("again")
+                .is_none()
         );
         a.close().await;
     }

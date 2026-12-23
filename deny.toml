@@ -1,0 +1,24 @@
+# cargo-deny: known vulnerabilities, where dependencies come from, and
+# wildcard versions. Licences are not checked until the project's own is
+# chosen (ADR-011).
+
+[graph]
+all-features = false
+
+[advisories]
+version = 2
+# Unmaintained crates are reported for direct dependencies; transitive ones
+# (such as the GTK bindings Tauri uses on Linux) are tracked upstream.
+unmaintained = "workspace"
+yanked = "deny"
+ignore = []
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

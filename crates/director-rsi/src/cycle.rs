@@ -477,6 +477,25 @@ pub async fn run(plan: Plan<'_>) -> Result<Report, RsiError> {
     cfg.check()?;
     let vcs = crate::versions(plan.repo, plan.state_dir)?;
     let archive = Archive::open(plan.state_dir).await?;
+    // A cycle cannot outlive its time budget and one experiment's limit.
+    let stale = chrono::Duration::minutes(
+        i64::try_from(
+            cfg.budget
+                .max_minutes
+                .saturating_add(cfg.budget.worker_minutes)
+                .saturating_add(10),
+        )
+        .unwrap_or(1_000_000)
+        .min(1_000_000),
+    );
+    if let Some(live) = archive.recover(stale).await? {
+        archive.close().await;
+        return Err(RsiError::Other(format!(
+            "cycle {} is still running (started {})",
+            live.id,
+            live.started_at.format("%Y-%m-%d %H:%M UTC")
+        )));
+    }
     let fp = cfg.fingerprint();
     let baseline = match archive.latest_baseline().await? {
         Some(b) if b.fingerprint == fp => b,

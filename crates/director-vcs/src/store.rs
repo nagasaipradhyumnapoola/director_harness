@@ -175,7 +175,13 @@ impl Store {
         bytes.extend_from_slice(&payload);
         let parent = path.parent().unwrap_or(&self.dir);
         std::fs::create_dir_all(parent)?;
-        write_atomic(&path, &bytes)?;
+        if let Err(e) = write_atomic(&path, &bytes) {
+            // Another thread stored the same content first.
+            if path.is_file() {
+                return Ok(id);
+            }
+            return Err(e);
+        }
         Ok(id)
     }
 

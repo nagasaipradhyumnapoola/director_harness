@@ -63,3 +63,26 @@ Until then, run untrusted repositories inside a container or VM. The SWE-bench a
 
 - **Environment filter.** Secret markers (`KEY`, `TOKEN`, `SECRET`, `PASS`, `AUTH`, `CREDENTIAL`, `COOKIE`, `SESSION`, `PRIVATE`, `CERT`) now match anywhere in a variable name, not only as a suffix. Package-manager namespaces (`NPM_CONFIG_`, `PIP_`, `UV_`, `PYTHON`, `RUST`) are no longer passed by prefix; only named settings are. Any passed value that embeds URL credentials (`scheme://user:pass@host`) is withheld.
 - **Cost budget fails closed.** Director has no built-in price table. `--max-cost-usd` on a native run needs the model's price: `director providers price`, or `--price-in` and `--price-out`. A runtime's `--max-usd-per-day` needs it too (ADR-037). On an external agent it needs an agent that reports its own spend (Claude Code today). Without either, Director refuses to start instead of silently ignoring the limit.
+
+## Audit at Phase 12 (2026-12-23)
+
+A pass over every surface added in Phases 9 to 11, and the checks that now run on every push.
+
+**Automated on every push.** `cargo deny check advisories bans sources` for the workspace and the desktop shell: known vulnerabilities (RustSec), yanked crates, wildcard versions, and crates from anywhere but crates.io. `npm audit --omit=dev --audit-level=high` for what the desktop UI ships. Clippy with warnings as errors, `unsafe` forbidden in the workspace.
+
+**Reviewed by hand.**
+
+| Surface | What could go wrong | Control | Test |
+|---|---|---|---|
+| Local API | Another page or program on this computer calls it | Token on every route but health, loopback `Host` only (DNS rebinding) | `every_route_but_health_needs_the_token_and_a_loopback_host` |
+| Files API | Paths outside the project | Resolved inside the project root; links not followed out | `files_are_read_and_written_inside_the_project_only` |
+| Secrets | A value leaks to logs, models or the cloud | Values reach checks and terminals only; never returned by the API; kept out of pushes unless named | `a_secret_reaches_the_terminal_and_nothing_else`, `secrets_stay_home_unless_named` |
+| RSI web research | Server-side request forgery into the local network | https only; every resolved address must be public; the connection is pinned to the checked address; redirects not followed; 2 MB cap | `strategist.rs` tests |
+| RSI evaluators | A candidate weakens the tests that judge it | Protected paths rejected unmeasured; evaluator fingerprint compared; the configuration has no tool that writes it | `phase11_rsi.rs` |
+| RSI held-out tasks | The strategist fits its own test | Held-out tasks never enter a brief | `phase11_evolve.rs` asserts on every brief |
+| `director update` | A swapped or tampered binary | https only (loopback for local testing), redirects only to https, SHA-256 from the release's `SHA256SUMS` must match before anything is replaced, pre-releases never offered | `phase12_update.rs`, `update_cmd.rs` tests |
+| Release workflow | A token with write access used beyond publishing | `contents: write` only in the publishing job, which runs only for `v*` tags | Review |
+| Automations | A schedule runs something unintended | Saved by the user in the state folder, not the repository; a precheck decides whether to run | `phase10_automations.rs` |
+| Quick Commands | A cloned repository adds commands | Kept in the state folder, not the repository | `quick_commands_are_kept_by_name_and_checked` |
+
+**Still open.** Commands models run are not sandboxed by the operating system (the open item above). Installers are unsigned (B-05). `SHA256SUMS` proves a download matches the release, not who made the release: signing releases needs the project's own keys.
