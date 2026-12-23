@@ -824,6 +824,7 @@ dependencies = [
  "axum",
  "chrono",
  "director-agents",
+ "director-contracts",
  "director-core",
  "director-providers",
  "director-tools",
@@ -846,6 +847,7 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "ulid",
+ "windows-registry",
 ]
 
 [[package]]
@@ -960,6 +962,7 @@ dependencies = [
  "tokio-tungstenite 0.28.0",
  "tokio-util",
  "tower-http",
+ "url",
 ]
 
 [[package]]

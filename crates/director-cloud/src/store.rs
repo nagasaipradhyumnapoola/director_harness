@@ -42,6 +42,8 @@ pub enum StoreError {
     BadKey(String),
     #[error("storage I/O: {0}")]
     Io(String),
+    #[error("{0}")]
+    Managed(String),
     #[error("storage protocol: {0}")]
     Protocol(String),
 }

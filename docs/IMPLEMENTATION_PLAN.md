@@ -316,7 +316,7 @@ What the exit tests do not show: no cycle ran on a real model (no API keys here)
 
 Goal (§129): production hardening, each step a working increment, with every remaining requirement in a complete backlog and no placeholder marked complete.
 
-Status as of 2026-12-23:
+Status as of 2026-12-24:
 
 | Step | State | Where |
 |---|---|---|
@@ -330,7 +330,7 @@ Status as of 2026-12-23:
 | Documentation | Compatibility matrix, acceptance map, backlog, security audit | `docs/COMPATIBILITY.md`, `docs/ACCEPTANCE.md`, `docs/BACKLOG.md` |
 | Compatibility matrix | Written from what the tests run | `docs/COMPATIBILITY.md` |
 | Regression suites | Every phase's exit tests run on every push on three systems | CI |
-| Final parity audit | 34 of 89 rows complete; the other 55 listed with their gaps | `docs/BACKLOG.md` |
+| Final parity audit | 43 of 89 rows complete; the other 46 listed with their gaps | `docs/BACKLOG.md` |
 | Reproducible benchmarks | The adapter and evaluation harness pin their tasks; a run needs keys and a container runtime | B-02 |
 
 ## Blocked on user

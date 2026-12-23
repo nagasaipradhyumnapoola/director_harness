@@ -7,6 +7,7 @@
 //! Without one, an environment key wins, then the first account of that
 //! preset that is not paused and has a key.
 
+use director_contracts::managed;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -269,6 +270,8 @@ pub fn resolve(
         .unwrap_or_else(|| preset.effective_base_url())
         .trim_end_matches('/')
         .to_owned();
+    managed::check_provider(preset.id, preset.base_url, &base_url)
+        .map_err(ProviderError::Managed)?;
     Ok(Resolved {
         preset,
         model: r.model.to_owned(),

@@ -305,7 +305,7 @@ mod tests {
             text: "All well.".into(),
             ..Ended::default()
         };
-        bots::settle(&p.state_dir, &bot, &i.id, &end).expect("settle");
+        bots::settle(&p.state_dir, &bot, &i.id, &end, |_, _, _| Ok(())).expect("settle");
 
         let rows = vec![
             row("done", "VERIFIED", 1),

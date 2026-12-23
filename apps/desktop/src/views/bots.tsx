@@ -17,6 +17,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Lines, Shell, useRequest } from "@/components/form";
 import { LiveDot, PixelGlyph } from "@/components/glyph";
 import { Button } from "@/components/ui/button";
+import { ManagedNote } from "@/components/managed";
 import { Input } from "@/components/ui/input";
 import {
   DropdownMenu,
@@ -86,111 +87,114 @@ export function BotsView({
   const plan = now?.kind === "schedule" ? plans.find((a) => a.name === now.name) : undefined;
 
   return (
-    <div className="flex h-full min-h-0">
-      <div className="flex w-60 shrink-0 flex-col overflow-y-auto border-r border-line p-2">
-        <ListHead label="Bots" action="New bot" onAction={() => setMaking({ what: "bot" })} />
-        {bots?.map((b) => {
-          const look = botLook(b);
-          return (
+    <div className="flex h-full min-h-0 flex-col">
+      <ManagedNote client={client} part="bots" />
+      <div className="flex min-h-0 flex-1">
+        <div className="flex w-60 shrink-0 flex-col overflow-y-auto border-r border-line p-2">
+          <ListHead label="Bots" action="New bot" onAction={() => setMaking({ what: "bot" })} />
+          {bots?.map((b) => {
+            const look = botLook(b);
+            return (
+              <Row
+                key={b.name}
+                tone={look.tone}
+                name={b.name}
+                note={look.verb}
+                loud={look.tone === "warning"}
+                on={now?.kind === "bot" && now.name === b.name}
+                onClick={() => setPicked({ kind: "bot", name: b.name })}
+              />
+            );
+          })}
+          {bots?.length === 0 && <Hint>None yet.</Hint>}
+          <div className="h-3" />
+          <ListHead
+            label="Schedules"
+            action="New schedule"
+            onAction={() => setMaking({ what: "schedule", bot: now?.kind === "bot" ? now.name : (plan?.bot ?? undefined) })}
+          />
+          {plans.map((a) => (
             <Row
-              key={b.name}
-              tone={look.tone}
-              name={b.name}
-              note={look.verb}
-              loud={look.tone === "warning"}
-              on={now?.kind === "bot" && now.name === b.name}
-              onClick={() => setPicked({ kind: "bot", name: b.name })}
+              key={a.name}
+              tone={!a.enabled ? "idle" : a.last ? outcomeTone(a.last) : "success"}
+              name={a.name}
+              note={!a.enabled ? "Off" : a.next ? until(a.next) : a.hook ? "Webhook" : ""}
+              on={now?.kind === "schedule" && now.name === a.name}
+              onClick={() => setPicked({ kind: "schedule", name: a.name })}
             />
-          );
-        })}
-        {bots?.length === 0 && <Hint>None yet.</Hint>}
-        <div className="h-3" />
-        <ListHead
-          label="Schedules"
-          action="New schedule"
-          onAction={() => setMaking({ what: "schedule", bot: now?.kind === "bot" ? now.name : (plan?.bot ?? undefined) })}
-        />
-        {plans.map((a) => (
-          <Row
-            key={a.name}
-            tone={!a.enabled ? "idle" : a.last ? outcomeTone(a.last) : "success"}
-            name={a.name}
-            note={!a.enabled ? "Off" : a.next ? until(a.next) : a.hook ? "Webhook" : ""}
-            on={now?.kind === "schedule" && now.name === a.name}
-            onClick={() => setPicked({ kind: "schedule", name: a.name })}
-          />
-        ))}
-        {bots && plans.length === 0 && <Hint>None yet.</Hint>}
-        {lost && (
-          <div role="alert" className="mt-2 px-2 text-[11px] text-danger">
-            {lost}
-          </div>
-        )}
-      </div>
-      <div className="min-w-0 flex-1">
-        {now?.kind === "bot" && (
-          <BotPane
-            key={now.name}
-            client={client}
-            project={project}
-            name={now.name}
-            item={now.item}
-            plans={plans.filter((a) => a.bot === now.name)}
-            onPlan={(name) => setPicked({ kind: "schedule", name })}
-            onEdit={(bot) => setMaking({ what: "bot", bot })}
-            onChanged={load}
-          />
-        )}
-        {plan && (
-          <SchedulePane
-            key={plan.name}
-            client={client}
-            project={project}
-            plan={plan}
-            onEdit={() => setMaking({ what: "schedule", schedule: plan })}
-            onBot={(name) => setPicked({ kind: "bot", name })}
-            onChanged={load}
-          />
-        )}
-        {bots && !now && (
-          <div className="grid h-full place-items-center">
-            <div className="max-w-sm text-center">
-              <BotIcon className="mx-auto size-5 text-text-3" />
-              <div className="mt-3 text-[15px] font-semibold text-text-1">Work that starts by itself</div>
-              <p className="mt-1 leading-relaxed text-text-2">
-                A bot answers when it is asked, here or on Slack, Telegram, Discord, GitHub and Linear. A schedule
-                starts a bot, an agent or RSI at a time, or when a webhook is called.
-              </p>
+          ))}
+          {bots && plans.length === 0 && <Hint>None yet.</Hint>}
+          {lost && (
+            <div role="alert" className="mt-2 px-2 text-[11px] text-danger">
+              {lost}
             </div>
-          </div>
+          )}
+        </div>
+        <div className="min-w-0 flex-1">
+          {now?.kind === "bot" && (
+            <BotPane
+              key={now.name}
+              client={client}
+              project={project}
+              name={now.name}
+              item={now.item}
+              plans={plans.filter((a) => a.bot === now.name)}
+              onPlan={(name) => setPicked({ kind: "schedule", name })}
+              onEdit={(bot) => setMaking({ what: "bot", bot })}
+              onChanged={load}
+            />
+          )}
+          {plan && (
+            <SchedulePane
+              key={plan.name}
+              client={client}
+              project={project}
+              plan={plan}
+              onEdit={() => setMaking({ what: "schedule", schedule: plan })}
+              onBot={(name) => setPicked({ kind: "bot", name })}
+              onChanged={load}
+            />
+          )}
+          {bots && !now && (
+            <div className="grid h-full place-items-center">
+              <div className="max-w-sm text-center">
+                <BotIcon className="mx-auto size-5 text-text-3" />
+                <div className="mt-3 text-[15px] font-semibold text-text-1">Work that starts by itself</div>
+                <p className="mt-1 leading-relaxed text-text-2">
+                  A bot answers when it is asked, here or on Slack, Telegram, Discord, GitHub and Linear. A schedule
+                  starts a bot, an agent or RSI at a time, or when a webhook is called.
+                </p>
+              </div>
+            </div>
+          )}
+        </div>
+        {making?.what === "bot" && (
+          <BotDialog
+            client={client}
+            project={project}
+            bot={making.bot}
+            onClose={() => setMaking(null)}
+            onSaved={(name) => {
+              setMaking(null);
+              void load().then(() => setPicked({ kind: "bot", name }));
+            }}
+          />
+        )}
+        {making?.what === "schedule" && (
+          <ScheduleDialog
+            client={client}
+            project={project}
+            bots={bots ?? []}
+            plan={making.schedule}
+            bot={making.bot}
+            onClose={() => setMaking(null)}
+            onSaved={(name) => {
+              setMaking(null);
+              void load().then(() => setPicked({ kind: "schedule", name }));
+            }}
+          />
         )}
       </div>
-      {making?.what === "bot" && (
-        <BotDialog
-          client={client}
-          project={project}
-          bot={making.bot}
-          onClose={() => setMaking(null)}
-          onSaved={(name) => {
-            setMaking(null);
-            void load().then(() => setPicked({ kind: "bot", name }));
-          }}
-        />
-      )}
-      {making?.what === "schedule" && (
-        <ScheduleDialog
-          client={client}
-          project={project}
-          bots={bots ?? []}
-          plan={making.schedule}
-          bot={making.bot}
-          onClose={() => setMaking(null)}
-          onSaved={(name) => {
-            setMaking(null);
-            void load().then(() => setPicked({ kind: "schedule", name }));
-          }}
-        />
-      )}
     </div>
   );
 }
@@ -490,7 +494,7 @@ function ItemCard({
   first: boolean;
   scroll: boolean;
   busy: boolean;
-  onDo: (action: "reply" | "approve" | "cancel" | "remember" | "forget", text?: string) => Promise<void>;
+  onDo: (action: "reply" | "approve" | "send" | "cancel" | "remember" | "forget", text?: string) => Promise<void>;
 }) {
   const needs = i.state === "needs_you";
   const [opened, setOpened] = useState<boolean | null>(null);
@@ -578,9 +582,15 @@ function ItemCard({
               <Button disabled={busy || !text.trim()} onClick={() => void onDo("reply", text.trim())}>
                 Answer
               </Button>
-              <Button variant="default" disabled={busy} onClick={() => void onDo("approve", text.trim())}>
-                Approve
-              </Button>
+              {i.post === "held" ? (
+                <Button variant="default" disabled={busy} onClick={() => void onDo("send")}>
+                  Send it
+                </Button>
+              ) : (
+                <Button variant="default" disabled={busy} onClick={() => void onDo("approve", text.trim())}>
+                  Approve
+                </Button>
+              )}
             </div>
           )}
         </div>

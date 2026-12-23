@@ -21,6 +21,7 @@
 //! device: a paired device can fill the relay's disk. Pair only devices you
 //! own, and give the relay its own volume when the disk is shared.
 
+use director_contracts::managed::{self, Ability};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -660,6 +661,7 @@ impl std::fmt::Debug for RelayStore {
 
 impl RelayStore {
     pub fn new(base: &str, token: &str) -> Result<Self, StoreError> {
+        managed::check(Ability::Cloud).map_err(StoreError::Managed)?;
         check_transport(base)?;
         Ok(Self {
             base: base.trim_end_matches('/').to_owned(),

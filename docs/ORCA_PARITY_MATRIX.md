@@ -14,7 +14,7 @@ Spec §5 and §162. Orca is the functional reference; its interface is not copie
 
 **Columns.** Platforms are Windows, macOS and Linux unless stated. "Phase" is the Director phase that builds the gap (`docs/IMPLEMENTATION_PLAN.md`). Verification evidence is the named test once the row is Implemented; it is filled in as rows close, and §162's final pass checks every row.
 
-Orca read: 2026-12-10. Director's column last updated: 2026-12-23.
+Orca read: 2026-12-10. Director's column last updated: 2026-12-24.
 
 ## A. Agents
 
@@ -36,8 +36,8 @@ Orca read: 2026-12-10. Director's column last updated: 2026-12-23.
 | O-A14 | Structured Chat UI for agents: inline visuals, slash skills, queued follow-ups, fork, plan mode, questions, chat/terminal handoff (agents/native-chat) | Partial: Director's chat view drives its own runtime; ACP client exists | ACP-backed chat for external agents with queue, fork, plan mode and terminal handoff | 10 | queued follow-up runs after the current turn |
 | O-A15 | Session history across agents and computers, search, resume (agents/session-history) | Partial: Claude Code and Codex find, search, import, resume | Other agents' transcripts; search across paired hosts | 9 / 10 | resume a Gemini session; search a remote host |
 | O-A16 | Usage tracking: rate limits, reset timers, credits, multi-account, estimated cost (agents/usage-tracking) | Partial: Director's own runs record tokens and estimated cost; status island warns on limits | Rate-limit and reset polling for external agents where the vendor exposes it | 10 | reset timer shown for a limited account |
-| O-A17 | Agent status indicators and dashboard with filters (model/agents-sessions) | Partial: tasks view, orchestrator board, status island | Dashboard over every running agent, local and remote | 10 | dashboard lists agents on two hosts |
-| O-A18 | Hand off a conversation to another agent (agents/codex) | Partial: sessions import into Director runs | Handoff action between agents | 10 | Codex session continued in Claude Code |
+| O-A17 | Agent status indicators and dashboard with filters (model/agents-sessions) | Partial: "Running" lists agents over all projects, here and on machines, by state, with search and filters for project, place and agent (ADR-060) | Filter by the state of a pull request | 10 | `the_dashboard_lists_agents_here_and_on_two_machines` |
+| O-A18 | Hand off a conversation to another agent (agents/codex) | Implemented: "Hand over" on a tile gives another agent what was said and done, shown to the user first (ADR-056) | None | 10 | `three_race_and_the_one_that_is_picked_lands` (reads a run's), `the_last_conversation_in_a_folder_is_found` |
 
 ## B. Workspace model
 
@@ -45,21 +45,21 @@ Orca read: 2026-12-10. Director's column last updated: 2026-12-23.
 |---|---|---|---|---|---|
 | O-B01 | One git worktree per task, background creation, start-from picker, branch naming, cleanup (model/worktrees) | Implemented: `director workspace new|list|remove` makes git worktrees on their own branches in Director's home, removes them and their merged branches, keeps unmerged ones (ADR-043); native copies remain for workers | Background creation and start-from picker in the app | 10 | `workspaces_get_copies_links_and_trusted_setup` |
 | O-B02 | Shared directories and copied gitignored files, `.worktreeinclude` (model/worktrees, model/orca-yaml) | Implemented: `copy` (and `.worktreeinclude`) and `share` in `.director/workspace.toml` (ADR-043) | None | 10 | `workspaces_get_copies_links_and_trusted_setup` |
-| O-B03 | `orca.yaml`: setup, archive, terminal defaults, issue commands (model/orca-yaml) | Partial: `.director/workspace.toml` with setup and archive commands, run only once the file is trusted (ADR-043) | Terminal defaults and issue commands | 10 | `workspaces_get_copies_links_and_trusted_setup` |
-| O-B04 | Multi-repo projects and task folders with aligned worktrees, unified source control (model/multi-repo-projects) | Missing | Project groups over several repositories with one coordinated workspace | 10 | change across two repos in one task |
+| O-B03 | `orca.yaml`: setup, archive, terminal defaults, issue commands (model/orca-yaml) | Implemented: `.director/workspace.toml` with setup and archive commands, terminals to open and the text for issues, used only once the file is trusted (ADR-043, ADR-056) | None | 10 | `workspaces_get_copies_links_and_trusted_setup`, `a_workspace_opens_its_own_terminals_once_the_user_allows_them` |
+| O-B04 | Multi-repo projects and task folders with aligned worktrees, unified source control (model/multi-repo-projects) | Partial: one task over up to six repositories, in a folder with a worktree of each, landing in all or none (ADR-059) | Saved groups of repositories; the Review page over all of them at once | 10 | `one_agent_changes_two_repositories_in_one_task` |
 | O-B05 | Quick Open (Cmd-P), omnibox, worktree jump palette (model/quick-open) | Implemented: search over projects, agents, pages, actions and files with Ctrl+K, files alone with Ctrl+P (ADR-055) | None | 10 | `keys.test.ts`; checked by hand in the app |
 | O-B06 | Environment variables and secrets from OS keychain, AWS Secrets Manager, 1Password (model/secrets-and-environment) | Implemented: model keys and project environment variables in the OS keychain, or as references to 1Password (`op://`) and AWS Secrets Manager (`aws-sm://`) fetched with the user's own `op` and `aws` each time something starts (ADR-041); handed to local terminals and `director secrets run`; to agents, to the checks of unattended runs and workers, and to other machines only when marked (ADR-038) | None | 9 | `a_secret_reaches_the_terminal_and_nothing_else`, `values_stay_in_the_keychain_and_agents_get_only_what_is_marked`, `the_checks_of_a_run_get_secrets_and_nothing_else_does`, `a_runtime_verifies_with_a_secret_and_the_cloud_never_sees_it`, `a_secret_kept_in_a_secret_manager_is_fetched_when_needed`, `references_name_where_a_value_is_kept` |
-| O-B07 | Session restore: worktrees, splits, scrollback, focused tab (model/session-restore) | Partial: terminals go on without the app and come back with what they said; each project keeps the order, sizes and columns of its grid (ADR-055) | The page and tile last in use | 10 | `a_client_that_returns_gets_what_it_missed_and_no_more`, `grid.test.ts` |
+| O-B07 | Session restore: worktrees, splits, scrollback, focused tab (model/session-restore) | Implemented: terminals go on without the app and come back with what they said; each project keeps the order, sizes and columns of its grid, and the app opens where the user was (ADR-055) | None | 10 | `a_client_that_returns_gets_what_it_missed_and_no_more`, `grid.test.ts` |
 | O-B08 | Tabs, panes, splits, pinned boundaries, tab groups (model/tabs-panes-splits) | Partial: agents and terminals side by side in one grid, to drag, size and fill the page (ADR-055) | Tabs in a tile, and an editor beside a terminal | 10 | `grid.test.ts` |
-| O-B09 | Workspace status comments and card statuses from agents (cli/worktree-checkpoints) | Partial: orchestrator messages and events | `director` command for agents to post status to their task card | 10 | agent status shows on the card |
+| O-B09 | Workspace status comments and card statuses from agents (cli/worktree-checkpoints) | Implemented: `director note` leaves a line on the agent's own tile (ADR-056) | None | 10 | `a_note_shows_with_the_terminal_it_was_left_in` |
 
 ## C. Terminal
 
 | ID | Orca feature (source) | Director today | Gap and plan | Phase | Acceptance test |
 |---|---|---|---|---|---|
-| O-C01 | xterm.js terminal with panes, tabs, search, link actions, copy context, reset (terminal) | Partial: shells and agents in tabs, local, over SSH and in WSL, with search, copy, replay after a lost connection and resizing | Split panes; links; copying a selection as context for a chat | 9 (remote) / 10 (app) | `a_terminal_goes_on_without_its_client`, `crates/director-terminal/tests/terminal.rs` |
+| O-C01 | xterm.js terminal with panes, tabs, search, link actions, copy context, reset (terminal) | Implemented: shells and agents side by side, local, over SSH and in WSL, with search, links, copy, a quote for another agent, and replay after a lost connection (ADR-055, ADR-056) | None | 9 (remote) / 10 (app) | `a_terminal_goes_on_without_its_client`, `crates/director-terminal/tests/terminal.rs`, `keyboard.test.ts` |
 | O-C02 | Agent launch commands, Quick Commands (terminal) | Implemented: quick commands and agent launches saved by project (`director commands`, the API, the app's New terminal), run in a terminal in the project's folder, here or on a machine (ADR-047) | None | 10 | `a_saved_command_is_typed_and_run`, `quick_commands_are_kept_by_name_and_checked` |
-| O-C03 | OSC 52 clipboard, inline images, kitty keyboard protocol (terminal) | Missing | xterm.js addons | 10 | TUI copy reaches the clipboard |
+| O-C03 | OSC 52 clipboard, inline images, kitty keyboard protocol (terminal) | Implemented: programs can copy but not read the clipboard, pictures, the first level of the kitty keyboard protocol (ADR-056) | None; sixel does not come through the console layer of Windows | 10 | `keyboard.test.ts`; pictures tried by hand |
 | O-C04 | Drop files and screenshots into the terminal (terminal) | Missing | Paste path or upload to remote host | 10 | dropped image path appears |
 | O-C05 | Themes, Ghostty and Warp theme import, contrast (terminal) | Missing | Theme import into the dark style | 10 | Ghostty theme imports |
 | O-C06 | Shell choice, Windows admin mode, native key bindings, floating terminal (terminal) | Missing | Shell settings; floating terminal window | 10 | PowerShell and WSL shells selectable |
@@ -147,14 +147,14 @@ Orca read: 2026-12-10. Director's column last updated: 2026-12-23.
 | O-J05 | Plugins (settings, cli/skills) | Missing | Plugin API for views and commands | 10 | sample plugin adds a view |
 | O-J06 | Floating workspace (settings) | Missing | Detachable workspace window | 10 | workspace in its own window |
 | O-J07 | Install, auto-update, RC channel, Homebrew (install) | Missing | Installers and signed updates | 12 | update applies |
-| O-J08 | Managed configuration via OS policies (managed-configuration) | Missing | Policy file per OS read at start, locking settings | 12 | locked setting cannot change |
+| O-J08 | Managed configuration via OS policies (managed-configuration) | Implemented: a policy only an administrator can write limits providers, agents, access, cloud, machines and chat services (ADR-057) | None | 12 | `what_the_administrator_forbids_is_refused_and_said`, `a_broken_policy_stops_the_program_but_not_the_report` |
 | O-J09 | Telemetry with opt-out (telemetry) | Exceeds: Director sends no product telemetry | none | — | no outbound telemetry in tests |
-| O-J10 | Logs and troubleshooting (troubleshooting) | Partial: `director doctor` | Log bundle export | 12 | bundle omits secrets |
+| O-J10 | Logs and troubleshooting (troubleshooting) | Implemented: `director doctor`, a log of Director's own errors, and `director report` (ADR-058) | None | 12 | `what_tells_who_and_with_what_is_taken_out`, `the_log_is_bounded_and_the_report_ends_with_it` |
 | O-J11 | Migrate from Conductor (migrate-from-conductor) | Equivalent: import sessions from other harnesses (Claude Code, Codex) | Conductor worktree and script import | 10 | Conductor workspace opens |
-| O-J12 | First session: three agents racing on one task, pick a winner (first-session, recipes/parallel-agents) | Partial: Orchestrator can run several workers on one item | Race mode across different agent CLIs with side-by-side diffs | 10 | three agents, one merged |
+| O-J12 | First session: three agents racing on one task, pick a winner (first-session, recipes/parallel-agents) | Implemented: two to six agents at one task, each in its own workspace; compared side by side, the picked one lands and the others are put away (ADR-056) | None | 10 | `three_race_and_the_one_that_is_picked_lands` |
 | O-J13 | Localization (settings, mobile) | Missing | UI strings catalogue | 12 | second language renders |
 | O-J14 | Status island warnings across tabs: usage limits, permissions (user request) | Implemented (Phase 6) | none | — | desktop tests |
 
 ## Totals
 
-Rows: 89. Implemented 4, Exceeds 5, Equivalent 3, Partial 34, Missing 42, Blocked 1. Phase 9 closes the remote, cloud, mobile-web, SSH, WSL, relay and agent-catalogue rows; Phase 10 the rest except installers, managed configuration and localization (Phase 12).
+Rows: 89. Implemented 35, Exceeds 5, Equivalent 3, Partial 24, Missing 21, Blocked 1. Phase 9 closes the remote, cloud, mobile-web, SSH, WSL, relay and agent-catalogue rows; Phase 10 the rest except installers, managed configuration and localization (Phase 12).

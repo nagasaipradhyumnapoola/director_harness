@@ -35,6 +35,17 @@ function unquote(s: string): string {
 
 const named = (s: string) => unquote(s.replace(/\t$/, "")).replace(/^[ab]\//, "");
 
+export function countLines(files: FileDiff[]): { added: number; removed: number } {
+  const n = { added: 0, removed: 0 };
+  for (const f of files)
+    for (const h of f.hunks)
+      for (const l of h.lines) {
+        if (l.kind === "add") n.added++;
+        if (l.kind === "del") n.removed++;
+      }
+  return n;
+}
+
 /** Reads a unified diff. How many lines a hunk has comes from its head, so
  *  a changed line that looks like a header stays a line. */
 export function parseDiff(text: string): FileDiff[] {

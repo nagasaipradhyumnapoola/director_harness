@@ -194,6 +194,28 @@ async fn agents_get_their_first_prompt_and_nothing_is_sent_for_the_user() {
     assert!(!trace.exists(), "the prompt ran as a command");
 }
 
+/// `director` is there in every terminal, and a note finds its tile.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_note_shows_with_the_terminal_it_was_left_in() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let api = Api::start(tmp.path()).await;
+    let at = format!("/projects/{}", api.project);
+    let q = json!({"name": "say", "command": "director note half way there"});
+    api.post(&format!("{at}/commands"), q).await;
+    let open = json!({"command": "say", "cols": 120, "rows": 30});
+    let t = api.post(&format!("{at}/terminals"), open).await;
+    let id = t["id"].as_str().expect("id");
+    let mut v = Value::Null;
+    for _ in 0..200 {
+        v = api.send(&format!("{at}/lanes"), None).await.1;
+        if v["notes"][id].is_object() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert_eq!(v["notes"][id]["text"], "half way there", "{v}");
+}
+
 /// Only what needs no keychain: the tests leave the user's own alone.
 #[tokio::test]
 async fn secrets_are_listed_by_name_and_a_command_keeps_its_exit_code() {

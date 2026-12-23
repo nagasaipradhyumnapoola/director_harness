@@ -1,6 +1,18 @@
 import type { Lane, LandingStep, Lanes, RunInfo, TerminalInfo } from "./api";
 import type { Tone } from "./format";
 
+/** Where the user was in a project (row O-B07). */
+export type Spot = { tab: string; active: string | null; big: string | null };
+export function readSpot(text: string | null, tabs: readonly string[]): Spot {
+  try {
+    const v = JSON.parse(text ?? "") as Partial<Spot> | null;
+    const word = (x: unknown) => (typeof x === "string" ? x : null);
+    return { tab: tabs.find((t) => t === v?.tab) ?? "agents", active: word(v?.active), big: word(v?.big) };
+  } catch {
+    return { tab: "agents", active: null, big: null };
+  }
+}
+
 /** Whoever works on the project, side by side (ADR-055): the Orchestrator,
  *  RSI, agents and shells in terminals, Director's own runs, and workspaces
  *  whose work has not landed though nobody is there any more. */
@@ -25,6 +37,11 @@ export function tilesOf(terminals: TerminalInfo[], runs: RunInfo[], lanes: Lane[
   const out: Tile[] = [...FIXED];
   const there = new Set<string>();
   for (const t of terminals) {
+    if (t.kind === "beside") {
+      // Its workspace is somebody else's tile, or one of its own.
+      if (t.running || lanes.some((l) => l.name === t.place)) out.push({ key: `terminal:${t.id}`, kind: "terminal", terminal: t });
+      continue;
+    }
     out.push({ key: `terminal:${t.id}`, kind: "terminal", terminal: t, place: t.place });
     if (t.place && t.running) there.add(t.place);
   }
@@ -38,6 +55,8 @@ export function tilesOf(terminals: TerminalInfo[], runs: RunInfo[], lanes: Lane[
     // What a bot answered is on its own page.
     if (!running && (hidden.includes(r.id) || r.what === "bot")) continue;
     if (!running && r.place && there.has(r.place)) continue;
+    // Its workspace went, as after a race: there is nothing to go on with.
+    if (!running && r.place && !lanes.some((l) => l.name === r.place)) continue;
     out.push({ key: `run:${r.place ?? r.id}`, kind: "run", run: r, place: r.place });
   }
   for (const t of out) if (t.place) there.add(t.place);
@@ -57,6 +76,13 @@ export function holdsWork(l: Lane): boolean {
 /** A workspace Director named, and nothing in it is lost with it. */
 export function goesAlong(l: Lane): boolean {
   return /-\d+$/.test(l.name) && !holdsWork(l) && !l.trouble;
+}
+
+/** The other projects a workspace is in, and whether this one leads. */
+export function alongside(l: Lane | undefined, project: string) {
+  const all = l?.together?.members ?? [];
+  const known = all.flatMap((m) => (m.project ? [{ id: m.project, name: m.name ?? m.folder }] : []));
+  return { leads: !all.length || all[0]?.project === project, others: known.filter((m) => m.id !== project), lead: known[0] };
 }
 
 export function landingUnderWay(s: LandingStep | undefined): boolean {
@@ -114,7 +140,7 @@ export function tileTitle(t: Tile): string {
     case "rsi":
       return "RSI";
     case "terminal":
-      return t.terminal.title;
+      return t.terminal.kind === "beside" ? `${t.terminal.title}, ${t.terminal.place}` : t.terminal.title;
     case "run":
       return t.run.task.split("\n")[0] || "Run";
     case "work":

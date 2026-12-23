@@ -1,4 +1,4 @@
-import { CornerDownLeft, Plus, Trash2 } from "lucide-react";
+import { ArrowRightLeft, CornerDownLeft, Plus, Trash2 } from "lucide-react";
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Guard } from "@/components/guard";
 import { Shell, useRequest } from "@/components/form";
@@ -13,6 +13,7 @@ import {
   type Layout,
   type Line,
   type Tile,
+  alongside,
   drag,
   goesAlong,
   holdsWork,
@@ -26,6 +27,7 @@ import {
 import type { Work } from "@/lib/hooks";
 import { endLine, runLines } from "@/lib/run";
 import { cn } from "@/lib/utils";
+import { Compare } from "@/views/compare";
 import { OrchestratorTile } from "@/views/orchestrator";
 import { RsiTile } from "@/views/rsi";
 import { type Frame, type Grid, GridProvider, TileFrame, useGrid } from "@/views/tile";
@@ -49,6 +51,8 @@ export function AgentGrid({
   onBig,
   onNew,
   onReview,
+  onProject,
+  onAsk,
 }: {
   client: Client;
   project: Project;
@@ -63,10 +67,13 @@ export function AgentGrid({
   onBig: (key: string | null) => void;
   onNew: Grid["onNew"];
   onReview: Grid["onReview"];
+  onProject: Grid["onProject"];
+  onAsk: Grid["onAsk"];
 }) {
   const box = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
   const [error, setError] = useState<string | null>(null);
+  const [comparing, setComparing] = useState<string | null>(null);
   const [held, setHeld] = useState<{ key: string; over: string | null } | null>(null);
 
   useEffect(() => {
@@ -99,8 +106,11 @@ export function AgentGrid({
       fail: (e) => setError(e.message),
       onNew,
       onReview,
+      onProject,
+      onAsk,
+      onCompare: setComparing,
     }),
-    [client, project, work.lanes, work.runs, work.refresh, onNew, onReview],
+    [client, project, work.lanes, work.runs, work.refresh, onNew, onReview, onProject, onAsk],
   );
 
   /** Moves a tile with the pointer: it goes where it is let go. */
@@ -154,8 +164,12 @@ export function AgentGrid({
     return onLayout({ ...layout, widths: all });
   };
 
+  // Gone once one of them landed.
+  const race = work.lanes.races?.find((r) => r.id === comparing);
+
   return (
     <GridProvider value={grid}>
+      {race && <Compare race={race} tiles={tiles} onClose={() => setComparing(null)} />}
       <div className="flex h-full min-h-0 flex-col">
         {(error ?? work.error) && (
           <div role="alert" className="flex items-center gap-3 border-b border-line px-4 py-2 text-[12px] text-danger">
@@ -313,6 +327,14 @@ function TileKind({ tile: t, frame, onHide }: { tile: Tile; frame: Frame; onHide
   }
 }
 
+/** Asks who goes on with what an agent did, in the same folder. */
+function handOver(g: Grid, workspace: string | undefined, of: { terminal: string } | { run: string }, live: boolean) {
+  void g.client.handoff(g.project.id, of).then(
+    (h) => g.onNew({ workspace, after: { ...h, ...(live && "terminal" in of ? { terminal: of.terminal } : {}) } }),
+    g.fail,
+  );
+}
+
 /** Takes a workspace away with its agent when nothing is lost with it. */
 async function tidy(g: Grid, name: string | undefined) {
   if (!name) return;
@@ -336,7 +358,7 @@ function TerminalTile({ tile, terminal: t, frame }: { tile: Tile; terminal: Term
     void g.client
       .closeTerminal(g.project.id, t.id)
       .then(g.refresh)
-      .then(() => tidy(g, t.place))
+      .then(() => (t.kind === "beside" ? undefined : tidy(g, t.place)))
       .then(g.refresh)
       .catch(g.fail);
   return (
@@ -346,18 +368,41 @@ function TerminalTile({ tile, terminal: t, frame }: { tile: Tile; terminal: Term
       title={tileTitle(tile)}
       verb={look.verb}
       asks={t.running ? t.attention?.text : undefined}
+      terminal={t.id}
       place={t.place}
       close={{ label: t.running ? "End it and close" : "Close", run: end }}
+      menu={
+        t.running && t.kind === "agent" && t.here ? (
+          <DropdownMenuItem onSelect={() => handOver(g, t.place, { terminal: t.id }, true)}>
+            <ArrowRightLeft /> Hand over to another agent
+          </DropdownMenuItem>
+        ) : undefined
+      }
       actions={
         !t.running && t.place ? (
-          <Button size="sm" className="h-6" onClick={() => g.onNew({ workspace: t.place })}>
+          <Button
+            size="sm"
+            className="h-6"
+            onClick={() =>
+              t.kind === "agent" ? handOver(g, t.place, { terminal: t.id }, true) : g.onNew({ workspace: t.place })
+            }
+          >
             Go on here
           </Button>
         ) : undefined
       }
     >
       <Suspense fallback={null}>
-        <Screen client={g.client} project={g.project.id} terminal={t} active={frame.active} onEnded={() => void g.refresh()} />
+        <Screen
+          client={g.client}
+          project={g.project.id}
+          terminal={t}
+          active={frame.active}
+          onEnded={() => void g.refresh()}
+          onAsk={(text) => g.onAsk(`From the terminal of ${tileTitle(tile)}:\n\n${text}\n\n`)}
+          onGive={(text) => g.onNew({ task: `From the terminal of ${tileTitle(tile)}:\n\n${text}\n\n` })}
+          onFail={g.fail}
+        />
       </Suspense>
     </TileFrame>
   );
@@ -456,6 +501,13 @@ function RunTile({
       verb={look.verb}
       place={run.place}
       busy={running}
+      menu={
+        running ? undefined : (
+          <DropdownMenuItem onSelect={() => handOver(g, run.place, { run: run.id }, false)}>
+            <ArrowRightLeft /> Hand over to another agent
+          </DropdownMenuItem>
+        )
+      }
       close={
         running
           ? { label: "Stop it", run: () => void g.client.cancelRun(g.project.id, run.id).then(g.refresh, g.fail) }
@@ -557,6 +609,8 @@ function WorkTile({ tile, frame }: { tile: Extract<Tile, { kind: "work" }>; fram
     [g, tile.place, run],
   );
   const holds = lane && holdsWork(lane);
+  const span = alongside(lane, g.project.id);
+  const leader = span.leads ? undefined : span.lead;
   return (
     <TileFrame
       frame={frame}
@@ -584,23 +638,33 @@ function WorkTile({ tile, frame }: { tile: Extract<Tile, { kind: "work" }>; fram
         ) : (
           <div className="text-text-3">Nothing changed here yet.</div>
         )}
-        <Button size="sm" className="self-start" onClick={() => g.onNew({ workspace: tile.place })}>
-          <Plus /> Start an agent here
-        </Button>
+        {leader ? (
+          <>
+            <div className="text-text-3">One task over several projects. It is worked on from {leader.name}.</div>
+            <Button size="sm" className="self-start" onClick={() => g.onProject(leader.id)}>
+              Go to {leader.name}
+            </Button>
+          </>
+        ) : (
+          <Button size="sm" className="self-start" onClick={() => g.onNew({ workspace: tile.place })}>
+            <Plus /> Start an agent here
+          </Button>
+        )}
       </div>
       {removing && (
         <Shell
           title={`Remove ${tile.place}?`}
-          text={
+          text={`${
             holds
               ? `Its folder goes, with changes to ${lane.files.length === 1 ? "1 file" : `${lane.files.length} files`} that have not landed. This cannot be undone.`
               : "Its folder goes. It holds nothing the project does not have."
-          }
-          action="Remove"
+          }${span.others.length ? ` It goes from ${span.others.map((o) => o.name).join(", ")} as well.` : ""}`}
+          // What stopped it is said; the user may not mind.
+          action={error ? "Remove anyway" : "Remove"}
           danger
           busy={busy}
           error={error}
-          onAction={() => void drop(!!holds)}
+          onAction={() => void drop(!!holds || !!error)}
           onClose={() => setRemoving(false)}
         />
       )}

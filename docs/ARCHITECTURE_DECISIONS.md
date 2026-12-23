@@ -596,3 +596,51 @@ Format: context → decision → consequences. Status `accepted` unless noted. D
   - Tiles are moved with pointer events: Tauri takes HTML5 drag and drop on Windows for files.
   - A view that fails is shown as such in its own place, and the rest goes on.
 - **Consequences:** tabs inside a tile, and an editor beside a terminal, are not built (rows O-B07, O-B08).
+
+## ADR-056 Race mode, handing over, notes, and what a terminal can do
+
+- **Date:** 2026-12-24. **Context:** rows O-J12, O-A18, O-B09, O-B07, O-C01, O-C03 and O-B03 of the parity matrix: several agents at one task, one agent going on where another stopped, and terminals that agent CLIs feel at home in.
+- **Decision:**
+  - **A race** is two to six agents at the same task, each in a workspace of its own. Their changes are compared side by side; the one the user picks lands like any other work, and the others are put away once it did. Their work stays on their branches.
+  - **Handing over** gives another agent what was said and done so far, at most 12,000 characters, because it may have to fit on a command line. The user sees it and chooses who gets it. Director reads the last conversation of that agent in that folder, leaves out what looks like a secret and what the agent hides, and labels it as reconstructed.
+  - **An agent can leave one line on its tile** with `director note`. It is plain text of at most 160 characters, the newest takes the place of the one before, and it asks for nothing.
+  - **A program in a terminal may write to the clipboard but never read it** (OSC 52): what the user copied elsewhere is none of its business. In a tile that is not in front, the copy is offered instead of made.
+  - **Links** open only on a click with the modifier key, and only `http` and `https`. **Pictures** are shown, within a memory limit. The **kitty keyboard protocol** is spoken at its first level, which tells Shift+Enter from Enter; that is what agent CLIs ask for.
+  - **What a terminal shows can be given to another agent** as a quote that its content cannot end early.
+  - **`.director/workspace.toml`** can also name terminals to open beside an agent, and the text a task made from an issue starts with. As with its other commands, nothing of it is used until the user has read and allowed the file, and again after it changes.
+- **Consequences:** on Windows, sixel pictures do not come through the console layer of the system; other formats do. When a tile changes its size the program draws itself anew, and earlier pictures go.
+
+## ADR-057 What an administrator allows
+
+- **Date:** 2026-12-24. **Context:** a company wants to say which providers, agents and services may be used on its computers (row O-J08).
+- **Decision:**
+  - **One policy**, where only an administrator can write: the registry under `HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Director` on Windows, `/Library/Application Support/Director` on macOS, `/etc/director` on Linux. It limits providers and their addresses, agents, full access, the cloud, other machines and chat services.
+  - **It only forbids.** What is left out is allowed. A second policy can be named with an environment variable, and it can only forbid more.
+  - **A policy that cannot be read, or says something unknown, stops Director.** A typo must not switch a rule off. `director report` still works, so that the user can say what is wrong.
+  - **It is checked where the thing is done**, in the CLI and the API alike, not only hidden in the app. The app says what is not allowed, and whom to ask, before the user tries.
+- **Consequences:** this keeps honest users within the rules. It is not a wall: a plain shell in a terminal can still start any program, and a user with administrator rights can change the policy.
+
+## ADR-058 A log and a report
+
+- **Date:** 2026-12-24. **Context:** when something goes wrong, whoever helps needs to know what (row O-J10). Director sends no telemetry.
+- **Decision:** Director logs its own errors, and only those, in one file of at most 512 KB with one older part. `director report`, and "Report a problem" in the app, make a text of versions, settings by name and the end of that log. Tasks, chats, files, terminals and keys are not in it. What looks like a key, an address with a login, an email address or the user's folder is taken out when it is written to the log and again when the report is made. The user reads it and sends it; Director never does.
+- **Consequences:** finding secrets by their shape misses those that have none. That is why the user sees the report first.
+
+## ADR-059 One task over several repositories
+
+- **Date:** 2026-12-24. **Context:** a change to a server and its client is one task in two repositories (row O-B04).
+- **Decision:**
+  - **A task folder** holds a worktree of each repository, all on a branch of the same name. The agent works in that folder. One project leads: the agent's tile is there, and the other projects show where it is.
+  - **It lands in all or in none.** Each repository is merged with its newest state and checked with its own trusted checks. Only when all are ready does any of them move forward. When one collides or fails, the agent gets that to settle, as for a single repository (ADR-054).
+  - **What the agent wrote beside the repositories** belongs to none of them. It is named when the task lands, and stays in the folder.
+  - At most six repositories; agents in terminals only; not together with a race.
+- **Consequences:** git cannot move two repositories in one step. When one of them cannot move, those that did are taken back; if the computer stops in the moment between, one has moved and the other has not. The Review page shows one project at a time.
+
+## ADR-060 Every running agent on one page
+
+- **Date:** 2026-12-24. **Context:** the page of a project shows its agents (ADR-055). With several projects and machines, the user also wants to know who is at work anywhere (row O-A17).
+- **Decision:**
+  - **"Running" lists agents over all projects**, on this computer and on connected machines, in three columns: needs you, working, done. A card leads to the agent's own tile, and that is all it does: what can be done with an agent stays in one place.
+  - **The state is worked out from what is there**, not reported by the agent: a question or a bell, how it ended, and when it last said something. An agent that ended with an error counts as needing the user, not as done.
+  - Idle agents are hidden until asked for. Plain shells are not agents and are not listed.
+- **Consequences:** an agent CLI that waits without a bell or a notice looks idle. There is no filter by the state of a pull request.

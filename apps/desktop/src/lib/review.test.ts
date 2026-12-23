@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fileTree, lanes, parseDiff, preview, who } from "./review";
+import { countLines, fileTree, lanes, parseDiff, preview, who } from "./review";
 
 describe("review", () => {
   it("numbers the lines of a diff, whatever they look like", () => {
@@ -75,5 +75,12 @@ describe("review", () => {
     expect(preview("a/B.PNG")).toEqual({ kind: "image", type: "image/png" });
     expect(preview("i.html")).toEqual({ kind: "page" });
     expect(preview("a.rs")).toBeNull();
+  });
+});
+
+describe("countLines", () => {
+  it("counts what came and went over all files", () => {
+    const d = "--- a/x\n+++ b/x\n@@ -1,2 +1,3 @@\n a\n-b\n+c\n+d\n";
+    expect(countLines(parseDiff(`diff --git a/x b/x\n${d}diff --git a/y b/y\n${d}`))).toEqual({ added: 4, removed: 2 });
   });
 });

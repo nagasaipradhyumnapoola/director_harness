@@ -4,6 +4,7 @@
 //! They belong to the server, so one goes on when the view that showed it
 //! is closed, and ends with the server.
 
+use director_contracts::managed::{self, Managed};
 use std::ffi::OsString;
 
 use axum::extract::ws::{CloseFrame, Message as WsMessage, WebSocket, WebSocketUpgrade};
@@ -16,7 +17,7 @@ use director_agents::{detect, shim};
 use director_core::home::Project;
 use director_core::quick_commands::{self, QuickCommand};
 use director_core::secrets::{self, For, Place, Who};
-use director_core::worktrees;
+use director_core::{together, worktrees};
 use director_terminal::{Attached, Event, Info, Size, Spec, TerminalError};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -109,14 +110,15 @@ fn shells() -> Vec<Shell> {
 }
 
 async fn launchers() -> ApiResult {
-    let v = tokio::task::spawn_blocking(|| {
+    let allowed = Managed::now().map_err(ApiError::refused)?;
+    let v = tokio::task::spawn_blocking(move || {
         let shells: Vec<Value> = shells()
             .iter()
             .map(|s| json!({"id": s.id, "name": s.name}))
             .collect();
         let agents: Vec<Value> = AGENTS
             .iter()
-            .filter(|a| a.tui.is_some())
+            .filter(|a| a.tui.is_some() && allowed.allows_agent(a.id))
             .map(|a| json!({"id": a.id, "name": a.name, "installed": interface(a).is_some()}))
             .collect();
         json!({"shells": shells, "agents": agents})
@@ -157,7 +159,7 @@ async fn list(
     Ok(Json(v))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 struct Open {
     /// A shell's id; the usual one when neither this nor `agent` is given.
     shell: Option<String>,
@@ -173,6 +175,9 @@ struct Open {
     /// Make that workspace first; without a name, it gets one.
     #[serde(default)]
     new_workspace: bool,
+    /// Other projects the task is over as well, by id (ADR-059).
+    #[serde(default)]
+    together: Vec<String>,
     /// The recipe's setup instead of a shell.
     setup: Option<Setup>,
     /// The most memory its programs may use together, in MB.
@@ -240,7 +245,16 @@ async fn open(
         }
     }
     let named = b.workspace.take().filter(|w| !w.is_empty());
-    let mut made = None;
+    let mut all = vec![p.clone()];
+    for id in &b.together {
+        all.push(project(&s, id)?);
+    }
+    if all.len() > 1 && !b.new_workspace {
+        return Err(ApiError::bad(
+            "a task over several projects is in a new workspace",
+        ));
+    }
+    let mut made = Vec::new();
     let place = if b.new_workspace || named.is_some() {
         if b.host.is_some() || b.setup.is_some() {
             return Err(ApiError::bad("a workspace is on this computer"));
@@ -249,23 +263,34 @@ async fn open(
             Some(n) => (n, None),
             None => {
                 let like = b.agent.as_deref().unwrap_or("work");
-                let n = lanes::free_name(&s, &p, like).await?;
+                let n = lanes::free_in(&s, &all, like).await?;
                 (n.as_str().to_owned(), Some(n))
             }
         };
-        let path = if b.new_workspace {
+        if b.new_workspace {
             // Before the folder is there: an agent that is not installed
             // would leave it behind.
             here(&p, &b)?;
-            let c = worktrees::create(&s.0.home, &p.repo, &name, None)
-                .await
-                .map_err(ApiError::bad)?;
-            let path = c.workspace.path.clone();
-            made = Some(c);
-            path
-        } else {
-            super::review::folder(&s, &p, Some(&name)).await?
-        };
+            if all.len() > 1 {
+                let repos: Vec<PathBuf> = all.iter().map(|p| p.repo.clone()).collect();
+                made = together::create(&s.0.home, &name, &repos)
+                    .await
+                    .map_err(ApiError::bad)?
+                    .1;
+            } else {
+                made = vec![
+                    worktrees::create(&s.0.home, &p.repo, &name, None)
+                        .await
+                        .map_err(ApiError::bad)?,
+                ];
+            }
+        }
+        let path = lanes::work_folder(&s, &p, &name).await?;
+        if let Some(asked) = b.prompt.as_mut().filter(|t| !t.trim().is_empty())
+            && let Some(t) = together::find(&s.0.home, &p.repo, &name).map_err(ApiError::bad)?
+        {
+            *asked = format!("{}\n\n{asked}", t.brief());
+        }
         if let Some(asked) = b.prompt.as_mut().filter(|t| !t.trim().is_empty())
             && let Some(note) = lanes::neighbours(&s, &p, &name).await
         {
@@ -279,21 +304,7 @@ async fn open(
     let mut spec = match (&b.setup, &b.host) {
         (Some(set), _) => setup(&s, &p, set, b.size)?,
         (None, Some(h)) => on_host(&s, &p, h, &b)?,
-        (None, None) => {
-            let mut spec = here(&p, &b)?;
-            spec.env = secrets::env(&p.state_dir, s.0.keys.as_ref(), b.gets(), Place::Here)
-                .map_err(ApiError::bad)?
-                .into_iter()
-                .map(|(k, v)| (k, v.into()))
-                .collect();
-            // An agent runs as the account the user chose for it (ADR-044).
-            if let Some(a) = &b.agent {
-                spec.env.extend(
-                    director_agents::settings::launch_env(&s.0.home, a).map_err(ApiError::bad)?,
-                );
-            }
-            spec
-        }
+        (None, None) => with_env(&s, &p, &b)?,
     };
     if let Some((name, path)) = place {
         spec.cwd = Some(plain(&path));
@@ -305,10 +316,79 @@ async fn open(
         spec.submit = true;
     }
     let mut v = json!(s.0.terminals.open(spec)?);
-    if let Some(c) = made {
+    for (p, c) in all.iter().zip(&made) {
+        beside(&s, p, c);
+    }
+    if let Some(c) = made.first() {
         v["created"] = json!(c);
     }
     Ok(Json(v))
+}
+
+/// A program on this computer with what the user gives it.
+fn with_env(s: &AppState, p: &Project, b: &Open) -> Result<Spec, ApiError> {
+    let mut spec = here(p, b)?;
+    spec.env = secrets::env(&p.state_dir, s.0.keys.as_ref(), b.gets(), Place::Here)
+        .map_err(ApiError::bad)?
+        .into_iter()
+        .map(|(k, v)| (k, v.into()))
+        .collect();
+    spec.also_on_path = with_director(&s.0.exe);
+    // An agent runs as the account the user chose for it (ADR-044).
+    if let Some(a) = &b.agent {
+        spec.env
+            .extend(director_agents::settings::launch_env(&s.0.home, a).map_err(ApiError::bad)?);
+    }
+    Ok(spec)
+}
+
+/// Terminals that belong to their workspace and end with it.
+pub(super) const BESIDE: &str = "beside";
+
+/// Opens the terminals the workspace file names for a new workspace. Its
+/// agent starts whether they do or not: one that fails says so in the inbox.
+pub(super) fn beside(s: &AppState, p: &Project, made: &worktrees::Created) {
+    let name = &made.workspace.name;
+    for t in &made.terminals {
+        let title = t.title.clone().unwrap_or_else(|| t.command.clone());
+        let opened = with_env(s, p, &Open::default()).and_then(|mut spec| {
+            spec.kind = BESIDE.into();
+            spec.title = title.clone();
+            spec.prefill = Some(t.command.clone());
+            spec.submit = true;
+            spec.cwd = Some(plain(&made.workspace.path));
+            spec.place = Some(name.clone());
+            Ok(s.0.terminals.open(spec)?)
+        });
+        if let Err(e) = opened {
+            lanes::say(s, p, name, format!("{title} was not opened: {}", e.1));
+        }
+    }
+}
+
+/// Ends the terminals that came with a workspace, and waits for them: while
+/// one is in the folder, Windows does not let it go.
+pub(super) async fn end_beside(s: &AppState, p: &Project, name: &str) {
+    let its: Vec<Info> =
+        s.0.terminals
+            .list()
+            .into_iter()
+            .filter(|t| t.kind == BESIDE && t.running && t.owner == p.id())
+            .filter(|t| t.place.as_deref() == Some(name))
+            .collect();
+    let ended = || {
+        its.iter()
+            .all(|t| s.0.terminals.info(&t.id).is_ok_and(|i| !i.running))
+    };
+    for t in &its {
+        let _ = s.0.terminals.close(&t.id);
+    }
+    for _ in 0..50 {
+        if its.is_empty() || ended() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
 }
 
 async fn list_commands(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> ApiResult {
@@ -383,7 +463,15 @@ async fn remove_secret(
     }
 }
 
+/// Where `director` is, for terminals: it can be run in each, also where
+/// only the app is installed.
+fn with_director(exe: &Path) -> Option<PathBuf> {
+    let named = exe.file_stem().is_some_and(|n| n == "director");
+    named.then(|| exe.parent().map(plain)).flatten()
+}
+
 fn agent(id: &str) -> Result<&'static AgentSpec, ApiError> {
+    managed::check_agent(id, false).map_err(ApiError::refused)?;
     find(id)
         .filter(|a| a.tui.is_some())
         .ok_or_else(|| ApiError::bad(format!("no agent `{id}` with an interface of its own")))
@@ -417,8 +505,10 @@ fn here(p: &Project, b: &Open) -> Result<Spec, ApiError> {
         size: b.size,
         prefill: None,
         submit: false,
+        also_on_path: None,
         memory_limit: b.memory()?,
         here: true,
+        host: None,
         place: None,
     };
     if let Some(id) = &b.agent {
@@ -510,9 +600,11 @@ fn setup(s: &AppState, p: &Project, b: &Setup, size: Size) -> Result<Spec, ApiEr
         size,
         prefill: None,
         submit: false,
+        also_on_path: None,
         memory_limit: None,
         // The setup itself runs on the machine.
         here: b.host.is_none(),
+        host: b.host.clone(),
         place: None,
     })
 }
@@ -560,8 +652,10 @@ fn on_host(s: &AppState, p: &Project, host: &str, b: &Open) -> Result<Spec, ApiE
         size: b.size,
         prefill,
         submit: false,
+        also_on_path: None,
         memory_limit: limit,
         here: false,
+        host: Some(host.to_owned()),
         place: None,
     })
 }

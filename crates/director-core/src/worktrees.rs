@@ -39,12 +39,68 @@ pub struct Config {
     /// pass on the merged result.
     #[serde(default)]
     pub checks: Vec<String>,
+    /// Opened in each new workspace, beside its agent.
+    #[serde(default)]
+    pub terminals: Vec<Tab>,
+    /// Said to an agent that starts on an issue, before the issue itself.
+    /// `{{url}}` and `{{key}}` are the issue's.
+    #[serde(default)]
+    pub issue_task: Option<String>,
     /// Put before the workspace's name to make its branch.
     #[serde(default)]
     pub branch_prefix: Option<String>,
 }
 
+/// A terminal of a workspace: a shell in it that runs one command.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Tab {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    pub command: String,
+}
+
+/// Each is a tile next to the agents.
+const MOST_TABS: usize = 6;
+
 impl Config {
+    /// Whether it says anything that waits for the user's trust.
+    pub fn acts(&self) -> bool {
+        !(self.setup.is_empty()
+            && self.archive.is_empty()
+            && self.checks.is_empty()
+            && self.terminals.is_empty()
+            && self.issue_task.is_none())
+    }
+
+    fn check(&self) -> Result<(), String> {
+        if self.terminals.len() > MOST_TABS {
+            return Err(format!("{FILE}: at most {MOST_TABS} terminals"));
+        }
+        for t in &self.terminals {
+            let title = t.title.as_deref().unwrap_or("x");
+            let odd = |s: &str| s.trim().is_empty() || s.chars().any(char::is_control);
+            if odd(&t.command) || odd(title) || title.chars().count() > 60 {
+                return Err(format!(
+                    "{FILE}: a terminal has a command of one line, and a title of at most 60 characters"
+                ));
+            }
+        }
+        // The title of an issue is anybody's, so it is not put among what
+        // the project itself says.
+        let said = self.issue_task.as_deref().unwrap_or_default();
+        if said
+            .replace("{{url}}", "")
+            .replace("{{key}}", "")
+            .contains("{{")
+        {
+            return Err(format!(
+                "{FILE}: issue_task knows {{{{url}}}} and {{{{key}}}} only"
+            ));
+        }
+        Ok(())
+    }
+
     fn prefix(&self) -> &str {
         self.branch_prefix.as_deref().unwrap_or("director/")
     }
@@ -72,7 +128,23 @@ pub fn load(repo: &Path) -> Result<(Config, String), String> {
     {
         return Err(format!("{FILE}: branch_prefix is not a branch name"));
     }
+    c.check()?;
     Ok((c, text))
+}
+
+/// What the project says to an agent that starts on an issue, once the user
+/// trusts its workspace file.
+pub fn issue_task(home: &Path, repo: &Path, key: &str, url: &str) -> Result<String, String> {
+    let (c, text) = load(repo)?;
+    Ok(match c.issue_task {
+        Some(t) if trusted(home, repo, &text) => {
+            format!(
+                "{}\n\n",
+                t.replace("{{url}}", url).replace("{{key}}", key).trim()
+            )
+        }
+        _ => String::new(),
+    })
 }
 
 fn project_key(repo: &Path) -> Result<String, String> {
@@ -128,6 +200,8 @@ pub struct Created {
     pub setup: Vec<Ran>,
     /// There were setup commands, and the file was not trusted.
     pub setup_skipped: bool,
+    /// To be opened in it; none while the file is not trusted.
+    pub terminals: Vec<Tab>,
 }
 
 #[derive(Debug, Serialize)]
@@ -137,7 +211,7 @@ pub struct Ran {
     pub output: String,
 }
 
-fn check_name(name: &str) -> Result<(), String> {
+pub(crate) fn check_name(name: &str) -> Result<(), String> {
     let ok = !name.is_empty()
         && name.len() <= 64
         && !name.starts_with(['-', '.'])
@@ -341,17 +415,31 @@ pub async fn create(
     from: Option<&str>,
 ) -> Result<Created, String> {
     check_name(name)?;
+    let path = root(home, repo)?.join(name);
+    if path.exists() || crate::together::taken(home, name) {
+        return Err(format!("there is already a workspace called {name}"));
+    }
+    create_at(home, repo, name, from, &path).await
+}
+
+/// Makes it in the folder `path`, which is not there yet.
+pub(crate) async fn create_at(
+    home: &Path,
+    repo: &Path,
+    name: &str,
+    from: Option<&str>,
+    path: &Path,
+) -> Result<Created, String> {
     let (c, text) = load(repo)?;
     if let Some(f) = from
         && (f.starts_with('-') || f.chars().any(char::is_control))
     {
         return Err(format!("{f:?} is not something to start from"));
     }
-    let path = root(home, repo)?.join(name);
-    if path.exists() {
+    if list(home, repo).await?.iter().any(|w| w.name == name) {
         return Err(format!("there is already a workspace called {name}"));
     }
-    std::fs::create_dir_all(path.parent().unwrap_or(&path)).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(path.parent().unwrap_or(path)).map_err(|e| e.to_string())?;
     let branch = format!("{}{name}", c.prefix());
     let p = path.to_string_lossy().into_owned();
     let mine = turn(home, repo).await?;
@@ -369,6 +457,7 @@ pub async fn create(
     )
     .await?;
     drop(mine);
+    forget_note(home, repo, name);
     let mut copied = Vec::new();
     for item in &c.copy {
         let (src, rel) = inside(repo, item)?;
@@ -389,7 +478,7 @@ pub async fn create(
     }
     let ok = trusted(home, repo, &text);
     let setup = if ok {
-        run_all(&c.setup, &path).await
+        run_all(&c.setup, path).await
     } else {
         Vec::new()
     };
@@ -404,6 +493,7 @@ pub async fn create(
         shared,
         setup,
         setup_skipped: !ok && !c.setup.is_empty(),
+        terminals: if ok { c.terminals } else { Vec::new() },
     })
 }
 
@@ -411,6 +501,9 @@ pub async fn create(
 pub async fn list(home: &Path, repo: &Path) -> Result<Vec<Info>, String> {
     let r = root(home, repo)?;
     let r = r.canonicalize().unwrap_or(r);
+    // Those of a task over several repositories lie together (ADR-059).
+    let shared = crate::together::base(home);
+    let shared = shared.canonicalize().unwrap_or(shared);
     let text = listed(repo).await?;
     let mut out = Vec::new();
     for block in text.split("\n\n") {
@@ -428,9 +521,17 @@ pub async fn list(home: &Path, repo: &Path) -> Result<Vec<Info>, String> {
         }
         let Some(p) = path else { continue };
         let canon = p.canonicalize().unwrap_or_else(|_| p.clone());
-        if canon.parent() == Some(r.as_path()) {
+        let up = canon.parent();
+        let named = if up == Some(r.as_path()) {
+            Some(canon.as_path())
+        } else if up.and_then(Path::parent) == Some(shared.as_path()) {
+            up
+        } else {
+            None
+        };
+        if let Some(named) = named {
             out.push(Info {
-                name: canon
+                name: named
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default(),
@@ -451,10 +552,58 @@ pub struct Removed {
     pub branch: Option<String>,
 }
 
+/// What the last agent in a workspace of that name said of itself.
+fn forget_note(home: &Path, repo: &Path, name: &str) {
+    if let Some(on) = root(home, repo)
+        .ok()
+        .and_then(|r| crate::notes::On::workspace(&r, name))
+    {
+        crate::notes::clear(home, &on);
+    }
+}
+
+/// Whether workspace `name` holds something no commit has, other than what
+/// it was given.
+pub(crate) async fn unsaved(home: &Path, repo: &Path, name: &str) -> Result<bool, String> {
+    let (c, _) = load(repo)?;
+    let Some(w) = list(home, repo).await?.into_iter().find(|w| w.name == name) else {
+        return Ok(false);
+    };
+    let text = git(&w.path, &["status", "--porcelain", "-z"]).await?;
+    Ok(text.split('\0').filter(|l| l.len() > 3).any(|l| {
+        let path = l[3..].trim_end_matches('/');
+        !(l.starts_with("??") && c.share.iter().any(|s| s.trim_matches('/') == path))
+    }))
+}
+
 /// Removes workspace `name`: archive commands (when trusted), then its
 /// shared links, then the worktree. Its branch goes too when it is merged
-/// and `keep_branch` is not set; unmerged work is kept on it.
+/// and `keep_branch` is not set; unmerged work is kept on it. One that is
+/// part of a task over several repositories goes with all the others.
 pub async fn remove(
+    home: &Path,
+    repo: &Path,
+    name: &str,
+    keep_branch: bool,
+    force: bool,
+) -> Result<Removed, String> {
+    check_name(name)?;
+    let Some(task) = crate::together::find(home, repo, name)? else {
+        return remove_one(home, repo, name, keep_branch, force).await;
+    };
+    let mut its = None;
+    let mut archive = Vec::new();
+    for (m, mut r) in crate::together::remove(home, &task, keep_branch, force).await? {
+        archive.append(&mut r.archive);
+        if task.of(repo) == Some(&m) {
+            its = Some(r);
+        }
+    }
+    let r = its.ok_or("it was not removed")?;
+    Ok(Removed { archive, ..r })
+}
+
+pub(crate) async fn remove_one(
     home: &Path,
     repo: &Path,
     name: &str,
@@ -498,6 +647,7 @@ pub async fn remove(
     args.extend(["--", p.as_str()]);
     let _mine = turn(home, repo).await?;
     git(repo, &args).await?;
+    forget_note(home, repo, name);
     let mut branch_deleted = false;
     if let Some(b) = w.branch.as_deref().filter(|_| !keep_branch) {
         branch_deleted = git(repo, &["branch", "-d", "--", b]).await.is_ok();
@@ -510,10 +660,41 @@ pub async fn remove(
 }
 
 #[cfg(test)]
-mod tests {
+#[allow(clippy::unwrap_used)]
+pub(crate) mod tests {
     use super::*;
 
-    fn sh(dir: &Path, args: &[&str]) {
+    #[test]
+    fn terminals_and_what_is_said_of_an_issue_wait_for_trust() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (home, repo) = (tmp.path().join("home"), tmp.path().join("repo"));
+        std::fs::create_dir_all(repo.join(".director")).unwrap();
+        let write = |t: &str| std::fs::write(repo.join(FILE), t).unwrap();
+        let text = "issue_task = 'Read CONTRIBUTING.md, then {{key}}: {{url}}'\n\
+                    [[terminals]]\ntitle = 'Server'\ncommand = 'npm run dev'\n";
+        write(text);
+        let (c, _) = load(&repo).unwrap();
+        assert!(c.acts());
+        assert_eq!(c.terminals[0].command, "npm run dev");
+        let said = || issue_task(&home, &repo, "7", "https://example.com/7").unwrap();
+        assert_eq!(said(), "");
+        trust(&home, &repo, text).unwrap();
+        assert_eq!(
+            said(),
+            "Read CONTRIBUTING.md, then 7: https://example.com/7\n\n"
+        );
+        for bad in [
+            "issue_task = '{{title}}'",
+            "[[terminals]]\ncommand = ' '",
+            "[[terminals]]\ncommand = \"a\\nb\"",
+            "[[terminals]]\ntitle = 'x'",
+        ] {
+            write(bad);
+            assert!(load(&repo).is_err(), "{bad}");
+        }
+    }
+
+    pub(crate) fn sh(dir: &Path, args: &[&str]) {
         let ok = std::process::Command::new("git")
             .arg("-C")
             .arg(dir)

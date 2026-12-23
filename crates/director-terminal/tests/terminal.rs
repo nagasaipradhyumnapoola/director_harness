@@ -23,8 +23,10 @@ fn spec(program: &str, args: &[&str]) -> Spec {
         size: SIZE,
         prefill: None,
         submit: false,
+        also_on_path: None,
         memory_limit: None,
         here: true,
+        host: None,
         place: None,
     }
 }

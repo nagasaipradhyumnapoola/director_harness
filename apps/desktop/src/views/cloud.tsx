@@ -2,7 +2,6 @@ import {
   ArrowDownToLine,
   ArrowUpFromLine,
   Check,
-  Cloud as CloudIcon,
   ChartLine,
   ExternalLink,
   HardDrive,
@@ -15,6 +14,7 @@ import {
 import { useCallback, useEffect, useState } from "react";
 import { LiveDot, PixelGlyph } from "@/components/glyph";
 import { Button } from "@/components/ui/button";
+import { ManagedNote, useManaged } from "@/components/managed";
 import { Input } from "@/components/ui/input";
 import type { CloudJob, CloudView as View, Client, Costs, HostList, HostProbe, MachineRow, Project, PushPlan } from "@/lib/api";
 import { ending, heading, jobLook, known, money, relationLook, setupSteps, shownPath, size, spentOn, split, type StepId, syncChoice, syncValue } from "@/lib/cloud";
@@ -57,6 +57,7 @@ export function CloudView({ client, project }: { client: Client; project: Projec
   const [error, setError] = useState<string | null>(null);
   const [open, setOpen] = useState<Open | null>(null);
 
+  const policy = useManaged(client)?.policy;
   const load = useCallback(async () => {
     try {
       const c = await client.cloud(project.id);
@@ -146,7 +147,8 @@ export function CloudView({ client, project }: { client: Client; project: Projec
 
   const look = v.connected ? relationLook(v) : null;
   const steps = setupSteps(v);
-  const next = steps.find((s) => !s.done);
+  // What is not allowed is not offered; what is connected already still shows.
+  const next = policy?.cloud === false && !v.connected ? undefined : steps.find((s) => !s.done);
   const doStep = (id: StepId) => {
     if (id === "storage") setOpen({ what: "storage" });
     else if (id === "push") void push();
@@ -156,13 +158,14 @@ export function CloudView({ client, project }: { client: Client; project: Projec
 
   return (
     <div className="flex h-full min-h-0 flex-col">
+      <ManagedNote client={client} part="cloud" />
       <header className="flex items-center gap-3 border-b border-line px-5 py-3">
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2 text-[14px] font-semibold text-text-1">
             {look && <LiveDot tone={look.tone} />} {look ? look.label : "This project is only on this computer"}
           </div>
           <div className="truncate text-[12px] text-text-3">
-            {look ? look.hint : "Connect storage you own to continue it on another machine or from your phone."}
+            {look ? look.hint : next && "Connect storage you own to continue it on another machine or from your phone."}
           </div>
         </div>
         {busy && (
@@ -170,7 +173,8 @@ export function CloudView({ client, project }: { client: Client; project: Projec
             <PixelGlyph tone="shipping" size={12} /> {busy}
           </span>
         )}
-        {v.connected ? (
+        {/* Until the first push, the steps below have the button for it. */}
+        {v.connected && next?.id !== "push" && (
           <>
             <Button onClick={() => void catchUp()} disabled={!!busy}>
               <ArrowDownToLine /> Catch Up
@@ -179,10 +183,6 @@ export function CloudView({ client, project }: { client: Client; project: Projec
               <ArrowUpFromLine /> Push to Cloud
             </Button>
           </>
-        ) : (
-          <Button variant="default" onClick={() => setOpen({ what: "storage" })}>
-            <CloudIcon /> Set up
-          </Button>
         )}
       </header>
 
@@ -261,8 +261,8 @@ export function CloudView({ client, project }: { client: Client; project: Projec
           busy={!!busy}
           client={client}
           project={project}
-          onAdd={() => setOpen({ what: "host" })}
-          onCreate={() => setOpen({ what: "machine" })}
+          onAdd={policy?.hosts === false || next?.id === "runtime" ? undefined : () => setOpen({ what: "host" })}
+          onCreate={policy?.hosts === false ? undefined : () => setOpen({ what: "machine" })}
           onDeploy={(host) => setOpen({ what: "deploy", host })}
           onUndeploy={(host) => setOpen({ what: "undeploy", host })}
           onStop={(host) =>
@@ -611,8 +611,9 @@ function MachinesPanel({
   busy: boolean;
   client: Client;
   project: Project;
-  onAdd: () => void;
-  onCreate: () => void;
+  /** Nothing where it is offered elsewhere on the page, or not allowed. */
+  onAdd?: () => void;
+  onCreate?: () => void;
   onDeploy: (host: string) => void;
   onUndeploy: (host: string) => void;
   onStop: (host: string) => void;
@@ -635,12 +636,16 @@ function MachinesPanel({
       title="Machines"
       aside={
         <span className="flex gap-1">
-          <Button size="sm" variant="ghost" onClick={onAdd} disabled={busy}>
-            <Plus /> Connect one
-          </Button>
-          <Button size="sm" variant="ghost" onClick={onCreate} disabled={busy}>
-            <Wallet /> Create in my cloud
-          </Button>
+          {onAdd && (
+            <Button size="sm" variant="ghost" onClick={onAdd} disabled={busy}>
+              <Plus /> Connect one
+            </Button>
+          )}
+          {onCreate && (
+            <Button size="sm" variant="ghost" onClick={onCreate} disabled={busy}>
+              <Wallet /> Create in my cloud
+            </Button>
+          )}
         </span>
       }
     >

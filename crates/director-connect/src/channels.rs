@@ -10,6 +10,7 @@
 //! What comes in is text by other people. Whether they may ask is not
 //! decided here but by `director_core::bots::ask`.
 
+use director_contracts::managed::{self, Ability};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -145,6 +146,8 @@ impl<'a> Line<'a> {
     ) -> Result<Self, Trouble> {
         let service = channel.service;
         let own = |default: &str| -> Result<At, Trouble> {
+            managed::check(Ability::ChatServices)
+                .map_err(|e| Trouble::other(service.as_str(), e))?;
             let url = channel.url.as_deref().unwrap_or(default);
             let key = match new_key {
                 Some(k) => k.trim().to_owned(),

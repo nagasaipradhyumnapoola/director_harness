@@ -153,12 +153,17 @@ async fn start(
             }
         };
         let repo = if b.new_workspace {
-            worktrees::create(&s.0.home, &p.repo, &name, None)
+            let c = worktrees::create(&s.0.home, &p.repo, &name, None)
                 .await
-                .map_err(ApiError::bad)?
-                .workspace
-                .path
+                .map_err(ApiError::bad)?;
+            terminal::beside(&s, &p, &c);
+            c.workspace.path
         } else {
+            if lanes::all_of(&s, &p, &name)?.len() > 1 {
+                return Err(ApiError::bad(format!(
+                    "{name} is over several repositories, which takes an agent in a terminal"
+                )));
+            }
             review::folder(&s, &p, Some(&name)).await?
         };
         if let Some(note) = lanes::neighbours(&s, &p, &name).await {

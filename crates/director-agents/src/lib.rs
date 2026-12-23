@@ -35,6 +35,8 @@ pub enum AgentError {
     NoModelFlag(&'static str),
     #[error("could not run {0}: {1}")]
     Spawn(&'static str, String),
+    #[error("{0}")]
+    Managed(String),
     #[error("{0} has no ACP mode in the registry")]
     NoAcp(&'static str),
     #[error("{0} over ACP: {1}")]

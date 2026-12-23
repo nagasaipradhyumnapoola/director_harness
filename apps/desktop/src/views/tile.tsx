@@ -4,11 +4,23 @@ import { LiveDot, PixelGlyph } from "@/components/glyph";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "@/components/ui/menu";
 import { IconButton, Tip } from "@/components/ui/tip";
-import type { Client, Lanes, Project, RunInfo } from "@/lib/api";
-import type { Tone } from "@/lib/format";
-import { holdsWork, landingUnderWay } from "@/lib/grid";
+import type { Client, Handoff, Lanes, Project, RunInfo } from "@/lib/api";
+import { type Tone, ago } from "@/lib/format";
+import { alongside, holdsWork, landingUnderWay } from "@/lib/grid";
 import { faultOf } from "@/lib/run";
 import { cn } from "@/lib/utils";
+
+/** What an agent is started with. */
+export type Asked = {
+  /** One that is there already. */
+  workspace?: string;
+  task?: string;
+  /** Another agent's work it goes on with. */
+  after?: Handoff & {
+    /** Its terminal, which ends once the new one is there. */
+    terminal?: string;
+  };
+};
 
 /** What every tile of the grid can use. */
 export type Grid = {
@@ -20,8 +32,15 @@ export type Grid = {
   /** Shows what is asked, over the grid. */
   fail: (e: Error) => void;
   /** Starts an agent; in a workspace that is there already, if named. */
-  onNew: (o?: { workspace?: string; task?: string }) => void;
-  onReview: (workspace: string, saved: boolean) => void;
+  onNew: (o?: Asked) => void;
+  /** Of another project, if named. */
+  onReview: (workspace: string, saved: boolean, project?: string) => void;
+  /** Goes to another project. */
+  onProject: (id: string) => void;
+  /** Starts a message to the Advisor. */
+  onAsk: (text: string) => void;
+  /** Shows a race side by side. */
+  onCompare: (race: string) => void;
 };
 const GridContext = createContext<Grid | null>(null);
 export const GridProvider = GridContext.Provider;
@@ -78,6 +97,7 @@ export function TileFrame({
   menu,
   close,
   busy,
+  terminal,
   children,
 }: {
   frame: Frame;
@@ -93,8 +113,12 @@ export function TileFrame({
   close?: { label: string; run: () => void };
   /** Its work goes on, so it cannot land yet. */
   busy?: boolean;
+  /** Its terminal, if it works in one. */
+  terminal?: string;
   children: React.ReactNode;
 }) {
+  const { notes } = useGrid().lanes;
+  const note = (place && notes?.[place]) || (terminal && notes?.[terminal]) || null;
   return (
     <section
       aria-label={title}
@@ -149,6 +173,12 @@ export function TileFrame({
           </IconButton>
         )}
       </header>
+      {note && (
+        <div className="flex shrink-0 items-baseline gap-2 border-b border-line px-3 py-1 text-[12px]" title={note.text}>
+          <span className="min-w-0 flex-1 truncate text-text-2">{note.text}</span>
+          <span className="shrink-0 text-[11px] text-text-3">{ago(note.at)}</span>
+        </div>
+      )}
       {place && <LandingStrip name={place} />}
       <div className="min-h-0 flex-1">{children}</div>
     </section>
@@ -158,12 +188,14 @@ export function TileFrame({
 /** The workspace of a tile: what it changed, who else changes the same, and
  *  the one way its work gets into the project. */
 function LaneChip({ name, busy }: { name: string; busy?: boolean }) {
-  const { client, project, lanes, refresh, fail, onReview } = useGrid();
+  const { client, project, lanes, refresh, fail, onReview, onCompare } = useGrid();
   const l = lanes.lanes.find((x) => x.name === name);
   if (!l) return null;
   const n = l.files.length;
   const meets = l.meets.filter((m) => m.clash.length > 0);
   const landing = landingUnderWay(lanes.landings[name]);
+  const race = lanes.races?.find((r) => r.places.includes(name));
+  const { others } = alongside(l, project.id);
   return (
     <>
       {(meets.length > 0 || l.clash.length > 0) && (
@@ -179,7 +211,7 @@ function LaneChip({ name, busy }: { name: string; busy?: boolean }) {
           </span>
         </Tip>
       )}
-      <Tip text={n ? `Review what it changed in ${name}` : `Works in ${name}`}>
+      <Tip text={`${n ? "Review what it changed in" : "Works in"} ${name}${others.length ? `. Works on ${others.map((o) => o.name).join(", ")} as well` : ""}`}>
         <button
           type="button"
           onClick={() => onReview(name, l.ahead > 0 && !l.unsaved)}
@@ -190,8 +222,32 @@ function LaneChip({ name, busy }: { name: string; busy?: boolean }) {
           {n > 0 && <span className="shrink-0 text-text-1">{n}</span>}
         </button>
       </Tip>
-      {holdsWork(l) && !landing && !busy && (
-        <Tip text="Merge it with the newest project, check it, and bring it in">
+      {others.map((o) => (
+        <Tip key={o.id} text={`It works on ${o.name} as well. Review what it changed there`}>
+          <button
+            type="button"
+            onClick={() => onReview(name, false, o.id)}
+            className="hidden h-6 max-w-32 shrink-0 truncate rounded-full border border-line px-2 text-[11px] text-text-3 outline-none hover:bg-surface-3 hover:text-text-1 focus-visible:ring-2 focus-visible:ring-info/60 @md:inline"
+          >
+            {o.name}
+          </button>
+        </Tip>
+      ))}
+      {race && !landing && (
+        <Tip text={`${race.places.length} agents do this task. See them side by side and pick the one that lands`}>
+          <Button size="sm" className="h-6 shrink-0" onClick={() => onCompare(race.id)}>
+            Compare
+          </Button>
+        </Tip>
+      )}
+      {!race && holdsWork(l) && !landing && !busy && (
+        <Tip
+          text={
+            others.length
+              ? `Merge it with the newest of each project, check it, and bring it into all ${others.length + 1} or none`
+              : "Merge it with the newest project, check it, and bring it in"
+          }
+        >
           <Button
             size="sm"
             variant="default"

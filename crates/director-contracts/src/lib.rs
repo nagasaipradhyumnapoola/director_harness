@@ -10,6 +10,7 @@ pub mod diagnosis;
 pub mod event;
 pub mod goal;
 pub mod ids;
+pub mod managed;
 pub mod memory;
 pub mod review;
 pub mod state;

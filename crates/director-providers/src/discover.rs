@@ -137,6 +137,8 @@ pub async fn list_models(
     key: Option<&str>,
     timeout: Duration,
 ) -> Result<Vec<ModelInfo>, ProviderError> {
+    director_contracts::managed::check_provider(preset.id, preset.base_url, base_url)
+        .map_err(ProviderError::Managed)?;
     let c = client(timeout)?;
     let base = base_url.trim_end_matches('/');
     let mut h = HeaderMap::new();

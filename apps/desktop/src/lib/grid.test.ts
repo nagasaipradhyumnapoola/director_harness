@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Lane, RunInfo, TerminalInfo } from "./api";
 import {
+  alongside,
   LEAST,
   type Tile,
   arrange,
@@ -12,7 +13,9 @@ import {
   readLayout,
   rowsOf,
   tileLook,
+  tileTitle,
   tilesOf,
+  readSpot,
 } from "./grid";
 
 const terminal = (id: string, more: Partial<TerminalInfo> = {}): TerminalInfo => ({
@@ -54,8 +57,26 @@ const keys = (t: Tile[]) => t.map((x) => x.key);
 
 describe("tiles", () => {
   it("has the Orchestrator and RSI beside every agent", () => {
-    const all = tilesOf([terminal("a", { place: "claude-1" })], [run("1", { place: "task-1" })], [], []);
+    const all = tilesOf(
+      [terminal("a", { place: "claude-1" })],
+      [run("1", { place: "task-1" })],
+      [lane("claude-1"), lane("task-1")],
+      [],
+    );
     expect(keys(all)).toEqual(["orchestrator", "rsi", "terminal:a", "run:task-1"]);
+  });
+  it("shows the terminals that came with a workspace until they and it are gone", () => {
+    const beside = (running: boolean) => [
+      terminal("s", { kind: "beside", title: "Server", place: "claude-1", running }),
+    ];
+    const [, , shown] = tilesOf(beside(true), [], [lane("claude-1")], []);
+    expect(shown && tileTitle(shown)).toBe("Server, claude-1");
+    expect(keys(tilesOf(beside(false), [], [lane("claude-1")], []))).toContain("terminal:s");
+    expect(keys(tilesOf(beside(false), [], [], []))).toEqual(["orchestrator", "rsi"]);
+  });
+  it("drops a run that is over once its workspace went, but not one at work", () => {
+    const runs = [run("1", { place: "task-1" }), run("2", { place: "task-2", status: "running" }), run("3")];
+    expect(keys(tilesOf([], runs, [], [])).slice(2)).toEqual(["run:task-2", "run:3"]);
   });
   it("shows a workspace once: by who is in it, or by itself", () => {
     const lanes = [lane("claude-1", ["a"]), lane("task-1"), lane("left-1", ["b"])];
@@ -163,4 +184,21 @@ describe("layout", () => {
       widths: [[0.5]],
     });
   });
+});
+
+it("comes back to where the user was, if that is still a view", () => {
+  const tabs = ["agents", "files"];
+  const was = { tab: "files", active: "rsi", big: null };
+  expect(readSpot(JSON.stringify(was), tabs)).toEqual(was);
+  for (const bad of [null, "", "null", "[]", '{"tab":"gone","active":3}'])
+    expect(readSpot(bad, tabs)).toEqual({ tab: "agents", active: null, big: null });
+});
+
+it("a task over several projects knows who leads it", () => {
+  const lane = {
+    together: { name: "pay-1", members: [{ repo: "/a", folder: "app", project: "a", name: "App" }, { repo: "/b", folder: "api", project: "b" }] },
+  } as unknown as Lane;
+  expect(alongside(lane, "a")).toEqual({ leads: true, others: [{ id: "b", name: "api" }], lead: { id: "a", name: "App" } });
+  expect(alongside(lane, "b").leads).toBe(false);
+  expect(alongside(undefined, "a")).toEqual({ leads: true, others: [], lead: undefined });
 });

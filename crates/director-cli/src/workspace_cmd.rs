@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use anyhow::{Context, Result, anyhow};
 use clap::{Args, Subcommand};
 use director_connect::landing::{Landing, Lanes};
-use director_core::worktrees;
+use director_core::{together, worktrees};
 use serde_json::json;
 
 #[derive(Debug, Args)]
@@ -29,6 +29,11 @@ enum WorkspaceCommand {
         /// Branch, tag or commit to start from (default: the current one).
         #[arg(long)]
         from: Option<String>,
+        /// Another repository the task is over as well; may be given again.
+        /// Their workspaces lie in one folder, and land together or not at
+        /// all.
+        #[arg(long, value_name = "FOLDER", conflicts_with = "from")]
+        with: Vec<PathBuf>,
     },
     /// The project's workspaces.
     List,
@@ -67,7 +72,41 @@ pub async fn run(args: WorkspaceArgs) -> Result<()> {
     let repo = args.repo;
     let e = |s: String| anyhow!(s);
     match args.command {
-        WorkspaceCommand::New { name, from } => {
+        WorkspaceCommand::New { name, with, .. } if !with.is_empty() => {
+            let repos: Vec<PathBuf> = std::iter::once(repo).chain(with).collect();
+            let (task, made) = together::create(&home, &name, &repos).await.map_err(e)?;
+            let failed = made.iter().any(|c| c.setup.iter().any(|r| !r.ok));
+            if args.json {
+                let v = json!({
+                    "name": name, "path": task.folder(&home), "workspaces": made,
+                });
+                println!("{}", serde_json::to_string_pretty(&v)?);
+            } else {
+                println!("{name} is ready at {}.", task.folder(&home).display());
+                for (m, c) in task.members.iter().zip(&made) {
+                    println!(
+                        "    {:<20} on branch {}",
+                        m.folder,
+                        c.workspace.branch.as_deref().unwrap_or("(none)")
+                    );
+                    for r in c.setup.iter().filter(|r| !r.ok) {
+                        println!("    FAILED {}\n{}", r.command, r.output.trim_end());
+                    }
+                    if c.setup_skipped {
+                        println!(
+                            "    Setup did not run: {} is not trusted. Read it, then run \
+                             `director workspace trust --yes --repo {}`.",
+                            worktrees::FILE,
+                            m.repo.display()
+                        );
+                    }
+                }
+            }
+            if failed {
+                std::process::exit(1);
+            }
+        }
+        WorkspaceCommand::New { name, from, .. } => {
             let c = worktrees::create(&home, &repo, &name, from.as_deref())
                 .await
                 .map_err(e)?;
@@ -126,6 +165,7 @@ pub async fn run(args: WorkspaceArgs) -> Result<()> {
             keep_branch,
             force,
         } => {
+            let task = together::find(&home, &repo, &name).map_err(e)?;
             let r = worktrees::remove(&home, &repo, &name, keep_branch, force)
                 .await
                 .map_err(e)?;
@@ -133,6 +173,10 @@ pub async fn run(args: WorkspaceArgs) -> Result<()> {
                 println!("{}", serde_json::to_string_pretty(&r)?);
             } else {
                 println!("{name} was removed.");
+                if let Some(t) = &task {
+                    let all: Vec<&str> = t.members.iter().map(|m| m.folder.as_str()).collect();
+                    println!("Its workspaces were in {}.", all.join(", "));
+                }
                 match (&r.branch, r.branch_deleted) {
                     (Some(b), true) => println!("Branch {b} was deleted."),
                     (Some(b), false) => println!("Branch {b} was kept."),
@@ -196,9 +240,20 @@ pub async fn run(args: WorkspaceArgs) -> Result<()> {
                     branch,
                     files,
                     checks_skipped,
+                    also,
+                    beside,
                     ..
                 } => {
                     println!("{name} landed on {branch}: {} file(s).", files.len());
+                    if !also.is_empty() {
+                        println!("It landed in {} as well.", also.join(", "));
+                    }
+                    if !beside.is_empty() {
+                        println!(
+                            "Outside the projects, so not landed: {}.",
+                            beside.join(", ")
+                        );
+                    }
                     if *checks_skipped {
                         println!(
                             "Its checks did not run: {} is not trusted. See `director workspace \
@@ -234,7 +289,8 @@ pub async fn run(args: WorkspaceArgs) -> Result<()> {
                 worktrees::trust(&home, &repo, &text).map_err(e)?;
             }
             if args.json {
-                let v = json!({ "setup": c.setup, "archive": c.archive, "checks": c.checks, "digest": digest,
+                let v = json!({ "setup": c.setup, "archive": c.archive, "checks": c.checks,
+                    "terminals": c.terminals, "issue_task": c.issue_task, "digest": digest,
                     "trusted": yes || already });
                 println!("{}", serde_json::to_string_pretty(&v)?);
                 return Ok(());
@@ -252,6 +308,19 @@ pub async fn run(args: WorkspaceArgs) -> Result<()> {
             }
             if c.archive.is_empty() {
                 println!("  (none)");
+            }
+            println!("Terminals, opened in each new workspace by the app:");
+            for t in &c.terminals {
+                println!("  {}", t.command);
+            }
+            if c.terminals.is_empty() {
+                println!("  (none)");
+            }
+            if let Some(t) = &c.issue_task {
+                println!("Said to an agent that starts on an issue:");
+                for l in t.lines() {
+                    println!("  {l}");
+                }
             }
             println!("Checks, run before work lands:");
             for s in &c.checks {

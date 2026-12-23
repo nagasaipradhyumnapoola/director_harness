@@ -33,11 +33,16 @@ export function ChatView({
   project,
   attach,
   onAttachUsed,
+  quote,
+  onQuoteUsed,
 }: {
   client: Client;
   project: Project;
   attach: string | null;
   onAttachUsed: () => void;
+  /** What the next message starts with. */
+  quote: string | null;
+  onQuoteUsed: () => void;
 }) {
   const known = useKnown(client);
   const [threads, setThreads] = useState<ThreadSummary[]>([]);
@@ -50,6 +55,20 @@ export function ChatView({
   const [sending, setSending] = useState<Handoff | null>(null);
   const [pendingAttach, setPendingAttach] = useState<string | null>(attach);
   const end = useRef<HTMLDivElement>(null);
+  const box = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    if (!quote) return;
+    setDraft((d) => (d.trim() ? `${d.trimEnd()}\n\n${quote}` : quote));
+    onQuoteUsed();
+    requestAnimationFrame(() => {
+      const el = box.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(el.value.length, el.value.length);
+      el.scrollTop = el.scrollHeight;
+    });
+  }, [quote, onQuoteUsed]);
 
   useEffect(() => {
     setPendingAttach(attach);
@@ -250,6 +269,7 @@ export function ChatView({
           )}
           <div className="flex items-end gap-2">
             <Textarea
+              ref={box}
               rows={3}
               value={draft}
               placeholder="Ask the Advisor. Ctrl+Enter to send."

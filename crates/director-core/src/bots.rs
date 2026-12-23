@@ -326,6 +326,41 @@ pub struct Item {
     /// What the bot wants to remember, when the owner must look first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub to_remember: Vec<String>,
+    /// What the commands printed for the run that asked. A yes is to what
+    /// came of exactly this, so the run after it is shown the same.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gathered: Vec<(String, String)>,
+    /// Where the answer is on its way to who asked, if not simply sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub post: Option<Post>,
+}
+
+/// An answer that the owner looks at before it leaves this computer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Post {
+    /// It waits for the owner.
+    Held,
+    /// The owner said yes; the server sends it next.
+    Due,
+}
+
+/// Whether what the run of `item` says goes to somebody other than the
+/// owner.
+const fn leaves(item: &Item) -> bool {
+    item.reply_to.is_some() || matches!(item.from, Asker::Person(_))
+}
+
+/// Whether the bot may be reminded of `past` while it works on `item`.
+fn may_recall(item: &Item, past: &Item) -> bool {
+    if leaves(item) {
+        // Only what was said to the same person in the same place: the owner's
+        // own requests, and other people's, are none of theirs.
+        let place = |i: &Item| i.reply_to.as_ref().map(|r| (r.service, r.chat.clone()));
+        return past.from == item.from && place(past) == place(item);
+    }
+    // Only words as trusted as this request's own.
+    item.outside || !past.outside
 }
 
 /// Whether the run of `item` may change files. The one place this is
@@ -631,6 +666,8 @@ pub fn ask(state: &Path, bot: &Bot, r: Request) -> Result<Item, Refused> {
         room: r.room,
         hops: r.hops,
         to_remember: Vec::new(),
+        gathered: Vec::new(),
+        post: None,
     };
     put(state, &i).map_err(Refused::Other)?;
     Ok(i)
@@ -656,8 +693,24 @@ pub fn reply(state: &Path, bot: &str, id: &str, text: &str, approve: bool) -> Re
             clip(text, MAX_TEXT)
         },
     });
-    i.approved |= approve;
+    // For the next run only: an answer to a later question is no yes.
+    i.approved = approve;
+    i.post = None;
     i.state = State::Pending;
+    i.updated_at = Utc::now();
+    put(state, &i)?;
+    Ok(i)
+}
+
+/// The owner read an answer that was held and lets it go to who asked. The
+/// server sends it.
+pub fn release(state: &Path, bot: &str, id: &str) -> Result<Item, String> {
+    let mut i = item(state, bot, id)?;
+    if i.state != State::NeedsYou || i.post != Some(Post::Held) {
+        return Err("no answer of it waits to be sent".into());
+    }
+    i.state = State::Completed;
+    i.post = Some(Post::Due);
     i.updated_at = Utc::now();
     put(state, &i)?;
     Ok(i)
@@ -727,7 +780,8 @@ pub fn task(
         t.push_str(&format!("\n# Your instructions\n{}\n", soul.trim()));
     }
     let memory = read(state, &bot.name, Paper::Memory)?;
-    if !memory.trim().is_empty() {
+    // It learned that from the owner's work, and could be made to tell it.
+    if !leaves(item) && !memory.trim().is_empty() {
         t.push_str(&format!("\n# What you remember\n{}\n", memory.trim()));
     }
     let edits = may_edit(bot, item);
@@ -764,8 +818,7 @@ pub fn task(
     let past: Vec<Item> = items(state, &bot.name)
         .into_iter()
         .filter(|i| i.id != item.id && i.state == State::Completed && i.answer.is_some())
-        // Only words as trusted as this request's own.
-        .filter(|i| item.outside || !i.outside)
+        .filter(|i| may_recall(item, i))
         .collect();
     let recent = &past[past.len().saturating_sub(4)..];
     if !recent.is_empty() {
@@ -866,18 +919,20 @@ pub struct Ended {
     pub text: String,
 }
 
-/// Records how an item's run ended, and what the bot asked for. Returns the
-/// item and the handoffs to make. An item that was cancelled meanwhile
-/// stays so.
+/// Records how an item's run ended, and what the bot asked for. An item that
+/// was cancelled meanwhile stays so. `hand_on` gives another bot its work,
+/// or says why not; that is before anything is recorded, so whoever finds
+/// the item over finds all of its answer.
 pub fn settle(
     state: &Path,
     bot: &Bot,
     id: &str,
     end: &Ended,
-) -> Result<(Item, Vec<(String, String)>), String> {
+    mut hand_on: impl FnMut(&Item, &str, String) -> Result<(), String>,
+) -> Result<Item, String> {
     let mut i = item(state, &bot.name, id)?;
     if i.state != State::Active {
-        return Ok((i, Vec::new()));
+        return Ok(i);
     }
     let s = said(&end.text);
     i.updated_at = Utc::now();
@@ -896,6 +951,20 @@ pub fn settle(
             i.state = State::NeedsYou;
         } else {
             handoffs = s.handoffs;
+            // An agent program that only looks can still look at anything on
+            // this computer, and be talked into telling it. Director's own
+            // tools stay in the project and hide its secrets.
+            if leaves(&i) && bot.agent.is_some() {
+                i.notes.push(Note {
+                    at: i.updated_at,
+                    owner: false,
+                    text: "Shall I send this answer? I can read files outside this project, so \
+                           look at it first."
+                        .into(),
+                });
+                i.state = State::NeedsYou;
+                i.post = Some(Post::Held);
+            }
         }
         // Full memory is no reason to lose the answer: the owner sees what
         // did not fit.
@@ -906,9 +975,22 @@ pub fn settle(
         i.answer = Some(clip(end.text.trim(), MAX_TEXT)).filter(|a| !a.is_empty());
         i.state = State::Failed;
     }
+    if i.state.over() {
+        i.gathered.clear();
+    }
+    let mut lost = Vec::new();
+    for (to, what) in handoffs {
+        if let Err(e) = hand_on(&i, &to, what) {
+            lost.push(format!("(not handed to @{to}: {e})"));
+        }
+    }
+    if !lost.is_empty() {
+        let said = i.answer.take().unwrap_or_default();
+        i.answer = Some(format!("{said}\n\n{}", lost.join("\n")).trim().to_owned());
+    }
     put(state, &i)?;
     tidy(state, &bot.name);
-    Ok((i, handoffs))
+    Ok(i)
 }
 
 /// Several bots that may hand each other work, from any of the owner's
@@ -991,6 +1073,7 @@ pub fn fill(command: &str, text: &str) -> Option<String> {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
@@ -1022,7 +1105,35 @@ mod tests {
             text: text.into(),
             ..Ended::default()
         };
-        settle(state, b, &i.id, &end).expect("settle")
+        let mut handed = Vec::new();
+        let i = settle(state, b, &i.id, &end, |_, to, what| {
+            handed.push((to.to_owned(), what));
+            Ok(())
+        });
+        (i.expect("settle"), handed)
+    }
+
+    /// What could not be handed on is in the answer from the first moment
+    /// that the item is over.
+    #[test]
+    fn a_handoff_that_fails_is_told_with_the_answer() {
+        let t = tempfile::tempdir().expect("tmp");
+        let b = bot("scout");
+        save(t.path(), &b).expect("save");
+        let mut i = ask(t.path(), &b, Request::new(Asker::Owner, "fix it")).expect("ask");
+        i.state = State::Active;
+        put(t.path(), &i).expect("put");
+        let says = end("Not mine.\nHANDOFF @fixer: pin it");
+        let done = settle(t.path(), &b, &i.id, &says, |_, _, _| {
+            let now = item(t.path(), "scout", &i.id).expect("item");
+            assert_eq!((now.state, now.answer), (State::Active, None));
+            Err("they share no room".into())
+        })
+        .expect("settle");
+        let want = "Not mine.\n\n(not handed to @fixer: they share no room)";
+        assert_eq!(done.answer.as_deref(), Some(want));
+        let kept = item(t.path(), "scout", &i.id).expect("item");
+        assert_eq!((kept.state, kept.answer), (State::Completed, done.answer));
     }
 
     #[test]
@@ -1131,7 +1242,7 @@ mod tests {
         let b = load(t.path(), "scout").expect("load");
         assert!(ask(t.path(), &b, r).is_err());
         // Its run ending later does not bring it back.
-        let (i, _) = settle(t.path(), &b, &i.id, &Ended::default()).expect("settle");
+        let i = settle(t.path(), &b, &i.id, &Ended::default(), |_, _, _| Ok(())).expect("settle");
         assert_eq!(i.state, State::Cancelled);
     }
 
@@ -1155,6 +1266,118 @@ mod tests {
             Some("gh pr diff 42")
         );
         assert_eq!(fill("gh pr diff {n}", "review it"), None);
+    }
+
+    fn end(text: &str) -> Ended {
+        Ended {
+            ok: true,
+            text: text.into(),
+            ..Ended::default()
+        }
+    }
+
+    fn work(state: &Path, b: &Bot, r: Request, answer: &str) -> Item {
+        let mut i = ask(state, b, r).unwrap();
+        i.state = State::Active;
+        put(state, &i).unwrap();
+        settle(state, b, &i.id, &end(answer), |_, _, _| Ok(())).unwrap()
+    }
+
+    fn person(who: &str, chat: &str, text: &str) -> Request {
+        let mut r = Request::new(Asker::Person(who.into()), text);
+        r.reply_to = Some(ReplyTo {
+            service: Service::Slack,
+            chat: chat.into(),
+            thread: None,
+        });
+        r
+    }
+
+    #[test]
+    fn a_person_is_told_nothing_of_the_owner_or_of_others() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut b = bot("helper");
+        b.who_can_ask = vec!["slack:U1".into(), "slack:U2".into()];
+        save(tmp.path(), &b).unwrap();
+        remember(tmp.path(), "helper", &["the launch is in May".into()]).unwrap();
+        let own = Request::new(Asker::Owner, "what does the merger cost");
+        work(tmp.path(), &b, own, "nine million");
+        work(
+            tmp.path(),
+            &b,
+            person("slack:U2", "C2", "my salary"),
+            "it is 5",
+        );
+        work(
+            tmp.path(),
+            &b,
+            person("slack:U1", "C1", "is main green"),
+            "it is green",
+        );
+        work(
+            tmp.path(),
+            &b,
+            person("slack:U1", "C9", "elsewhere"),
+            "in private",
+        );
+        let said = |r: Request| {
+            let i = ask(tmp.path(), &b, r).unwrap();
+            task(tmp.path(), &b, &i, &[], &[]).unwrap()
+        };
+        let t = said(person("slack:U1", "C1", "and now"));
+        assert!(t.contains("it is green"), "{t}");
+        for theirs in ["merger", "nine million", "salary", "in private", "launch"] {
+            assert!(!t.contains(theirs), "{theirs} is in {t}");
+        }
+        let t = said(Request::new(Asker::Owner, "go on"));
+        assert!(t.contains("nine million") && t.contains("launch"), "{t}");
+        assert!(!t.contains("salary"), "{t}");
+    }
+
+    #[test]
+    fn a_yes_is_for_one_run_and_for_what_was_shown() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut b = bot("helper");
+        b.edits = true;
+        b.gather = vec!["cat it".into()];
+        save(tmp.path(), &b).unwrap();
+        let mut i = ask(tmp.path(), &b, Request::new(Asker::Owner, "fix it")).unwrap();
+        let run = |i: &mut Item, says: &str| {
+            i.state = State::Active;
+            i.gathered = vec![("cat it".into(), "seen".into())];
+            put(tmp.path(), i).unwrap();
+            *i = settle(tmp.path(), &b, &i.id, &end(says), |_, _, _| Ok(())).unwrap();
+        };
+        run(&mut i, "I would.\nASK: may I?");
+        assert!(!may_edit(&b, &i));
+        i = reply(tmp.path(), "helper", &i.id, "", true).unwrap();
+        assert!(may_edit(&b, &i) && i.gathered[0].1 == "seen");
+        run(&mut i, "One more.\nASK: which name?");
+        i = reply(tmp.path(), "helper", &i.id, "this one", false).unwrap();
+        assert!(!may_edit(&b, &i), "an answer is not a yes");
+        run(&mut i, "Done.");
+        assert!(i.state == State::Completed && i.gathered.is_empty());
+    }
+
+    #[test]
+    fn what_an_agent_program_answers_a_person_waits_for_the_owner() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut b = bot("helper");
+        b.who_can_ask = vec!["slack:U1".into()];
+        let ask = || person("slack:U1", "C1", "is main green");
+        save(tmp.path(), &b).unwrap();
+        let i = work(tmp.path(), &b, ask(), "yes");
+        assert_eq!((i.state, i.post), (State::Completed, None));
+        b.agent = Some("claude".into());
+        b.model = None;
+        save(tmp.path(), &b).unwrap();
+        let i = work(tmp.path(), &b, ask(), "yes");
+        assert_eq!((i.state, i.post), (State::NeedsYou, Some(Post::Held)));
+        let i = release(tmp.path(), "helper", &i.id).unwrap();
+        assert_eq!((i.state, i.post), (State::Completed, Some(Post::Due)));
+        assert!(release(tmp.path(), "helper", &i.id).is_err());
+        let own = work(tmp.path(), &b, Request::new(Asker::Owner, "x"), "yes");
+        assert_eq!((own.state, own.post), (State::Completed, None));
     }
 
     #[test]

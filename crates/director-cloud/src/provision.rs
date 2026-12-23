@@ -16,6 +16,7 @@
 //!   stays readable to programs on the machine, so that key is replaced
 //!   over that connection ([`FIRST_SCRIPT`]).
 
+use director_contracts::managed::{self, Ability};
 use std::{
     path::{Path, PathBuf},
     time::Duration,
@@ -242,6 +243,7 @@ impl Account {
     }
 
     fn at(provider: Provider, token: &str, base: &str) -> Result<Self, ProvisionError> {
+        managed::check(Ability::Hosts).map_err(ProvisionError::Invalid)?;
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(60))
             // A redirect would carry the token elsewhere.

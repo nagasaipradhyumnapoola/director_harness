@@ -15,10 +15,10 @@ mod buffer;
 mod meter;
 
 use std::collections::BTreeMap;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -69,6 +69,16 @@ pub struct Size {
     pub rows: u16,
 }
 
+impl Default for Size {
+    /// Until whoever shows it says how large it is.
+    fn default() -> Self {
+        Self {
+            cols: 120,
+            rows: 30,
+        }
+    }
+}
+
 impl Size {
     /// Programs divide by these, and allocate by them.
     fn sane(self) -> PtySize {
@@ -102,12 +112,16 @@ pub struct Spec {
     pub prefill: Option<String>,
     /// Press Enter after `prefill`: for a command the user saved to run.
     pub submit: bool,
+    /// A folder whose programs can be run in it too.
+    pub also_on_path: Option<PathBuf>,
     /// The most memory its programs may use together, in bytes. Where it
     /// runs here, Director ends it when it goes over; elsewhere the program
     /// limits itself, and this is only shown.
     pub memory_limit: Option<u64>,
     /// Its programs run on this computer, so what they use can be seen.
     pub here: bool,
+    /// The user's machine they run on, when not this computer.
+    pub host: Option<String>,
     /// The workspace of the project it is in, when not the project itself.
     pub place: Option<String>,
 }
@@ -131,6 +145,8 @@ pub struct Info {
     pub exit_code: Option<u32>,
     pub memory_limit: Option<u64>,
     pub here: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub place: Option<String>,
     /// Why Director ended it, when it did so on its own.
@@ -157,6 +173,9 @@ struct Session {
     brackets: AtomicBool,
     /// Of the program, where it runs here.
     pid: Option<u32>,
+    /// When it last printed something, in milliseconds since 1970. Not part
+    /// of [`Info`], which would then never be the same twice.
+    heard: AtomicI64,
 }
 
 /// A panic elsewhere does not make what the lock guards unusable.
@@ -217,6 +236,9 @@ impl Terminals {
                 .ok_or(TerminalError::TooMany)?;
             all.remove(&oldest);
         }
+        let mut raw = [0u8; 8];
+        getrandom::fill(&mut raw).map_err(|e| TerminalError::Other(e.to_string()))?;
+        let id: String = raw.iter().map(|b| format!("{b:02x}")).collect();
         let pair = native_pty_system()
             .openpty(spec.size.sane())
             .map_err(|e| failed(e.to_string()))?;
@@ -224,11 +246,23 @@ impl Terminals {
         cmd.args(&spec.args);
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
+        // For `director note`, so that a note finds its way back.
+        cmd.env("DIRECTOR_TERMINAL", &id);
         for k in &spec.without {
             cmd.env_remove(k);
         }
         for (k, v) in &spec.env {
             cmd.env(k, v);
+        }
+        // To what the terminal has, which on Windows is not this program's: it
+        // is read anew, with what was installed since. Last, so that the
+        // user's own programs come first.
+        if let Some(d) = &spec.also_on_path {
+            let old = cmd.get_env("PATH").map(OsStr::to_owned).unwrap_or_default();
+            let all = std::env::split_paths(&old).chain([d.clone()]);
+            if let Ok(new) = std::env::join_paths(all) {
+                cmd.env("PATH", new);
+            }
         }
         if let Some(d) = &spec.cwd {
             cmd.cwd(d);
@@ -251,9 +285,6 @@ impl Terminals {
                 return Err(failed(e.to_string()));
             }
         };
-        let mut raw = [0u8; 8];
-        getrandom::fill(&mut raw).map_err(|e| TerminalError::Other(e.to_string()))?;
-        let id: String = raw.iter().map(|b| format!("{b:02x}")).collect();
         let info = Info {
             id: id.clone(),
             owner: spec.owner,
@@ -264,6 +295,7 @@ impl Terminals {
             exit_code: None,
             memory_limit: spec.memory_limit,
             here: spec.here,
+            host: spec.host,
             place: spec.place,
             ended_because: None,
             ended_at: None,
@@ -281,6 +313,7 @@ impl Terminals {
             client: AtomicU64::new(0),
             brackets: AtomicBool::new(false),
             pid,
+            heard: AtomicI64::new(Utc::now().timestamp_millis()),
         });
         if let (Some(limit), Some(pid)) = (spec.memory_limit, pid) {
             let (meter, w) = (self.1.clone(), s.clone());
@@ -377,6 +410,12 @@ impl Terminals {
             lock(&s.info).running = false;
             s.changed();
         }
+    }
+
+    /// When the program last printed something.
+    pub fn heard(&self, id: &str) -> Option<DateTime<Utc>> {
+        let s = self.get(id).ok()?;
+        DateTime::from_timestamp_millis(s.heard.load(Ordering::Relaxed))
     }
 
     /// Types `text` into the program and sends it, as the user would, without
@@ -490,6 +529,9 @@ impl Attached {
             return Err(TerminalError::TakenOver);
         }
         match lock(&self.session.master).as_ref() {
+            // Windows draws all of the screen anew, even at the same size,
+            // and what it does not know, such as pictures, is gone then.
+            Some(m) if m.get_size().is_ok_and(|s| s == size.sane()) => Ok(()),
             Some(m) => m
                 .resize(size.sane())
                 .map_err(|e| TerminalError::Other(e.to_string())),
@@ -543,6 +585,8 @@ fn read_output(mut from: Box<dyn Read + Send>, s: &Session) {
             });
         }
         lock(&s.output).push(&bytes);
+        s.heard
+            .store(Utc::now().timestamp_millis(), Ordering::Relaxed);
         s.changed();
     }
 }

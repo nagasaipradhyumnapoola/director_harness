@@ -38,6 +38,8 @@ pub enum ProviderError {
     AccountPaused(String),
     #[error("keychain: {0}")]
     Keychain(String),
+    #[error("{0}")]
+    Managed(String),
     #[error("HTTP error: {0}")]
     Http(String),
     #[error("provider returned HTTP {status}: {body}")]

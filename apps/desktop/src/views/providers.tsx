@@ -2,6 +2,7 @@ import { Bot, KeyRound, Plug, Server } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { LiveDot } from "@/components/glyph";
 import { Button } from "@/components/ui/button";
+import { ManagedNote } from "@/components/managed";
 import { Input } from "@/components/ui/input";
 import type { Account, Agent, Client, Preset } from "@/lib/api";
 
@@ -17,54 +18,57 @@ export function ProvidersView({ client }: { client: Client }) {
     client.agents().then(setAgents).catch((e: Error) => setError(e.message));
   }, [client, load]);
   return (
-    <div className="h-full overflow-y-auto px-6 py-5">
-      <div className="text-[14px] font-semibold text-text-1">Providers and agents</div>
-      <div className="text-[12px] text-text-3">
-        Keys live in {p?.keychain ?? "the system keychain"} or the environment. Add them with{" "}
-        <code className="font-mono">director providers</code>.
+    <div className="h-full overflow-y-auto">
+      <ManagedNote client={client} part="providers" />
+      <div className="px-6 py-5">
+        <div className="text-[14px] font-semibold text-text-1">Providers and agents</div>
+        <div className="text-[12px] text-text-3">
+          Keys live in {p?.keychain ?? "the system keychain"} or the environment. Add them with{" "}
+          <code className="font-mono">director providers</code>.
+        </div>
+        {error && <div className="mt-3 text-danger">{error}</div>}
+
+        {p && <ConnectModel client={client} presets={p.presets} onDone={() => void load()} />}
+
+        <Section icon={Bot} title="Agent CLIs">
+          {!agents && <div className="px-3 py-2 text-text-3">Checking installed CLIs and logins…</div>}
+          {agents?.length === 0 && <div className="px-3 py-2 text-text-3">No agent CLIs known.</div>}
+          {agents?.map((a) => (
+            <Row
+              key={a.id}
+              tone={a.installed ? (a.login === "SignedIn" ? "success" : a.login === "SignedOut" ? "warning" : "idle") : "idle"}
+              title={a.name}
+              meta={a.installed ? `${a.tier}${a.verified ? " · verified" : ""} · ${loginLabel(a.login)}` : "not installed"}
+              right={a.id}
+            />
+          ))}
+        </Section>
+
+        <Section icon={KeyRound} title="Model presets">
+          {p?.presets.map((x) => (
+            <Row
+              key={x.id}
+              tone={x.local ? "idle" : x.key.startsWith("missing") ? "warning" : "success"}
+              title={x.label}
+              meta={`${x.protocol} · ${x.local ? "local, no key" : x.key}`}
+              right={x.base_url}
+            />
+          ))}
+        </Section>
+
+        <Section icon={Server} title="Accounts">
+          {p?.accounts.length === 0 && <div className="px-3 py-2 text-text-3">No named accounts.</div>}
+          {p?.accounts.map((a) => (
+            <Row
+              key={a.name}
+              tone={a.paused ? "idle" : "success"}
+              title={`${a.name}@${a.preset}`}
+              meta={[a.default_model, a.paused ? "paused" : null].filter(Boolean).join(" · ") || "no default model"}
+              right={a.base_url ?? ""}
+            />
+          ))}
+        </Section>
       </div>
-      {error && <div className="mt-3 text-danger">{error}</div>}
-
-      {p && <ConnectModel client={client} presets={p.presets} onDone={() => void load()} />}
-
-      <Section icon={Bot} title="Agent CLIs">
-        {!agents && <div className="px-3 py-2 text-text-3">Checking installed CLIs and logins…</div>}
-        {agents?.length === 0 && <div className="px-3 py-2 text-text-3">No agent CLIs known.</div>}
-        {agents?.map((a) => (
-          <Row
-            key={a.id}
-            tone={a.installed ? (a.login === "SignedIn" ? "success" : a.login === "SignedOut" ? "warning" : "idle") : "idle"}
-            title={a.name}
-            meta={a.installed ? `${a.tier}${a.verified ? " · verified" : ""} · ${loginLabel(a.login)}` : "not installed"}
-            right={a.id}
-          />
-        ))}
-      </Section>
-
-      <Section icon={KeyRound} title="Model presets">
-        {p?.presets.map((x) => (
-          <Row
-            key={x.id}
-            tone={x.local ? "idle" : x.key.startsWith("missing") ? "warning" : "success"}
-            title={x.label}
-            meta={`${x.protocol} · ${x.local ? "local, no key" : x.key}`}
-            right={x.base_url}
-          />
-        ))}
-      </Section>
-
-      <Section icon={Server} title="Accounts">
-        {p?.accounts.length === 0 && <div className="px-3 py-2 text-text-3">No named accounts.</div>}
-        {p?.accounts.map((a) => (
-          <Row
-            key={a.name}
-            tone={a.paused ? "idle" : "success"}
-            title={`${a.name}@${a.preset}`}
-            meta={[a.default_model, a.paused ? "paused" : null].filter(Boolean).join(" · ") || "no default model"}
-            right={a.base_url ?? ""}
-          />
-        ))}
-      </Section>
     </div>
   );
 }

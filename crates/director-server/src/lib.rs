@@ -17,15 +17,20 @@ mod automations;
 mod bots;
 mod channels;
 mod cloud;
+mod dashboard;
 mod environment;
 mod files;
+mod handoff;
 mod inbox;
 mod lanes;
+mod races;
 mod review;
 mod rsi;
 mod runs;
 mod terminal;
 
+use director_contracts::managed::Managed;
+use director_core::support;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -97,6 +102,8 @@ struct Inner {
     landings: std::sync::Mutex<std::collections::BTreeMap<(String, String), lanes::Step>>,
     /// Names of workspaces that are being made, by project.
     names: std::sync::Mutex<std::collections::HashSet<(String, String)>>,
+    /// Held while a project's `races.json` is changed.
+    races: std::sync::Mutex<()>,
     /// How much the inbox holds.
     inbox: tokio::sync::watch::Sender<Value>,
     /// How each bot's services go.
@@ -253,6 +260,7 @@ pub async fn bind(cfg: Config) -> std::io::Result<(TcpListener, AppState)> {
         notices: tokio::sync::broadcast::channel(64).0,
         landings: std::sync::Mutex::default(),
         names: std::sync::Mutex::default(),
+        races: std::sync::Mutex::default(),
         inbox: tokio::sync::watch::channel(Value::Null).0,
         lines: std::sync::Mutex::default(),
         lines_file: std::sync::Mutex::default(),
@@ -271,6 +279,8 @@ pub async fn serve(
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()> {
     let addr = listener.local_addr()?;
+    let home = state.0.home.clone();
+    support::log(&home, concat!("started ", env!("CARGO_PKG_VERSION")));
     let info = server_dir(&state.0.home).join("server.json");
     std::fs::write(
         &info,
@@ -306,6 +316,11 @@ pub async fn serve(
     calls.abort();
     news.abort();
     terminals.close_all();
+    support::log(
+        &home,
+        &r.as_ref()
+            .map_or_else(|e| format!("stopped: {e}"), |()| "stopped".to_owned()),
+    );
     // Another server for this home may have written it since.
     let mine = std::fs::read(&info)
         .ok()
@@ -330,11 +345,21 @@ impl ApiError {
     fn internal(e: impl std::fmt::Display) -> Self {
         Self(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
     }
+    /// The administrator's policy says no.
+    fn refused(m: impl Into<String>) -> Self {
+        Self(StatusCode::FORBIDDEN, m.into())
+    }
 }
+
+/// What an answer refused, for the log.
+#[derive(Clone)]
+struct Said(String);
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        (self.0, Json(json!({"error": self.1}))).into_response()
+        let mut r = (self.0, Json(json!({"error": self.1}))).into_response();
+        r.extensions_mut().insert(Said(self.1));
+        r
     }
 }
 
@@ -392,13 +417,19 @@ pub fn router(state: AppState) -> Router {
         .merge(channels::routes())
         .merge(inbox::routes())
         .merge(lanes::routes())
+        .merge(races::routes())
+        .merge(handoff::routes())
         .merge(cloud::routes())
+        .merge(dashboard::routes())
         .merge(environment::routes())
         .merge(files::routes())
         .merge(review::routes())
         .merge(rsi::routes())
         .merge(runs::routes())
         .merge(terminal::routes())
+        .layer(middleware::from_fn_with_state(state.clone(), log_refusals))
+        .route("/managed", get(managed_policy))
+        .route("/support", get(support_report))
         .layer(middleware::from_fn_with_state(state.clone(), require_token));
     Router::new()
         .route("/api/v1/health", get(health))
@@ -452,6 +483,76 @@ async fn require_token(State(s): State<AppState>, req: Request, next: Next) -> R
         )
         .into_response()
     }
+}
+
+/// Answers nothing while the administrator's policy is broken, and keeps a
+/// line of whatever was refused. The route is logged as it is declared, so
+/// that no name or path in an address gets there.
+async fn log_refusals(State(s): State<AppState>, req: Request, next: Next) -> Response {
+    let what = format!(
+        "{} {}",
+        req.method(),
+        req.extensions()
+            .get::<axum::extract::MatchedPath>()
+            .map_or("?", |p| p.as_str())
+    );
+    let r = match Managed::now() {
+        Ok(_) => next.run(req).await,
+        Err(e) => ApiError::refused(e).into_response(),
+    };
+    if r.status().is_client_error() || r.status().is_server_error() {
+        let why = r.extensions().get::<Said>().map_or("", |s| s.0.as_str());
+        let line = format!("{what} {}: {why}", r.status().as_u16());
+        let home = s.0.home.clone();
+        // Not waited for: the answer does not depend on it.
+        tokio::task::spawn_blocking(move || support::log(&home, &line));
+    }
+    r
+}
+
+async fn managed_policy() -> Json<Value> {
+    Json(match Managed::now() {
+        Ok(m) => json!({"active": !m.is_empty(), "policy": m}),
+        Err(e) => json!({"active": true, "policy": Managed::default(), "broken": e}),
+    })
+}
+
+/// A report about this install, for the user to read and send.
+async fn support_report(State(s): State<AppState>) -> ApiResult {
+    let running = s.0.terminals.list().iter().filter(|t| t.running).count();
+    let home = s.0.home.clone();
+    let text = tokio::task::spawn_blocking(move || {
+        let mut facts = support_facts();
+        facts.push(("Terminals running".into(), running.to_string()));
+        support::report(&home, env!("CARGO_PKG_VERSION"), &facts)
+    })
+    .await
+    .map_err(ApiError::internal)?;
+    Ok(Json(json!({"text": text})))
+}
+
+/// Which of the programs Director works with are here.
+pub fn support_facts() -> Vec<(String, String)> {
+    let agents: Vec<&str> = director_agents::detect_all()
+        .iter()
+        .filter(|d| d.path.is_some())
+        .map(|d| d.id)
+        .collect();
+    let list = |l: Vec<&str>| {
+        if l.is_empty() {
+            "none".to_owned()
+        } else {
+            l.join(", ")
+        }
+    };
+    let tools = ["git", "gh", "glab", "docker", "node", "ssh"]
+        .into_iter()
+        .filter(|t| director_agents::which(t).is_some())
+        .collect();
+    vec![
+        ("Agents here".into(), list(agents)),
+        ("Programs here".into(), list(tools)),
+    ]
 }
 
 #[derive(Deserialize)]
@@ -1522,8 +1623,10 @@ async fn providers(State(s): State<AppState>) -> ApiResult {
     use director_providers::PRESETS;
     let accounts = Accounts::load(&s.0.home).map_err(ApiError::internal)?;
     let store = &s.0.keys;
+    let allowed = Managed::now().map_err(ApiError::refused)?;
     let presets: Vec<Value> = PRESETS
         .iter()
+        .filter(|p| allowed.allows_provider(p.id))
         .map(|p| {
             json!({"id": p.id, "label": p.label, "protocol": p.protocol,
                    "base_url": p.effective_base_url(), "local": !p.key_required,
@@ -1635,8 +1738,12 @@ async fn connect_provider(State(s): State<AppState>, Json(b): Json<Connect>) -> 
 }
 
 async fn agents() -> ApiResult {
+    let allowed = Managed::now().map_err(ApiError::refused)?;
     let mut out = Vec::new();
-    for d in director_agents::detect::detect_all() {
+    for d in director_agents::detect::detect_all()
+        .into_iter()
+        .filter(|d| allowed.allows_agent(d.id))
+    {
         let login = match (d.path.is_some(), director_agents::registry::find(d.id)) {
             (true, Some(spec)) => Some(director_agents::login::status(spec).await),
             _ => None,

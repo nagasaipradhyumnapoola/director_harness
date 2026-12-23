@@ -8,6 +8,7 @@
 //! the workspace through ACP. As with headless runs, the agent's own "done"
 //! is never trusted; the Completion Gate verifies the result afterwards.
 
+use director_contracts::managed;
 use std::{collections::HashMap, path::Path, process::Stdio};
 
 use director_contracts::Usage;
@@ -79,6 +80,8 @@ pub async fn run_acp(
     inv: &AgentInvocation<'_>,
     lines: mpsc::UnboundedSender<AgentLine>,
 ) -> Result<AgentOutcome, AgentError> {
+    managed::check_agent(spec.id, inv.permissions == AgentPermissions::Full)
+        .map_err(AgentError::Managed)?;
     let acp_args = spec.acp_args.ok_or(AgentError::NoAcp(spec.id))?;
     let mut args: Vec<String> = acp_args.iter().map(|s| (*s).to_owned()).collect();
     if let Some(model) = inv.model {

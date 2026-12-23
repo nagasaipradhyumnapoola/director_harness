@@ -69,18 +69,23 @@ impl Harness {
             .or_else(|| std::env::var_os("USERPROFILE"))
             .filter(|h| !h.is_empty())
             .map(PathBuf::from);
-        match self {
-            Self::ClaudeCode => std::env::var_os("CLAUDE_CONFIG_DIR")
-                .filter(|h| !h.is_empty())
-                .map(PathBuf::from)
-                .or_else(|| home.map(|h| h.join(".claude")))
-                .map(|d| d.join("projects")),
-            Self::Codex => std::env::var_os("CODEX_HOME")
-                .filter(|h| !h.is_empty())
-                .map(PathBuf::from)
-                .or_else(|| home.map(|h| h.join(".codex")))
-                .map(|d| d.join("sessions")),
-        }
+        let (var, usual) = match self {
+            Self::ClaudeCode => ("CLAUDE_CONFIG_DIR", ".claude"),
+            Self::Codex => ("CODEX_HOME", ".codex"),
+        };
+        std::env::var_os(var)
+            .filter(|h| !h.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| home.map(|h| h.join(usual)))
+            .map(|d| self.root_in(&d))
+    }
+
+    /// The same, below its configuration folder `dir`.
+    pub fn root_in(self, dir: &Path) -> PathBuf {
+        dir.join(match self {
+            Self::ClaudeCode => "projects",
+            Self::Codex => "sessions",
+        })
     }
 }
 
@@ -519,6 +524,28 @@ pub fn discover(harnesses: &[Harness], limit: usize) -> Vec<Session> {
     all
 }
 
+/// The conversation last had in `folder`, of those that went on after
+/// `since`. Older files are not opened.
+pub fn latest_in(
+    harness: Harness,
+    root: &Path,
+    folder: &Path,
+    since: std::time::SystemTime,
+) -> Option<Session> {
+    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_owned());
+    let folder = real(folder);
+    session_files(harness, root)
+        .into_iter()
+        .take_while(|p| {
+            let at = p.metadata().and_then(|m| m.modified());
+            at.is_ok_and(|t| t >= since)
+        })
+        .filter_map(|p| read_session(harness, &p).ok())
+        .find(|s| {
+            s.summary.messages > 0 && s.summary.cwd.as_deref().is_some_and(|c| real(c) == folder)
+        })
+}
+
 /// Discovered sessions, with Director's imported copies (under `home`)
 /// filling in any whose native file is gone. The flag says imported.
 pub fn all_sessions(
@@ -779,7 +806,14 @@ pub fn reconstruct(s: &Session, next: &str, budget: usize) -> String {
             Role::Tool => format!("Tool call {}", t.tool.as_deref().unwrap_or("")),
             Role::ToolResult => "Tool result".to_owned(),
         };
-        let entry = format!("--- {who}\n{}\n", t.text.trim());
+        // One long piece, such as a file that was read, does not push out
+        // all the rest.
+        let text = t.text.trim();
+        let most = (budget / 4).max(1);
+        let entry = match text.char_indices().nth(most) {
+            Some((i, _)) => format!("--- {who}\n{} [cut]\n", &text[..i]),
+            None => format!("--- {who}\n{text}\n"),
+        };
         if used + entry.len() > budget {
             break;
         }
@@ -835,6 +869,7 @@ pub fn to_markdown(s: &Session) -> String {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
@@ -912,12 +947,35 @@ mod tests {
     }
 
     #[test]
+    fn the_last_conversation_in_a_folder_is_found() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (here, root) = (tmp.path().join("app"), tmp.path().join("projects"));
+        std::fs::create_dir_all(&here).unwrap();
+        std::fs::create_dir_all(root.join("x")).unwrap();
+        let at = here.to_string_lossy().replace('\\', "\\\\");
+        std::fs::write(root.join("x/a.jsonl"), CLAUDE.replace("/work/app", &at)).unwrap();
+        std::fs::write(root.join("x/b.jsonl"), CLAUDE).unwrap();
+        let long_ago = std::time::UNIX_EPOCH;
+        let s = latest_in(Harness::ClaudeCode, &root, &here, long_ago).unwrap();
+        assert_eq!(s.summary.title.as_deref(), Some("Login redirect"));
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+        assert!(latest_in(Harness::ClaudeCode, &root, &here, later).is_none());
+        assert!(latest_in(Harness::ClaudeCode, &root, tmp.path(), long_ago).is_none());
+    }
+
+    #[test]
     fn a_reconstructed_prompt_is_labelled_and_fits_its_budget() {
         let s = parse_codex(Path::new("/x/r.jsonl"), lines(CODEX));
         let p = reconstruct(&s, "Now add tests", 10_000);
         assert!(p.starts_with(RECONSTRUCTED));
         assert!(p.contains("gpt-5.5-codex") && p.contains("Now add tests"));
         assert!(p.contains("Add pagination"));
+        let mut long = s.clone();
+        if let Some(t) = long.turns.last_mut() {
+            t.text = "é".repeat(50_000);
+        }
+        let p = reconstruct(&long, "x", 8_000);
+        assert!(p.contains("[cut]") && p.contains("Add pagination"), "{p}");
         let short = reconstruct(&s, "x", 40);
         assert!(short.contains("omitted"), "{short}");
     }

@@ -58,6 +58,37 @@ export interface Lane {
   clash: string[];
   meets: { with: string; files: string[]; clash: string[] }[];
   trouble?: string;
+  /** The task over several repositories it is a part of; the first leads. */
+  together?: { name: string; members: { repo: string; folder: string; project?: string; name?: string }[] };
+}
+/** What an agent said, for another to go on with. */
+export interface Handoff {
+  from: string;
+  /** 0 when what it said could not be read. */
+  messages: number;
+  /** Ends where the next request goes. */
+  text: string;
+}
+/** An agent at work or lately, in any project (ADR-060). */
+export interface AgentNow {
+  kind: "terminal" | "task" | "bot" | "orchestrator" | "rsi";
+  id: string;
+  project: string;
+  project_name: string;
+  name: string;
+  detail: string;
+  state: "needs_you" | "working" | "done" | "idle";
+  /** The machine it is on; this computer without one. */
+  host?: string;
+  place?: string;
+  at: string;
+}
+/** Several workspaces with the same task, of which one is to land. */
+export interface Race {
+  id: string;
+  task: string;
+  places: string[];
+  started_at: string;
 }
 export interface LandingStep {
   phase: "landing" | "asked" | "landed" | "nothing" | "clash" | "failed" | "stopped";
@@ -68,6 +99,9 @@ export interface LandingStep {
 export interface Lanes {
   lanes: Lane[];
   landings: Record<string, LandingStep>;
+  races?: Race[];
+  /** What agents said of where they are, by workspace or terminal. */
+  notes?: Record<string, { text: string; at: string }>;
   /** Why there are none, as in a folder without git. */
   unavailable?: string;
 }
@@ -622,13 +656,44 @@ export function saveManualConnection(port: number, token: string): Connection {
   return c;
 }
 
+/** What the administrator of this computer allows; what is left out is. */
+export type Managed = {
+  active: boolean;
+  policy: {
+    providers: string[] | null;
+    agents: string[] | null;
+    other_addresses: boolean | null;
+    full_access: boolean | null;
+    cloud: boolean | null;
+    hosts: boolean | null;
+    chat_services: boolean | null;
+    contact: string | null;
+  };
+  /** Why the policy cannot be used; nothing works until it can. */
+  broken?: string;
+};
+/** What a project's own file does in each new workspace, once the user
+ *  allows it. */
+export type WorkspaceFile = {
+  file: string;
+  /** It says something that waits for that. */
+  acts: boolean;
+  trusted: boolean;
+  digest: string;
+  setup: string[];
+  archive: string[];
+  checks: string[];
+  terminals: { title?: string; command: string }[];
+  issue_task: string | null;
+};
 /** A terminal of the server (spec §86). It goes on when its view closes. */
 export type TerminalInfo = {
   id: string;
   /** The project it belongs to. */
   owner: string;
   title: string;
-  kind: "shell" | "agent" | "setup";
+  /** One "beside" came with its workspace and ends with it. */
+  kind: "shell" | "agent" | "setup" | "beside";
   started_at: string;
   running: boolean;
   exit_code: number | null;
@@ -676,6 +741,8 @@ export type NewTerminal = {
   workspace?: string;
   /** Make it first; without a name, it gets one. */
   new_workspace?: boolean;
+  /** Other projects the task is over as well, by id. */
+  together?: string[];
   /** The most memory its programs may use together. */
   memory_mb?: number;
   cols: number;
@@ -858,6 +925,8 @@ export type BotItem = {
   answer?: string;
   notes?: { at: string; owner: boolean; text: string }[];
   undelivered?: string;
+  /** Its answer waits for the user before it goes to who asked. */
+  post?: "held" | "due";
   to_remember?: string[];
 };
 
@@ -1077,6 +1146,7 @@ export class Client {
 
   status = () => this.call<Island>("GET", "/status");
   projects = () => this.call<Project[]>("GET", "/projects");
+  agentsNow = () => this.call<AgentNow[]>("GET", "/agents/now");
   addProject = (repo: string) => this.call<Project>("POST", "/projects", { repo });
   tasks = (project: string) => this.call<TaskRow[]>("GET", `/projects/${project}/tasks`);
   startRun = (
@@ -1095,7 +1165,23 @@ export class Client {
   lanes = (project: string) => this.call<Lanes>("GET", `/projects/${project}/lanes`);
   landLane = (project: string, name: string) =>
     this.call<unknown>("POST", `/projects/${project}/lanes/${encodeURIComponent(name)}/land`, {});
+  handoff = (project: string, of: { terminal: string } | { run: string }) =>
+    this.call<Handoff>("GET", `/projects/${project}/handoff?${new URLSearchParams(of).toString()}`);
+  /** All it changed, committed or not. */
+  laneDiff = async (project: string, name: string) =>
+    (await this.call<{ diff: string }>("GET", `/projects/${project}/lanes/${encodeURIComponent(name)}/diff`)).diff;
+  startRace = (project: string, task: string, places: string[]) =>
+    this.call<Race>("POST", `/projects/${project}/races`, { task, places });
+  /** Lands `name`; once it is in, the others are put away. */
+  pickRace = (project: string, race: string, name: string) =>
+    this.call<unknown>("POST", `/projects/${project}/races/${race}/pick`, { name });
+  /** Nobody is compared any more; everybody stays. */
+  endRace = (project: string, race: string) =>
+    this.call<unknown>("POST", `/projects/${project}/races/${race}/remove`, {});
   /** With `force`, work that never landed goes too. */
+  workspaceFile = (project: string) => this.call<WorkspaceFile>("GET", `/projects/${project}/workspace-file`);
+  trustWorkspaceFile = (project: string, digest: string) =>
+    this.call<{ trusted: boolean }>("POST", `/projects/${project}/workspace-file/trust`, { digest });
   removeLane = (project: string, name: string, force: boolean) =>
     this.call<{ branch_deleted: boolean }>("POST", `/projects/${project}/lanes/${encodeURIComponent(name)}/remove`, {
       force,
@@ -1120,7 +1206,7 @@ export class Client {
     project: string,
     name: string,
     item: string,
-    action: "reply" | "approve" | "cancel" | "remember" | "forget",
+    action: "reply" | "approve" | "send" | "cancel" | "remember" | "forget",
     text = "",
   ) => this.call<BotItem>("POST", `/projects/${project}/bots/${name}/items/${item}/${action}`, { text });
   /** What a folder of another assistant holds, without bringing it. */
@@ -1255,6 +1341,7 @@ export class Client {
   cloudJobs = (project: string) => this.cloudCall<CloudJob[]>(project, "/jobs");
   cloudQueue = (project: string, task: string) => this.cloudCall<{ id: string }>(project, "/jobs", { task });
   catalog = () => this.call<CatalogEntry[]>("GET", "/cloud/catalog");
+  openLink = (url: string) => this.call<{ opened: string }>("POST", "/open-link", { url });
   openCatalogPage = (id: string) => this.call<{ opened: string }>("POST", `/cloud/catalog/${id}/open`, {});
   hosts = () => this.call<HostList>("GET", "/hosts");
   addHost = (h: { kind: "ssh"; name: string; target: string; port?: number } | { kind: "wsl"; name: string; distro: string }) =>
@@ -1326,6 +1413,8 @@ export class Client {
     this.call<unknown>("POST", `/projects/${project}/secrets`, s);
   removeSecret = (project: string, name: string) =>
     this.call<unknown>("POST", `/projects/${project}/secrets/${name}/remove`, {});
+  managed = () => this.call<Managed>("GET", "/managed");
+  supportReport = () => this.call<{ text: string }>("GET", "/support");
   launchers = () => this.call<Launchers>("GET", "/terminals/launchers");
   allTerminals = () => this.call<TerminalInfo[]>("GET", "/terminals");
   terminalLoad = () => this.call<Load>("GET", "/terminals/load");

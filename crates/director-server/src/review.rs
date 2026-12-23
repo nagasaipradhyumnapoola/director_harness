@@ -500,7 +500,10 @@ async fn issue_do(
                 links::set(&p.state_dir, branch, Some(Link::from(&issue)))
                     .map_err(ApiError::internal)?;
             }
-            let task = issue.as_task();
+            terminal::beside(&s, &p, &w);
+            let said = worktrees::issue_task(&s.0.home, &p.repo, &issue.key, &issue.url)
+                .map_err(ApiError::bad)?;
+            let task = said + &issue.as_task();
             let run = if b.model.is_some() || b.agent.is_some() {
                 let repo = &w.workspace.path;
                 let state = home::project_state_dir(&s.0.home, repo);

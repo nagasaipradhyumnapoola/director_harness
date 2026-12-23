@@ -190,6 +190,7 @@ fn embedded(
     home: &std::path::Path,
 ) -> Result<(Connection, tokio::sync::oneshot::Sender<()>), Box<dyn std::error::Error>> {
     let home = home.to_path_buf();
+    director_core::support::log_panics(&home);
     let token = director_server::token(&home)?;
     let (listener, state) =
         tauri::async_runtime::block_on(director_server::bind(director_server::Config {

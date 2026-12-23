@@ -10,6 +10,7 @@
 //! The access key and secret come from the caller, which reads them from
 //! the OS keychain or the environment; this module never stores them.
 
+use director_contracts::managed::{self, Ability};
 use std::fmt::Write as _;
 
 use async_trait::async_trait;
@@ -60,6 +61,7 @@ pub struct S3Store {
 
 impl S3Store {
     pub fn new(cfg: S3Config, creds: Credentials) -> Result<Self, StoreError> {
+        managed::check(Ability::Cloud).map_err(StoreError::Managed)?;
         let url = reqwest::Url::parse(&cfg.endpoint)
             .map_err(|e| StoreError::Protocol(format!("endpoint {}: {e}", cfg.endpoint)))?;
         if url.scheme() != "https" && !is_loopback(&url) {

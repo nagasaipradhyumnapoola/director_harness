@@ -14,11 +14,13 @@ import {
   History,
   Inbox as InboxIcon,
   KeyRound,
+  LifeBuoy,
   LayoutGrid,
   MessageSquare,
   PlugZap,
   Plus,
   Search,
+  SquareActivity,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { LiveDot, PixelGlyph } from "@/components/glyph";
@@ -36,6 +38,7 @@ import {
 } from "@/components/ui/menu";
 import { IconButton, TipProvider } from "@/components/ui/tip";
 import {
+  type AgentNow,
   Client,
   type Connection,
   type InboxCounts,
@@ -47,9 +50,20 @@ import {
 } from "@/lib/api";
 import { tell } from "@/lib/app";
 import { ISLAND_MODE_KEY, type IslandMode, type Tone, bucketLook, readIslandMode } from "@/lib/format";
-import { type Layout, type Tile, arrange, readLayout, tileLook, tileTitle, tilesOf } from "@/lib/grid";
+import {
+  type Layout,
+  type Spot,
+  type Tile,
+  arrange,
+  readLayout,
+  readSpot,
+  tileLook,
+  tileTitle,
+  tilesOf,
+} from "@/lib/grid";
 import { type Work, useWork } from "@/lib/hooks";
 import { appKey } from "@/lib/keys";
+import { tileOf } from "@/lib/running";
 import { cn } from "@/lib/utils";
 import { AgentGrid } from "@/views/agents";
 import { BotsView, type Picked } from "@/views/bots";
@@ -59,14 +73,17 @@ import { EnvironmentView } from "@/views/environment";
 import { FilesView } from "@/views/files";
 import { InboxView, chime } from "@/views/inbox";
 import { LeaveReminder } from "@/views/leave";
-import { type Asked, NewAgent } from "@/views/new-agent";
+import { NewAgent } from "@/views/new-agent";
 import { type Jump, Palette } from "@/views/palette";
 import { ProvidersView } from "@/views/providers";
+import { ReportDialog } from "@/views/report";
 import { ResourcesDialog } from "@/views/resources";
 import { ReviewView } from "@/views/review";
+import { RunningView } from "@/views/running";
 import { SecretsDialog } from "@/views/secrets";
 import { SessionsView } from "@/views/sessions";
 import { ActivityView } from "@/views/tasks";
+import type { Asked } from "@/views/tile";
 import { VersionsView } from "@/views/versions";
 
 const PROJECT_KEY = "director.project";
@@ -88,7 +105,7 @@ const MORE = [
 ] as const satisfies { id: string; label: string; icon: Icon }[];
 type Tab = (typeof TABS)[number]["id"] | (typeof MORE)[number]["id"];
 /** What is about this computer, not one project. */
-type Page = "inbox" | "sessions" | "providers";
+type Page = "running" | "inbox" | "sessions" | "providers";
 
 export function App() {
   const [conn, setConn] = useState<Connection | null | undefined>(undefined);
@@ -148,6 +165,11 @@ function ConnectForm({ onDone }: { onDone: (c: Connection) => void }) {
   );
 }
 
+const spotKey = (project: string) => `director.spot.${project}`;
+const spotOf = (project: string | null) => {
+  const all = [...TABS, ...MORE].map((t) => t.id);
+  return readSpot(project && localStorage.getItem(spotKey(project)), all) as Spot & { tab: Tab };
+};
 const layoutKey = (project: string) => `director.grid.${project}`;
 
 /** The user's arrangement of a project's grid, kept for the next time. */
@@ -182,18 +204,21 @@ function Workbench({ conn }: { conn: Connection }) {
   const client = useMemo(() => new Client(conn), [conn]);
   const [projects, setProjects] = useState<Project[] | null>(null);
   const [current, setCurrent] = useState<string | null>(() => localStorage.getItem(PROJECT_KEY));
-  const [tab, setTab] = useState<Tab>("agents");
+  const [was] = useState(() => spotOf(current));
+  const [tab, setTab] = useState<Tab>(was.tab);
   const [page, setPage] = useState<Page | null>(null);
   const [island, setIsland] = useState<Island | null>(null);
   const [inbox, setInbox] = useState<InboxCounts>({ unread: 0, needs_you: 0 });
   const [attach, setAttach] = useState<string | null>(null);
+  const [quote, setQuote] = useState<string | null>(null);
+  const onQuoteUsed = useCallback(() => setQuote(null), []);
   const [adding, setAdding] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [asked, setAsked] = useState<Asked | null>(null);
   const [finding, setFinding] = useState<"all" | "files" | null>(null);
-  const [dialog, setDialog] = useState<"resources" | "secrets" | null>(null);
-  const [active, setActive] = useState<string | null>(null);
-  const [big, setBig] = useState<string | null>(null);
+  const [dialog, setDialog] = useState<"report" | "resources" | "secrets" | null>(null);
+  const [active, setActive] = useState<string | null>(was.active);
+  const [big, setBig] = useState<string | null>(was.big);
   const [review, setReview] = useState({ workspace: "", saved: false, n: 0 });
   const [file, setFile] = useState({ path: "", n: 0 });
   const [bot, setBot] = useState<{ picked: Picked | null; n: number }>({ picked: null, n: 0 });
@@ -232,6 +257,9 @@ function Workbench({ conn }: { conn: Connection }) {
   useEffect(() => {
     if (id) localStorage.setItem(PROJECT_KEY, id);
   }, [id]);
+  useEffect(() => {
+    if (id) localStorage.setItem(spotKey(id), JSON.stringify({ tab, active, big } satisfies Spot));
+  }, [id, tab, active, big]);
 
   const work = useWork(client, id);
   const [layout, setLayout] = useLayout(id);
@@ -244,8 +272,10 @@ function Workbench({ conn }: { conn: Connection }) {
     setCurrent(p);
     setPage(null);
     if (p !== id) {
-      setActive(null);
-      setBig(null);
+      const there = spotOf(p);
+      setTab(there.tab);
+      setActive(there.active);
+      setBig(there.big);
     }
   };
   const go = (t: Tab) => {
@@ -263,9 +293,26 @@ function Workbench({ conn }: { conn: Connection }) {
     });
   }, []);
   const onNew = useCallback((o?: Asked) => setAsked(o ?? {}), []);
-  const onReview = useCallback((workspace: string, saved: boolean) => {
+  const onReview = useCallback((workspace: string, saved: boolean, of?: string) => {
+    if (of) {
+      setCurrent(of);
+      setActive(null);
+      setBig(null);
+    }
     setReview((r) => ({ workspace, saved, n: r.n + 1 }));
     setTab("review");
+    setPage(null);
+  }, []);
+  const onProject = useCallback((p: string) => {
+    setCurrent(p);
+    setActive(null);
+    setBig(null);
+    setTab("agents");
+    setPage(null);
+  }, []);
+  const onAsk = useCallback((text: string) => {
+    setQuote(text);
+    setTab("advisor");
     setPage(null);
   }, []);
   const onFile = (path: string) => {
@@ -287,6 +334,13 @@ function Workbench({ conn }: { conn: Connection }) {
           : null;
     if (key) focus(key);
     else go("agents");
+  };
+
+  const openAgent = (a: AgentNow) => {
+    choose(a.project);
+    const key = tileOf(a);
+    if (key) focus(key);
+    else go("bots");
   };
 
   const latest = useRef({ tiles, active, big, id, focus });
@@ -339,10 +393,12 @@ function Workbench({ conn }: { conn: Connection }) {
           { group: "Go to", name: "Secrets", icon: <KeyRound />, run: () => setDialog("secrets") },
         ]
       : []),
+    { group: "Go to", name: "Running agents", icon: <SquareActivity />, run: () => setPage("running") },
     { group: "Go to", name: "Inbox", icon: <InboxIcon />, keys: "Ctrl Shift I", run: () => setPage("inbox") },
     { group: "Go to", name: "Sessions", icon: <History />, run: () => setPage("sessions") },
     { group: "Go to", name: "Providers", icon: <PlugZap />, run: () => setPage("providers") },
     { group: "Go to", name: "Resources", icon: <Gauge />, run: () => setDialog("resources") },
+    { group: "Go to", name: "Report a problem", icon: <LifeBuoy />, run: () => setDialog("report") },
     ...(projects ?? [])
       .filter((p) => p.id !== id)
       .map((p) => ({
@@ -367,6 +423,7 @@ function Workbench({ conn }: { conn: Connection }) {
           <SideRow icon={Search} label="Search" onClick={() => setFinding("all")}>
             <kbd className="font-mono text-[11px] text-text-3">Ctrl K</kbd>
           </SideRow>
+          <SideRow icon={SquareActivity} label="Running" on={page === "running"} onClick={() => setPage("running")} />
           <SideRow icon={InboxIcon} label="Inbox" on={page === "inbox"} onClick={() => setPage("inbox")}>
             {inbox.unread > 0 && (
               <span
@@ -443,7 +500,7 @@ function Workbench({ conn }: { conn: Connection }) {
         </div>
         {error && <div className="px-4 pb-2 text-[11px] text-danger">{error}</div>}
         <div className="border-t border-line p-2">
-          <ComputerMenu page={page} onPage={setPage} onResources={() => setDialog("resources")} />
+          <ComputerMenu page={page} onPage={setPage} onDialog={setDialog} />
         </div>
       </nav>
 
@@ -541,6 +598,8 @@ function Workbench({ conn }: { conn: Connection }) {
                   onBig={setBig}
                   onNew={onNew}
                   onReview={onReview}
+                  onProject={onProject}
+                  onAsk={onAsk}
                 />
               </div>
               <Guard key={tab} what={[...TABS, ...MORE].find((v) => v.id === tab)?.label ?? "This view"}>
@@ -563,6 +622,8 @@ function Workbench({ conn }: { conn: Connection }) {
                     project={project}
                     attach={attach}
                     onAttachUsed={() => setAttach(null)}
+                    quote={quote}
+                    onQuoteUsed={onQuoteUsed}
                   />
                 )}
                 {tab === "bots" && (
@@ -586,6 +647,7 @@ function Workbench({ conn }: { conn: Connection }) {
             </div>
           </div>
         )}
+        {page === "running" && <RunningView client={client} onOpen={openAgent} />}
         {page === "inbox" && <InboxView client={client} onOpen={openEntry} />}
         {page === "providers" && <ProvidersView client={client} />}
         {page === "sessions" && (
@@ -636,6 +698,7 @@ function Workbench({ conn }: { conn: Connection }) {
           }}
         />
       )}
+      {dialog === "report" && <ReportDialog client={client} onClose={() => setDialog(null)} />}
       {dialog === "secrets" && project && (
         <SecretsDialog client={client} project={project} onClose={() => setDialog(null)} />
       )}
@@ -684,11 +747,11 @@ const ISLAND: [IslandMode, string][] = [
 function ComputerMenu({
   page,
   onPage,
-  onResources,
+  onDialog,
 }: {
   page: Page | null;
   onPage: (p: Page) => void;
-  onResources: () => void;
+  onDialog: (d: "report" | "resources") => void;
 }) {
   const [mode, setMode] = useState<IslandMode>(() => readIslandMode(localStorage.getItem(ISLAND_MODE_KEY)));
   return (
@@ -715,8 +778,11 @@ function ComputerMenu({
         <DropdownMenuItem onSelect={() => onPage("sessions")}>
           <History /> Sessions
         </DropdownMenuItem>
-        <DropdownMenuItem onSelect={onResources}>
+        <DropdownMenuItem onSelect={() => onDialog("resources")}>
           <Gauge /> Resources
+        </DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => onDialog("report")}>
+          <LifeBuoy /> Report a problem
         </DropdownMenuItem>
         <DropdownMenuSeparator />
         <DropdownMenuLabel>Status island over other apps</DropdownMenuLabel>

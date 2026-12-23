@@ -6,9 +6,9 @@
 use std::time::Duration;
 
 use director_connect::Programs;
-use director_connect::landing::{Landing, Lanes};
+use director_connect::landing::{Landing, Lane, Lanes};
 use director_core::inbox::{Entry, Kind, Source};
-use director_core::worktrees;
+use director_core::{notes, together, worktrees};
 
 use super::*;
 
@@ -19,6 +19,8 @@ const LOOK: Duration = Duration::from_secs(3);
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
+        .route("/projects/{id}/workspace-file", get(workspace_file))
+        .route("/projects/{id}/workspace-file/trust", post(trust))
         .route("/projects/{id}/lanes", get(show).post(create))
         .route("/projects/{id}/lanes/{name}/land", post(land))
         .route("/projects/{id}/lanes/{name}/remove", post(remove))
@@ -98,6 +100,57 @@ pub(super) fn ended(s: &AppState, projects: &[Project]) -> Vec<Entry> {
         .collect()
 }
 
+/// The project the user has of `repo`.
+fn of_repo(s: &AppState, repo: &Path) -> Result<Project, ApiError> {
+    let dir = director_core::home::project_state_dir(&s.0.home, repo);
+    let id = dir.file_name().map(|n| n.to_string_lossy().into_owned());
+    project(s, &id.unwrap_or_default())
+}
+
+/// The projects work in `name` is in, the one that leads first. Work over
+/// several is landed, removed and spoken of as one (ADR-059).
+pub(super) fn all_of(s: &AppState, p: &Project, name: &str) -> Result<Vec<Project>, ApiError> {
+    match together::find(&s.0.home, &p.repo, name).map_err(ApiError::bad)? {
+        Some(t) => t.members.iter().map(|m| of_repo(s, &m.repo)).collect(),
+        None => Ok(vec![p.clone()]),
+    }
+}
+
+fn lead(s: &AppState, p: &Project, name: &str) -> Result<Project, ApiError> {
+    let all = all_of(s, p, name)?;
+    Ok(all.into_iter().next().unwrap_or_else(|| p.clone()))
+}
+
+/// Where an agent in workspace `name` works: with several repositories, the
+/// folder they are all in.
+pub(super) async fn work_folder(
+    s: &AppState,
+    p: &Project,
+    name: &str,
+) -> Result<PathBuf, ApiError> {
+    match together::find(&s.0.home, &p.repo, name).map_err(ApiError::bad)? {
+        Some(t) => Ok(t.folder(&s.0.home)),
+        None => review::folder(s, p, Some(name)).await,
+    }
+}
+
+/// The lanes as the app is told of them: which project each repository of a
+/// task is.
+fn told(s: &AppState, all: &[Lane]) -> Value {
+    let mut v = json!(all);
+    for l in v.as_array_mut().into_iter().flatten() {
+        let members = l["together"]["members"].as_array_mut();
+        for m in members.into_iter().flatten() {
+            let repo = PathBuf::from(m["repo"].as_str().unwrap_or_default());
+            if let Ok(p) = of_repo(s, &repo) {
+                m["project"] = json!(p.id());
+                m["name"] = json!(p.name);
+            }
+        }
+    }
+    v
+}
+
 async fn show(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> ApiResult {
     let p = project(&s, &id)?;
     let programs = Programs::on_path();
@@ -106,7 +159,7 @@ async fn show(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> ApiRes
         home: &s.0.home,
         repo: &p.repo,
     };
-    let landings: serde_json::Map<String, Value> =
+    let mut landings: serde_json::Map<String, Value> =
         s.0.landings
             .lock()
             .map_err(ApiError::internal)?
@@ -114,11 +167,41 @@ async fn show(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> ApiRes
             .filter(|((of, _), _)| *of == id)
             .map(|((_, n), step)| (n.clone(), json!(step)))
             .collect();
+    let mut notes = serde_json::Map::new();
+    for t in s.0.terminals.list() {
+        if t.owner == id
+            && let Some(n) = notes::read(&s.0.home, &notes::On::Terminal(t.id.clone()))
+        {
+            notes.insert(t.id, json!(n));
+        }
+    }
     // A folder without git has no workspaces, which is no fault.
     match lanes.look().await {
-        Ok(all) => Ok(Json(json!({ "lanes": all, "landings": landings }))),
+        Ok(all) => {
+            let there: Vec<&str> = all.iter().map(|l| l.name.as_str()).collect();
+            // Work that another project leads lands from there.
+            for l in all.iter().filter(|l| l.together.is_some()) {
+                let from = lead(&s, &p, &l.name)?.id();
+                let step = s.0.landings.lock().map_err(ApiError::internal)?;
+                if let Some(step) = step.get(&(from, l.name.clone())) {
+                    landings.insert(l.name.clone(), json!(step));
+                }
+            }
+            let races = races::current(&s, &p, &there)?;
+            if let Ok(root) = worktrees::root(&s.0.home, &p.repo) {
+                for n in &there {
+                    let on = notes::On::workspace(&root, n);
+                    if let Some(note) = on.and_then(|on| notes::read(&s.0.home, &on)) {
+                        notes.insert((*n).to_owned(), json!(note));
+                    }
+                }
+            }
+            Ok(Json(
+                json!({ "lanes": told(&s, &all), "landings": landings, "races": races, "notes": notes }),
+            ))
+        }
         Err(t) => Ok(Json(
-            json!({ "lanes": [], "landings": landings, "unavailable": t.to_string() }),
+            json!({ "lanes": [], "landings": landings, "notes": notes, "unavailable": t.to_string() }),
         )),
     }
 }
@@ -127,38 +210,57 @@ async fn show(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> ApiRes
 /// same moment do not all get the same one.
 pub(super) struct Name {
     s: AppState,
-    key: (String, String),
+    name: String,
+    keys: Vec<(String, String)>,
 }
 
 impl Name {
     pub fn as_str(&self) -> &str {
-        &self.key.1
+        &self.name
     }
 }
 
 impl Drop for Name {
     fn drop(&mut self) {
         if let Ok(mut taken) = self.s.0.names.lock() {
-            taken.remove(&self.key);
+            for k in &self.keys {
+                taken.remove(k);
+            }
         }
     }
 }
 
 /// A name nobody has yet: `claude-2`. Keep it until the workspace is there.
 pub(super) async fn free_name(s: &AppState, p: &Project, like: &str) -> Result<Name, ApiError> {
-    let all = worktrees::list(&s.0.home, &p.repo)
-        .await
-        .map_err(ApiError::bad)?;
-    let root = worktrees::root(&s.0.home, &p.repo).map_err(ApiError::bad)?;
-    let branches = director_tools::diff::git_output(
-        &p.repo,
-        None,
-        &["branch", "--list", "--format=%(refname:short)"],
-        Duration::from_secs(30),
-    )
-    .await
-    .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-    .unwrap_or_default();
+    free_in(s, std::slice::from_ref(p), like).await
+}
+
+/// One that is free in each of `projects`.
+pub(super) async fn free_in(
+    s: &AppState,
+    projects: &[Project],
+    like: &str,
+) -> Result<Name, ApiError> {
+    let (mut all, mut roots, mut branches) = (Vec::new(), Vec::new(), String::new());
+    for p in projects {
+        all.extend(
+            worktrees::list(&s.0.home, &p.repo)
+                .await
+                .map_err(ApiError::bad)?,
+        );
+        roots.push(worktrees::root(&s.0.home, &p.repo).map_err(ApiError::bad)?);
+        let its = director_tools::diff::git_output(
+            &p.repo,
+            None,
+            &["branch", "--list", "--format=%(refname:short)"],
+            Duration::from_secs(30),
+        )
+        .await;
+        if let Ok(o) = its {
+            branches.push_str(&String::from_utf8_lossy(&o.stdout));
+            branches.push('\n');
+        }
+    }
     let mut taken = s.0.names.lock().map_err(ApiError::internal)?;
     let name = (1..1000)
         .map(|n| format!("{like}-{n}"))
@@ -166,16 +268,24 @@ pub(super) async fn free_name(s: &AppState, p: &Project, like: &str) -> Result<N
             // A branch kept from an earlier one holds work. The folder is
             // looked for last: one made since the list was read is there.
             all.iter().all(|w| w.name != *n)
-                && !taken.contains(&(p.id(), n.clone()))
+                && projects
+                    .iter()
+                    .all(|p| !taken.contains(&(p.id(), n.clone())))
                 && !branches
                     .lines()
                     .any(|b| b == n || b.ends_with(&format!("/{n}")))
-                && !root.join(n).exists()
+                && roots.iter().all(|r| !r.join(n).exists())
+                && !together::taken(&s.0.home, n)
         })
         .ok_or_else(|| ApiError::bad("there are too many workspaces"))?;
-    let key = (p.id(), name);
-    taken.insert(key.clone());
-    Ok(Name { s: s.clone(), key })
+    let keys: Vec<_> = projects.iter().map(|p| (p.id(), name.clone())).collect();
+    taken.extend(keys.iter().cloned());
+    drop(taken);
+    Ok(Name {
+        s: s.clone(),
+        name,
+        keys,
+    })
 }
 
 #[derive(Deserialize)]
@@ -193,7 +303,43 @@ async fn create(
     let c = worktrees::create(&s.0.home, &p.repo, &b.name, b.from.as_deref())
         .await
         .map_err(ApiError::bad)?;
+    terminal::beside(&s, &p, &c);
     Ok(Json(json!(c)))
+}
+
+/// What the project's workspace file would run, and whether it may.
+async fn workspace_file(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> ApiResult {
+    let p = project(&s, &id)?;
+    let (c, text) = worktrees::load(&p.repo).map_err(ApiError::bad)?;
+    Ok(Json(json!({
+        "file": worktrees::FILE, "acts": c.acts(), "setup": c.setup, "archive": c.archive,
+        "checks": c.checks, "terminals": c.terminals, "issue_task": c.issue_task,
+        "trusted": worktrees::trusted(&s.0.home, &p.repo, &text),
+        "digest": director_tools::sha256_hex(&text),
+    })))
+}
+
+#[derive(Deserialize)]
+struct Trust {
+    /// Of the file the user was shown: a changed one is not trusted.
+    digest: String,
+}
+
+async fn trust(
+    State(s): State<AppState>,
+    UrlPath(id): UrlPath<String>,
+    Json(b): Json<Trust>,
+) -> ApiResult {
+    let p = project(&s, &id)?;
+    let (_, text) = worktrees::load(&p.repo).map_err(ApiError::bad)?;
+    if director_tools::sha256_hex(&text) != b.digest {
+        return Err(ApiError::bad(format!(
+            "{} has changed since you read it; look at it again",
+            worktrees::FILE
+        )));
+    }
+    worktrees::trust(&s.0.home, &p.repo, &text).map_err(ApiError::internal)?;
+    Ok(Json(json!({ "trusted": true })))
 }
 
 #[derive(Deserialize)]
@@ -210,21 +356,29 @@ async fn remove(
 ) -> ApiResult {
     let p = project(&s, &id)?;
     let inside = s.0.terminals.list();
-    if inside
-        .iter()
-        .any(|t| t.running && t.owner == id && t.place.as_deref() == Some(&name))
-        || runs::busy_in(&s, &id, &name)
-    {
-        return Err(ApiError(
-            StatusCode::CONFLICT,
-            format!("something still runs in {name}; close it first"),
-        ));
+    let all = all_of(&s, &p, &name)?;
+    for p in &all {
+        let id = p.id();
+        if inside
+            .iter()
+            .filter(|t| t.running && t.kind != terminal::BESIDE)
+            .any(|t| t.owner == id && t.place.as_deref() == Some(&name))
+            || runs::busy_in(&s, &id, &name)
+        {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                format!("something still runs in {name}; close it first"),
+            ));
+        }
+    }
+    for p in &all {
+        terminal::end_beside(&s, p, &name).await;
     }
     let r = worktrees::remove(&s.0.home, &p.repo, &name, false, b.force)
         .await
         .map_err(ApiError::bad)?;
-    if let Ok(mut all) = s.0.landings.lock() {
-        all.remove(&(id, name));
+    for p in &all {
+        forget(&s, p, &name);
     }
     Ok(Json(json!(r)))
 }
@@ -248,35 +402,64 @@ async fn land(
     {
         return Err(ApiError::missing(format!("no workspace `{name}`")));
     }
-    if runs::busy_in(&s, &id, &name) {
+    let p = lead(&s, &p, &name)?;
+    begin(&s, &p, &name)?;
+    tokio::spawn(bring_in(s.clone(), p, name, b.message));
+    Ok(Json(json!({ "phase": "landing" })))
+}
+
+/// Marks `name` as landing, if it can: nobody works there and it is not
+/// landing yet.
+pub(super) fn begin(s: &AppState, p: &Project, name: &str) -> Result<(), ApiError> {
+    if all_of(s, p, name)?
+        .iter()
+        .any(|p| runs::busy_in(s, &p.id(), name))
+    {
         return Err(ApiError(
             StatusCode::CONFLICT,
             format!("the run in {name} is still at work"),
         ));
     }
-    {
-        let mut all = s.0.landings.lock().map_err(ApiError::internal)?;
-        let key = (id, name.clone());
-        if all.get(&key).is_some_and(Step::under_way) {
-            return Err(ApiError(
-                StatusCode::CONFLICT,
-                format!("{name} is already landing"),
-            ));
-        }
-        let step = Step {
-            phase: "landing",
-            detail: "Merging it with the newest project and running the checks".into(),
-            prompt: None,
-            at: chrono::Utc::now(),
-        };
-        all.insert(key, step);
+    let mut all = s.0.landings.lock().map_err(ApiError::internal)?;
+    let key = (p.id(), name.to_owned());
+    if all.get(&key).is_some_and(Step::under_way) {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            format!("{name} is already landing"),
+        ));
     }
-    tokio::spawn(bring_in(s.clone(), p, name, b.message));
-    Ok(Json(json!({ "phase": "landing" })))
+    let step = Step {
+        phase: "landing",
+        detail: "Merging it with the newest project and running the checks".into(),
+        prompt: None,
+        at: chrono::Utc::now(),
+    };
+    all.insert(key, step);
+    Ok(())
+}
+
+/// Whether the last landing of `name` brought it in.
+pub(super) fn landed(s: &AppState, p: &Project, name: &str) -> bool {
+    s.0.landings.lock().is_ok_and(|l| {
+        l.get(&(p.id(), name.to_owned()))
+            .is_some_and(|x| x.phase == "landed")
+    })
+}
+
+/// Shows `detail` with workspace `name`, as something to look at.
+pub(super) fn say(s: &AppState, p: &Project, name: &str, detail: String) {
+    set(s, p, name, "stopped", detail);
+}
+
+/// `name` is gone, and so is what was said of it.
+pub(super) fn forget(s: &AppState, p: &Project, name: &str) {
+    if let Ok(mut all) = s.0.landings.lock() {
+        all.remove(&(p.id(), name.to_owned()));
+    }
 }
 
 /// Lands `name`, asking its agent to settle what collides.
-async fn bring_in(s: AppState, p: Project, name: String, message: Option<String>) {
+pub(super) async fn bring_in(s: AppState, p: Project, name: String, message: Option<String>) {
     let programs = Programs::on_path();
     let lanes = Lanes {
         programs: &programs,
@@ -295,12 +478,21 @@ async fn bring_in(s: AppState, p: Project, name: String, message: Option<String>
                 branch,
                 files,
                 checks_skipped,
+                also,
+                beside,
                 ..
             }) => {
                 let mut d = match files.len() {
                     1 => format!("1 file is now on {branch}"),
                     n => format!("{n} files are now on {branch}"),
                 };
+                if !also.is_empty() {
+                    d.push_str(&format!(", also in {}", also.join(", ")));
+                }
+                if !beside.is_empty() {
+                    let it = beside.join(", ");
+                    d.push_str(&format!(". Outside the projects, so not landed: {it}"));
+                }
                 if checks_skipped {
                     d.push_str(". Its checks did not run: the workspace file is not trusted");
                 }
@@ -322,7 +514,7 @@ async fn bring_in(s: AppState, p: Project, name: String, message: Option<String>
         });
         let before = lanes.head(&name).await.ok();
         // What it is asked to merge.
-        let newest = match lanes.newest().await {
+        let newest = match lanes.newest(&name).await {
             Ok(n) => n,
             Err(t) => return set(&s, &p, &name, "stopped", t.to_string()),
         };

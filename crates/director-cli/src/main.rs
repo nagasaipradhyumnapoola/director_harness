@@ -155,6 +155,12 @@ enum Command {
     Costs(costs_cmd::CostsArgs),
     /// The project's files, here or with --host on one of your machines.
     Files(files_cmd::FilesArgs),
+    /// Leave a line on your own tile in the desktop app: agents say with it
+    /// where they are. Run it in the workspace or terminal you work in.
+    Note {
+        /// The line; without it, the one that is there goes.
+        text: Vec<String>,
+    },
     /// A command or a shell in the project's folder, here or with --host.
     Terminal(files_cmd::TerminalArgs),
     /// Ports something listens on, here or with --host; or open one of a
@@ -214,6 +220,14 @@ enum Command {
         trust: bool,
         #[arg(long)]
         json: bool,
+    },
+    /// A report about this install to send to whoever helps you: versions
+    /// and Director's own errors, without tasks, chats, files or keys. It is
+    /// printed, never sent.
+    Report {
+        /// Write it to this file instead.
+        #[arg(long, short)]
+        out: Option<PathBuf>,
     },
     /// Check the environment: tools, keys, agents.
     Doctor {
@@ -462,7 +476,15 @@ fn main() -> ExitCode {
 
 async fn run_command() -> ExitCode {
     let cli = Cli::parse();
+    // A broken policy of the administrator's stops everything but finding
+    // out about it.
+    let may = matches!(cli.command, Command::Doctor { .. } | Command::Report { .. });
+    if let (false, Err(e)) = (may, director_contracts::managed::Managed::now()) {
+        eprintln!("error: {e}");
+        return ExitCode::from(2);
+    }
     let result = match cli.command {
+        Command::Report { out } => report(out.as_deref()).map(|()| ExitCode::SUCCESS),
         Command::Run(args) => run(*args).await,
         Command::Agents { json, action: None } => agents(json).map(|()| ExitCode::SUCCESS),
         Command::Agents {
@@ -498,6 +520,7 @@ async fn run_command() -> ExitCode {
         Command::Environment(args) => environment_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
         Command::Costs(args) => costs_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
         Command::Files(args) => files_cmd::files(args).await.map(|()| ExitCode::SUCCESS),
+        Command::Note { text } => note(&text.join(" ")).map(|()| ExitCode::SUCCESS),
         Command::Terminal(args) => files_cmd::terminal(args).await.map(|()| ExitCode::SUCCESS),
         Command::Ports(args) => files_cmd::ports(args).await.map(|()| ExitCode::SUCCESS),
         Command::Automations(args) => automations_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
@@ -593,6 +616,7 @@ async fn serve(host: std::net::IpAddr, port: u16) -> Result<()> {
         keys: None,
     })
     .await?;
+    director_core::support::log_panics(&home);
     let addr = listener.local_addr()?;
     eprintln!(
         "Director API on http://{addr}/api/v1 (token in {})\nCtrl-C to stop.",
@@ -1491,8 +1515,31 @@ async fn status(task_id: &str, repo: &Path, state: Option<PathBuf>) -> Result<Ex
     Ok(ExitCode::SUCCESS)
 }
 
+fn report(out: Option<&Path>) -> Result<()> {
+    let home = director_core::home::director_home()
+        .context("no home directory for Director's state; set DIRECTOR_HOME")?;
+    let facts = director_server::support_facts();
+    let text = director_core::support::report(&home, env!("CARGO_PKG_VERSION"), &facts);
+    match out {
+        Some(f) => {
+            std::fs::write(f, text).with_context(|| format!("writing {}", f.display()))?;
+            println!("Written to {}. Read it before you send it.", f.display());
+        }
+        None => print!("{}", director_core::skill_assist::printable(&text, true)),
+    }
+    Ok(())
+}
+
 async fn doctor(json: bool) -> Result<()> {
     let mut checks = Vec::new();
+    let policy = director_contracts::managed::Managed::now();
+    checks.push(
+        json!({"check": "administrator's policy", "ok": policy.is_ok(), "detail": match &policy {
+            Ok(m) if m.is_empty() => "none".to_owned(),
+            Ok(m) => serde_json::to_string(m)?,
+            Err(e) => e.clone(),
+        }}),
+    );
     let git = director_agents::which("git");
     checks.push(json!({"check": "git on PATH", "ok": git.is_some(), "detail": git.map(|p| p.display().to_string())}));
     let shell = if cfg!(windows) { "cmd" } else { "bash" };
@@ -1682,4 +1729,17 @@ async fn failures(
         println!();
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn note(text: &str) -> anyhow::Result<()> {
+    use director_core::notes::{self, On};
+    let home = director_core::home::director_home().context("no home folder")?;
+    let terminal = std::env::var(notes::TERMINAL).ok();
+    let on = On::here(&home, &std::env::current_dir()?, terminal.as_deref())
+        .context("this is neither a workspace of Director's nor one of its terminals")?;
+    match notes::write(&home, &on, text).map_err(anyhow::Error::msg)? {
+        Some(n) => println!("{}", n.text),
+        None => println!("Cleared."),
+    }
+    Ok(())
 }

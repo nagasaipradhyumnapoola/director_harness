@@ -269,6 +269,13 @@ Six or seven agents can work on one project at once, and you never get a merge c
 - **A mark** shows when two of them change the same lines, while they still work.
 - **Land** brings one agent's work into the project: merged with what is newest, checked, and only then in. If it collides, its own agent is told in its terminal, settles it and it lands by itself.
 - **The Orchestrator** plans so that no two workers change the same file at the same time, and does an item again when its result does not fit the others.
+- **A race** gives one task to several agents. Compare what they made and pick one: it lands, the others are put away.
+- **One task over several projects**: the agent gets a folder with a worktree of each, and its work lands in all of them or in none.
+- **Hand over** lets another agent go on where one stopped, with what was said so far.
+- **Running** lists the agents of all projects, here and on your other machines: who needs you, who works, who is done.
+- An agent can say where it is with `director note "tests pass, now the docs"`.
+
+On a company's computer, an administrator can limit providers, agents, the cloud and chat services with a policy (ADR-057). When something goes wrong, `director report` prints versions and Director's own errors, without your tasks, files or keys, to send to whoever helps.
 
 ### Bots, schedules and webhooks
 

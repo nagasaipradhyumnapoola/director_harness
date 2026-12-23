@@ -306,6 +306,79 @@ async fn seven_work_at_once_and_everything_lands() {
     assert_eq!(lines, all, "{text}");
 }
 
+/// Three at the same task: their work is compared, one lands, and the other
+/// two are put away with their work on a branch.
+#[tokio::test(flavor = "multi_thread")]
+async fn three_race_and_the_one_that_is_picked_lands() {
+    let w = World::new().await;
+    let runs = join_all((1..=3).map(|n| {
+        let b = json!({ "task": format!("add line {n}"), "model": w.model, "new_workspace": true });
+        let w = &w;
+        async move { w.post(&w.at("/runs"), b).await }
+    }))
+    .await;
+    let places: Vec<&str> = runs
+        .iter()
+        .map(|r| r["place"].as_str().expect("place"))
+        .collect();
+    let races = w.at("/races");
+    let one = json!({ "task": "add a line", "places": [places[0], places[0]] });
+    assert_eq!(w.send(&races, Some(one)).await.0, 400);
+    let all = json!({ "task": "add a line", "places": places });
+    let race = w.post(&races, all.clone()).await;
+    let (code, v) = w.send(&races, Some(all)).await;
+    assert_eq!(code, 400, "compared already: {v}");
+    let pick = format!("{races}/{}/pick", race["id"].as_str().expect("id"));
+    let (code, v) = w.send(&pick, Some(json!({ "name": places[1] }))).await;
+    assert_eq!(code, 409, "it still works: {v}");
+    let (code, v) = w.send(&pick, Some(json!({ "name": "other" }))).await;
+    assert_eq!(code, 404, "{v}");
+    join_all(
+        runs.iter()
+            .map(|r| w.follow(r["run"].as_str().expect("id"))),
+    )
+    .await;
+
+    // Another could go on with any of them, told what this one did.
+    let run = runs[0]["run"].as_str().expect("id");
+    let h = w.get(&w.at(&format!("/handoff?run={run}"))).await;
+    let text = h["text"].as_str().expect("text");
+    assert!(
+        text.contains("add line 1") && text.ends_with("--- Next request\n"),
+        "{h}"
+    );
+    assert_eq!(h["messages"], 0, "a model keeps no session: {h}");
+    assert_eq!(w.send(&w.at("/handoff?run=nobody"), None).await.0, 404);
+    assert_eq!(w.send(&w.at("/handoff"), None).await.0, 400);
+
+    let d = w.get(&w.at(&format!("/lanes/{}/diff", places[1]))).await;
+    let d = d["diff"].as_str().expect("diff");
+    assert!(d.contains("+line 2") && !d.contains("line 1"), "{d}");
+    w.post(&pick, json!({ "name": places[1] })).await;
+    let mut left = Value::Null;
+    for _ in 0..300 {
+        left = w.get(&w.at("/lanes")).await;
+        if left["lanes"].as_array().map(Vec::len) == Some(1) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert_eq!(left["lanes"][0]["name"], places[1], "{left}");
+    assert_eq!(left["lanes"].as_array().map(Vec::len), Some(1), "{left}");
+    assert_eq!(left["races"], json!([]), "{left}");
+    let text = std::fs::read_to_string(w.repo.join("list.txt")).expect("list");
+    assert_eq!(text, "one\ntwo\nline 2\nthree\n");
+    // What the others did can still be had.
+    let kept = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&w.repo)
+        .args(["show", &format!("director/{}:list.txt", places[0])])
+        .output()
+        .expect("git");
+    let kept = String::from_utf8_lossy(&kept.stdout).into_owned();
+    assert_eq!(kept, "one\ntwo\nline 1\nthree\n");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_orchestrator_and_rsi_are_set_up_and_started_from_the_app() {
     let w = World::new().await;
@@ -359,4 +432,50 @@ async fn the_orchestrator_and_rsi_are_set_up_and_started_from_the_app() {
     w.post(&w.at("/automations/nightly/remove"), json!({}))
         .await;
     assert_eq!(w.get(&w.at("/automations")).await, json!([]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_workspace_opens_its_own_terminals_once_the_user_allows_them() {
+    let w = World::new().await;
+    std::fs::create_dir_all(w.repo.join(".director")).expect("dir");
+    let file = w.repo.join(".director/workspace.toml");
+    std::fs::write(
+        &file,
+        "[[terminals]]\ntitle = 'Server'\ncommand = 'echo up-and-on'\n",
+    )
+    .expect("write");
+    let at = format!("/projects/{}", w.id);
+    let beside = async || {
+        let all = w.get(&format!("{at}/terminals")).await;
+        let all = all.as_array().cloned().expect("list");
+        all.into_iter()
+            .filter(|t| t["kind"] == "beside" && t["running"] == true)
+            .collect::<Vec<_>>()
+    };
+    w.post(&format!("{at}/lanes"), json!({"name": "early"}))
+        .await;
+    assert!(beside().await.is_empty(), "nobody allowed it yet");
+
+    let f = w.get(&format!("{at}/workspace-file")).await;
+    assert_eq!(
+        (&f["acts"], &f["trusted"]),
+        (&json!(true), &json!(false)),
+        "{f}"
+    );
+    let trust = format!("{at}/workspace-file/trust");
+    let (code, _) = w.send(&trust, Some(json!({"digest": "of another"}))).await;
+    assert_eq!(code, 400);
+    w.post(&trust, json!({"digest": f["digest"]})).await;
+
+    w.post(&format!("{at}/lanes"), json!({"name": "late"}))
+        .await;
+    let there = beside().await;
+    assert_eq!(there.len(), 1, "{there:?}");
+    assert_eq!(
+        (&there[0]["title"], &there[0]["place"]),
+        (&json!("Server"), &json!("late"))
+    );
+    w.post(&format!("{at}/lanes/late/remove"), json!({"force": false}))
+        .await;
+    assert!(beside().await.is_empty(), "it ends with its workspace");
 }

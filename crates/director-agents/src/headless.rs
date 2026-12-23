@@ -1,5 +1,6 @@
 //! Runs an external agent CLI non-interactively and streams its output.
 
+use director_contracts::managed;
 use std::{ffi::OsString, path::Path, process::Stdio, time::Duration};
 
 use director_contracts::Usage;
@@ -150,6 +151,8 @@ pub async fn run(
     inv: &AgentInvocation<'_>,
     lines: mpsc::UnboundedSender<AgentLine>,
 ) -> Result<AgentOutcome, AgentError> {
+    managed::check_agent(spec.id, inv.permissions == AgentPermissions::Full)
+        .map_err(AgentError::Managed)?;
     let mut args = build_args(spec, inv)?;
     // Claude Code reads the servers from a file; it names variables, holds
     // no values, and is removed when the run ends.

@@ -12,6 +12,7 @@ chrono = { version = "0.4.45", features = ["serde"] }
 director-agents = { version = "0.1.0", path = "../director-agents" }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 getrandom = "0.4"
+director-contracts = { version = "0.1.0", path = "../director-contracts" }
 director-core = { version = "0.1.0", path = "../director-core" }
 director-providers = { version = "0.1.0", path = "../director-providers", default-features = false }
 director-tools = { version = "0.1.0", path = "../director-tools" }

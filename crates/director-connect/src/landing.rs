@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use director_core::worktrees;
+use director_core::{together, worktrees};
 use director_tools::{SecretEnv, is_secret_path, run_check};
 use futures_util::{StreamExt, stream};
 use serde::Serialize;
@@ -45,6 +45,9 @@ pub struct Lane {
     /// Why it could not be looked at.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trouble: Option<String>,
+    /// The task over several repositories it is a part of.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub together: Option<together::Task>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -64,6 +67,12 @@ pub enum Landing {
         files: Vec<String>,
         /// The project's checks were not trusted, so none ran.
         checks_skipped: bool,
+        /// The other repositories it landed in as well.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        also: Vec<String>,
+        /// What its agent left beside the repositories, which did not land.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        beside: Vec<String>,
     },
     /// It holds nothing the project does not have.
     Nothing,
@@ -95,20 +104,23 @@ fn other(m: impl Into<String>) -> Trouble {
     Trouble::new(Kind::Other, "git", m)
 }
 
-/// What an agent is told whose work meets work that landed before.
-fn bring_up_to_date(branch: &str, files: &[String]) -> String {
+/// What an agent is told whose work meets work that landed before. `at` is
+/// the folder it is about, when there are several.
+fn bring_up_to_date(branch: &str, files: &[String], at: Option<&str>) -> String {
+    let at = at.map_or_else(|| "this folder".into(), |f| format!("the folder `{f}`"));
     format!(
         "Other work landed in {branch} first and changed the same places as you in: {}. Bring your \
-         work up to date: run `git merge {branch}` in this folder, settle every conflict so that \
+         work up to date: run `git merge {branch}` in {at}, settle every conflict so that \
          both changes keep working (never drop the other one), check that it works, and commit \
          the merge. Change nothing else.",
         files.join(", ")
     )
 }
 
-fn repair(branch: &str, check: &str, output: &str) -> String {
+fn repair(branch: &str, check: &str, output: &str, at: Option<&str>) -> String {
+    let at = at.map_or_else(String::new, |f| format!(" in the folder `{f}`"));
     format!(
-        "Your work now holds the newest {branch} as well, and together they fail `{check}`. Find \
+        "Your work now holds the newest {branch} as well, and together they fail `{check}`{at}. Find \
          out why, repair it here so that both keep working, and commit. It ended with:\n{output}"
     )
 }
@@ -123,7 +135,104 @@ fn tail(s: &str) -> String {
     s[from..].to_owned()
 }
 
+/// What is said of work that landed everywhere it had to.
+fn landed(ready: Vec<(&Part, &Lanes<'_>, Ready)>, beside: Vec<String>) -> Landing {
+    let mut all = ready.into_iter();
+    let mut out = (String::new(), String::new(), Vec::new(), false, Vec::new());
+    if let Some((part, _, r)) = all.next() {
+        out = (
+            r.checked,
+            r.branch,
+            part.named(r.files),
+            r.checks_skipped,
+            Vec::new(),
+        );
+        if !part.own {
+            out.4.extend(part.folder.clone());
+        }
+    }
+    for (part, _, r) in all {
+        out.2.extend(part.named(r.files));
+        out.3 |= r.checks_skipped;
+        out.4.extend(part.folder.clone());
+    }
+    let (commit, branch, files, checks_skipped, also) = out;
+    Landing::Landed {
+        commit,
+        branch,
+        files,
+        checks_skipped,
+        also,
+        beside,
+    }
+}
+
+/// One repository a piece of work is in.
+struct Part {
+    repo: PathBuf,
+    /// Its folder, when the work is in several.
+    folder: Option<String>,
+    /// The repository that was asked for: its paths need no folder.
+    own: bool,
+}
+
+impl Part {
+    fn named(&self, files: Vec<String>) -> Vec<String> {
+        match &self.folder {
+            Some(f) if !self.own => files.into_iter().map(|p| format!("{f}/{p}")).collect(),
+            _ => files,
+        }
+    }
+}
+
+/// Work that merges and passed its checks, and only has to be taken.
+struct Ready {
+    ours: String,
+    checked: String,
+    branch: String,
+    files: Vec<String>,
+    checks_skipped: bool,
+}
+
+enum Step {
+    Nothing,
+    Ready(Ready),
+    /// It cannot land as it is.
+    Not(Landing),
+}
+
 impl Lanes<'_> {
+    /// Every repository the work in workspace `name` is in, this one first.
+    fn parts(&self, name: &str) -> Result<Vec<Part>, Trouble> {
+        let Some(t) = together::find(self.home, self.repo, name).map_err(other)? else {
+            return Ok(vec![Part {
+                repo: self.repo.to_owned(),
+                folder: None,
+                own: true,
+            }]);
+        };
+        let own = t.of(self.repo).cloned();
+        let mut all: Vec<Part> = t
+            .members
+            .into_iter()
+            .map(|m| Part {
+                own: own.as_ref() == Some(&m),
+                repo: m.repo,
+                folder: Some(m.folder),
+            })
+            .collect();
+        all.sort_by_key(|p| !p.own);
+        Ok(all)
+    }
+
+    const fn at<'b>(&'b self, repo: &'b Path) -> Lanes<'b> {
+        Lanes {
+            programs: self.programs,
+            home: self.home,
+            repo,
+        }
+    }
+
     const fn git<'b>(&'b self, repo: &'b Path) -> Git<'b> {
         Git {
             programs: self.programs,
@@ -155,6 +264,7 @@ impl Lanes<'_> {
                 clash: Vec::new(),
                 meets: Vec::new(),
                 trouble: None,
+                together: None,
             };
             let r = self
                 .look_at(&w.path, &but, [&head, &project], &mut lane)
@@ -200,7 +310,55 @@ impl Lanes<'_> {
                 }
             }
         }
+        for lane in &mut out {
+            self.with_the_others(lane).await;
+        }
         Ok(out)
+    }
+
+    /// Adds to a lane that leads what its task changed in the other
+    /// repositories: it is one piece of work, shown and landed as one.
+    async fn with_the_others(&self, lane: &mut Lane) {
+        let task = match together::find(self.home, self.repo, &lane.name) {
+            Ok(t) => t,
+            Err(e) => {
+                lane.trouble = Some(e);
+                return;
+            }
+        };
+        let Some(task) = task else { return };
+        if task.leads(self.repo) {
+            for part in self.parts(&lane.name).unwrap_or_default() {
+                if part.own {
+                    continue;
+                }
+                let mut l = Lane {
+                    files: Vec::new(),
+                    clash: Vec::new(),
+                    meets: Vec::new(),
+                    ..lane.clone()
+                };
+                let there = self.at(&part.repo);
+                let r = async {
+                    let main = there.git(&part.repo);
+                    let head = main.commit_of("HEAD").await?;
+                    let project = main.snapshot(&[]).await?;
+                    let path = there.workspace(&lane.name).await?.path;
+                    let but = there.brought()?;
+                    there.look_at(&path, &but, [&head, &project], &mut l).await
+                };
+                if let Err(t) = r.await {
+                    let at = part.folder.as_deref().unwrap_or_default();
+                    lane.trouble.get_or_insert(format!("{at}: {t}"));
+                    continue;
+                }
+                lane.ahead += l.ahead;
+                lane.unsaved |= l.unsaved;
+                lane.files.extend(part.named(l.files));
+                lane.clash.extend(part.named(l.clash));
+            }
+        }
+        lane.together = Some(task);
     }
 
     async fn look_at(
@@ -223,28 +381,80 @@ impl Lanes<'_> {
         Ok(snap)
     }
 
-    /// The last commit of workspace `name`.
-    pub async fn head(&self, name: &str) -> Result<String, Trouble> {
+    /// All that workspace `name` changed, committed or not.
+    pub async fn diff(&self, name: &str) -> Result<String, Trouble> {
         let w = self.workspace(name).await?;
-        self.git(&w.path).commit_of("HEAD").await
+        let snap = self.git(&w.path).snapshot(&self.brought()?).await?;
+        let main = self.git(self.repo);
+        let head = main.commit_of("HEAD").await?;
+        main.diff_between(&head, &snap).await
     }
 
-    /// The project's last commit.
-    pub async fn newest(&self) -> Result<String, Trouble> {
-        self.git(self.repo).commit_of("HEAD").await
+    /// Removes workspace `name`. What its agent left is committed first,
+    /// and the branch stays unless the project has all of it.
+    pub async fn put_away(&self, name: &str) -> Result<(), Trouble> {
+        for part in self.parts(name)? {
+            let there = self.at(&part.repo);
+            let w = there.workspace(name).await?;
+            there.save(&there.git(&w.path), name, None).await?;
+        }
+        if let Some(t) = together::find(self.home, self.repo, name).map_err(other)? {
+            let loose = t.loose(self.home);
+            if !loose.is_empty() {
+                return Err(other(format!(
+                    "{name} holds files beside its repositories, which no git keeps: {}.",
+                    loose.join(", ")
+                )));
+            }
+        }
+        // Nothing is lost by force: what is left is what git ignores.
+        worktrees::remove(self.home, self.repo, name, false, true)
+            .await
+            .map(drop)
+            .map_err(other)
     }
 
-    /// The last commit of workspace `name`, when it merges with `project`
+    /// The last commit of workspace `name`, in each repository it is in.
+    pub async fn head(&self, name: &str) -> Result<Vec<String>, Trouble> {
+        let mut out = Vec::new();
+        for part in self.parts(name)? {
+            let w = self.at(&part.repo).workspace(name).await?;
+            out.push(self.git(&w.path).commit_of("HEAD").await?);
+        }
+        Ok(out)
+    }
+
+    /// The last commit of each project the work in `name` lands in.
+    pub async fn newest(&self, name: &str) -> Result<Vec<String>, Trouble> {
+        let mut out = Vec::new();
+        for part in self.parts(name)? {
+            out.push(self.git(&part.repo).commit_of("HEAD").await?);
+        }
+        Ok(out)
+    }
+
+    /// The last commits of workspace `name`, when they merge with `project`
     /// and no merge of its own is under way. `project` is what its agent was
     /// asked to merge: others may have landed since, which is not its fault.
-    pub async fn ready(&self, name: &str, project: &str) -> Result<Option<String>, Trouble> {
-        let w = self.workspace(name).await?;
-        let git = self.git(&w.path);
-        if git.status().await?.operation.is_some() {
-            return Ok(None);
+    pub async fn ready(
+        &self,
+        name: &str,
+        project: &[String],
+    ) -> Result<Option<Vec<String>>, Trouble> {
+        let mut out = Vec::new();
+        for (part, theirs) in self.parts(name)?.iter().zip(project) {
+            let w = self.at(&part.repo).workspace(name).await?;
+            let git = self.git(&w.path);
+            if git.status().await?.operation.is_some() {
+                return Ok(None);
+            }
+            let mine = git.commit_of("HEAD").await?;
+            if git.merged(theirs, &mine).await?.is_err() {
+                return Ok(None);
+            }
+            out.push(mine);
         }
-        let mine = git.commit_of("HEAD").await?;
-        Ok(git.merged(project, &mine).await?.is_ok().then_some(mine))
+        Ok(Some(out))
     }
 
     async fn workspace(&self, name: &str) -> Result<worktrees::Info, Trouble> {
@@ -262,93 +472,158 @@ impl Lanes<'_> {
     }
 
     /// Lands the work of workspace `name`. `message` is for what it did not
-    /// commit itself.
+    /// commit itself. Work in several repositories lands in all or in none.
     pub async fn land(&self, name: &str, message: Option<&str>) -> Result<Landing, Trouble> {
-        let _turn = self.turn().await?;
+        let parts = self.parts(name)?;
+        let lanes: Vec<Lanes<'_>> = parts.iter().map(|p| self.at(&p.repo)).collect();
+        // In one order for everybody, so that no two wait for each other.
+        let mut order: Vec<(PathBuf, &Lanes<'_>)> = Vec::new();
+        for l in &lanes {
+            order.push((worktrees::root(l.home, l.repo).map_err(other)?, l));
+        }
+        order.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut turns = Vec::new();
+        for (_, l) in &order {
+            turns.push(l.turn().await?);
+        }
+        // The project may move while the checks run.
+        for _ in 0..3 {
+            let mut ready = Vec::new();
+            for (part, l) in parts.iter().zip(&lanes) {
+                match l.prepare(name, message, part).await? {
+                    Step::Nothing => {}
+                    Step::Not(l) => return Ok(l),
+                    Step::Ready(r) => ready.push((part, l, r)),
+                }
+            }
+            if ready.is_empty() {
+                return Ok(Landing::Nothing);
+            }
+            let mut moved = false;
+            for (_, l, r) in &ready {
+                let main = l.git(l.repo);
+                moved |= main.commit_of("HEAD").await? != r.ours;
+                // The others were checked meanwhile, which takes its time.
+                l.not_in_the_way(&main, &r.files).await?;
+            }
+            if moved {
+                continue;
+            }
+            for (n, (_, l, r)) in ready.iter().enumerate() {
+                let Err(t) = l.git(l.repo).forward(&r.checked).await else {
+                    continue;
+                };
+                let mut stuck = Vec::new();
+                for (part, l, r) in &ready[..n] {
+                    if l.git(l.repo).back(&r.checked, &r.ours).await.is_err() {
+                        stuck.push(part.folder.clone().unwrap_or_default());
+                    }
+                }
+                if stuck.is_empty() {
+                    return Err(t);
+                }
+                return Err(other(format!(
+                    "{t} It had landed in {} by then, which could not be taken back.",
+                    stuck.join(", ")
+                )));
+            }
+            let task = together::find(self.home, self.repo, name).ok().flatten();
+            let beside = task.map(|t| t.loose(self.home)).unwrap_or_default();
+            return Ok(landed(ready, beside));
+        }
+        Err(other(
+            "The project kept changing while the work was checked. Try again in a moment.",
+        ))
+    }
+
+    /// Merges the work with the newest project, in the workspace, and checks
+    /// it there. The project itself is not touched.
+    async fn prepare(
+        &self,
+        name: &str,
+        message: Option<&str>,
+        part: &Part,
+    ) -> Result<Step, Trouble> {
+        let at = part.folder.as_deref();
         let w = self.workspace(name).await?;
         let (main, git) = (self.git(self.repo), self.git(&w.path));
         let target = main.status().await?;
+        let it = at.map_or_else(|| "The project".into(), |f| format!("The project of {f}"));
         let branch = target.branch.ok_or_else(|| {
-            other("The project is not on a branch, so there is nothing to land on.")
+            other(format!(
+                "{it} is not on a branch, so there is nothing to land on."
+            ))
         })?;
         if let Some(op) = target.operation {
             return Err(other(format!(
-                "The project is in the middle of a {op}. Finish it first."
+                "{it} is in the middle of a {op}. Finish it first."
             )));
         }
         self.save(&git, name, message).await?;
         let (cfg, text) = worktrees::load(self.repo).map_err(other)?;
         let trusted = worktrees::trusted(self.home, self.repo, &text);
-        // The project may move while the checks run.
-        for _ in 0..3 {
-            let ours = main.commit_of("HEAD").await?;
-            let theirs = git.commit_of("HEAD").await?;
-            let (behind, ahead) = git.apart(&ours, &theirs).await?;
-            if ahead == 0 {
-                return Ok(Landing::Nothing);
-            }
-            let files = main.changed_since(&ours, &theirs).await?;
-            self.not_in_the_way(&main, &files).await?;
-            if behind > 0 {
-                let tree = match git.merged(&ours, &theirs).await? {
-                    Ok(tree) => tree,
-                    Err(files) => {
-                        let prompt = bring_up_to_date(&branch, &files);
-                        return Ok(Landing::Clash { files, prompt });
-                    }
-                };
-                // In the workspace first: that is where its checks can run,
-                // with the packages it was set up with.
-                let m = git
-                    .commit_tree(
-                        &tree,
-                        &[&theirs, &ours],
-                        &format!("Merge {branch} into {name}"),
-                    )
-                    .await?;
-                git.forward(&m).await?;
-            }
-            let checked = git.commit_of("HEAD").await?;
-            if trusted {
-                for c in &cfg.checks {
-                    let r = run_check(c, &w.path, CHECK, &SecretEnv::default())
-                        .await
-                        .map_err(|e| other(format!("`{c}` could not run: {e}")))?;
-                    if r.timed_out || r.exit_code != Some(0) {
-                        let output = tail(&r.output);
-                        return Ok(Landing::Failed {
-                            prompt: repair(&branch, c, &output),
-                            check: c.clone(),
-                            output,
-                        });
-                    }
-                }
-                let now = git.status().await?;
-                if now.head.as_deref() != Some(checked.as_str())
-                    || now
-                        .changes
-                        .iter()
-                        .any(|c| c.unstaged != Some("untracked") || c.staged.is_some())
-                {
-                    return Err(other(format!(
-                        "{name} changed while it was checked. Land it again once its agent is done."
-                    )));
-                }
-            }
-            if main.commit_of("HEAD").await? != ours {
-                continue;
-            }
-            main.forward(&checked).await?;
-            return Ok(Landing::Landed {
-                commit: checked,
-                branch,
-                files,
-                checks_skipped: !trusted && !cfg.checks.is_empty(),
-            });
+        let ours = main.commit_of("HEAD").await?;
+        let theirs = git.commit_of("HEAD").await?;
+        let (behind, ahead) = git.apart(&ours, &theirs).await?;
+        if ahead == 0 {
+            return Ok(Step::Nothing);
         }
-        Err(other(
-            "The project kept changing while the work was checked. Try again in a moment.",
-        ))
+        let files = main.changed_since(&ours, &theirs).await?;
+        self.not_in_the_way(&main, &files).await?;
+        if behind > 0 {
+            let tree = match git.merged(&ours, &theirs).await? {
+                Ok(tree) => tree,
+                Err(files) => {
+                    let prompt = bring_up_to_date(&branch, &files, at);
+                    let files = part.named(files);
+                    return Ok(Step::Not(Landing::Clash { files, prompt }));
+                }
+            };
+            // In the workspace first: that is where its checks can run,
+            // with the packages it was set up with.
+            let m = git
+                .commit_tree(
+                    &tree,
+                    &[&theirs, &ours],
+                    &format!("Merge {branch} into {name}"),
+                )
+                .await?;
+            git.forward(&m).await?;
+        }
+        let checked = git.commit_of("HEAD").await?;
+        if trusted {
+            for c in &cfg.checks {
+                let r = run_check(c, &w.path, CHECK, &SecretEnv::default())
+                    .await
+                    .map_err(|e| other(format!("`{c}` could not run: {e}")))?;
+                if r.timed_out || r.exit_code != Some(0) {
+                    let output = tail(&r.output);
+                    return Ok(Step::Not(Landing::Failed {
+                        prompt: repair(&branch, c, &output, at),
+                        check: c.clone(),
+                        output,
+                    }));
+                }
+            }
+            let now = git.status().await?;
+            if now.head.as_deref() != Some(checked.as_str())
+                || now
+                    .changes
+                    .iter()
+                    .any(|c| c.unstaged != Some("untracked") || c.staged.is_some())
+            {
+                return Err(other(format!(
+                    "{name} changed while it was checked. Land it again once its agent is done."
+                )));
+            }
+        }
+        Ok(Step::Ready(Ready {
+            ours,
+            checked,
+            branch,
+            files,
+            checks_skipped: !trusted && !cfg.checks.is_empty(),
+        }))
     }
 
     /// What a workspace got from the project besides its commits, such as

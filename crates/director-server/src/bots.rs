@@ -6,7 +6,9 @@
 use std::time::Duration;
 
 use director_core::automations::{self, RunEnd};
-use director_core::bots::{self, Asker, Bot, Ended, Item, Paper, Request, Room, State as Stage};
+use director_core::bots::{
+    self, Asker, Bot, Ended, Item, Paper, Post, Request, Room, State as Stage,
+};
 use director_core::{bot_kit, home, worktrees};
 
 use super::*;
@@ -213,6 +215,7 @@ async fn item_do(
     let i = match action.as_str() {
         "reply" => bots::reply(st, &name, &item, &b.text, false),
         "approve" => bots::reply(st, &name, &item, &b.text, true),
+        "send" => bots::release(st, &name, &item),
         "cancel" => bots::cancel(st, &name, &item).inspect(|i| {
             if let Some(run) = &i.run_id {
                 stop_run(&s, run);
@@ -286,7 +289,7 @@ pub(super) async fn work(s: AppState) {
             };
             for i in bots::items(&p.state_dir, &b.name) {
                 if i.state == Stage::Active {
-                    let _ = bots::settle(&p.state_dir, &b, &i.id, &end);
+                    let _ = bots::settle(&p.state_dir, &b, &i.id, &end, |_, _, _| Ok(()));
                 }
             }
         }
@@ -297,7 +300,14 @@ pub(super) async fn work(s: AppState) {
         tick.tick().await;
         for p in projects(&s.0.home) {
             for b in bots::list(&p.state_dir) {
-                let items = bots::items(&p.state_dir, &b.name);
+                let mut items = bots::items(&p.state_dir, &b.name);
+                for i in items.iter_mut().filter(|i| i.post == Some(Post::Due)) {
+                    i.post = None;
+                    if bots::put(&p.state_dir, i).is_ok() {
+                        let (s, p, b, i) = (s.clone(), p.clone(), b.clone(), i.clone());
+                        tokio::spawn(async move { channels::answer(&s, &p, &b, &i).await });
+                    }
+                }
                 if !b.enabled || items.iter().any(|i| i.state == Stage::Active) {
                     continue;
                 }
@@ -349,25 +359,11 @@ async fn one(s: AppState, p: Project, b: Bot, i: Item) {
             ..Ended::default()
         },
     };
-    let Ok((done, handoffs)) = bots::settle(&p.state_dir, &b, &i.id, &end) else {
+    let Ok(done) = bots::settle(&p.state_dir, &b, &i.id, &end, |from, to, what| {
+        hand_on(&s, &p, &b, from, to, what)
+    }) else {
         return;
     };
-    let mut lost = Vec::new();
-    for (to, what) in handoffs {
-        if let Err(e) = hand_on(&s, &p, &b, &done, &to, what) {
-            lost.push(format!("(not handed to @{to}: {e})"));
-        }
-    }
-    if !lost.is_empty()
-        && let Ok(mut d) = bots::item(&p.state_dir, &b.name, &done.id)
-    {
-        d.answer = Some(format!(
-            "{}\n\n{}",
-            d.answer.unwrap_or_default(),
-            lost.join("\n")
-        ));
-        let _ = bots::put(&p.state_dir, &d);
-    }
     if let Asker::Schedule(n) | Asker::Webhook(n) = &done.from
         && done.state.over()
     {
@@ -408,8 +404,16 @@ fn hand_on(
 /// Gathers what the bot is shown and starts its run; `None` when it was
 /// cancelled meanwhile.
 async fn begin(s: &AppState, p: &Project, b: &Bot, i: &Item) -> Result<Option<RunInfo>, ApiError> {
-    let mut gathered = Vec::new();
-    for g in &b.gather {
+    let edits = bots::may_edit(b, i);
+    // A yes is to what the bot made of what it saw then. Others may have
+    // changed that since.
+    let again = edits && i.approved;
+    let mut gathered = if again {
+        i.gathered.clone()
+    } else {
+        Vec::new()
+    };
+    for g in b.gather.iter().filter(|_| !again) {
         let Some(c) = bots::fill(g, &i.text) else {
             continue;
         };
@@ -429,7 +433,6 @@ async fn begin(s: &AppState, p: &Project, b: &Bot, i: &Item) -> Result<Option<Ru
         .into_iter()
         .map(|m| m.bot)
         .collect();
-    let edits = bots::may_edit(b, i);
     let task = bots::task(&p.state_dir, b, i, &gathered, &others).map_err(ApiError::internal)?;
     let (repo, state) = if b.edits {
         workspace(s, p, b).await?
@@ -458,6 +461,7 @@ async fn begin(s: &AppState, p: &Project, b: &Bot, i: &Item) -> Result<Option<Ru
     // then stays so.
     if let Ok(mut now) = bots::item(&p.state_dir, &b.name, &i.id) {
         now.run_id = Some(run.id.clone());
+        now.gathered = gathered;
         let _ = bots::put(&p.state_dir, &now);
     }
     Ok(Some(run))

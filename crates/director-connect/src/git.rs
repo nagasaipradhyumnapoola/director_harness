@@ -705,11 +705,17 @@ impl Git<'_> {
     /// The commit `name` stands for.
     pub(crate) async fn commit_of(&self, name: &str) -> Result<String, Trouble> {
         let spec = format!("{name}^{{commit}}");
-        let id = self
-            .ask(&["rev-parse", "--verify", "-q", &spec], LOCAL)
-            .await
-            .map_err(|_| Trouble::other("git", "The repository has no commit yet."))?;
-        Ok(id.trim().to_owned())
+        let r = self
+            .raw(&["rev-parse", "--verify", "-q", &spec], None, LOCAL)
+            .await?;
+        // With `-q` git says nothing when the name is all that is wrong.
+        if r.ok {
+            Ok(r.text().trim().to_owned())
+        } else if r.stderr.trim().is_empty() {
+            Err(Trouble::other("git", "The repository has no commit yet."))
+        } else {
+            Err(Trouble::read("git", &r.stderr))
+        }
     }
 
     /// How many commits only `a` has, and only `b`.
@@ -791,8 +797,8 @@ impl Git<'_> {
         let name = format!("director-look-{:016x}", u64::from_ne_bytes(raw));
         let index = Path::new(dir.trim()).join(name);
         // Starting from what git knows of the files saves reading them all.
-        let _ = std::fs::copy(Path::new(dir.trim()).join("index"), &index);
-        let r = self.snapshot_in(&index, &head, &paths).await;
+        let known = copy_index(&Path::new(dir.trim()).join("index"), &index).is_ok();
+        let r = self.snapshot_in(&index, known, &head, &paths).await;
         let _ = std::fs::remove_file(&index);
         let _ = std::fs::remove_file(index.with_extension("lock"));
         r
@@ -801,6 +807,7 @@ impl Git<'_> {
     async fn snapshot_in(
         &self,
         index: &Path,
+        known: bool,
         head: &str,
         paths: &[String],
     ) -> Result<String, Trouble> {
@@ -809,6 +816,15 @@ impl Git<'_> {
         let own = [("GIT_INDEX_FILE", at.as_ref())];
         let add = ["add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"];
         let mut tree = String::new();
+        if !known {
+            let _ = std::fs::remove_file(index);
+            let r = self
+                .raw_with(&["read-tree", head], None, LOCAL, &own)
+                .await?;
+            if !r.ok {
+                return Err(Trouble::read("git", &r.stderr));
+            }
+        }
         for (args, input) in [(&add[..], Some(paths.join("\0"))), (&["write-tree"], None)] {
             let r = self.raw_with(args, input.as_deref(), LOCAL, &own).await?;
             if !r.ok {
@@ -816,7 +832,20 @@ impl Git<'_> {
             }
             tree = r.text().trim().to_owned();
         }
-        self.commit_tree(&tree, &[head], "snapshot").await
+        // Nobody made this commit and it is on no branch, so looking at work
+        // does not need the user's name.
+        let nobody = [
+            ("GIT_AUTHOR_NAME", "Director"),
+            ("GIT_AUTHOR_EMAIL", "director@localhost"),
+            ("GIT_COMMITTER_NAME", "Director"),
+            ("GIT_COMMITTER_EMAIL", "director@localhost"),
+        ];
+        let args = ["commit-tree", &tree, "-p", head, "-m", "snapshot"];
+        let r = self.raw_with(&args, None, LOCAL, &nobody).await?;
+        if !r.ok {
+            return Err(Trouble::read("git", &r.stderr));
+        }
+        Ok(r.text().trim().to_owned())
     }
 
     /// A commit of `tree`, on no branch.
@@ -898,6 +927,17 @@ impl Git<'_> {
         .map(drop)
     }
 
+    /// Takes back a [`Self::forward`] to `from`, unless something came on top
+    /// of it. Changes of the user's own stay, or stop it.
+    pub(crate) async fn back(&self, from: &str, to: &str) -> Result<(), Trouble> {
+        if self.commit_of("HEAD").await? != from {
+            return Err(Trouble::other("git", "it has moved on since"));
+        }
+        self.ask(&["reset", "--keep", "-q", to], LOCAL)
+            .await
+            .map(drop)
+    }
+
     /// Settles one file's conflict.
     pub async fn resolve(&self, path: &str, side: Side) -> Result<(), Trouble> {
         let s = self.status().await?;
@@ -963,7 +1003,12 @@ impl Git<'_> {
 
     /// The diff of this branch since it left `base`.
     pub async fn diff_since(&self, base: &str) -> Result<String, Trouble> {
-        let range = format!("{base}...HEAD");
+        self.diff_between(base, "HEAD").await
+    }
+
+    /// What `to` changed since it left `base`.
+    pub(crate) async fn diff_between(&self, base: &str, to: &str) -> Result<String, Trouble> {
+        let range = format!("{base}...{to}");
         let text = self
             .ask(
                 &[
@@ -988,9 +1033,79 @@ impl Git<'_> {
     }
 }
 
+/// Copies git's index with its time. A file written in the same moment as the
+/// index looks unchanged by its own time and size; git then reads it, but only
+/// while the index is not younger than the file.
+fn copy_index(from: &Path, to: &Path) -> std::io::Result<()> {
+    // The time first: an index that is written meanwhile then counts as older.
+    let written = std::fs::metadata(from)?.modified()?;
+    std::fs::copy(from, to)?;
+    std::fs::File::options()
+        .write(true)
+        .open(to)?
+        .set_modified(written)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Git tells a change of the same size in the same moment by the time of
+    /// its index, so a copy of the index must not look younger.
+    #[tokio::test]
+    async fn a_change_right_after_a_checkout_is_in_the_snapshot() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let repo = tmp.path();
+        let sh = |args: &[&str]| {
+            let who = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
+            let o = std::process::Command::new("git")
+                .arg("-C")
+                .arg(repo)
+                .args(who)
+                .args(args)
+                .output()
+                .expect("git");
+            assert!(o.status.success(), "{args:?}: {o:?}");
+        };
+        let then = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        let at_once = |name: &str| {
+            let f = std::fs::File::options()
+                .write(true)
+                .open(repo.join(name))
+                .expect("open");
+            f.set_modified(then).expect("time");
+        };
+        sh(&["init", "-q"]);
+        // As if all happened in the same moment.
+        sh(&["config", "core.trustctime", "false"]);
+        for name in ["list.txt", "other.txt"] {
+            std::fs::write(repo.join(name), "two\n").expect("write");
+            at_once(name);
+        }
+        sh(&["add", "."]);
+        sh(&["commit", "-qm", "first"]);
+        at_once(".git/index");
+        std::fs::write(repo.join("list.txt"), "TWO\n").expect("write");
+        at_once("list.txt");
+
+        let programs = Programs::on_path();
+        let git = Git {
+            programs: &programs,
+            repo,
+        };
+        let seen = git.snapshot(&[]).await.expect("snapshot");
+        assert_eq!(
+            git.changed_since("HEAD", &seen).await.expect("changed"),
+            ["list.txt"]
+        );
+        // Without an index to start from, the rest is still there.
+        std::fs::remove_file(repo.join(".git/index")).expect("remove");
+        let seen = git.snapshot(&[]).await.expect("snapshot");
+        assert_eq!(
+            git.changed_since("HEAD", &seen).await.expect("changed"),
+            ["list.txt"]
+        );
+    }
 
     #[test]
     fn a_path_is_named_from_the_project_s_folder() {

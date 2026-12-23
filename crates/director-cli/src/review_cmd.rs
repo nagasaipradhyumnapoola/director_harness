@@ -610,7 +610,9 @@ pub async fn issues(args: IssuesArgs) -> Result<()> {
             let branch = w.workspace.branch.clone().unwrap_or_default();
             links::set(&state, &branch, Some(Link::from(&i))).map_err(words)?;
             if c.json {
-                return c.print(&json!({ "issue": i, "workspace": w, "task": i.as_task() }));
+                let said = worktrees::issue_task(&home, &repo, &i.key, &i.url).map_err(words)?;
+                return c
+                    .print(&json!({ "issue": i, "workspace": w, "task": said + &i.as_task() }));
             }
             show_issue(&i);
             println!(

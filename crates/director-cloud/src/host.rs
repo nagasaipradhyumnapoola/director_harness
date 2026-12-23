@@ -14,6 +14,7 @@
 //! machine could read it: secrets travel on standard input and are kept in
 //! a file only the owner can read.
 
+use director_contracts::managed::{self, Ability};
 use std::{
     path::{Path, PathBuf},
     process::Stdio,
@@ -380,6 +381,7 @@ impl Host {
     /// Refuses what could be read as an option of `ssh` or `wsl.exe`. A
     /// record read from disk is checked again before each use.
     fn check(&self) -> Result<(), HostError> {
+        managed::check(Ability::Hosts).map_err(HostError::Invalid)?;
         let bad = |why: String| Err(HostError::Invalid(why));
         if !valid_name(&self.name) {
             return bad(format!(

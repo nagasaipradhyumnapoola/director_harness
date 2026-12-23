@@ -1,6 +1,6 @@
 # Backlog
 
-Every requirement not yet complete, in one place (spec §129: "Maintain remaining requirements in a complete backlog"). Nothing here is marked done until it is built and tested. Last updated 2026-12-23.
+Every requirement not yet complete, in one place (spec §129: "Maintain remaining requirements in a complete backlog"). Nothing here is marked done until it is built and tested. Last updated 2026-12-24.
 
 Sources: the Orca parity matrix (`docs/ORCA_PARITY_MATRIX.md`, generated from its rows), the spec's acceptance tests (`docs/ACCEPTANCE.md`), and what was built but never run against the real service.
 
@@ -54,15 +54,13 @@ Sources: the Orca parity matrix (`docs/ORCA_PARITY_MATRIX.md`, generated from it
 |---|---|---|
 | O-I08 | Store distribution of mobile apps | Web client meanwhile |
 
-### Missing (24)
+### Missing (21)
 
 | ID | Orca feature | Gap and plan |
 |---|---|---|
 | O-A02 | Claude Agent Teams launch with native panes | Launch Claude Code team mode in split terminal panes once the terminal exists |
 | O-A06 | Antigravity accounts, per-account usage | Accounts once Antigravity documents a way to choose its folder |
 | O-A11 | Hibernation of idle agent terminals with auto-resume | Idle window per workspace; pause the process tree, resume the same session on return |
-| O-B04 | Multi-repo projects and task folders with aligned worktrees, unified source control | Project groups over several repositories with one coordinated workspace |
-| O-C03 | OSC 52 clipboard, inline images, kitty keyboard protocol | xterm.js addons |
 | O-C04 | Drop files and screenshots into the terminal | Paste path or upload to remote host |
 | O-C05 | Themes, Ghostty and Warp theme import, contrast | Theme import into the dark style |
 | O-C06 | Shell choice, Windows admin mode, native key bindings, floating terminal | Shell settings; floating terminal window |
@@ -80,10 +78,9 @@ Sources: the Orca parity matrix (`docs/ORCA_PARITY_MATRIX.md`, generated from it
 | O-J05 | Plugins | Plugin API for views and commands |
 | O-J06 | Floating workspace | Detachable workspace window |
 | O-J07 | Install, auto-update, RC channel, Homebrew | Installers and signed updates |
-| O-J08 | Managed configuration via OS policies | Policy file per OS read at start, locking settings |
 | O-J13 | Localization | UI strings catalogue |
 
-### Partial (30)
+### Partial (24)
 
 | ID | Orca feature | Gap and plan |
 |---|---|---|
@@ -98,13 +95,9 @@ Sources: the Orca parity matrix (`docs/ORCA_PARITY_MATRIX.md`, generated from it
 | O-A14 | Structured Chat UI for agents: inline visuals, slash skills, queued follow-ups, fork, plan mode, questions, chat/terminal handoff | ACP-backed chat for external agents with queue, fork, plan mode and terminal handoff |
 | O-A15 | Session history across agents and computers, search, resume | Other agents' transcripts; search across paired hosts |
 | O-A16 | Usage tracking: rate limits, reset timers, credits, multi-account, estimated cost | Rate-limit and reset polling for external agents where the vendor exposes it |
-| O-A17 | Agent status indicators and dashboard with filters | Dashboard over every running agent, local and remote |
-| O-A18 | Hand off a conversation to another agent | Handoff action between agents |
-| O-B03 | `orca.yaml`: setup, archive, terminal defaults, issue commands | Terminal defaults and issue commands |
-| O-B07 | Session restore: worktrees, splits, scrollback, focused tab | The page and tile last in use |
+| O-A17 | Agent status indicators and dashboard with filters | Filter by the state of a pull request |
+| O-B04 | Multi-repo projects and task folders with aligned worktrees, unified source control | Saved groups of repositories; the Review page over all of them at once |
 | O-B08 | Tabs, panes, splits, pinned boundaries, tab groups | Tabs in a tile, and an editor beside a terminal |
-| O-B09 | Workspace status comments and card statuses from agents | `director` command for agents to post status to their task card |
-| O-C01 | xterm.js terminal with panes, tabs, search, link actions, copy context, reset | Split panes; links; copying a selection as context for a chat |
 | O-C07 | Resource Manager terminals, memory limits | Memory and processor use of terminals on other machines |
 | O-F05 | GitHub and GitLab PRs, stacked PRs, CI checks, issues, Projects, auto-merge | GitHub Projects in the app, and moving their cards |
 | O-F07 | Linear issues, boards, agent CLI | A board of the issues by state |
@@ -115,5 +108,3 @@ Sources: the Orca parity matrix (`docs/ORCA_PARITY_MATRIX.md`, generated from it
 | O-I04 | Remote Orca Server, `orca serve`, as a service, GPU, machine images | GPU; machine images |
 | O-I07 | iOS and Android apps: chat, files, diffs, source control, terminal, browser view, account switcher | Terminal in the web client (needs a live connection); store apps |
 | O-J03 | Settings panes: general, appearance, chat, git, terminal, agents, MCP, accounts, browser, voice, SSH, servers, shortcuts, plugins, experimental | Settings arranged by task, per the UI brief |
-| O-J10 | Logs and troubleshooting | Log bundle export |
-| O-J12 | First session: three agents racing on one task, pick a winner | Race mode across different agent CLIs with side-by-side diffs |

@@ -16,6 +16,7 @@
 //! folder, see each condition hold. Values are written to a temporary name
 //! and renamed, so a reader never sees half a value.
 
+use director_contracts::managed::{self, Ability};
 use std::{
     path::{Path, PathBuf},
     time::Duration,
@@ -32,6 +33,7 @@ pub struct FolderStore {
 
 impl FolderStore {
     pub fn new(root: impl Into<PathBuf>) -> Result<Self, StoreError> {
+        managed::check(Ability::Cloud).map_err(StoreError::Managed)?;
         let root = root.into();
         std::fs::create_dir_all(root.join("data"))?;
         Ok(Self { root })

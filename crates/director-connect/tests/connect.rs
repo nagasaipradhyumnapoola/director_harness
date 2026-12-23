@@ -1009,7 +1009,7 @@ async fn work_side_by_side_lands_and_never_leaves_a_conflict() {
         Landing::Nothing
     );
 
-    let newest = lanes.newest().await.expect("newest");
+    let newest = lanes.newest("b").await.expect("newest");
     // The same line: nothing changes, and its agent is told what to do.
     let before = (
         read(&repo, "list.txt"),
@@ -1083,4 +1083,113 @@ async fn work_side_by_side_lands_and_never_leaves_a_conflict() {
     );
     lanes.land("c", None).await.expect_err("names a program");
     assert!(!ran.exists());
+}
+
+/// ADR-059: one task over two repositories lands in both or in neither.
+#[tokio::test]
+async fn a_change_across_two_repositories_lands_in_both_or_in_neither() {
+    use director_core::{together, worktrees};
+    let t = tempfile::tempdir().expect("tmp");
+    let home = t.path().join("home");
+    let (app, api) = (t.path().join("app"), t.path().join("api"));
+    let check = if cfg!(windows) {
+        "if exist broken exit 1"
+    } else {
+        "! test -e broken"
+    };
+    for r in [&app, &api] {
+        new_repo(r);
+        write(r, "list.txt", "one\ntwo\nthree\n");
+        std::fs::create_dir_all(r.join(".director")).expect("dir");
+        let cfg = format!("checks = [\"{check}\"]\n");
+        write(r, worktrees::FILE, &cfg);
+        sh(r, &["add", "-A"]);
+        sh(r, &["commit", "-qm", "first"]);
+        worktrees::trust(&home, r, &cfg).expect("trust");
+    }
+    let repos = [app.clone(), api.clone()];
+    let (task, _) = together::create(&home, "pay", &repos).await.expect("made");
+    let at: Vec<PathBuf> = task.members.iter().map(|m| task.path(&home, m)).collect();
+    let programs = Programs::on_path();
+    let lanes = |repo| Lanes {
+        programs: &programs,
+        home: &home,
+        repo,
+    };
+    let (lead, other) = (lanes(&app), lanes(&api));
+    let read = |d: &Path| std::fs::read_to_string(d.join("list.txt")).unwrap_or_default();
+    let old = "one\ntwo\nthree\n";
+    assert_eq!(
+        lead.land("pay", None).await.expect("land"),
+        Landing::Nothing
+    );
+    for d in &at {
+        write(d, "list.txt", "one\nTWO\nthree\n");
+    }
+    let l = lead.look().await.expect("look").remove(0);
+    assert_eq!(l.files, ["list.txt", "api/list.txt"]);
+    let l = other.look().await.expect("look").remove(0);
+    assert_eq!(l.files, ["list.txt"]);
+    assert_eq!(l.together.as_ref(), Some(&task));
+
+    // A check that fails in one keeps it out of both.
+    write(&at[1], "broken", "x\n");
+    let r = lead.land("pay", None).await.expect("land");
+    let Landing::Failed { prompt, .. } = r else {
+        panic!("{r:?}")
+    };
+    assert!(prompt.contains("in the folder `api`"), "{prompt}");
+    assert_eq!((read(&app), read(&api)), (old.into(), old.into()));
+    std::fs::remove_file(at[1].join("broken")).expect("repair");
+
+    // So does what the user has not committed in one, and what collides.
+    write(&api, "list.txt", "mine\n");
+    lead.land("pay", None).await.expect_err("in the way");
+    assert_eq!(read(&app), old);
+    write(&api, "list.txt", "one\nTWO by others\nthree\n");
+    sh(&api, &["commit", "-qam", "others"]);
+    let newest = lead.newest("pay").await.expect("newest");
+    let r = other.land("pay", None).await.expect("land");
+    let Landing::Clash { files, prompt } = r else {
+        panic!("{r:?}")
+    };
+    assert_eq!(files, ["list.txt"]);
+    assert!(prompt.contains("in the folder `api`"), "{prompt}");
+    assert_eq!(read(&app), old);
+    assert_eq!(lead.ready("pay", &newest).await.expect("ready"), None);
+    let _ = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&at[1])
+        .args(["merge", "main"])
+        .output();
+    write(&at[1], "list.txt", "one\nTWO by all\nthree\n");
+    sh(&at[1], &["commit", "-qam", "both"]);
+    assert!(lead.ready("pay", &newest).await.expect("ready").is_some());
+
+    // One that git refuses at the last moment takes the other one back.
+    write(&api, ".git/info/exclude", "new.txt\n");
+    write(&api, "new.txt", "mine, and git knows nothing of it\n");
+    write(&at[1], "new.txt", "theirs\n");
+    sh(&at[1], &["add", "-f", "new.txt"]);
+    sh(&at[1], &["commit", "-qm", "new"]);
+    let before = [&app, &api].map(|r| read(r));
+    lead.land("pay", None).await.expect_err("in the way");
+    assert_eq!([&app, &api].map(|r| read(r)), before);
+    std::fs::remove_file(api.join("new.txt")).expect("rm");
+
+    // What lies outside both is said, not lost: it stays where it is.
+    let loose = at[1].parent().expect("folder").join("notes.md");
+    std::fs::write(&loose, "notes\n").expect("write");
+    let r = lead.land("pay", Some("Pay")).await.expect("land");
+    assert!(
+        matches!(&r, Landing::Landed { also, files, beside, .. }
+            if also == &["api"] && beside == &["notes.md"] && files.contains(&"api/new.txt".to_owned())),
+        "{r:?}"
+    );
+    assert_eq!(read(&app), "one\nTWO\nthree\n");
+    assert_eq!(read(&api), "one\nTWO by all\nthree\n");
+    other.put_away("pay").await.expect_err("notes.md is there");
+    std::fs::remove_file(&loose).expect("rm");
+    other.put_away("pay").await.expect("away");
+    assert!(lead.look().await.expect("look").is_empty());
 }

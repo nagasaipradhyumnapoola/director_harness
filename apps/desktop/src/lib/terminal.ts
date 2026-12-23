@@ -96,8 +96,12 @@ export class TerminalLink {
     };
   }
 
+  /** Whether what is being drawn is new, and not said again. */
+  get live(): boolean {
+    return this.pos.current;
+  }
   type(text: string) {
-    if (this.pos.current) this.send(new TextEncoder().encode(text));
+    if (this.live) this.send(new TextEncoder().encode(text));
   }
   resize(cols: number, rows: number) {
     this.size = { cols, rows };
@@ -110,6 +114,38 @@ export class TerminalLink {
     this.closed = true;
     this.ws?.close();
   }
+}
+
+/** The most a program may put on the clipboard. */
+const COPY = 1_000_000;
+/** The most of a terminal that goes into a prompt. */
+const QUOTE = 20_000;
+
+/** What a program asks to have copied (OSC 52). Asking for what is on the
+ *  clipboard gets no answer: a program on another machine could read
+ *  whatever was copied last, passwords too. */
+export function copied(data: string): string | null {
+  const at = data.indexOf(";");
+  const coded = data.slice(at + 1);
+  if (at < 0 || !coded || coded === "?" || coded.length > COPY * 1.4) return null;
+  try {
+    const bytes = Uint8Array.from(atob(coded), (c) => c.charCodeAt(0));
+    return new TextDecoder().decode(bytes) || null;
+  } catch {
+    return null;
+  }
+}
+
+/** Part of a terminal as it goes into a prompt. */
+export function quoted(text: string): string {
+  const lines = text.slice(-QUOTE).split(/\r?\n/);
+  const body = lines
+    .map((l) => l.trimEnd())
+    .join("\n")
+    .replace(/^\n+|\n+$/g, "");
+  const longest = Math.max(2, ...[...body.matchAll(/`+/g)].map((m) => m[0].length));
+  const fence = "`".repeat(longest + 1);
+  return `${fence}\n${body}\n${fence}`;
 }
 
 /** Bytes of memory as people read them. */

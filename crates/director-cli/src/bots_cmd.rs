@@ -69,6 +69,12 @@ enum BotsCommand {
         #[arg(default_value = "")]
         text: String,
     },
+    /// Lets an answer go to who asked, after you read it. An agent program
+    /// can read files outside the project, so its answers to others wait.
+    Send {
+        name: String,
+        item: String,
+    },
     Cancel {
         name: String,
         item: String,
@@ -368,6 +374,10 @@ pub async fn run(args: BotsArgs) -> Result<()> {
             } else {
                 println!("Answered @{name}, which only looks. {later}");
             }
+        }
+        BotsCommand::Send { name, item } => {
+            bots::release(&state, &name, &item).map_err(e)?;
+            println!("The answer goes out as soon as Director runs.");
         }
         BotsCommand::Cancel { name, item } => {
             bots::cancel(&state, &name, &item).map_err(e)?;

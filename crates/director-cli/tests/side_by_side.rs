@@ -7,23 +7,44 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-/// Settles a merge whenever it is told anything, as an agent would.
-fn install(bin: &Path) {
+/// Stands in for `ssh`: an agent on a machine that says a word and waits.
+fn install_far(bin: &Path) {
+    if cfg!(windows) {
+        let text = "@echo off\r\necho far-away\r\nset /p line=\r\n";
+        std::fs::write(bin.join("far.cmd"), text).expect("write");
+    } else {
+        std::fs::write(bin.join("far"), "#!/bin/sh\necho far-away\nread -r line\n").expect("write");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::Permissions::from_mode(0o755);
+            std::fs::set_permissions(bin.join("far"), mode).expect("mode");
+        }
+    }
+}
+
+/// Settles a merge in `folder` whenever it is told anything, as an agent
+/// would.
+fn install(bin: &Path, folder: &str) {
     if cfg!(windows) {
         std::fs::write(
             bin.join("aider.cmd"),
-            "@echo off\r\n:more\r\nset line=\r\nset /p line=ready:\r\n\
-             if not defined line goto more\r\n\
-             git merge main\r\ncopy /y \"%SETTLED_9F2%\" list.txt\r\n\
-             git commit -qam both\r\ngoto more\r\n",
+            format!(
+                "@echo off\r\ncd {folder}\r\n:more\r\nset line=\r\nset /p line=ready:\r\n\
+                 if not defined line goto more\r\n\
+                 git merge main\r\ncopy /y \"%SETTLED_9F2%\" list.txt\r\n\
+                 git commit -qam both\r\ngoto more\r\n"
+            ),
         )
         .expect("write");
     } else {
         let p = bin.join("aider");
         std::fs::write(
             &p,
-            "#!/bin/sh\nprintf 'ready:'\nwhile read -r line; do\n\
-             git merge main\ncp \"$SETTLED_9F2\" list.txt\ngit commit -qam both\ndone\n",
+            format!(
+                "#!/bin/sh\ncd {folder}\nprintf 'ready:'\nwhile read -r line; do\n\
+                 git merge main\ncp \"$SETTLED_9F2\" list.txt\ngit commit -qam both\ndone\n"
+            ),
         )
         .expect("write");
         #[cfg(unix)]
@@ -117,46 +138,40 @@ async fn shows(api: &Api, path: &str, done: &str) -> String {
     out
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn agents_that_change_the_same_line_both_land_and_the_user_sees_no_conflict() {
-    let tmp = tempfile::tempdir().expect("tmp");
-    let (home, repo, bin) = (
-        tmp.path().join("home"),
-        tmp.path().join("app"),
-        tmp.path().join("bin"),
-    );
-    for d in [&home, &repo, &bin] {
-        std::fs::create_dir_all(d).expect("mkdir");
-    }
-    install(&bin);
-    let settled = tmp.path().join("settled.txt");
-    std::fs::write(&settled, "one\nTWO by both\nthree\n").expect("write");
-    let list = repo.join("list.txt");
-    std::fs::write(&list, "one\ntwo\nthree\n").expect("write");
-    git(&repo, &["init", "-q", "-b", "main"]);
+/// A repository with `list.txt` in it.
+fn new_repo(repo: &Path) {
+    std::fs::create_dir_all(repo).expect("mkdir");
+    std::fs::write(repo.join("list.txt"), "one\ntwo\nthree\n").expect("write");
+    git(repo, &["init", "-q", "-b", "main"]);
     for (k, v) in [
         ("user.name", "t"),
         ("user.email", "t@example.invalid"),
         ("commit.gpgsign", "false"),
         ("core.autocrlf", "false"),
     ] {
-        git(&repo, &["config", k, v]);
+        git(repo, &["config", k, v]);
     }
-    git(&repo, &["add", "-A"]);
-    git(&repo, &["commit", "-qm", "first"]);
+    git(repo, &["add", "-A"]);
+    git(repo, &["commit", "-qm", "first"]);
+}
 
+/// `director serve` with the agents in `bin`, until it is dropped.
+async fn start(home: &Path, bin: PathBuf, settled: &Path) -> (tokio::process::Child, Api) {
+    // For machines: whatever is asked of them, somebody is there.
+    let ssh = bin.join(if cfg!(windows) { "far.cmd" } else { "far" });
     let mut path = vec![bin];
     path.extend(std::env::split_paths(
         &std::env::var_os("PATH").unwrap_or_default(),
     ));
-    let _serve = tokio::process::Command::new(
+    let child = tokio::process::Command::new(
         std::env::var_os("DIRECTOR_TEST_BIN")
             .unwrap_or_else(|| env!("CARGO_BIN_EXE_director").into()),
     )
     .args(["serve", "--port", "0"])
-    .env("DIRECTOR_HOME", &home)
+    .env("DIRECTOR_HOME", home)
     .env("PATH", std::env::join_paths(path).expect("path"))
-    .env("SETTLED_9F2", &settled)
+    .env("SETTLED_9F2", settled)
+    .env("DIRECTOR_SSH", ssh)
     .stdout(std::process::Stdio::null())
     .stderr(std::process::Stdio::null())
     .kill_on_drop(true)
@@ -178,6 +193,26 @@ async fn agents_that_change_the_same_line_both_land_and_the_user_sees_no_conflic
         base: format!("http://127.0.0.1:{}/api/v1", port.expect("it serves")),
         token: std::fs::read_to_string(home.join("server").join("token")).expect("token"),
     };
+    (child, api)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agents_that_change_the_same_line_both_land_and_the_user_sees_no_conflict() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let (home, repo, bin) = (
+        tmp.path().join("home"),
+        tmp.path().join("app"),
+        tmp.path().join("bin"),
+    );
+    for d in [&home, &repo, &bin] {
+        std::fs::create_dir_all(d).expect("mkdir");
+    }
+    install(&bin, ".");
+    let settled = tmp.path().join("settled.txt");
+    std::fs::write(&settled, "one\nTWO by both\nthree\n").expect("write");
+    new_repo(&repo);
+    let list = repo.join("list.txt");
+    let (_serve, api) = start(&home, bin, &settled).await;
     let p = api.post("/projects", json!({"repo": repo})).await;
     let id = p["id"].as_str().expect("id").to_owned();
     let (terminals, lanes) = (
@@ -258,4 +293,149 @@ async fn agents_that_change_the_same_line_both_land_and_the_user_sees_no_conflic
         .await;
     // Its work was committed, so that stays on its branch.
     assert_eq!((code, &v["branch_deleted"]), (200, &json!(false)), "{v}");
+}
+
+/// ADR-059: one agent works on two repositories at once, and what it did
+/// lands in both, settled by itself where it collides.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_agent_changes_two_repositories_in_one_task() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let at = |n: &str| tmp.path().join(n);
+    let (home, app, other, bin) = (at("home"), at("app"), at("api"), at("bin"));
+    for d in [&home, &bin] {
+        std::fs::create_dir_all(d).expect("mkdir");
+    }
+    install(&bin, "api");
+    std::fs::write(at("settled.txt"), "one\nTWO by both\nthree\n").expect("write");
+    new_repo(&app);
+    new_repo(&other);
+    let (_serve, api) = start(&home, bin, &at("settled.txt")).await;
+    let mut ids = Vec::new();
+    for r in [&app, &other] {
+        let p = api.post("/projects", json!({ "repo": r })).await;
+        ids.push(p["id"].as_str().expect("id").to_owned());
+    }
+    let lanes = |n: usize| format!("/projects/{}/lanes", ids[n]);
+    let terminals = format!("/projects/{}/terminals", ids[0]);
+    let open = json!({ "agent": "aider", "together": [ids[1]], "cols": 200, "rows": 30 });
+    let (code, v) = api.send(&terminals, Some(open.clone())).await;
+    assert_eq!(code, 400, "only in a workspace: {v}");
+    let mut open = open;
+    open["new_workspace"] = json!(true);
+    let t = api.post(&terminals, open).await;
+    assert_eq!(t["place"], "aider-1", "{t}");
+    let mine = PathBuf::from(t["created"]["workspace"]["path"].as_str().expect("path"));
+    let shared = mine.parent().expect("shared").to_owned();
+    for d in ["app", "api"] {
+        std::fs::write(shared.join(d).join("list.txt"), "one\nTWO\nthree\n").expect("write");
+    }
+
+    // One piece of work, told of in both projects.
+    let v = api.get(&lanes(0)).await;
+    let l = &v["lanes"][0];
+    assert_eq!(l["files"], json!(["list.txt", "api/list.txt"]), "{v}");
+    assert_eq!(l["together"]["members"][1]["project"], ids[1].as_str());
+    let v = api.get(&lanes(1)).await;
+    assert_eq!(v["lanes"][0]["files"], json!(["list.txt"]), "{v}");
+    // Nor does it get the name of one that is there.
+    api.post(&lanes(1), json!({ "name": "aider-2" })).await;
+    let run = json!({ "task": "x", "agent": "claude", "workspace": "aider-1" });
+    let (code, v) = api
+        .send(&format!("/projects/{}/runs", ids[0]), Some(run))
+        .await;
+    assert_eq!(code, 400, "{v}");
+
+    // Somebody else changed the same line of one of them.
+    std::fs::write(other.join("list.txt"), "one\nTWO by others\nthree\n").expect("write");
+    git(&other, &["commit", "-qam", "others"]);
+    // Landed from the project that does not lead: it is the same work.
+    let step = api.land(&lanes(1), "aider-1").await;
+    assert_eq!(step["phase"], "landed", "{step}");
+    assert!(
+        step["detail"].as_str().is_some_and(|d| d.contains("api")),
+        "{step}"
+    );
+    let read = |r: &Path| std::fs::read_to_string(r.join("list.txt")).expect("list");
+    assert_eq!(read(&app), "one\nTWO\nthree\n");
+    assert_eq!(read(&other), "one\nTWO by both\nthree\n");
+
+    // It goes from both, once nobody works there.
+    let gone = format!("{}/aider-1/remove", lanes(1));
+    let (code, v) = api.send(&gone, Some(json!({}))).await;
+    assert_eq!(code, 409, "{v}");
+    let id = t["id"].as_str().expect("id");
+    api.post(&format!("{terminals}/{id}/close"), json!({}))
+        .await;
+    let mut last = (0, Value::Null);
+    for _ in 0..50 {
+        last = api.send(&gone, Some(json!({}))).await;
+        if last.0 == 200 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert_eq!(last.0, 200, "{}", last.1);
+    assert_eq!(api.get(&lanes(0)).await["lanes"], json!([]));
+    assert!(!shared.exists());
+}
+
+/// ADR-060: the dashboard has every agent of every project, here and on two
+/// machines.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_dashboard_lists_agents_here_and_on_two_machines() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let at = |n: &str| tmp.path().join(n);
+    let (home, bin) = (at("home"), at("bin"));
+    for d in [&home, &bin] {
+        std::fs::create_dir_all(d).expect("mkdir");
+    }
+    install(&bin, ".");
+    install_far(&bin);
+    for name in ["one", "two"] {
+        let o = std::process::Command::new(
+            std::env::var_os("DIRECTOR_TEST_BIN")
+                .unwrap_or_else(|| env!("CARGO_BIN_EXE_director").into()),
+        )
+        .args(["host", "add", name, "ssh", "me@machine.example.invalid"])
+        .env("DIRECTOR_HOME", &home)
+        .output()
+        .expect("director");
+        assert!(o.status.success(), "{o:?}");
+    }
+    let (_serve, api) = start(&home, bin, &at("none")).await;
+    let mut ids = Vec::new();
+    for n in ["shop", "blog"] {
+        new_repo(&at(n));
+        let p = api.post("/projects", json!({ "repo": at(n) })).await;
+        ids.push(p["id"].as_str().expect("id").to_owned());
+    }
+    assert_eq!(api.get("/agents/now").await, json!([]));
+    for (project, host) in [(0, None), (0, Some("one")), (1, Some("two"))] {
+        let open = json!({ "agent": "aider", "host": host, "cols": 80, "rows": 24 });
+        api.post(&format!("/projects/{}/terminals", ids[project]), open)
+            .await;
+    }
+    // A shell is no agent.
+    let shell = json!({ "cols": 80, "rows": 24 });
+    api.post(&format!("/projects/{}/terminals", ids[0]), shell)
+        .await;
+    let v = api.get("/agents/now").await;
+    let mut seen: Vec<_> = v
+        .as_array()
+        .expect("list")
+        .iter()
+        .map(|a| {
+            // Windows starts no batch file with such arguments, so there the
+            // two on machines end at once. They are listed all the same.
+            let ended = cfg!(windows) && a["host"].is_string();
+            let fine = a["state"] == "working" || a["state"] == "done";
+            assert!(fine || (ended && a["state"] == "needs_you"), "{a}");
+            assert_eq!(a["name"], "Aider", "{a}");
+            let of = |k: &str| a[k].as_str().unwrap_or("here").to_owned();
+            (of("host"), of("project_name"))
+        })
+        .collect();
+    seen.sort();
+    let want = [("here", "shop"), ("one", "shop"), ("two", "blog")];
+    assert_eq!(seen, want.map(|(a, b)| (a.to_owned(), b.to_owned())));
 }

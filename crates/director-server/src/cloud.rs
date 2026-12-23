@@ -53,6 +53,7 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/projects/{id}/hosts/{host}/{action}", post(on_host))
         .route("/cloud/catalog", get(catalog))
         .route("/cloud/catalog/{entry}/open", post(open_page))
+        .route("/open-link", post(open_link))
         .route("/hosts", get(hosts).post(add_host))
         .route("/hosts/{host}/{action}", post(host_action))
         .route("/costs", get(costs))
@@ -633,21 +634,51 @@ async fn open_page(State(s): State<AppState>, UrlPath(entry): UrlPath<String>) -
         .filter(|u| u.starts_with("https://"))
         .ok_or_else(|| ApiError::missing("no such provider"))?
         .to_owned();
-    let program = if cfg!(windows) {
-        "explorer"
+    browse(&url)
+}
+
+/// Hands a page to the user's browser. `url` is one the parser wrote.
+fn browse(url: &str) -> ApiResult {
+    let (program, first): (&str, &[&str]) = if cfg!(windows) {
+        // Not `explorer`, which reads options in what it is given.
+        ("rundll32", &["url.dll,FileProtocolHandler"])
     } else if cfg!(target_os = "macos") {
-        "open"
+        ("open", &[])
     } else {
-        "xdg-open"
+        ("xdg-open", &[])
     };
     tokio::process::Command::new(program)
-        .arg(&url)
+        .args(first)
+        .arg(url)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
         .map_err(|e| ApiError::internal(format!("opening {url}: {e}")))?;
     Ok(Json(json!({ "opened": url })))
+}
+
+#[derive(Deserialize)]
+struct Link {
+    url: String,
+}
+
+/// A link the user pressed in a terminal. It came from whatever program ran
+/// there, so only web pages are opened: never a file or another program.
+async fn open_link(Json(b): Json<Link>) -> ApiResult {
+    browse(web_page(&b.url)?.as_str())
+}
+
+fn web_page(url: &str) -> Result<url::Url, ApiError> {
+    if url.len() > 4096 {
+        return Err(ApiError::bad("that address is too long"));
+    }
+    url::Url::parse(url)
+        .ok()
+        .filter(|u| matches!(u.scheme(), "http" | "https") && u.has_host())
+        // `https://bank.example@evil.example` reads as another site.
+        .filter(|u| u.username().is_empty() && u.password().is_none())
+        .ok_or_else(|| ApiError::bad("only web pages can be opened"))
 }
 
 async fn hosts(State(s): State<AppState>) -> ApiResult {
@@ -1063,6 +1094,24 @@ fn running(s: &AppState, p: &Project) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_web_pages_are_opened() {
+        let ok = web_page("https://example.com/a b?q=\"x\"&y=1,/select").ok();
+        let ok = ok.expect("a page").to_string();
+        assert!(!ok.contains([' ', '"']), "{ok}");
+        for bad in [
+            "file:///C:/Windows/System32/calc.exe",
+            "C:\\Windows\\System32\\calc.exe",
+            "javascript:alert(1)",
+            "ms-settings:",
+            "--help",
+            "https://bank.example@evil.example/",
+            "",
+        ] {
+            assert!(web_page(bad).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn a_machine_is_due_once_and_then_now_and_again() {
