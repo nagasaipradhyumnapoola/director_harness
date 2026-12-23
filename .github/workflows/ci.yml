@@ -49,7 +49,8 @@ jobs:
           rust-version: "1.97.0"
           manifest-path: apps/desktop/src-tauri/Cargo.toml
           command: check
-          command-arguments: --config deny.toml advisories bans sources
+          # The action runs from the repository root, where deny.toml is.
+          command-arguments: advisories bans sources
 
   # Static Linux binary that the SWE-bench adapter mounts into instance containers.
   linux-static:
