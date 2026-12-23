@@ -2,12 +2,19 @@
 
 use std::process::{Command, Stdio};
 
+/// The program under test. `DIRECTOR_TEST_BIN` names it when the tests were
+/// built on another system than they run on.
+fn program() -> std::path::PathBuf {
+    std::env::var_os("DIRECTOR_TEST_BIN")
+        .map_or_else(|| env!("CARGO_BIN_EXE_director").into(), Into::into)
+}
+
 #[test]
 fn ports_here_lists_one_that_listens() {
     let tmp = tempfile::tempdir().expect("tmp");
     let l = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
     let port = l.local_addr().expect("addr").port();
-    let out = Command::new(env!("CARGO_BIN_EXE_director"))
+    let out = Command::new(program())
         .args(["ports", "--json"])
         .current_dir(tmp.path())
         .env("DIRECTOR_HOME", tmp.path().join("home"))
@@ -29,7 +36,7 @@ fn ports_here_lists_one_that_listens() {
         "{port} in {v}"
     );
     // Forwarding needs a machine.
-    let out = Command::new(env!("CARGO_BIN_EXE_director"))
+    let out = Command::new(program())
         .args(["ports", "forward", "80"])
         .current_dir(tmp.path())
         .env("DIRECTOR_HOME", tmp.path().join("home"))

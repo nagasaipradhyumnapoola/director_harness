@@ -204,7 +204,7 @@ function NewPull({ repo, git, onOpened }: { repo: Repo; git: GitView; onOpened: 
   const [body, setBody] = useState(git.issue ? `${git.issue.title}: ${git.issue.url}` : "");
   const [base, setBase] = useState("");
   const [draft, setDraft] = useState(false);
-  const target = useTarget();
+  const target = useTarget(repo.client);
   const req = useRequest();
   const branch = git.status.branch;
   return (

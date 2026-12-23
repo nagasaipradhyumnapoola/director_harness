@@ -99,7 +99,7 @@ pub(crate) struct Jira {
     pub client: reqwest::Client,
 }
 
-fn client(program: &str) -> Result<reqwest::Client, Trouble> {
+pub(crate) fn client(program: &str) -> Result<reqwest::Client, Trouble> {
     reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(60))
         .connect_timeout(std::time::Duration::from_secs(15))

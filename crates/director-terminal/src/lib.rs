@@ -10,6 +10,7 @@
 //! colours are there), and two clients answering would type the second
 //! answer into the program.
 
+mod bell;
 mod buffer;
 mod meter;
 
@@ -21,6 +22,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use bell::Bell;
 use buffer::Buffer;
 use chrono::{DateTime, Utc};
 use meter::Meter;
@@ -106,6 +108,16 @@ pub struct Spec {
     pub memory_limit: Option<u64>,
     /// Its programs run on this computer, so what they use can be seen.
     pub here: bool,
+    /// The workspace of the project it is in, when not the project itself.
+    pub place: Option<String>,
+}
+
+/// A program asked for the user and got no key since.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Attention {
+    pub at: DateTime<Utc>,
+    /// What it said, empty for a bell alone.
+    pub text: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -119,9 +131,15 @@ pub struct Info {
     pub exit_code: Option<u32>,
     pub memory_limit: Option<u64>,
     pub here: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub place: Option<String>,
     /// Why Director ended it, when it did so on its own.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ended_because: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ended_at: Option<DateTime<Utc>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attention: Option<Attention>,
 }
 
 struct Session {
@@ -246,7 +264,10 @@ impl Terminals {
             exit_code: None,
             memory_limit: spec.memory_limit,
             here: spec.here,
+            place: spec.place,
             ended_because: None,
+            ended_at: None,
+            attention: None,
         };
         let pid = child.process_id().filter(|_| spec.here);
         let (input, waiting) = mpsc::channel(256);
@@ -278,6 +299,8 @@ impl Terminals {
                 let mut i = lock(&w.info);
                 i.running = false;
                 i.exit_code = code;
+                i.ended_at = Some(Utc::now());
+                i.attention = None;
             }
             // On Windows the reader ends only when this is closed.
             lock(&w.master).take();
@@ -354,6 +377,18 @@ impl Terminals {
             lock(&s.info).running = false;
             s.changed();
         }
+    }
+
+    /// Types `text` into the program and sends it, as the user would, without
+    /// taking the terminal over from whoever watches it.
+    pub async fn say(&self, id: &str, text: &str) -> Result<(), TerminalError> {
+        let s = self.get(id)?;
+        s.send(typed(text, s.brackets.load(Ordering::SeqCst)))
+            .await?;
+        // Apart from the text, or some programs take it as part of a paste.
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        lock(&s.info).attention = None;
+        s.send(b"\r".to_vec()).await
     }
 
     /// Takes the terminal over, from the output after position `after`.
@@ -442,6 +477,11 @@ impl Attached {
         if !self.holds() {
             return Err(TerminalError::TakenOver);
         }
+        // Whoever types has seen it.
+        let asked = !reply(&bytes) && lock(&self.session.info).attention.take().is_some();
+        if asked {
+            self.session.changed();
+        }
         self.session.send(bytes).await
     }
 
@@ -472,6 +512,7 @@ fn read_output(mut from: Box<dyn Read + Send>, s: &Session) {
     let mut greeting: usize = if cfg!(windows) { 256 } else { 0 };
     // The end of the last read, for a sequence cut in two.
     let mut tail: Vec<u8> = Vec::new();
+    let mut bell = Bell::default();
     loop {
         let n = match from.read(&mut buf) {
             Ok(0) | Err(_) => return,
@@ -495,6 +536,12 @@ fn read_output(mut from: Box<dyn Read + Send>, s: &Session) {
             s.brackets.store(on > off, Ordering::SeqCst);
         }
         tail.drain(..tail.len().saturating_sub(PASTE_ON.len() - 1));
+        if let Some(text) = bell.hear(&bytes) {
+            lock(&s.info).attention = Some(Attention {
+                at: Utc::now(),
+                text,
+            });
+        }
         lock(&s.output).push(&bytes);
         s.changed();
     }
@@ -516,6 +563,13 @@ fn answer_console(b: &[u8]) -> Option<Vec<u8>> {
 
 fn last(hay: &[u8], needle: &[u8]) -> Option<usize> {
     hay.windows(needle.len()).rposition(|w| w == needle)
+}
+
+/// Whether a terminal wrote `b` itself, to answer the program or to tell
+/// that it has the focus, rather than the user.
+fn reply(b: &[u8]) -> bool {
+    let ends = |b: &[u8]| matches!(b.last(), Some(b'I' | b'O' | b'R' | b'c' | b'n' | b'y'));
+    b.starts_with(b"\x1b]") || (b.starts_with(b"\x1b[") && b.len() > 2 && ends(b))
 }
 
 /// `text` as something typed: control characters, which could end the paste
@@ -554,6 +608,14 @@ async fn prefill(s: &Session, text: &str, submit: bool) {
     let _ = s.send(typed(text, s.brackets.load(Ordering::SeqCst))).await;
     if submit {
         let _ = s.send(b"\r".to_vec()).await;
+    } else {
+        // Enter is the user's: the program may be asking something else
+        // first, such as whether to trust the folder.
+        lock(&s.info).attention = Some(Attention {
+            at: Utc::now(),
+            text: "Press Enter to send its task".into(),
+        });
+        s.changed();
     }
 }
 
@@ -592,6 +654,22 @@ fn watch_memory(meter: &Mutex<Meter>, s: &Session, pid: u32, limit: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_terminal_that_answers_is_nobody_typing() {
+        for b in [
+            "\x1b[I",
+            "\x1b[O",
+            "\x1b[12;40R",
+            "\x1b[?1;2c",
+            "\x1b]11;rgb:0/0/0\x07",
+        ] {
+            assert!(reply(b.as_bytes()), "{b:?}");
+        }
+        for b in ["y", "\r", "\x1b", "\x1b[A", "I", "\x1b[200~hi\x1b[201~"] {
+            assert!(!reply(b.as_bytes()), "{b:?}");
+        }
+    }
 
     #[test]
     fn a_prompt_cannot_press_keys() {

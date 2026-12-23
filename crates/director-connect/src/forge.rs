@@ -647,6 +647,32 @@ impl<'a> Forge<'a> {
         }
     }
 
+    /// Comments on issues and pull requests changed since `at`, oldest
+    /// first. GitHub only.
+    pub(crate) async fn comments_since(
+        &self,
+        at: &str,
+    ) -> Result<Vec<crate::channels::Comment>, Trouble> {
+        let path = format!(
+            "repos/{{owner}}/{{repo}}/issues/comments?sort=created&direction=asc&per_page=100&since={at}"
+        );
+        let v = self.json(&["api", "--method", "GET", &path]).await?;
+        Ok(v.as_array()
+            .into_iter()
+            .flatten()
+            .filter(|c| c["user"]["type"] != "Bot")
+            .filter_map(|c| {
+                Some(crate::channels::Comment {
+                    id: c["id"].as_u64()?,
+                    at: c["created_at"].as_str()?.to_owned(),
+                    login: c["user"]["login"].as_str()?.to_owned(),
+                    body: c["body"].as_str().unwrap_or_default().to_owned(),
+                    issue: c["issue_url"].as_str()?.rsplit('/').next()?.to_owned(),
+                })
+            })
+            .collect())
+    }
+
     pub async fn comment(&self, key: &str, body: &str) -> Result<(), Trouble> {
         let key = number(key)?;
         match self.host {

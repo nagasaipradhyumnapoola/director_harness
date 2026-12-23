@@ -7,6 +7,8 @@ use anyhow::{Context, Result, anyhow, bail};
 use chrono::Utc;
 use clap::{Args, Subcommand};
 use director_core::automations::{self, Automation};
+use director_core::hooks;
+use director_providers::keys::default_store;
 
 #[derive(Debug, Args)]
 pub struct AutomationsArgs {
@@ -19,15 +21,24 @@ pub struct AutomationsArgs {
     json: bool,
 }
 
+// Parsed once, never kept.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Subcommand)]
 enum AutomationsCommand {
     /// Adds an automation, or changes the one of that name.
     Add {
         name: String,
-        /// When, as five cron fields in local time: "0 2 * * *" is 02:00
-        /// every day, "*/30 9-17 * * 1-5" every half hour of a working day.
+        /// When: five cron fields ("0 2 * * *" is 02:00 every day,
+        /// "*/30 9-17 * * 1-5" every half hour of a working day), a
+        /// recurrence rule ("RRULE:FREQ=MONTHLY;BYDAY=-1FR;BYHOUR=9"), one
+        /// time ("at 2026-12-24 09:00"), or "webhook" for only when its
+        /// webhook is called.
         #[arg(long)]
         schedule: String,
+        /// The timezone of the schedule, such as Europe/Paris, instead of
+        /// this computer's.
+        #[arg(long)]
+        tz: Option<String>,
         #[arg(long, required_unless_present = "rsi")]
         task: Option<String>,
         /// Runs an RSI cycle (`director rsi run`) with RSI's own model and
@@ -38,6 +49,16 @@ enum AutomationsCommand {
         model: Option<String>,
         #[arg(long)]
         agent: Option<String>,
+        /// A bot of this project that gets the task.
+        #[arg(long, conflicts_with_all = ["model", "agent", "rsi", "checks"])]
+        bot: Option<String>,
+        /// Each run goes on in the agent's last session (claude, codex).
+        #[arg(long, requires = "agent")]
+        reuse_session: bool,
+        #[arg(long)]
+        max_minutes: Option<u32>,
+        #[arg(long)]
+        max_cost_usd: Option<f64>,
         /// A command that decides the work is done (repeatable).
         #[arg(long = "check")]
         checks: Vec<String>,
@@ -60,6 +81,14 @@ enum AutomationsCommand {
     },
     Resume {
         name: String,
+    },
+    /// Makes the address and the secret of an automation whose schedule is
+    /// "webhook". Run it again for a new secret.
+    Hook {
+        name: String,
+        /// Takes them away.
+        #[arg(long)]
+        off: bool,
     },
     /// Runs one now, in this terminal.
     Run {
@@ -86,10 +115,15 @@ pub async fn run(args: AutomationsArgs) -> Result<()> {
         AutomationsCommand::Add {
             name,
             schedule,
+            tz,
             task,
             rsi,
             model,
             agent,
+            bot,
+            reuse_session,
+            max_minutes,
+            max_cost_usd,
             checks,
             precheck,
             grace,
@@ -99,6 +133,7 @@ pub async fn run(args: AutomationsArgs) -> Result<()> {
             let a = Automation {
                 name: name.clone(),
                 schedule,
+                tz,
                 task: if rsi {
                     "RSI cycle".into()
                 } else {
@@ -107,15 +142,27 @@ pub async fn run(args: AutomationsArgs) -> Result<()> {
                 rsi,
                 checks,
                 model,
+                session: old
+                    .filter(|i| reuse_session && all[*i].agent == agent)
+                    .and_then(|i| all[i].session.clone()),
                 agent,
+                bot,
+                reuse_session,
+                max_minutes,
+                max_cost_usd,
                 precheck,
                 grace_minutes: grace,
                 enabled: true,
                 created_at: old.map_or(now, |i| all[i].created_at),
                 handled: old.map_or(Some(now), |i| all[i].handled.or(Some(now))),
                 last: old.and_then(|i| all[i].last.clone()),
+                hook: old.and_then(|i| all[i].hook.clone()),
+                history: old.map(|i| all[i].history.clone()).unwrap_or_default(),
             };
-            a.check().map_err(e)?;
+            let when = a.check().map_err(e)?;
+            if let Some(b) = &a.bot {
+                director_core::bots::load(&state, b).map_err(e)?;
+            }
             let next = a.next(now);
             match old {
                 Some(i) => all[i] = a,
@@ -129,6 +176,9 @@ pub async fn run(args: AutomationsArgs) -> Result<()> {
                     "{name} runs next at {}, while Director's service or app is running.",
                     t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M")
                 ),
+                None if when.is_webhook() => {
+                    println!("{name} was saved; it runs when its webhook is called.");
+                }
                 None => println!("{name} was saved; its schedule never comes round."),
             }
         }
@@ -161,6 +211,7 @@ pub async fn run(args: AutomationsArgs) -> Result<()> {
         }
         AutomationsCommand::Remove { name } => {
             let i = find(&all, &name)?;
+            unhook(&state, &repo, &mut all[i]).await?;
             all.remove(i);
             automations::save(&state, &all).map_err(e)?;
             println!("{name} was removed.");
@@ -179,8 +230,56 @@ pub async fn run(args: AutomationsArgs) -> Result<()> {
             automations::save(&state, &all).map_err(e)?;
             println!("{name} runs on its schedule again.");
         }
+        AutomationsCommand::Hook { name, off: true } => {
+            let i = find(&all, &name)?;
+            unhook(&state, &repo, &mut all[i]).await?;
+            automations::save(&state, &all).map_err(e)?;
+            println!("{name} cannot be called any more.");
+        }
+        AutomationsCommand::Hook { name, off: false } => {
+            let i = find(&all, &name)?;
+            if !all[i].check().map_err(e)?.is_webhook() {
+                bail!("{name} runs on a schedule; add it with --schedule webhook");
+            }
+            let id = match &all[i].hook {
+                Some(h) => h.id.clone(),
+                None => hooks::new_id().map_err(e)?,
+            };
+            let secret = hooks::new_secret().map_err(e)?;
+            let relay = at_relay(&repo, &format!("--add={id}")).await;
+            let project = project_id(&state);
+            default_store()
+                .set(&hooks::entry(&project, &name), &secret)
+                .map_err(e)?;
+            let url = relay
+                .as_ref()
+                .ok()
+                .and_then(|v| v["url"].as_str().map(str::to_owned));
+            all[i].hook = Some(hooks::Hook {
+                id,
+                url: url.clone(),
+            });
+            automations::save(&state, &all).map_err(e)?;
+            match (url, relay) {
+                (Some(u), _) => println!("address: {u}"),
+                (None, r) => println!(
+                    "address: http://127.0.0.1:<port>/api/v1/hooks/{project}/{name} (this computer only{})",
+                    r.err().map(|x| format!("; {x}")).unwrap_or_default()
+                ),
+            }
+            println!("secret:  {secret}");
+            println!("The secret is shown this once. GitHub, GitLab and Linear take it as it is.");
+        }
         AutomationsCommand::Run { name } => {
             let a = all[find(&all, &name)?].clone();
+            if let Some(b) = &a.bot {
+                let bot = director_core::bots::load(&state, b).map_err(e)?;
+                let from = director_core::bots::Asker::Schedule(a.name.clone());
+                let r = director_core::bots::Request::new(from, a.task.clone());
+                let i = director_core::bots::ask(&state, &bot, r).map_err(|x| anyhow!("{x}"))?;
+                println!("Asked @{b} ({}); see `director bots show {b}`.", i.id);
+                return Ok(());
+            }
             if let Some(c) = &a.precheck {
                 let r = director_tools::run_shell(c, &repo, std::time::Duration::from_secs(300))
                     .await?;
@@ -203,6 +302,15 @@ pub async fn run(args: AutomationsArgs) -> Result<()> {
                 (None, Some(g)) => cmd.arg(format!("--agent={g}")),
                 (None, None) => bail!("{name} has neither a model nor an agent"),
             };
+            if let Some(id) = a.session.as_ref().filter(|_| a.reuse_session) {
+                cmd.arg(format!("--agent-session={id}"));
+            }
+            if let Some(m) = a.max_minutes {
+                cmd.arg(format!("--max-minutes={m}"));
+            }
+            if let Some(c) = a.max_cost_usd {
+                cmd.arg(format!("--max-cost-usd={c}"));
+            }
             for c in &a.checks {
                 cmd.arg(format!("--check={c}"));
             }
@@ -211,6 +319,47 @@ pub async fn run(args: AutomationsArgs) -> Result<()> {
                 bail!("the run did not finish its task");
             }
         }
+    }
+    Ok(())
+}
+
+fn project_id(state: &std::path::Path) -> String {
+    state
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// `director cloud hook`, whose answer is JSON.
+async fn at_relay(repo: &std::path::Path, what: &str) -> Result<serde_json::Value> {
+    let out = tokio::process::Command::new(std::env::current_exe()?)
+        .args(["cloud", "hook", what, "--json"])
+        .arg(format!("--repo={}", repo.display()))
+        .stdin(std::process::Stdio::null())
+        .output()
+        .await?;
+    if !out.status.success() {
+        let said = String::from_utf8_lossy(&out.stderr);
+        bail!("{}", said.trim().trim_start_matches("Error: "));
+    }
+    Ok(serde_json::from_slice(&out.stdout)?)
+}
+
+pub(crate) async fn unhook(
+    state: &std::path::Path,
+    repo: &std::path::Path,
+    a: &mut Automation,
+) -> Result<()> {
+    let Some(h) = a.hook.take() else {
+        return Ok(());
+    };
+    default_store()
+        .delete(&hooks::entry(&project_id(state), &a.name))
+        .map_err(|e| anyhow!(e))?;
+    if h.url.is_some()
+        && let Err(e) = at_relay(repo, &format!("--remove={}", h.id)).await
+    {
+        println!("The relay still knows the address, which does nothing without its secret: {e}");
     }
     Ok(())
 }

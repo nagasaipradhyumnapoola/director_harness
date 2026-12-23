@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result, anyhow};
 use clap::{Args, Subcommand};
+use director_connect::landing::{Landing, Lanes};
 use director_core::worktrees;
 use serde_json::json;
 
@@ -41,6 +42,16 @@ enum WorkspaceCommand {
         /// Remove it with changes in it, or after an archive command failed.
         #[arg(long)]
         force: bool,
+    },
+    /// What each workspace changed, and which of them collide.
+    Status,
+    /// Brings a workspace's work into the project's branch: merged, checked,
+    /// and only when it collides with nothing.
+    Land {
+        name: String,
+        /// For what its agent left uncommitted.
+        #[arg(long, short)]
+        message: Option<String>,
     },
     /// Shows the commands of `.director/workspace.toml`; with --yes, lets
     /// them run in new workspaces until the file changes.
@@ -129,6 +140,92 @@ pub async fn run(args: WorkspaceArgs) -> Result<()> {
                 }
             }
         }
+        WorkspaceCommand::Status => {
+            let programs = director_connect::Programs::on_path();
+            let lanes = Lanes {
+                programs: &programs,
+                home: &home,
+                repo: &repo,
+            };
+            let all = lanes.look().await?;
+            if args.json {
+                println!("{}", serde_json::to_string_pretty(&all)?);
+                return Ok(());
+            }
+            if all.is_empty() {
+                println!("No workspaces. `director workspace new NAME` makes one.");
+            }
+            for l in all {
+                println!(
+                    "{:<20} {} file(s) changed, {} commit(s) ahead, {} behind{}",
+                    l.name,
+                    l.files.len(),
+                    l.ahead,
+                    l.behind,
+                    if l.unsaved { ", not all committed" } else { "" }
+                );
+                if let Some(t) = &l.trouble {
+                    println!("    {t}");
+                }
+                if !l.clash.is_empty() {
+                    println!("    collides with the project in {}", l.clash.join(", "));
+                }
+                for m in &l.meets {
+                    if m.clash.is_empty() {
+                        println!("    also changed by {}: {}", m.with, m.files.join(", "));
+                    } else {
+                        println!("    collides with {} in {}", m.with, m.clash.join(", "));
+                    }
+                }
+            }
+        }
+        WorkspaceCommand::Land { name, message } => {
+            let programs = director_connect::Programs::on_path();
+            let lanes = Lanes {
+                programs: &programs,
+                home: &home,
+                repo: &repo,
+            };
+            let r = lanes.land(&name, message.as_deref()).await?;
+            if args.json {
+                println!("{}", serde_json::to_string_pretty(&r)?);
+            }
+            match &r {
+                _ if args.json => {}
+                Landing::Landed {
+                    branch,
+                    files,
+                    checks_skipped,
+                    ..
+                } => {
+                    println!("{name} landed on {branch}: {} file(s).", files.len());
+                    if *checks_skipped {
+                        println!(
+                            "Its checks did not run: {} is not trusted. See `director workspace \
+                             trust`.",
+                            worktrees::FILE
+                        );
+                    }
+                }
+                Landing::Nothing => println!("{name} holds nothing the project does not have."),
+                Landing::Clash { files, prompt } => println!(
+                    "Nothing was changed: {name} collides with the project in {}.\nTell its \
+                     agent:\n\n{prompt}",
+                    files.join(", ")
+                ),
+                Landing::Failed {
+                    check,
+                    output,
+                    prompt,
+                } => println!(
+                    "Nothing landed: `{check}` fails with the newest project in it.\n{output}\n\nTell \
+                     its agent:\n\n{prompt}"
+                ),
+            }
+            if matches!(r, Landing::Clash { .. } | Landing::Failed { .. }) {
+                std::process::exit(1);
+            }
+        }
         WorkspaceCommand::Trust { yes } => {
             let (c, text) = worktrees::load(&repo).map_err(e)?;
             let digest = director_tools::sha256_hex(&text);
@@ -137,7 +234,7 @@ pub async fn run(args: WorkspaceArgs) -> Result<()> {
                 worktrees::trust(&home, &repo, &text).map_err(e)?;
             }
             if args.json {
-                let v = json!({ "setup": c.setup, "archive": c.archive, "digest": digest,
+                let v = json!({ "setup": c.setup, "archive": c.archive, "checks": c.checks, "digest": digest,
                     "trusted": yes || already });
                 println!("{}", serde_json::to_string_pretty(&v)?);
                 return Ok(());
@@ -154,6 +251,13 @@ pub async fn run(args: WorkspaceArgs) -> Result<()> {
                 println!("  {s}");
             }
             if c.archive.is_empty() {
+                println!("  (none)");
+            }
+            println!("Checks, run before work lands:");
+            for s in &c.checks {
+                println!("  {s}");
+            }
+            if c.checks.is_empty() {
                 println!("  (none)");
             }
             if yes || already {

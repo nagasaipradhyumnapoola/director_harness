@@ -36,7 +36,12 @@ How to work:\n\
 checks that pass only when the item is done. Checks are chosen from the commands the user \
 allowed (listed with the goal), word for word: you cannot write new commands. \
 Split independent work into separate items so workers can run in parallel; use depends_on when \
-one item needs another's result. Avoid two items changing the same lines.\n\
+one item needs another's result. Name in touches every file or folder an item will change: \
+items that share one take turns, and the rest run at the same time. So give each item files \
+of its own where you can, and put shared ones (a list, an index, a manifest) in one item.\n\
+- When work still meets other work, Director does it again from the newest project by itself. \
+You see a conflict only when two items want things that cannot both be true: decide which \
+one holds.\n\
 - Deterministic software schedules, starts and replaces workers. You are called when something \
 needs judgement: the start, failures, conflicts, rejected integrations, questions, and when all \
 work has ended.\n\
@@ -91,7 +96,9 @@ pub fn tools() -> Vec<ToolSpec> {
         "title": {"type": "string"},
         "objective": {"type": "string"},
         "checks": {"type": "array", "items": {"type": "string"}},
-        "depends_on": {"type": "array", "items": {"type": "string"}}
+        "depends_on": {"type": "array", "items": {"type": "string"}},
+        "touches": {"type": "array", "items": {"type": "string"},
+                    "description": "Every file or folder it will change, such as src/api or README.md."}
     });
     out.extend([
         tool(
@@ -193,7 +200,7 @@ async fn board_text(board: &Board) -> Result<String, String> {
     let mut out = String::new();
     for i in &items {
         out.push_str(&format!(
-            "{} [{}] {} (attempts {}, depends on: {})\n",
+            "{} [{}] {} (attempts {}, depends on: {}, touches: {})\n",
             i.id,
             i.status,
             i.title,
@@ -202,6 +209,11 @@ async fn board_text(board: &Board) -> Result<String, String> {
                 "nothing".to_owned()
             } else {
                 i.depends_on.join(", ")
+            },
+            if i.touches.is_empty() {
+                "not said".to_owned()
+            } else {
+                i.touches.join(", ")
             }
         ));
         if let Some(n) = &i.note {

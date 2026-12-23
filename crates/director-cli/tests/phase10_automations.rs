@@ -131,7 +131,8 @@ async fn a_missed_window_runs_once_and_a_precheck_can_say_no() {
     for _ in 0..90 {
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         v = api.get(&path).await;
-        if what(&v, "woke") == "started"
+        // Nobody serves its model, so its run is over soon after it began.
+        if what(&v, "woke") == "failed"
             && what(&v, "late") == "missed"
             && what(&v, "quiet") == "nothing to do"
         {
@@ -140,7 +141,7 @@ async fn a_missed_window_runs_once_and_a_precheck_can_say_no() {
     }
     assert_eq!(
         (what(&v, "woke"), what(&v, "late"), what(&v, "quiet")),
-        ("started".into(), "missed".into(), "nothing to do".into()),
+        ("failed".into(), "missed".into(), "nothing to do".into()),
         "{v}"
     );
 

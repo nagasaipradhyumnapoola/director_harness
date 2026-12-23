@@ -3,20 +3,13 @@ import { LiveDot, PixelGlyph } from "@/components/glyph";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import type { Client, CloudView, Project, TerminalInfo } from "@/lib/api";
+import { inApp, tell } from "@/lib/app";
 import { relationLook, unsynced } from "@/lib/cloud";
 
 type Row = { project: Project; view: Extract<CloudView, { connected: true }> };
 
 /** How long closing may wait for storage that does not answer. */
 const PATIENCE = 4000;
-
-const inApp = "__TAURI_INTERNALS__" in window;
-
-async function tell(command: "quit" | "stay") {
-  if (!inApp) return console.info(`desktop app: ${command}`);
-  const { invoke } = await import("@tauri-apps/api/core");
-  await invoke(command);
-}
 
 /** Connected projects with work only this computer has. One whose storage
  *  does not answer in time is left out: closing is not held up for it. */
@@ -93,7 +86,7 @@ export function LeaveReminder({ client }: { client: Client }) {
         <DialogDescription>
           {rows.length > 0 &&
             "Your other machines and your phone cannot continue it until it is pushed. It stays on this computer either way. "}
-          {agents.length > 0 && `Quitting ends ${agents.map((a) => a.title).join(", ")} in the Terminal view.`}
+          {agents.length > 0 && `Quitting ends ${agents.map((a) => a.title).join(", ")}.`}
         </DialogDescription>
         <div className="flex max-h-60 flex-col gap-2 overflow-y-auto">
           {rows.map(({ project, view }) => {

@@ -14,6 +14,13 @@ use std::path::{Path, PathBuf};
 use axum::{Json, routing::post};
 use serde_json::{Value, json};
 
+/// The program under test. `DIRECTOR_TEST_BIN` names it when the tests were
+/// built on another system than they run on.
+fn program() -> std::path::PathBuf {
+    std::env::var_os("DIRECTOR_TEST_BIN")
+        .map_or_else(|| env!("CARGO_BIN_EXE_director").into(), Into::into)
+}
+
 /// A model that writes greeting.txt once, then reports.
 async fn scripted(Json(req): Json<Value>) -> Json<Value> {
     let wrote = req["messages"]
@@ -43,7 +50,7 @@ struct Env {
 
 impl Env {
     async fn director(&self, args: &[&str]) -> (bool, String, String) {
-        let out = tokio::process::Command::new(env!("CARGO_BIN_EXE_director"))
+        let out = tokio::process::Command::new(program())
             .args(args)
             .arg("--repo")
             .arg(&self.repo)

@@ -13,6 +13,7 @@ use director_connect::accounts::{JiraAt, LinearAt, Saved, Trackers, entry};
 use director_connect::forge::{CheckState, Forge, Host, Method, stack};
 use director_connect::git::{Git, Side};
 use director_connect::issues::{Issues, Tracker};
+use director_connect::landing::{Landing, Lanes};
 use director_connect::{Programs, TroubleKind};
 use director_providers::keys::{KeyStore, MemoryKeys};
 use serde_json::{Value, json};
@@ -657,7 +658,15 @@ async fn linear(State(seen): State<Seen>, h: HeaderMap, Json(b): Json<Value>) ->
     seen.lock().expect("seen").push((auth, b.clone()));
     let issue = json!({"identifier": "ENG-1", "title": "Bug", "description": "d", "url": "u",
         "state": {"name": "Todo"}, "assignee": {"displayName": "me"}, "labels": {"nodes": [{"name": "p1"}]}});
-    let data = if q.contains("issueUpdate") {
+    let data = if q.contains("comments(") {
+        let c = |at: &str, body: &str| {
+            json!({"body": body, "createdAt": at, "user": {"id": "u1", "displayName": "Ann"},
+                "issue": {"identifier": "ENG-1"}})
+        };
+        json!({"comments": {"nodes": [
+            c("2026-01-02T00:00:02.000Z", "/scoutx not this one"),
+            c("2026-01-02T00:00:01.000Z", "/scout what is this?")]}})
+    } else if q.contains("issueUpdate") {
         json!({"issueUpdate": {"success": true}})
     } else if q.contains("commentCreate") {
         json!({"commentCreate": {"success": true}})
@@ -816,4 +825,262 @@ async fn linear_and_jira_issues_are_listed_moved_and_commented() {
     };
     let e = i.list(Tracker::Jira, None).await.expect_err("http");
     assert!(e.message.contains("https"), "{e}");
+}
+
+/// A bot reads comments that call it by name, once, and not its own answer.
+#[tokio::test]
+async fn a_bot_is_called_in_a_comment_and_answers_there() {
+    use director_connect::channels::{Cursor, Line};
+    use director_core::bots::{Channel, Service};
+
+    let seen: Seen = Arc::default();
+    let app = Router::new()
+        .route("/graphql", post(linear))
+        .with_state(seen.clone());
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let base = format!("http://{}", l.local_addr().expect("addr"));
+    tokio::spawn(async move { axum::serve(l, app).await });
+
+    let t = tempfile::tempdir().expect("tmp");
+    let (home, repo, bin) = (
+        t.path().join("home"),
+        t.path().join("repo"),
+        t.path().join("bin"),
+    );
+    new_repo(&repo);
+    sh(
+        &repo,
+        &["remote", "add", "origin", "https://github.com/a/b.git"],
+    );
+    let programs = Programs {
+        gh: Some(stand_in(&bin)),
+        ..Programs::on_path()
+    };
+    let keys = MemoryKeys::default();
+    let channel = |service| Channel {
+        service,
+        chats: Vec::new(),
+        url: None,
+    };
+
+    let at = channel(Service::Github);
+    let line = Line::open(&home, &keys, &programs, "p", &repo, "scout", &at, None).expect("line");
+    assert_eq!(line.hello().await.expect("github").1, "/scout");
+    let mut seen_to = Cursor::default();
+    assert!(line.read(&mut seen_to).await.expect("first").is_empty());
+    let comment = |id: u64, kind: &str, body: &str| {
+        json!({"id": id, "created_at": "2099-01-01T00:00:00Z", "body": body,
+            "user": {"login": "ann", "type": kind},
+            "issue_url": "https://api.github.com/repos/a/b/issues/7"})
+    };
+    let answer = "**scout**, a Director bot:\n\n/scout again";
+    let all = json!([
+        comment(1, "User", "/scout  look at this\nplease"),
+        comment(2, "Bot", "/scout loop"),
+        comment(3, "User", answer),
+        comment(4, "User", "ask /scout about it"),
+    ]);
+    write(&bin, "api_--method.json", &all.to_string());
+    let said = line.read(&mut seen_to).await.expect("read");
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!(
+        (said[0].who.as_str(), said[0].text.as_str()),
+        ("github:ann", "look at this\nplease")
+    );
+    assert!(line.read(&mut seen_to).await.expect("again").is_empty());
+    line.send(&said[0].reply_to, "Fine, @ann")
+        .await
+        .expect("send");
+    assert!(calls(&bin).contains("issue comment 7 --body-file -"));
+
+    std::fs::create_dir_all(&home).expect("home");
+    let saved = json!({"linear": {"url": format!("{base}/graphql")}});
+    write(&home, "connections.json", &saved.to_string());
+    keys.set(&entry("linear"), "lin-key").expect("key");
+    let at = channel(Service::Linear);
+    let line = Line::open(&home, &keys, &programs, "p", &repo, "scout", &at, None).expect("line");
+    let mut seen_to = Cursor::default();
+    assert!(line.read(&mut seen_to).await.expect("first").is_empty());
+    let said = line.read(&mut seen_to).await.expect("read");
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!(said[0].who, "linear:u1");
+    assert_eq!(seen_to.read["since"], "2026-01-02T00:00:02.000Z");
+    line.send(&said[0].reply_to, "Fine, @ann")
+        .await
+        .expect("send");
+    let sent = seen.lock().expect("seen");
+    let body = sent.last().expect("sent").1["variables"]["body"].clone();
+    let body = body.as_str().expect("body");
+    assert!(body.starts_with("**scout**, a Director bot:"), "{body}");
+    assert!(!body.contains("@ann"), "nobody is notified: {body}");
+
+    // Without a key it says how to give it one, and a bad one goes nowhere.
+    let at = channel(Service::Telegram);
+    let open = |key| Line::open(&home, &keys, &programs, "p", &repo, "scout", &at, key);
+    let e = open(None).err().expect("no key");
+    assert_eq!(e.kind, TroubleKind::NotSignedIn);
+    assert!(open(Some("12:a/../b")).is_err());
+}
+
+/// ADR-054: work of agents side by side lands one after another; what
+/// collides changes nothing in the project and goes back to its agent.
+#[tokio::test]
+async fn work_side_by_side_lands_and_never_leaves_a_conflict() {
+    use director_core::worktrees;
+    let t = tempfile::tempdir().expect("tmp");
+    let (home, repo) = (t.path().join("home"), t.path().join("repo"));
+    new_repo(&repo);
+    write(&repo, "list.txt", "one\ntwo\nthree\n");
+    write(&repo, "far.txt", "1\n2\n3\n4\n5\n6\n7\n8\n9\n");
+    std::fs::create_dir_all(repo.join(".director")).expect("dir");
+    // Fails while a file called `broken` is there.
+    let check = if cfg!(windows) {
+        "if exist broken exit 1"
+    } else {
+        "! test -e broken"
+    };
+    let cfg = format!("checks = [\"{check}\"]\ncopy = [\"local.txt\"]\nshare = [\"packages\"]\n");
+    write(&repo, "local.txt", "mine\n");
+    std::fs::create_dir_all(repo.join("packages")).expect("dir");
+    write(&repo, "packages/p.txt", "p\n");
+    write(&repo, ".git/info/exclude", "local.txt\npackages/\n");
+    write(&repo, worktrees::FILE, &cfg);
+    sh(&repo, &["add", "-A"]);
+    sh(&repo, &["commit", "-qm", "first"]);
+    worktrees::trust(&home, &repo, &cfg).expect("trust");
+    let mut at = Vec::new();
+    for n in ["a", "b", "c"] {
+        let w = worktrees::create(&home, &repo, n, None).await.expect(n);
+        at.push(w.workspace.path);
+    }
+    let programs = Programs::on_path();
+    let lanes = Lanes {
+        programs: &programs,
+        home: &home,
+        repo: &repo,
+    };
+    let read = |d: &Path, f: &str| std::fs::read_to_string(d.join(f)).unwrap_or_default();
+
+    // Three at once: a and b on the same line, a and c on far ones.
+    write(&at[0], "list.txt", "one\nTWO by a\nthree\n");
+    write(&at[0], "far.txt", "A\n2\n3\n4\n5\n6\n7\n8\n9\n");
+    write(&at[1], "list.txt", "one\nTWO by b\nthree\n");
+    write(&at[1], "new b.txt", "b\n");
+    write(&at[2], "far.txt", "1\n2\n3\n4\n5\n6\n7\n8\nC\n");
+    let all = lanes.look().await.expect("look");
+    let of = |n: &str| all.iter().find(|l| l.name == n).expect("lane");
+    assert_eq!(of("b").files, ["list.txt", "new b.txt"]);
+    assert!(of("b").unsaved && of("b").clash.is_empty());
+    let met = |n: &str, with: &str| {
+        let m = of(n).meets.iter().find(|m| m.with == with);
+        m.map(|m| (m.files.clone(), m.clash.clone()))
+    };
+    let one = |f: &str| vec![f.to_owned()];
+    assert_eq!(met("a", "b"), Some((one("list.txt"), one("list.txt"))));
+    assert_eq!(met("c", "a"), Some((one("far.txt"), vec![])), "merges");
+    assert_eq!(met("b", "c"), None);
+    // What the project gave a workspace is not its agent's work, even where
+    // git does not ignore it: a link is no folder to `packages/`.
+    assert!(at[2].join("packages/p.txt").exists() && at[2].join("local.txt").exists());
+    assert_eq!(of("c").files, ["far.txt"]);
+    // Looking changed nothing: not the files, not what is staged.
+    let git = Git {
+        programs: &programs,
+        repo: &at[1],
+    };
+    let st = git.status().await.expect("status");
+    assert!(st.changes.iter().all(|c| c.staged.is_none()), "{st:?}");
+    assert_eq!(st.ahead + st.behind, 0);
+
+    // The first lands, and the far change after it, merged.
+    let r = lanes.land("a", Some("Two, by a")).await.expect("land");
+    assert!(
+        matches!(&r, Landing::Landed { branch, files, checks_skipped: false, .. }
+            if branch == "main" && files.len() == 2),
+        "{r:?}"
+    );
+    let r = lanes.land("c", None).await.expect("land");
+    assert!(matches!(r, Landing::Landed { .. }), "{r:?}");
+    assert_eq!(read(&repo, "far.txt"), "A\n2\n3\n4\n5\n6\n7\n8\nC\n");
+    assert_eq!(
+        lanes.land("c", None).await.expect("again"),
+        Landing::Nothing
+    );
+
+    let newest = lanes.newest().await.expect("newest");
+    // The same line: nothing changes, and its agent is told what to do.
+    let before = (
+        read(&repo, "list.txt"),
+        lanes.head("b").await.expect("head"),
+    );
+    let r = lanes.land("b", None).await.expect("land");
+    let Landing::Clash { files, prompt } = r else {
+        panic!("{r:?}")
+    };
+    assert_eq!(files, ["list.txt"]);
+    assert!(prompt.contains("git merge main"), "{prompt}");
+    assert_eq!(read(&repo, "list.txt"), before.0);
+    assert!(!read(&at[1], "list.txt").contains("<<<<"));
+    assert_eq!(lanes.ready("b", &newest).await.expect("ready"), None);
+    // As the agent does it.
+    let _ = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&at[1])
+        .args(["merge", "main"])
+        .output();
+    assert_eq!(
+        lanes.ready("b", &newest).await.expect("ready"),
+        None,
+        "half done"
+    );
+    lanes
+        .land("b", None)
+        .await
+        .expect_err("in the middle of it");
+    write(&at[1], "list.txt", "one\nTWO by a and b\nthree\n");
+    sh(&at[1], &["commit", "-qam", "both"]);
+    assert!(lanes.ready("b", &newest).await.expect("ready").is_some());
+
+    // A check that fails keeps it out.
+    write(&at[1], "broken", "x\n");
+    let r = lanes.land("b", None).await.expect("land");
+    assert!(
+        matches!(&r, Landing::Failed { prompt, .. } if prompt.contains("repair")),
+        "{r:?}"
+    );
+    assert!(!repo.join("new b.txt").exists());
+    std::fs::remove_file(at[1].join("broken")).expect("repair");
+
+    // The user's own unfinished change is never written over.
+    write(&repo, "list.txt", "mine, not committed\n");
+    let e = lanes.land("b", None).await.expect_err("in the way");
+    assert!(e.to_string().contains("list.txt"), "{e}");
+    assert_eq!(read(&repo, "list.txt"), "mine, not committed\n");
+    sh(&repo, &["checkout", "-q", "--", "list.txt"]);
+    let r = lanes.land("b", None).await.expect("land");
+    assert!(matches!(r, Landing::Landed { .. }), "{r:?}");
+    assert_eq!(read(&repo, "list.txt"), "one\nTWO by a and b\nthree\n");
+    assert_eq!(read(&repo, "new b.txt"), "b\n");
+
+    // A secret left lying there is not taken along.
+    write(&at[2], ".env", "KEY=1\n");
+    let e = lanes.land("c", None).await.expect_err("a secret");
+    assert!(e.to_string().contains(".env"), "{e}");
+    // Nor is a program run that the repository names for merging.
+    std::fs::remove_file(at[2].join(".env")).expect("rm");
+    write(&at[2], "far.txt", "x\n");
+    let ran = t.path().join("ran");
+    let evil = format!("echo x > '{}'", ran.to_string_lossy().replace('\\', "/"));
+    sh(&repo, &["config", "merge.evil.driver", &evil]);
+    write(&at[2], ".gitattributes", "* merge=evil\n");
+    let l = lanes.look().await.expect("look");
+    let c = l.iter().find(|l| l.name == "c").expect("c");
+    assert!(
+        c.trouble.as_deref().is_some_and(|t| t.contains("evil")),
+        "{c:?}"
+    );
+    lanes.land("c", None).await.expect_err("names a program");
+    assert!(!ran.exists());
 }

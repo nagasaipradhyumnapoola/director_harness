@@ -156,6 +156,8 @@ pub enum Backend<'a> {
         env: Vec<(String, std::ffi::OsString)>,
         /// MCP servers the user added for every agent (ADR-045).
         mcp: Option<director_agents::mcp::Registry>,
+        /// An earlier session of the agent to go on with (ADR-052).
+        session: Option<String>,
     },
 }
 
@@ -172,6 +174,9 @@ pub struct RunResult {
     pub review: Option<ReviewReport>,
     /// Why Director stopped retrying, when the same failure kept coming back.
     pub blocker: Option<String>,
+    /// The external agent's own id of its last session.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_session: Option<String>,
 }
 
 enum AttemptEnd {
@@ -304,6 +309,7 @@ pub async fn run_task_with(
         .await?;
     let mut conversation = vec![Message::user_text(compiled.text.clone())];
     let mut repair: Option<String> = None;
+    let mut agent_session: Option<String> = None;
     let mut attempts = 0u32;
     let mut summary = String::new();
     let mut blocker = None;
@@ -354,7 +360,12 @@ pub async fn run_task_with(
                 transport,
                 env,
                 mcp,
+                session,
             } => {
+                // A repair goes on in the session the work was done in.
+                let going_on = session
+                    .as_ref()
+                    .map(|s| agent_session.clone().unwrap_or_else(|| s.clone()));
                 let inv_prompt = prompt::external_prompt(&compiled.text, repair.as_deref());
                 let timeout = kernel
                     .budget()
@@ -368,8 +379,12 @@ pub async fn run_task_with(
                     timeout,
                     env,
                     mcp: mcp.as_ref(),
+                    resume: going_on.as_deref(),
                 };
-                external_attempt(kernel, toolbox, spec, exe, *transport, &inv, cancel).await?
+                let (end, had) =
+                    external_attempt(kernel, toolbox, spec, exe, *transport, &inv, cancel).await?;
+                agent_session = had.or(agent_session);
+                end
             }
         };
         // The work is over for this round: what was held is for checking it.
@@ -595,6 +610,7 @@ pub async fn run_task_with(
         summary,
         review: kernel.last_review().cloned(),
         blocker,
+        agent_session,
     })
 }
 
@@ -819,6 +835,9 @@ async fn native_attempt(
 ) -> Result<AttemptEnd, KernelError> {
     let Round { cfg, sc, ctx } = round;
     let mut tools = Toolbox::specs();
+    if toolbox.is_read_only() {
+        tools.retain(|t| !director_tools::CHANGING.contains(&t.name.as_str()));
+    }
     // `recall` searches memory beyond the first message; a profile that
     // compiles only the pinned rules does not offer it either.
     if ctx.memory.is_some() && sc.context == ContextLevel::Full {
@@ -1001,7 +1020,7 @@ async fn external_attempt(
     transport: AgentTransport,
     inv: &AgentInvocation<'_>,
     cancel: &CancellationToken,
-) -> Result<AttemptEnd, KernelError> {
+) -> Result<(AttemptEnd, Option<String>), KernelError> {
     let ws = toolbox.workspace();
     let before = ws.fingerprint();
     let (tx, mut rx) = mpsc::unbounded_channel();
@@ -1017,7 +1036,7 @@ async fn external_attempt(
         tokio::select! {
             Some(line) = rx.recv() => kernel.record_agent_line(spec.id, &line.raw).await?,
             r = &mut run => break r,
-            () = cancel.cancelled() => return Ok(AttemptEnd::Cancelled),
+            () = cancel.cancelled() => return Ok((AttemptEnd::Cancelled, None)),
         }
     };
     while let Ok(line) = rx.try_recv() {
@@ -1025,7 +1044,7 @@ async fn external_attempt(
     }
     let outcome = match outcome {
         Ok(o) => o,
-        Err(e) => return Ok(AttemptEnd::Error(e.to_string())),
+        Err(e) => return Ok((AttemptEnd::Error(e.to_string()), None)),
     };
     kernel
         .record_model(&outcome.final_text, 0, outcome.usage)
@@ -1034,17 +1053,18 @@ async fn external_attempt(
         kernel.workspace_changed().await?;
     }
     if outcome.timed_out {
-        return Ok(AttemptEnd::Budget);
+        return Ok((AttemptEnd::Budget, outcome.session));
     }
-    match outcome.exit_code {
-        Some(0) => Ok(AttemptEnd::Done(outcome.final_text)),
-        code => Ok(AttemptEnd::Error(format!(
+    let end = match outcome.exit_code {
+        Some(0) => AttemptEnd::Done(outcome.final_text),
+        code => AttemptEnd::Error(format!(
             "{} exited with {}: {}",
             spec.name,
             code.map_or_else(|| "a signal".to_owned(), |c| c.to_string()),
             outcome.stderr_tail.trim()
-        ))),
-    }
+        )),
+    };
+    Ok((end, outcome.session))
 }
 
 #[cfg(test)]

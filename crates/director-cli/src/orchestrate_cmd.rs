@@ -127,6 +127,10 @@ pub enum OrchestrateCommand {
         /// Items it depends on.
         #[arg(long = "after")]
         depends_on: Vec<String>,
+        /// A file or folder it will change. Items that share one take
+        /// turns; the rest run at the same time.
+        #[arg(long = "touches")]
+        touches: Vec<String>,
     },
     /// Messages between the agents and to you.
     Messages {
@@ -427,6 +431,7 @@ pub async fn run(args: OrchestrateArgs) -> Result<std::process::ExitCode> {
             objective,
             checks,
             depends_on,
+            touches,
         } => {
             let s = board.settings().await?;
             let made = board
@@ -437,6 +442,7 @@ pub async fn run(args: OrchestrateArgs) -> Result<std::process::ExitCode> {
                         objective,
                         checks,
                         depends_on,
+                        touches,
                     }],
                     "user",
                     None,

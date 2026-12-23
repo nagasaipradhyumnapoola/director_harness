@@ -174,6 +174,17 @@ pub async fn base_commit(root: &Path) -> Option<String> {
 /// Filter drivers defined by the repository itself (not the user's global
 /// config). Their commands would run on `git add`.
 pub async fn repo_filter_drivers(root: &Path) -> Result<Vec<String>, String> {
+    repo_settings(root, r"^filter\.").await
+}
+
+/// The same for merge drivers, whose commands run on every merge, one that
+/// touches no file included.
+pub async fn repo_merge_drivers(root: &Path) -> Result<Vec<String>, String> {
+    repo_settings(root, r"^merge\..*\.driver$").await
+}
+
+/// Settings of the repository itself whose name matches `pattern`.
+async fn repo_settings(root: &Path, pattern: &str) -> Result<Vec<String>, String> {
     let out = git_output(
         root,
         None,
@@ -182,7 +193,7 @@ pub async fn repo_filter_drivers(root: &Path) -> Result<Vec<String>, String> {
             "--show-scope",
             "--name-only",
             "--get-regexp",
-            r"^filter\.",
+            pattern,
         ],
         GIT_TIMEOUT,
     )

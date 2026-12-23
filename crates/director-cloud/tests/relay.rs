@@ -190,7 +190,15 @@ async fn devices_share_a_project_through_the_relay() {
         .to_owned();
     assert!(csp.contains("script-src 'self'") && csp.contains("connect-src 'self'"));
     assert!(page.text().await.expect("text").contains("/app.js"));
-    for asset in ["/app.js", "/seal.js", "/app.css"] {
+    for asset in [
+        "/app.js",
+        "/seal.js",
+        "/push.js",
+        "/sw.js",
+        "/icon.svg",
+        "/manifest.webmanifest",
+        "/app.css",
+    ] {
         assert!(
             http.get(format!("{base}{asset}"))
                 .send()

@@ -1211,3 +1211,100 @@ async fn an_issue_becomes_a_linked_workspace() {
     let (_, g) = s.get(&format!("{at}/git")).await;
     assert_eq!(g["issue"], Value::Null, "main is about no issue");
 }
+
+/// O-J01 and O-J02: a blocked agent appears in the inbox and is told once,
+/// a muted project's is listed and stays silent.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_inbox_tells_what_wants_the_user_and_a_muted_project_stays_silent() {
+    let s = start().await;
+    let repo = s._tmp.path().join("app");
+    std::fs::create_dir_all(&repo).expect("mkdir");
+    let id = s.add_project(&repo).await;
+    let block = async |what: &str| {
+        let j = Journal::open(&s.state_dir(&repo).join("director.db"))
+            .await
+            .expect("journal");
+        let goal = GoalContract::from_objective(what, Vec::new());
+        let mut k = Kernel::start(j, goal, "mock/scripted", BudgetLimits::default(), None)
+            .await
+            .expect("kernel");
+        for to in [TaskState::Understanding, TaskState::Blocked] {
+            k.transition(to, "test").await.expect("transition");
+        }
+    };
+    let mut req = format!("ws://127.0.0.1:{}/api/v1/stream?project={id}", s.port)
+        .into_client_request()
+        .expect("request");
+    req.headers_mut().insert(
+        "Sec-WebSocket-Protocol",
+        format!("{PROTOCOL}, {TOKEN_PROTOCOL}{}", s.token)
+            .parse()
+            .expect("header"),
+    );
+    let (mut ws, _) = tokio_tungstenite::connect_async(req).await.expect("ws");
+    // Everything told within `secs`.
+    let mut told = async |secs: u64| {
+        let mut out = Vec::new();
+        let end = tokio::time::Instant::now() + std::time::Duration::from_secs(secs);
+        while let Ok(Some(Ok(m))) = tokio::time::timeout_at(end, ws.next()).await {
+            let v: Value =
+                serde_json::from_str(m.to_text().unwrap_or_default()).unwrap_or_default();
+            if v["type"] == "notify" {
+                out.push(v["entry"]["title"].as_str().unwrap_or_default().to_owned());
+            }
+        }
+        out
+    };
+    // What was there before the server looked first is no news.
+    assert!(told(4).await.is_empty());
+    block("add pagination").await;
+    assert_eq!(told(7).await, ["add pagination"], "told, and once");
+    let (code, v) = s.get("/inbox").await;
+    assert_eq!(code, 200, "{v}");
+    assert_eq!(v["needs_you"], 1, "{v}");
+    assert_eq!(v["unread"], 1, "{v}");
+    let e = &v["entries"][0];
+    assert_eq!(e["kind"], "needs_you", "{v}");
+    assert_eq!(e["project"], id.as_str(), "{v}");
+    let (_, v) = s.post("/inbox/read", json!({ "ids": [e["id"]] })).await;
+    assert_eq!(v["unread"], 0, "{v}");
+    assert_eq!(v["needs_you"], 1, "seen is not solved: {v}");
+
+    let (code, v) = s
+        .post(
+            "/inbox/settings",
+            json!({ "project": "nope", "muted": true }),
+        )
+        .await;
+    assert_eq!(code, 404, "{v}");
+    let (_, v) = s
+        .post("/inbox/settings", json!({ "project": id, "muted": true }))
+        .await;
+    assert_eq!(v["muted"], json!([id]), "{v}");
+    assert_eq!(v["sound"], true, "the rest stays: {v}");
+    block("a quiet one").await;
+    assert!(told(6).await.is_empty(), "a muted project was told");
+    let (_, v) = s.get("/inbox").await;
+    assert_eq!(v["unread"], 1, "{v}");
+    s.post("/inbox/settings", json!({ "project": id, "muted": false }))
+        .await;
+
+    // An agent in a terminal that rings waits for the user; a shell does
+    // not count, whatever it prints.
+    let sh = if cfg!(windows) { "cmd" } else { "sh" };
+    let (code, t) = s
+        .post(
+            &format!("/projects/{id}/terminals"),
+            json!({ "shell": sh, "cols": 80, "rows": 24 }),
+        )
+        .await;
+    assert_eq!(code, 200, "{t}");
+    let (_, v) = s.get("/inbox").await;
+    let from: Vec<&Value> = v["entries"]
+        .as_array()
+        .expect("entries")
+        .iter()
+        .filter(|e| e["source"] == "terminal")
+        .collect();
+    assert!(from.is_empty(), "{v}");
+}

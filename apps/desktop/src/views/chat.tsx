@@ -3,7 +3,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { PixelGlyph } from "@/components/glyph";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
-import { Input, Textarea } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/input";
+import { WhoField, remember, useKnown } from "@/components/who";
 import type { Client, Handoff, Project, Thread, ThreadSummary } from "@/lib/api";
 import { ago } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -38,6 +39,7 @@ export function ChatView({
   attach: string | null;
   onAttachUsed: () => void;
 }) {
+  const known = useKnown(client);
   const [threads, setThreads] = useState<ThreadSummary[]>([]);
   const [thread, setThread] = useState<Thread | null>(null);
   const [model, setModel] = useState(() => localStorage.getItem(MODEL_KEY) ?? "");
@@ -68,7 +70,7 @@ export function ChatView({
     const message = draft.trim();
     if (!message || busy) return;
     if (!thread && !model.trim()) {
-      setError("Pick a model for the Advisor first, as preset/model.");
+      setError("Pick a model for the Advisor first.");
       return;
     }
     setBusy(true);
@@ -153,13 +155,15 @@ export function ChatView({
               Reads the project, never changes it. What it proposes happens only when you apply it.
             </div>
           </div>
-          <Input
+          <WhoField
+            bare
+            agents={false}
+            label="Advisor model"
+            known={known}
             value={thread?.model ?? model}
-            onChange={(e) => setModel(e.target.value)}
+            onChange={setModel}
             disabled={!!thread}
-            placeholder="preset/model"
-            className="w-56 font-mono text-[12px]"
-            aria-label="Advisor model"
+            className="w-56"
           />
         </header>
 
@@ -295,6 +299,7 @@ function SendDialog({
   handoff: Handoff;
   onClose: (sent: string | null) => void;
 }) {
+  const known = useKnown(client);
   const [target, setTarget] = useState(handoff.target ?? "");
   const [worktree, setWorktree] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -302,7 +307,7 @@ function SendDialog({
   const go = async () => {
     const t = target.trim();
     if (!t) {
-      setError("Name an agent (codex) or a model (preset/model).");
+      setError("Choose who does it.");
       return;
     }
     setBusy(true);
@@ -313,7 +318,8 @@ function SendDialog({
         ...(t.includes("/") ? { model: t } : { agent: t }),
         worktree,
       });
-      onClose(`Started on ${t}.`);
+      remember(t);
+      onClose(`Started on ${t}. It is among the agents.`);
     } catch (e) {
       setError((e as Error).message);
       setBusy(false);
@@ -330,15 +336,17 @@ function SendDialog({
           {handoff.content}
         </pre>
         <div className="flex items-center gap-3">
-          <Input
+          <WhoField
+            bare
+            label="Who does it"
+            known={known}
             value={target}
-            onChange={(e) => setTarget(e.target.value)}
-            placeholder="agent id or preset/model"
-            className="flex-1 font-mono text-[12px]"
+            onChange={setTarget}
+            className="flex-1"
           />
           <label className="flex items-center gap-2 text-text-2">
             <input type="checkbox" checked={worktree} onChange={(e) => setWorktree(e.target.checked)} />
-            Own worktree
+            In its own workspace
           </label>
         </div>
         {error && <div className="text-[12px] text-danger">{error}</div>}

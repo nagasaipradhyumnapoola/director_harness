@@ -10,6 +10,7 @@
 //! file that is renamed into place, so a crash leaves either the whole
 //! object or nothing. Reads re-hash the content and refuse a mismatch.
 
+use std::time::{Duration, Instant};
 use std::{
     fmt,
     io::{Read as _, Write as _},
@@ -187,7 +188,7 @@ impl Store {
 
     /// Reads an object and checks it is what its id says.
     pub fn get(&self, id: &ObjectId) -> Result<(Kind, Vec<u8>), VcsError> {
-        let bytes = match std::fs::read(self.path(id)) {
+        let bytes = match read(&self.path(id)) {
             Ok(b) => b,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 return Err(VcsError::Missing(id.to_hex()));
@@ -212,7 +213,7 @@ impl Store {
 
     /// The raw file of an object, for bundles.
     pub fn raw(&self, id: &ObjectId) -> Result<Vec<u8>, VcsError> {
-        Ok(std::fs::read(self.path(id))?)
+        Ok(read(&self.path(id))?)
     }
 
     /// Stores a raw object file from a bundle after checking it.
@@ -331,8 +332,40 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), VcsError> {
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
     tmp.write_all(bytes)?;
     tmp.as_file().sync_all()?;
-    tmp.persist(path).map_err(|e| VcsError::Io(e.error))?;
+    // Closed first, and by a rename that a reader of the old file does not
+    // hold up. What is left to clean up is nothing once it is renamed.
+    let tmp = tmp.into_temp_path();
+    patient(|| std::fs::rename(&tmp, path))?;
     Ok(())
+}
+
+/// Reads a file that others may be replacing right now.
+pub(crate) fn read(path: &Path) -> std::io::Result<Vec<u8>> {
+    patient(|| std::fs::read(path))
+}
+
+/// How long a refusal may be only another process passing by.
+const PASSING: Duration = Duration::from_secs(3);
+
+/// Windows refuses access to a file for the moment in which another process
+/// replaces or deletes it, with the error that also means "not allowed". So
+/// there it is asked again for a while; elsewhere no is no.
+pub(crate) fn patient<T>(mut f: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    let until = Instant::now() + PASSING;
+    loop {
+        match f() {
+            Err(e) if cfg!(windows) && passing(&e) && Instant::now() < until => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            r => return r,
+        }
+    }
+}
+
+fn passing(e: &std::io::Error) -> bool {
+    /// `ERROR_SHARING_VIOLATION`: somebody has it open.
+    const IN_USE: i32 = 32;
+    e.kind() == std::io::ErrorKind::PermissionDenied || e.raw_os_error() == Some(IN_USE)
 }
 
 #[cfg(test)]

@@ -254,8 +254,15 @@ impl Vcs {
         Self::create(dir, &format!("proj-{}", hex(&id)), &hex(&key))
     }
 
+    /// Starts the store, unless somebody else did since it was looked for:
+    /// then theirs is opened, as a second key would make what they stored
+    /// unreadable.
     fn create(dir: &Path, project_id: &str, key: &str) -> Result<Self, VcsError> {
         std::fs::create_dir_all(dir.join("objects"))?;
+        let _lock = refs::Lock::acquire(&dir.join("lock"))?;
+        if Self::exists(dir) {
+            return Self::open(dir);
+        }
         let pf = ProjectFile {
             schema: SCHEMA,
             project_id: project_id.to_owned(),
@@ -268,7 +275,7 @@ impl Vcs {
     }
 
     pub fn open(dir: &Path) -> Result<Self, VcsError> {
-        let raw = match std::fs::read(dir.join("project.json")) {
+        let raw = match store::read(&dir.join("project.json")) {
             Ok(b) => b,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 return Err(VcsError::NotInitialized);
@@ -292,7 +299,7 @@ impl Vcs {
     /// can read every version, as they could read the project itself.
     pub fn identity(&self) -> Result<(String, String), VcsError> {
         let pf: ProjectFile =
-            serde_json::from_slice(&std::fs::read(self.dir.join("project.json"))?)?;
+            serde_json::from_slice(&store::read(&self.dir.join("project.json"))?)?;
         Ok((pf.project_id, pf.key))
     }
 
@@ -301,10 +308,11 @@ impl Vcs {
     /// belongs to another project, or has another key, is refused.
     pub fn join(dir: &Path, project_id: &str, key: &str) -> Result<Self, VcsError> {
         parse_key(key)?;
-        if !Self::exists(dir) {
-            return Self::create(dir, project_id, key);
-        }
-        let vcs = Self::open(dir)?;
+        let vcs = if Self::exists(dir) {
+            Self::open(dir)?
+        } else {
+            Self::create(dir, project_id, key)?
+        };
         let (id, k) = vcs.identity()?;
         if id != project_id || k != key {
             return Err(VcsError::KeyMismatch);
@@ -452,7 +460,7 @@ impl Vcs {
     }
 
     pub fn merge_state(&self) -> Result<Option<MergeState>, VcsError> {
-        match std::fs::read(self.merge_path()) {
+        match store::read(&self.merge_path()) {
             Ok(b) => Ok(Some(serde_json::from_slice(&b)?)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e.into()),
@@ -623,7 +631,7 @@ impl Vcs {
     /// Imported versions whose content digest could not be recomputed.
     /// They are never shown as verified.
     pub fn unconfirmed(&self) -> Result<BTreeSet<ObjectId>, VcsError> {
-        match std::fs::read(self.unconfirmed_path()) {
+        match store::read(&self.unconfirmed_path()) {
             Ok(b) => Ok(serde_json::from_slice(&b)?),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeSet::new()),
             Err(e) => Err(e.into()),
@@ -1498,7 +1506,7 @@ impl Vcs {
     pub fn export(&self, to: &Path) -> Result<usize, VcsError> {
         let _lock = self.lock()?;
         let pf: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(self.dir.join("project.json"))?)?;
+            serde_json::from_slice(&store::read(&self.dir.join("project.json"))?)?;
         let header = serde_json::json!({
             "project_id": self.project_id,
             "key": pf["key"],
@@ -1535,16 +1543,14 @@ impl Vcs {
         let key = header["key"].as_str().unwrap_or_default().to_owned();
         let project_id = header["project_id"].as_str().unwrap_or_default().to_owned();
         let vcs = if Self::exists(dir) {
-            let pf: ProjectFile =
-                serde_json::from_slice(&std::fs::read(dir.join("project.json"))?)?;
-            if pf.key != key {
-                return Err(VcsError::KeyMismatch);
-            }
             Self::open(dir)?
         } else {
             parse_key(&key)?;
             Self::create(dir, &project_id, &key)?
         };
+        if vcs.identity()?.1 != key {
+            return Err(VcsError::KeyMismatch);
+        }
         let _lock = vcs.lock()?;
         // Whatever goes wrong, the objects this import added are taken out
         // again, so a failed import leaves nothing to be trusted later.

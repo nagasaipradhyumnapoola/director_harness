@@ -1,0 +1,236 @@
+import { FileDiff, GitMerge, Maximize2, Minimize2, MoreHorizontal, X } from "lucide-react";
+import { createContext, useContext, useEffect, useState } from "react";
+import { LiveDot, PixelGlyph } from "@/components/glyph";
+import { Button } from "@/components/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "@/components/ui/menu";
+import { IconButton, Tip } from "@/components/ui/tip";
+import type { Client, Lanes, Project, RunInfo } from "@/lib/api";
+import type { Tone } from "@/lib/format";
+import { holdsWork, landingUnderWay } from "@/lib/grid";
+import { faultOf } from "@/lib/run";
+import { cn } from "@/lib/utils";
+
+/** What every tile of the grid can use. */
+export type Grid = {
+  client: Client;
+  project: Project;
+  lanes: Lanes;
+  runs: RunInfo[];
+  refresh: () => Promise<void>;
+  /** Shows what is asked, over the grid. */
+  fail: (e: Error) => void;
+  /** Starts an agent; in a workspace that is there already, if named. */
+  onNew: (o?: { workspace?: string; task?: string }) => void;
+  onReview: (workspace: string, saved: boolean) => void;
+};
+const GridContext = createContext<Grid | null>(null);
+export const GridProvider = GridContext.Provider;
+export function useGrid(): Grid {
+  const g = useContext(GridContext);
+  if (!g) throw new Error("outside the grid");
+  return g;
+}
+
+/** Why the last run of the Orchestrator or RSI ended on its own, if it did:
+ *  nobody else would say it. */
+export function useFault(what: "orchestrator" | "rsi"): string | null {
+  const { client, project, runs } = useGrid();
+  const [why, setWhy] = useState<{ run: string; text: string } | null>(null);
+  const last = runs.filter((r) => r.what === what).sort((a, b) => b.started_at.localeCompare(a.started_at))[0];
+  const failed = last && last.status === "exited" && last.exit_code !== 0 ? last.id : null;
+  useEffect(() => {
+    if (!failed) return;
+    let gone = false;
+    client.runOutput(project.id, failed, null).then(
+      (o) => {
+        const text = faultOf(o.text);
+        if (!gone && text) setWhy({ run: failed, text });
+      },
+      () => {},
+    );
+    return () => {
+      gone = true;
+    };
+  }, [client, project.id, failed]);
+  return why && why.run === failed ? `It stopped: ${why.text}` : null;
+}
+
+/** Where a tile is and what the grid does with it. */
+export type Frame = {
+  active: boolean;
+  big: boolean;
+  onBig: () => void;
+  onGrab: (e: React.PointerEvent) => void;
+};
+
+const MOVING: Tone[] = ["analyzing", "thinking", "creating", "shipping"];
+
+/** A tile: who it is, how it goes, what can be done with it, and the work
+ *  itself. Its top moves it. */
+export function TileFrame({
+  frame,
+  tone,
+  title,
+  verb,
+  asks,
+  place,
+  actions,
+  menu,
+  close,
+  busy,
+  children,
+}: {
+  frame: Frame;
+  tone: Tone;
+  title: string;
+  verb?: string;
+  /** What it asks for, in place of the verb. */
+  asks?: string;
+  /** Its workspace. */
+  place?: string;
+  actions?: React.ReactNode;
+  menu?: React.ReactNode;
+  close?: { label: string; run: () => void };
+  /** Its work goes on, so it cannot land yet. */
+  busy?: boolean;
+  children: React.ReactNode;
+}) {
+  return (
+    <section
+      aria-label={title}
+      className={cn(
+        "@container flex h-full flex-col overflow-hidden rounded-[12px] border bg-surface-1",
+        tone === "warning" ? "border-warning/40" : frame.active ? "border-white/20" : "border-line",
+      )}
+    >
+      <header
+        onPointerDown={frame.onGrab}
+        onDoubleClick={(e) => !(e.target as HTMLElement).closest("button") && frame.onBig()}
+        className="flex h-9 shrink-0 cursor-grab select-none items-center gap-2 border-b border-line pl-3 pr-1 active:cursor-grabbing"
+      >
+        {MOVING.includes(tone) ? <PixelGlyph tone={tone} size={11} /> : <LiveDot tone={tone} />}
+        <span className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
+          <span
+            className={cn("truncate text-[13px] font-medium text-text-1", asks ? "max-w-[60%] shrink-0" : "min-w-0")}
+            title={title}
+          >
+            {title}
+          </span>
+          {asks ? (
+            <span className="min-w-0 truncate text-[11px] text-warning" title={asks}>
+              {asks}
+            </span>
+          ) : (
+            verb && <span className="shrink-0 whitespace-nowrap text-[11px] text-text-3">{verb}</span>
+          )}
+        </span>
+        {place && <LaneChip name={place} busy={busy} />}
+        {actions}
+        {menu && (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button
+                type="button"
+                aria-label={`More for ${title}`}
+                className="grid size-7 shrink-0 place-items-center rounded-full text-text-3 outline-none hover:bg-surface-3 hover:text-text-1 focus-visible:ring-2 focus-visible:ring-info/60"
+              >
+                <MoreHorizontal className="size-3.5" />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">{menu}</DropdownMenuContent>
+          </DropdownMenu>
+        )}
+        <IconButton label={frame.big ? "Back to the grid" : "Fill the window"} keys="Ctrl Shift M" onClick={frame.onBig}>
+          {frame.big ? <Minimize2 /> : <Maximize2 />}
+        </IconButton>
+        {close && (
+          <IconButton label={close.label} onClick={close.run}>
+            <X />
+          </IconButton>
+        )}
+      </header>
+      {place && <LandingStrip name={place} />}
+      <div className="min-h-0 flex-1">{children}</div>
+    </section>
+  );
+}
+
+/** The workspace of a tile: what it changed, who else changes the same, and
+ *  the one way its work gets into the project. */
+function LaneChip({ name, busy }: { name: string; busy?: boolean }) {
+  const { client, project, lanes, refresh, fail, onReview } = useGrid();
+  const l = lanes.lanes.find((x) => x.name === name);
+  if (!l) return null;
+  const n = l.files.length;
+  const meets = l.meets.filter((m) => m.clash.length > 0);
+  const landing = landingUnderWay(lanes.landings[name]);
+  return (
+    <>
+      {(meets.length > 0 || l.clash.length > 0) && (
+        <Tip
+          text={
+            l.clash.length
+              ? `What landed since changed the same lines of ${l.clash.join(", ")}. Its agent settles that when you land it.`
+              : `${meets.map((m) => `${m.with} changes the same lines of ${m.clash.join(", ")}`).join(". ")}. Whoever lands last settles it.`
+          }
+        >
+          <span tabIndex={0} aria-label="Others change the same lines" className="shrink-0 rounded-full p-1 text-warning">
+            <GitMerge className="size-3.5" />
+          </span>
+        </Tip>
+      )}
+      <Tip text={n ? `Review what it changed in ${name}` : `Works in ${name}`}>
+        <button
+          type="button"
+          onClick={() => onReview(name, l.ahead > 0 && !l.unsaved)}
+          className="flex h-6 shrink-0 items-center gap-1.5 rounded-full px-2 font-mono text-[11px] text-text-3 outline-none hover:bg-surface-3 hover:text-text-1 focus-visible:ring-2 focus-visible:ring-info/60"
+        >
+          <FileDiff className="size-3 shrink-0" />
+          <span className="hidden max-w-40 truncate @md:inline">{name}</span>
+          {n > 0 && <span className="shrink-0 text-text-1">{n}</span>}
+        </button>
+      </Tip>
+      {holdsWork(l) && !landing && !busy && (
+        <Tip text="Merge it with the newest project, check it, and bring it in">
+          <Button
+            size="sm"
+            variant="default"
+            className="h-6 shrink-0"
+            onClick={() => void client.landLane(project.id, name).then(refresh, fail)}
+          >
+            Land
+          </Button>
+        </Tip>
+      )}
+    </>
+  );
+}
+
+/** How landing goes, for as long as it says something. */
+function LandingStrip({ name }: { name: string }) {
+  const { lanes, onNew } = useGrid();
+  const step = lanes.landings[name];
+  const lane = lanes.lanes.find((l) => l.name === name);
+  // New work since makes an old answer stale.
+  if (!step || step.phase === "nothing" || (step.phase === "landed" && lane && holdsWork(lane))) return null;
+  const { phase, prompt } = step;
+  const bad = phase === "clash" || phase === "failed" || phase === "stopped";
+  return (
+    <div role="status" className="flex shrink-0 items-center gap-2 border-b border-line px-3 py-1.5 text-[12px]">
+      {landingUnderWay(step) ? (
+        <PixelGlyph tone="shipping" size={11} />
+      ) : (
+        <LiveDot tone={phase === "landed" ? "success" : "warning"} />
+      )}
+      <span className={cn("min-w-0 flex-1", bad ? "text-warning" : "text-text-2")}>
+        {phase === "landed" ? "Landed. " : ""}
+        {step.detail}
+      </span>
+      {bad && prompt && (
+        <Button size="sm" onClick={() => onNew({ workspace: name, task: prompt })}>
+          Have an agent settle it
+        </Button>
+      )}
+    </div>
+  );
+}

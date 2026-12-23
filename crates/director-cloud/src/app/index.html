@@ -7,6 +7,9 @@
 <meta name="referrer" content="no-referrer">
 <title>Director</title>
 <link rel="stylesheet" href="/app.css">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon.svg">
+<link rel="apple-touch-icon" href="/icon.svg">
 <script type="module" src="/app.js"></script>
 </head>
 <body>
@@ -22,6 +25,11 @@
   <section class="card">
     <h1>Pair this phone</h1>
     <p class="muted">On the computer run <code class="mono">director cloud pair phone</code> and open the link it shows here. The link carries this project's key; it stays on this phone and is never sent to the relay.</p>
+    <form id="pair-form" autocomplete="off">
+      <label class="label" for="pair-link">Or paste the link</label>
+      <input id="pair-link" class="mono" placeholder="https://…/#pair=…" required>
+      <button type="submit" class="primary">Pair</button>
+    </form>
   </section>
 </main>
 
@@ -72,6 +80,16 @@
     <form method="dialog" class="dialog-head"><h3 id="file-title" class="mono"></h3><button class="ghost" aria-label="Close">Close</button></form>
     <pre id="file-body" class="mono"></pre>
   </dialog>
+
+  <section class="card" id="push-card" hidden>
+    <div class="row">
+      <div class="grow">
+        <div class="label">Notifications</div>
+        <div class="muted" id="push-note"></div>
+      </div>
+      <button id="push" type="button" class="primary" hidden></button>
+    </div>
+  </section>
 
   <footer><button id="forget" class="ghost danger">Unpair this phone</button></footer>
 </main>

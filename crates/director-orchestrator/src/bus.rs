@@ -121,6 +121,7 @@ impl WorkerBus {
         let new: NewItem = serde_json::from_value(json!({
             "title": args["title"], "objective": args["objective"],
             "checks": args.get("checks").cloned().unwrap_or(json!([])),
+            "touches": args.get("touches").cloned().unwrap_or(json!([])),
         }))
         .map_err(|e| format!("delegate needs title, objective and checks: {e}"))?;
         let protected: Vec<&std::path::Path> =
@@ -199,7 +200,9 @@ impl HostTools for WorkerBus {
                     "title": {"type": "string"},
                     "objective": {"type": "string", "description": "Complete, self-contained instructions."},
                     "checks": {"type": "array", "items": {"type": "string"},
-                               "description": "Commands that must pass, relative to the project root."}
+                               "description": "Commands that must pass, relative to the project root."},
+                    "touches": {"type": "array", "items": {"type": "string"},
+                                "description": "Files and folders it will change."}
                 }),
                 &["title", "objective"],
             ));

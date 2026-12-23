@@ -24,7 +24,7 @@ export function Changes(p: { repo: Repo; git: GitView; busy: boolean; run: Run; 
   const [message, setMessage] = useState("");
   const [comments, setComments] = useState<LineComment[]>([]);
   const [note, setNote] = useState<string | null>(null);
-  const target = useTarget();
+  const target = useTarget(client);
   const ask = useRequest();
 
   const loadComments = useCallback(

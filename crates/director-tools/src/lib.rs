@@ -19,7 +19,10 @@ use director_contracts::{ToolCall, ToolObservation, ToolSpec, ToolStatus};
 use serde_json::{Value, json};
 
 pub use bound::bound;
-pub use diff::{WorkspaceDiff, base_commit, is_secret_path, repo_filter_drivers, workspace_diff};
+pub use diff::{
+    WorkspaceDiff, base_commit, is_secret_path, repo_filter_drivers, repo_merge_drivers,
+    workspace_diff,
+};
 pub use digest::{
     ContentDigest, DIGEST_SCOPE, ScopedFile, canonical_protected, digest, digest_async,
     digest_root, hash_file, hmac_sha256_hex, is_protected, normalize_protected, protected_digest,
@@ -103,7 +106,12 @@ pub struct Toolbox {
     /// `write_file` only creates files; existing ones change through
     /// `edit_file` (the strict tool set for light models).
     create_only: bool,
+    /// Only the tools that look; nothing is changed or run.
+    read_only: bool,
 }
+
+/// The tools that change files or run something.
+pub const CHANGING: [&str; 3] = ["edit_file", "write_file", "run_command"];
 
 impl Toolbox {
     pub const fn new(ws: Workspace, limits: ToolLimits) -> Self {
@@ -114,7 +122,21 @@ impl Toolbox {
             protected: Vec::new(),
             denied: Vec::new(),
             create_only: false,
+            read_only: false,
         }
+    }
+
+    /// The same toolbox for someone who may only look: nothing is edited
+    /// or run, and secret-looking files are not read.
+    #[must_use]
+    pub fn looking_only(mut self) -> Self {
+        self.read_only = true;
+        self.hide_secrets = true;
+        self
+    }
+
+    pub const fn is_read_only(&self) -> bool {
+        self.read_only
     }
 
     /// The same toolbox, with `write_file` refusing to overwrite a file
@@ -234,6 +256,9 @@ impl Toolbox {
     /// Runs one tool call. Never panics on bad input; errors become observations.
     pub async fn execute(&self, call: &ToolCall) -> ToolObservation {
         let result = match call.name.as_str() {
+            n if self.read_only && CHANGING.contains(&n) => Err(ToolError::Args(
+                "this run may only read; say in your answer what you would change".into(),
+            )),
             "read_file" if self.hide_secrets => secret_guard(&self.ws, &call.args)
                 .and_then(|()| fs::read_file(&self.ws, &call.args)),
             "read_file" => fs::read_file(&self.ws, &call.args),
@@ -250,7 +275,7 @@ impl Toolbox {
             "edit_file" => fs::edit_file(&self.ws, &call.args),
             "write_file" if self.create_only && self.overwrites(&call.args) => {
                 Err(ToolError::Args(
-                    "this file exists; change it with edit_file, which keeps everything                      you do not name. write_file only creates new files here"
+                    "this file exists; change it with edit_file, which keeps everything you do not name. write_file only creates new files here"
                         .into(),
                 ))
             }
@@ -272,7 +297,7 @@ impl Toolbox {
             Err(e) => (
                 ToolStatus::Error,
                 format!("error: {e}"),
-                call.name == "run_command",
+                call.name == "run_command" && !self.read_only,
             ),
         };
         let bytes_total = text.len();

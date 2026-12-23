@@ -3,6 +3,7 @@
 mod advisor_cmd;
 mod agents_cmd;
 mod automations_cmd;
+mod bots_cmd;
 mod cloud_cmd;
 mod commands_cmd;
 mod costs_cmd;
@@ -10,6 +11,7 @@ mod environment_cmd;
 mod eval_cmd;
 mod files_cmd;
 mod host_cmd;
+mod inbox_cmd;
 mod machine_cmd;
 mod machine_ends;
 mod mcp_cmd;
@@ -160,6 +162,10 @@ enum Command {
     Ports(files_cmd::PortsArgs),
     /// Tasks that run on a schedule.
     Automations(automations_cmd::AutomationsArgs),
+    /// Bots: named helpers with a purpose, a memory and their own workspace.
+    Bots(bots_cmd::BotsArgs),
+    /// What wants you, went wrong or is done, across projects.
+    Inbox(inbox_cmd::InboxArgs),
     /// Quick Commands: commands and agent launches saved by project.
     Commands(commands_cmd::CommandsArgs),
     /// RSI: improvement towards an objective, in isolated experiments.
@@ -313,6 +319,14 @@ struct RunArgs {
     /// Default: what `director agents set` chose for the agent, else edits.
     #[arg(long, value_enum, requires = "agent")]
     agent_permissions: Option<Permissions>,
+    /// Only look: nothing in the project is changed and no command is run.
+    /// The answer is the work. An agent needs a read-only mode: claude or
+    /// codex.
+    #[arg(long, conflicts_with = "agent_permissions")]
+    read_only: bool,
+    /// Go on with an earlier session of the agent, by its id (claude, codex).
+    #[arg(long, requires = "agent")]
+    agent_session: Option<String>,
     /// How to talk to the agent CLI.
     #[arg(long, value_enum, default_value = "auto", requires = "agent")]
     agent_transport: TransportArg,
@@ -487,6 +501,8 @@ async fn run_command() -> ExitCode {
         Command::Terminal(args) => files_cmd::terminal(args).await.map(|()| ExitCode::SUCCESS),
         Command::Ports(args) => files_cmd::ports(args).await.map(|()| ExitCode::SUCCESS),
         Command::Automations(args) => automations_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
+        Command::Bots(args) => bots_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
+        Command::Inbox(args) => inbox_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
         Command::Commands(args) => commands_cmd::run(args).await,
         Command::Rsi(args) => rsi_cmd::run(args).await,
         Command::Update(args) => update_cmd::run(args).await,
@@ -748,7 +764,12 @@ fn resolve_review_agent(
     })
 }
 
-async fn run(args: RunArgs) -> Result<ExitCode> {
+async fn run(mut args: RunArgs) -> Result<ExitCode> {
+    // A run that only looks changes nothing. What a reviewer would read is
+    // what somebody else had not committed.
+    if args.read_only && args.review.is_none() {
+        args.review = Some(ReviewArg::Off);
+    }
     let repo = args
         .repo
         .canonicalize()
@@ -757,6 +778,11 @@ async fn run(args: RunArgs) -> Result<ExitCode> {
     let policies = Policies::load(&repo)?;
     let toolbox = Toolbox::new(Workspace::new(&repo)?, ToolLimits::default())
         .denying(&policies.deny_commands);
+    let toolbox = if args.read_only {
+        toolbox.looking_only()
+    } else {
+        toolbox
+    };
     let journal =
         Journal::open(&state_dir(&repo, args.state_dir.clone())?.join("director.db")).await?;
 
@@ -856,6 +882,20 @@ async fn run(args: RunArgs) -> Result<ExitCode> {
         .as_deref()
         .map(|a| resolve_agent(a, args.agent_transport))
         .transpose()?;
+    if let Some((spec, _, transport)) = &agent {
+        let headless = *transport == AgentTransport::Headless;
+        if args.read_only && !(headless && spec.headless.is_some_and(|h| !h.review_args.is_empty()))
+        {
+            bail!(director_agents::AgentError::NoReadOnly(spec.id));
+        }
+        if args.agent_session.as_deref().is_some_and(|id| {
+            !(headless
+                && director_agents::can_resume(spec.id)
+                && director_agents::valid_session(id))
+        }) {
+            bail!(director_agents::AgentError::NoResume(spec.id));
+        }
+    }
     if let (Some(_), Some((spec, _, transport))) = (args.max_cost_usd, &agent)
         && !(director_agents::reports_cost(spec) && *transport == AgentTransport::Headless)
     {
@@ -961,7 +1001,9 @@ async fn run(args: RunArgs) -> Result<ExitCode> {
                 exe,
                 transport,
                 model: args.agent_model.clone(),
+                session: args.agent_session.clone(),
                 permissions: match args.agent_permissions {
+                    _ if args.read_only => AgentPermissions::ReadOnly,
                     Some(Permissions::Edits) => AgentPermissions::Edits,
                     Some(Permissions::Full) => AgentPermissions::Full,
                     None => chosen.unwrap_or(AgentPermissions::Edits),

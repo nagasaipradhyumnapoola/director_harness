@@ -207,12 +207,22 @@ const TOUCHES_FILES: &[&str] = &[
 const REMOTE_ONES: &[&str] = &["fetch", "pull", "push", "ls-remote"];
 
 impl Git<'_> {
-    /// Every git command goes through here, and so through its checks.
     async fn raw(
         &self,
         args: &[&str],
         input: Option<&str>,
         limit: Duration,
+    ) -> Result<Ran, Trouble> {
+        self.raw_with(args, input, limit, &[]).await
+    }
+
+    /// Every git command goes through here, and so through its checks.
+    async fn raw_with(
+        &self,
+        args: &[&str],
+        input: Option<&str>,
+        limit: Duration,
+        more: &[(&str, &str)],
     ) -> Result<Ran, Trouble> {
         // Not the repository's own monitor: it would be a program it names.
         // And a path is that path, whatever `*` or `:(top)` is in its name.
@@ -229,11 +239,10 @@ impl Git<'_> {
         }
         // A partial clone fetches what it lacks with a program its
         // configuration names. Only a command meant to reach the remote may.
-        let env: &[(&str, &str)] = if command.is_some_and(|c| REMOTE_ONES.contains(&c)) {
-            &[]
-        } else {
-            &[("GIT_NO_LAZY_FETCH", "1")]
-        };
+        let mut env = more.to_vec();
+        if !command.is_some_and(|c| REMOTE_ONES.contains(&c)) {
+            env.push(("GIT_NO_LAZY_FETCH", "1"));
+        }
         run_with(
             self.programs,
             Which::Git,
@@ -241,7 +250,7 @@ impl Git<'_> {
             &all,
             input,
             limit,
-            env,
+            &env,
         )
         .await
     }
@@ -691,6 +700,202 @@ impl Git<'_> {
                 })
             })
             .collect())
+    }
+
+    /// The commit `name` stands for.
+    pub(crate) async fn commit_of(&self, name: &str) -> Result<String, Trouble> {
+        let spec = format!("{name}^{{commit}}");
+        let id = self
+            .ask(&["rev-parse", "--verify", "-q", &spec], LOCAL)
+            .await
+            .map_err(|_| Trouble::other("git", "The repository has no commit yet."))?;
+        Ok(id.trim().to_owned())
+    }
+
+    /// How many commits only `a` has, and only `b`.
+    pub(crate) async fn apart(&self, a: &str, b: &str) -> Result<(u32, u32), Trouble> {
+        let range = format!("{a}...{b}");
+        let out = self
+            .ask(&["rev-list", "--left-right", "--count", &range], LOCAL)
+            .await?;
+        let mut n = out.split_whitespace().map(|n| n.parse().unwrap_or(0));
+        Ok((n.next().unwrap_or(0), n.next().unwrap_or(0)))
+    }
+
+    /// `paths` from the top of the repository, as seen from this folder.
+    async fn seen_from_here(
+        &self,
+        paths: impl Iterator<Item = &str>,
+    ) -> Result<Vec<String>, Trouble> {
+        let prefix = self.ask(&["rev-parse", "--show-prefix"], LOCAL).await?;
+        let prefix = prefix.trim_end_matches(['\r', '\n']);
+        Ok(paths
+            .filter(|p| !p.is_empty())
+            .map(|p| from_folder(prefix, p))
+            .collect())
+    }
+
+    /// The files `b` changed since it and `a` parted.
+    pub(crate) async fn changed_since(&self, a: &str, b: &str) -> Result<Vec<String>, Trouble> {
+        let range = format!("{a}...{b}");
+        let args = [
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            "--ignore-submodules=dirty",
+            "--name-only",
+            "-z",
+            &range,
+        ];
+        let out = self.ask(&args, LOCAL).await?;
+        self.seen_from_here(out.split('\0')).await
+    }
+
+    /// The files that differ from what is committed, without the new ones at
+    /// or under `but`.
+    pub(crate) async fn unsaved(&self, but: &[String]) -> Result<Vec<String>, Trouble> {
+        let under = |p: &str| {
+            but.iter().any(|b| {
+                p.strip_prefix(b.trim_end_matches('/'))
+                    .is_some_and(|r| r.is_empty() || r.starts_with('/'))
+            })
+        };
+        let mut out = Vec::new();
+        for c in self.status().await?.changes {
+            if c.unstaged == Some("untracked") && under(&c.path) {
+                continue;
+            }
+            out.extend(c.from);
+            out.push(c.path);
+        }
+        Ok(out)
+    }
+
+    /// A commit of the files as they are now, new ones included. It is on no
+    /// branch, and neither the files nor what is staged change. Without
+    /// changes it is `HEAD` itself.
+    ///
+    /// New files at or under `but` are left out.
+    pub(crate) async fn snapshot(&self, but: &[String]) -> Result<String, Trouble> {
+        let head = self.commit_of("HEAD").await?;
+        let paths = self.unsaved(but).await?;
+        if paths.is_empty() {
+            return Ok(head);
+        }
+        let dir = self
+            .ask(&["rev-parse", "--absolute-git-dir"], LOCAL)
+            .await?;
+        let mut raw = [0u8; 8];
+        getrandom::fill(&mut raw).map_err(|e| Trouble::other("git", e.to_string()))?;
+        let name = format!("director-look-{:016x}", u64::from_ne_bytes(raw));
+        let index = Path::new(dir.trim()).join(name);
+        // Starting from what git knows of the files saves reading them all.
+        let _ = std::fs::copy(Path::new(dir.trim()).join("index"), &index);
+        let r = self.snapshot_in(&index, &head, &paths).await;
+        let _ = std::fs::remove_file(&index);
+        let _ = std::fs::remove_file(index.with_extension("lock"));
+        r
+    }
+
+    async fn snapshot_in(
+        &self,
+        index: &Path,
+        head: &str,
+        paths: &[String],
+    ) -> Result<String, Trouble> {
+        self.safe_submodules(paths).await?;
+        let at = index.to_string_lossy();
+        let own = [("GIT_INDEX_FILE", at.as_ref())];
+        let add = ["add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"];
+        let mut tree = String::new();
+        for (args, input) in [(&add[..], Some(paths.join("\0"))), (&["write-tree"], None)] {
+            let r = self.raw_with(args, input.as_deref(), LOCAL, &own).await?;
+            if !r.ok {
+                return Err(Trouble::read("git", &r.stderr));
+            }
+            tree = r.text().trim().to_owned();
+        }
+        self.commit_tree(&tree, &[head], "snapshot").await
+    }
+
+    /// A commit of `tree`, on no branch.
+    pub(crate) async fn commit_tree(
+        &self,
+        tree: &str,
+        parents: &[&str],
+        message: &str,
+    ) -> Result<String, Trouble> {
+        let mut args = vec!["commit-tree", tree];
+        for p in parents {
+            args.extend(["-p", p]);
+        }
+        args.extend(["-m", message]);
+        Ok(self.ask(&args, LOCAL).await?.trim().to_owned())
+    }
+
+    /// Merges two commits in git's store: the merged tree, or the files both
+    /// changed in the same places. No file of the folder is touched.
+    pub(crate) async fn merged(
+        &self,
+        ours: &str,
+        theirs: &str,
+    ) -> Result<Result<String, Vec<String>>, Trouble> {
+        let named = director_tools::repo_merge_drivers(self.repo)
+            .await
+            .map_err(|e| Trouble::read("git", &e))?;
+        if !named.is_empty() {
+            return Err(Trouble::other(
+                "git",
+                format!(
+                    "This repository's own configuration names programs to merge its files with \
+                     ({}), so Director does not merge in it.",
+                    named.join(", ")
+                ),
+            ));
+        }
+        let r = self
+            .raw(
+                &[
+                    "merge-tree",
+                    "--write-tree",
+                    "--name-only",
+                    "--no-messages",
+                    "-z",
+                    ours,
+                    theirs,
+                ],
+                None,
+                LOCAL,
+            )
+            .await?;
+        let text = r.text();
+        let mut parts = text.split('\0').filter(|p| !p.trim().is_empty());
+        let tree = parts.next().unwrap_or_default().trim().to_owned();
+        let id = tree.len() >= 40 && tree.bytes().all(|b| b.is_ascii_hexdigit());
+        match (id, r.ok) {
+            (true, true) => Ok(Ok(tree)),
+            (true, false) => {
+                let mut files = self.seen_from_here(parts).await?;
+                files.dedup();
+                Ok(Err(files))
+            }
+            _ if r.stderr.contains("usage:") || r.stderr.contains("unknown option") => Err(
+                Trouble::other("git", "Landing work needs git 2.38 or newer."),
+            ),
+            _ => Err(Trouble::read("git", &r.stderr)),
+        }
+    }
+
+    /// Moves the branch, and the files with it, forward to `commit`. A file
+    /// git ignores that is in the way stops it.
+    pub(crate) async fn forward(&self, commit: &str) -> Result<(), Trouble> {
+        self.ask(
+            &["merge", "--ff-only", "--no-overwrite-ignore", "-q", commit],
+            LOCAL,
+        )
+        .await
+        .map(drop)
     }
 
     /// Settles one file's conflict.

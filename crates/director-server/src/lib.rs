@@ -14,11 +14,16 @@
 //!   and echoes the SHA-256 of the exact task text it showed.
 
 mod automations;
+mod bots;
+mod channels;
 mod cloud;
 mod environment;
 mod files;
+mod inbox;
+mod lanes;
 mod review;
 mod rsi;
+mod runs;
 mod terminal;
 
 use std::collections::HashMap;
@@ -84,6 +89,22 @@ struct Inner {
     accounts: tokio::sync::Mutex<()>,
     /// Runs this server started, by id, for listing and cancelling.
     runs: std::sync::Mutex<HashMap<String, RunEntry>>,
+    /// The id of each run as it ends.
+    ended: tokio::sync::broadcast::Sender<String>,
+    /// What the app is to tell the user, as messages of its stream.
+    notices: tokio::sync::broadcast::Sender<Value>,
+    /// How the landing of each workspace goes, by project and name.
+    landings: std::sync::Mutex<std::collections::BTreeMap<(String, String), lanes::Step>>,
+    /// Names of workspaces that are being made, by project.
+    names: std::sync::Mutex<std::collections::HashSet<(String, String)>>,
+    /// How much the inbox holds.
+    inbox: tokio::sync::watch::Sender<Value>,
+    /// How each bot's services go.
+    lines: std::sync::Mutex<
+        HashMap<(String, String, director_core::bots::Service), channels::Listening>,
+    >,
+    /// Held while what they read, or which calls came in, is written.
+    lines_file: std::sync::Mutex<()>,
     /// Held while a command changes the hosts or machines files.
     machines: Arc<tokio::sync::Mutex<()>>,
     /// The last automatic push of each project, by project id.
@@ -118,10 +139,32 @@ struct RunInfo {
     task: String,
     pid: u32,
     log: PathBuf,
+    what: runs::What,
+    /// The workspace it works in; without one, the project itself.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    place: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    agent: Option<String>,
     started_at: chrono::DateTime<chrono::Utc>,
     /// `running`, `exited` or `cancelled`.
     status: &'static str,
     exit_code: Option<i32>,
+    /// How the task ended, such as `VERIFIED`: an exit code only tells
+    /// whether everything was proven.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    end: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ended_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+/// What a program is started for, and who does it.
+#[derive(Debug, Clone)]
+struct Doing {
+    what: runs::What,
+    model: Option<String>,
+    agent: Option<String>,
 }
 
 struct RunEntry {
@@ -206,6 +249,13 @@ pub async fn bind(cfg: Config) -> std::io::Result<(TcpListener, AppState)> {
         journals: tokio::sync::Mutex::default(),
         accounts: tokio::sync::Mutex::default(),
         runs: std::sync::Mutex::default(),
+        ended: tokio::sync::broadcast::channel(64).0,
+        notices: tokio::sync::broadcast::channel(64).0,
+        landings: std::sync::Mutex::default(),
+        names: std::sync::Mutex::default(),
+        inbox: tokio::sync::watch::channel(Value::Null).0,
+        lines: std::sync::Mutex::default(),
+        lines_file: std::sync::Mutex::default(),
         machines: Arc::default(),
         auto: std::sync::Mutex::default(),
         terminals: director_terminal::Terminals::default(),
@@ -234,6 +284,10 @@ pub async fn serve(
     let auto = tokio::spawn(cloud::auto_sync(state.clone()));
     let scheduled = tokio::spawn(automations::run_due(state.clone()));
     let ends = tokio::spawn(cloud::end_machines(state.clone()));
+    let bots = tokio::spawn(bots::work(state.clone()));
+    let lines = tokio::spawn(channels::listen(state.clone()));
+    let calls = tokio::spawn(channels::fetch_calls(state.clone()));
+    let news = tokio::spawn(inbox::tell(state.clone()));
     let terminals = state.0.terminals.clone();
     let ending = terminals.clone();
     let shutdown = async move {
@@ -247,6 +301,10 @@ pub async fn serve(
     auto.abort();
     scheduled.abort();
     ends.abort();
+    bots.abort();
+    lines.abort();
+    calls.abort();
+    news.abort();
     terminals.close_all();
     // Another server for this home may have written it since.
     let mine = std::fs::read(&info)
@@ -295,7 +353,6 @@ pub fn router(state: AppState) -> Router {
         .route("/projects/{id}/tasks", get(tasks))
         .route("/projects/{id}/tasks/{task}", get(task))
         .route("/projects/{id}/events", get(events))
-        .route("/projects/{id}/runs", get(list_runs).post(start_run))
         .route("/projects/{id}/runs/{run}/cancel", post(cancel_run))
         .route(
             "/projects/{id}/versions",
@@ -331,16 +388,21 @@ pub fn router(state: AppState) -> Router {
         .route("/sessions/{reference}/import", post(import_session))
         .route("/stream", get(stream))
         .merge(automations::routes())
+        .merge(bots::routes())
+        .merge(channels::routes())
+        .merge(inbox::routes())
+        .merge(lanes::routes())
         .merge(cloud::routes())
         .merge(environment::routes())
         .merge(files::routes())
         .merge(review::routes())
         .merge(rsi::routes())
+        .merge(runs::routes())
         .merge(terminal::routes())
         .layer(middleware::from_fn_with_state(state.clone(), require_token));
     Router::new()
         .route("/api/v1/health", get(health))
-        .nest("/api/v1", api)
+        .nest("/api/v1", api.merge(channels::open_routes()))
         .layer(middleware::from_fn_with_state(state.clone(), require_host))
         .layer(cors)
         .with_state(state)
@@ -478,7 +540,10 @@ fn project(s: &AppState, id: &str) -> Result<Project, ApiError> {
 
 async fn list_projects(State(s): State<AppState>) -> ApiResult {
     Ok(Json(Value::Array(
-        projects(&s.0.home).iter().map(project_json).collect(),
+        runs::families(&s.0.home)
+            .iter()
+            .map(|(p, _)| project_json(p))
+            .collect(),
     )))
 }
 
@@ -527,11 +592,22 @@ async fn tasks(
     Query(q): Query<Limit>,
 ) -> ApiResult {
     let p = project(&s, &id)?;
+    let n = q.limit.unwrap_or(50).min(500);
     let j = s.journal(&p.state_dir).await?;
-    let rows = j
-        .recent_tasks(q.limit.unwrap_or(50).min(500))
-        .await
-        .map_err(ApiError::internal)?;
+    let mut rows = j.recent_tasks(n).await.map_err(ApiError::internal)?;
+    // With those of its workspaces.
+    let own = runs::families(&s.0.home)
+        .into_iter()
+        .find(|(of, _)| of.id() == id)
+        .map(|(_, own)| own)
+        .unwrap_or_default();
+    for w in own {
+        if let Ok(j) = s.journal(&w.state_dir).await {
+            rows.extend(j.recent_tasks(n).await.unwrap_or_default());
+        }
+    }
+    rows.sort_by(|a, b| b.3.cmp(&a.3));
+    rows.truncate(n as usize);
     Ok(Json(task_rows(rows)))
 }
 
@@ -664,7 +740,7 @@ async fn restore_version(
             .lock()
             .map_err(ApiError::internal)?
             .values()
-            .any(|r| r.info.project == id && r.info.status == "running");
+            .any(|r| r.info.project == id && r.info.place.is_none() && r.info.status == "running");
     if busy {
         return Err(ApiError(
             StatusCode::CONFLICT,
@@ -782,6 +858,36 @@ async fn spawn_run(
     agent: Option<&str>,
     checks: &[String],
 ) -> Result<RunInfo, ApiError> {
+    let opts = RunOpts::default();
+    spawn_run_with(s, repo, state_dir, task, model, agent, checks, &opts).await
+}
+
+/// What a run may be told beyond its task.
+#[derive(Debug, Clone, Default)]
+struct RunOpts {
+    /// It looks and answers; nothing is changed.
+    read_only: bool,
+    /// The agent's session to go on with.
+    session: Option<String>,
+    max_minutes: Option<u32>,
+    max_cost_usd: Option<f64>,
+    /// How it is listed, when not by its task.
+    label: Option<String>,
+    /// It does a bot's request.
+    bot: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn spawn_run_with(
+    s: &AppState,
+    repo: &Path,
+    state_dir: &Path,
+    task: &str,
+    model: Option<&str>,
+    agent: Option<&str>,
+    checks: &[String],
+    opts: &RunOpts,
+) -> Result<RunInfo, ApiError> {
     if task.trim().is_empty() {
         return Err(ApiError::bad("the task is empty"));
     }
@@ -815,12 +921,36 @@ async fn spawn_run(
         }
         args.push(format!("--check={c}"));
     }
+    if opts.read_only {
+        args.push("--read-only".into());
+    }
+    if let Some(id) = &opts.session {
+        args.push(format!("--agent-session={id}"));
+    }
+    if let Some(m) = opts.max_minutes {
+        args.push(format!("--max-minutes={m}"));
+    }
+    if let Some(c) = opts.max_cost_usd {
+        args.push(format!("--max-cost-usd={c}"));
+    }
     spawn_director(
         s,
         repo,
         state_dir,
         args,
-        &task.chars().take(200).collect::<String>(),
+        &opts
+            .label
+            .clone()
+            .unwrap_or_else(|| task.chars().take(200).collect()),
+        Doing {
+            what: if opts.bot {
+                runs::What::Bot
+            } else {
+                runs::What::Task
+            },
+            model: model.map(str::to_owned),
+            agent: agent.map(str::to_owned),
+        },
     )
     .await
 }
@@ -833,6 +963,7 @@ async fn spawn_director(
     state_dir: &Path,
     args: Vec<String>,
     label: &str,
+    by: Doing,
 ) -> Result<RunInfo, ApiError> {
     let logs = state_dir.join("runs");
     std::fs::create_dir_all(&logs).map_err(ApiError::internal)?;
@@ -854,18 +985,29 @@ async fn spawn_director(
         .stderr(err)
         .spawn()
         .map_err(|e| ApiError::internal(format!("starting {}: {e}", s.0.exe.display())))?;
+    let (project, place) = match runs::owner(&s.0.home, repo) {
+        Some((p, name)) => (p.id(), Some(name)),
+        None => {
+            let own = state_dir.file_name();
+            let own = own.map(|n| n.to_string_lossy().into_owned());
+            (own.unwrap_or_default(), None)
+        }
+    };
     let info = RunInfo {
         id: id.clone(),
-        project: state_dir
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default(),
+        project,
+        place,
+        what: by.what,
+        model: by.model,
+        agent: by.agent,
         task: label.to_owned(),
         pid: child.id().unwrap_or(0),
         log,
         started_at,
         status: "running",
         exit_code: None,
+        end: None,
+        ended_at: None,
     };
     let (cancel, cancelled) = tokio::sync::oneshot::channel::<()>();
     if let Ok(mut runs) = s.0.runs.lock() {
@@ -879,6 +1021,8 @@ async fn spawn_director(
     }
     // Reap it when it exits, or kill it when cancelled.
     let state = s.clone();
+    let log = info.log.clone();
+    let is_task = matches!(by.what, runs::What::Task | runs::What::Bot);
     tokio::spawn(async move {
         let (status, code) = tokio::select! {
             r = child.wait() => ("exited", r.ok().and_then(|e| e.code())),
@@ -887,16 +1031,103 @@ async fn spawn_director(
                 ("cancelled", None)
             }
         };
+        let end = (is_task && status == "exited")
+            .then(|| run_end(&log, None).state)
+            .filter(|s| !s.is_empty());
         if let Ok(mut runs) = state.0.runs.lock()
             && let Some(e) = runs.get_mut(&id)
         {
             e.info.status = status;
             e.info.exit_code = code;
+            e.info.end = end;
+            e.info.ended_at = Some(chrono::Utc::now());
             e.cancel = None;
             forget_old_runs(&mut runs);
         }
+        // Nobody waiting is fine.
+        let _ = state.0.ended.send(id);
     });
     Ok(info)
+}
+
+/// Stops a run this server started, if it still runs.
+fn stop_run(s: &AppState, id: &str) {
+    if let Ok(mut runs) = s.0.runs.lock()
+        && let Some(tx) = runs.get_mut(id).and_then(|e| e.cancel.take())
+    {
+        let _ = tx.send(());
+    }
+}
+
+fn run_live(s: &AppState, id: &str) -> bool {
+    s.0.runs
+        .lock()
+        .is_ok_and(|r| r.get(id).is_some_and(|e| e.info.status == "running"))
+}
+
+/// Waits until a run is over; `None` when it is not known any more.
+async fn wait_run(s: &AppState, id: &str) -> Option<RunInfo> {
+    // Listening before looking, so an end in between is not missed.
+    let mut ended = s.0.ended.subscribe();
+    while run_live(s, id) {
+        // Whichever run it was, or messages were lost: look again.
+        let _ = tokio::time::timeout(Duration::from_secs(30), ended.recv()).await;
+    }
+    s.0.runs.lock().ok()?.get(id).map(|e| e.info.clone())
+}
+
+/// What a run came to, from the last line of its log.
+#[derive(Debug, Default)]
+struct EndOfRun {
+    ok: bool,
+    verified: bool,
+    state: String,
+    task_id: Option<String>,
+    session: Option<String>,
+    /// The agent's last words, or why it failed.
+    text: String,
+}
+
+fn run_end(log: &Path, info: Option<&RunInfo>) -> EndOfRun {
+    let text = std::fs::read(log)
+        .map(|b| String::from_utf8_lossy(&b[b.len().saturating_sub(2 << 20)..]).into_owned())
+        .unwrap_or_default();
+    let result = text.lines().rev().find_map(|l| {
+        serde_json::from_str::<Value>(l)
+            .ok()
+            .filter(|v| v["type"] == "result")
+    });
+    let cancelled = info.is_some_and(|i| i.status == "cancelled");
+    let Some(v) = result.filter(|_| !cancelled) else {
+        let last: Vec<&str> = text
+            .lines()
+            .filter(|l| !l.trim().is_empty() && !l.starts_with('{'))
+            .collect();
+        return EndOfRun {
+            state: if cancelled { "CANCELLED" } else { "FAILED" }.into(),
+            text: if cancelled {
+                "It was stopped.".into()
+            } else if last.is_empty() {
+                "It ended without a result.".into()
+            } else {
+                last[last.len().saturating_sub(8)..].join("\n")
+            },
+            ..EndOfRun::default()
+        };
+    };
+    let r = &v["result"];
+    let state = r["state"].as_str().unwrap_or_default().to_owned();
+    let words = |k: &str| r[k].as_str().map(str::to_owned);
+    EndOfRun {
+        ok: matches!(state.as_str(), "VERIFIED" | "COMPLETED_WITH_LIMITATIONS"),
+        verified: state == "VERIFIED",
+        task_id: words("task_id"),
+        session: words("agent_session"),
+        text: words("blocker")
+            .or_else(|| words("summary"))
+            .unwrap_or_default(),
+        state,
+    }
 }
 
 async fn list_runs(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> ApiResult {
@@ -942,7 +1173,7 @@ async fn orchestrator(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -
     let Some(b) = board_of(&p, false).await? else {
         return Ok(Json(json!({
             "settings": director_orchestrator::Settings::default(),
-            "goal": null, "finished": null,
+            "goal": null, "finished": null, "run": null,
             "items": [], "workers": [], "events": [], "messages": []
         })));
     };
@@ -951,6 +1182,7 @@ async fn orchestrator(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -
         "settings": b.settings().await.map_err(e)?,
         "goal": b.goal().await.map_err(e)?,
         "finished": b.finished().await.map_err(e)?,
+        "run": runs::orchestrating(&s, &id),
         "items": b.items().await.map_err(e)?,
         "workers": b.workers().await.map_err(e)?,
         "events": b.recent_events(100).await.map_err(e)?,
@@ -1080,36 +1312,6 @@ async fn cancel_run(
     };
     let _ = tx.send(());
     Ok(Json(json!({"cancelled": run})))
-}
-
-#[derive(Deserialize)]
-struct StartRun {
-    task: String,
-    model: Option<String>,
-    agent: Option<String>,
-    #[serde(default)]
-    checks: Vec<String>,
-}
-
-async fn start_run(
-    State(s): State<AppState>,
-    UrlPath(id): UrlPath<String>,
-    Json(b): Json<StartRun>,
-) -> ApiResult {
-    let p = project(&s, &id)?;
-    let run = spawn_run(
-        &s,
-        &p.repo,
-        &p.state_dir,
-        &b.task,
-        b.model.as_deref(),
-        b.agent.as_deref(),
-        &b.checks,
-    )
-    .await?;
-    Ok(Json(
-        json!({"started": true, "run": run.id, "pid": run.pid, "log": run.log}),
-    ))
 }
 
 async fn threads(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> ApiResult {
@@ -1286,6 +1488,9 @@ async fn apply_handoff(
                 }
             };
             let (dir, place) = if b.worktree {
+                let _mine = director_core::worktrees::turn(&s.0.home, &p.repo)
+                    .await
+                    .map_err(ApiError::bad)?;
                 let (wt, branch) =
                     advisor::side_worktree(&p.repo, &p.state_dir, &format!("{}-{n}", t.id))
                         .map_err(ApiError::bad)?;
@@ -1509,9 +1714,13 @@ async fn import_session(
 
 async fn island(s: &AppState) -> Result<director_core::status::Island, ApiError> {
     let mut rows = Vec::new();
-    for p in projects(&s.0.home) {
-        let j = s.journal(&p.state_dir).await?;
-        rows.push((p.name.clone(), j.recent_tasks(30).await.unwrap_or_default()));
+    for (p, own) in runs::families(&s.0.home) {
+        let mut tasks = Vec::new();
+        for at in std::iter::once(&p).chain(&own) {
+            let j = s.journal(&at.state_dir).await?;
+            tasks.extend(j.recent_tasks(30).await.unwrap_or_default());
+        }
+        rows.push((p.name, tasks));
     }
     Ok(director_core::status::island(&rows, chrono::Utc::now()))
 }
@@ -1550,12 +1759,28 @@ async fn pump(mut socket: WebSocket, s: AppState, journal: Option<Journal>, mut 
     let mut tick = tokio::time::interval(Duration::from_millis(400));
     let mut last_status = None;
     let mut n: u64 = 0;
+    let mut notices = s.0.notices.subscribe();
+    let mut inbox = s.0.inbox.subscribe();
+    inbox.mark_changed();
     loop {
         tokio::select! {
             msg = socket.recv() => match msg {
                 Some(Ok(WsMessage::Close(_)) | Err(_)) | None => return,
                 Some(Ok(_)) => {}
             },
+            // One that was missed is in the inbox all the same.
+            Ok(m) = notices.recv() => {
+                if socket.send(WsMessage::Text(m.to_string().into())).await.is_err() {
+                    return;
+                }
+            }
+            Ok(()) = inbox.changed() => {
+                let v = inbox.borrow_and_update().clone();
+                let m = json!({"type": "inbox", "inbox": v});
+                if !v.is_null() && socket.send(WsMessage::Text(m.to_string().into())).await.is_err() {
+                    return;
+                }
+            }
             _ = tick.tick() => {
                 if let Some(j) = &journal {
                     let Ok(rows) = j.events_since(cursor, 500).await else { return };

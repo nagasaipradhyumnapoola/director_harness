@@ -3,6 +3,7 @@ import { StrictMode, useEffect, useLayoutEffect, useRef, useState } from "react"
 import { createRoot } from "react-dom/client";
 import { LiveDot, PixelGlyph } from "@/components/glyph";
 import { Client, type Island, connect } from "@/lib/api";
+import { tell } from "@/lib/app";
 import {
   ISLAND_MODE_KEY,
   type IslandMode,
@@ -20,14 +21,6 @@ import "./styles.css";
 
 // The status island (ADR-009): its own always-on-top window, a black
 // capsule pinned to the top centre of the screen like a notch.
-
-const isTauri = "__TAURI_INTERNALS__" in window;
-
-async function invoke(cmd: string, args?: Record<string, unknown>) {
-  if (!isTauri) return;
-  const { invoke } = await import("@tauri-apps/api/core");
-  await invoke(cmd, args);
-}
 
 function IslandApp() {
   const [snap, setSnap] = useState<Island | null>(null);
@@ -73,14 +66,14 @@ function IslandApp() {
   // The window hugs the capsule; the Rust side keeps it centred.
   useLayoutEffect(() => {
     if (!visible) {
-      void invoke("island_fit", { width: 0, height: 0 });
+      void tell("island_fit", { width: 0, height: 0 });
       return;
     }
     const el = box.current;
     if (!el) return;
     const fit = () => {
       const r = el.getBoundingClientRect();
-      void invoke("island_fit", { width: Math.ceil(r.width) + 48, height: Math.ceil(r.height) + 24 });
+      void tell("island_fit", { width: Math.ceil(r.width) + 48, height: Math.ceil(r.height) + 24 });
     };
     fit();
     const ro = new ResizeObserver(fit);
@@ -130,7 +123,7 @@ function IslandApp() {
               <div className="mt-2 flex gap-2">
                 <button
                   className="h-7 rounded-full bg-text-1 px-3 text-[12px] font-medium text-bg hover:bg-white"
-                  onClick={() => void invoke("show_main")}
+                  onClick={() => void tell("show_main")}
                 >
                   {shape === "needs" ? "Review" : "Open"}
                 </button>
@@ -144,7 +137,7 @@ function IslandApp() {
                   return (
                     <button
                       key={`${i.project}/${i.task_id}`}
-                      onClick={() => void invoke("show_main")}
+                      onClick={() => void tell("show_main")}
                       className="flex w-full items-center gap-2.5 rounded-[8px] px-1.5 py-1.5 text-left hover:bg-surface-3"
                     >
                       <PixelGlyph tone={t} size={11} />

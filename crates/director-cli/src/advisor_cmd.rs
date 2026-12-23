@@ -298,6 +298,11 @@ pub async fn run(args: AdvisorArgs) -> Result<ExitCode> {
                     }
                     let (dir, place) = if worktree {
                         let name = format!("{}-{n}", t.id);
+                        let home =
+                            director_core::home::director_home().context("no home folder")?;
+                        let _mine = director_core::worktrees::turn(&home, &repo)
+                            .await
+                            .map_err(|e| anyhow::anyhow!(e))?;
                         let (p, b) = advisor::side_worktree(&repo, &state, &name)
                             .map_err(|e| anyhow::anyhow!(e))?;
                         let place = format!("{to}, worktree {} on {b}", p.display());

@@ -138,6 +138,7 @@ pub async fn run_acp(
         final_text: end.final_text,
         usage: end.usage,
         stderr_tail: stderr_tail.clone(),
+        session: None,
     };
     match turn {
         Err(_) => Ok(outcome(None, true, driver.take_partial())),

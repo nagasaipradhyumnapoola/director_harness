@@ -53,6 +53,16 @@ pub struct Project {
     pub state_dir: PathBuf,
 }
 
+impl Project {
+    /// The name of its state folder, which the API and rooms call it by.
+    pub fn id(&self) -> String {
+        self.state_dir
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    }
+}
+
 /// The file in a project's state folder that names its repository.
 const REPO_FILE: &str = "repo.txt";
 

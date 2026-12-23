@@ -14,6 +14,7 @@
 pub mod agent;
 pub mod board;
 pub mod bus;
+pub mod claims;
 pub mod guard;
 pub mod integrate;
 pub mod remote;

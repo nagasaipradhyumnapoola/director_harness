@@ -25,6 +25,7 @@ fn spec(program: &str, args: &[&str]) -> Spec {
         submit: false,
         memory_limit: None,
         here: true,
+        place: None,
     }
 }
 
@@ -206,8 +207,11 @@ async fn a_prompt_is_typed_but_not_sent() {
         assert!(!String::from_utf8_lossy(bytes).contains("one- two"));
     }
     assert_eq!(typed.matches("one- two").count(), 1, "{typed:?}");
+    // Whoever looks at many is told that this one waits.
+    assert!(t.info(&id).expect("info").attention.is_some());
     a.input(b"\r".to_vec()).await.expect("type");
     until(&mut a, "one- two").await;
+    assert!(t.info(&id).expect("info").attention.is_none());
 }
 
 /// PowerShell holding 700 MB until it is ended:
@@ -277,4 +281,33 @@ async fn a_terminal_over_its_memory_limit_is_ended() {
         .unwrap_or_else(|| panic!("{info:?}: {}", String::from_utf8_lossy(&shown)));
     assert!(why.contains("more than its limit of 256 MB"), "{why}");
     t.close_all();
+}
+
+/// A program that rings asks for the user, until they type.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_that_rings_asks_for_the_user() {
+    let t = Terminals::default();
+    let id = t.open(shell()).expect("open").id;
+    let a = t.attach(&id, 0).expect("attach");
+    let ring: &[u8] = if cfg!(windows) {
+        // cmd has no escape for it; the character itself works.
+        b"echo ready\x07\r"
+    } else {
+        b"printf 'ready\\007\\n'\r"
+    };
+    assert!(t.info(&id).expect("info").attention.is_none());
+    a.input(ring.to_vec()).await.expect("input");
+    let heard = async |want: bool| {
+        for _ in 0..100 {
+            if t.info(&id).expect("info").attention.is_some() == want {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        false
+    };
+    assert!(heard(true).await, "nobody heard it");
+    a.input(b"x".to_vec()).await.expect("input");
+    assert!(heard(false).await, "typing answers it");
+    t.close(&id).expect("close");
 }

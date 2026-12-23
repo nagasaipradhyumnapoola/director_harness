@@ -179,3 +179,39 @@ pub(crate) async fn comment(at: &Linear, key: &str, body: &str) -> Result<(), Tr
     .await?;
     done(&v, "commentCreate")
 }
+
+pub(crate) struct Comment {
+    pub at: String,
+    /// The writer's id, and the name they go by.
+    pub user: String,
+    pub name: String,
+    pub body: String,
+    pub issue: String,
+}
+
+/// Comments made after `at`, oldest first.
+pub(crate) async fn comments_since(at: &Linear, since: &str) -> Result<Vec<Comment>, Trouble> {
+    let v = ask(
+        at,
+        "query($since: DateTimeOrDuration!) { comments(first: 100, orderBy: createdAt, filter: { createdAt: { gt: $since } }) { nodes { body createdAt user { id displayName } issue { identifier } } } }",
+        json!({ "since": since }),
+    )
+    .await?;
+    let t = |x: &Value| x.as_str().map(str::to_owned);
+    let mut all: Vec<Comment> = v["comments"]["nodes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| {
+            Some(Comment {
+                at: t(&c["createdAt"])?,
+                user: t(&c["user"]["id"])?,
+                name: t(&c["user"]["displayName"]).unwrap_or_default(),
+                body: t(&c["body"])?,
+                issue: t(&c["issue"]["identifier"])?,
+            })
+        })
+        .collect();
+    all.sort_by(|a, b| a.at.cmp(&b.at));
+    Ok(all)
+}

@@ -4,7 +4,7 @@ A Rust-first AI coding-agent harness for people who build by describing what the
 
 Director runs a deterministic kernel around the model. The model proposes; the kernel decides. Work is only marked done when a Completion Gate has evidence, tied to the exact version it checked, that every acceptance criterion passes.
 
-**Status: Phases 1 to 8 built, Phase 9 (remote runtime and your own cloud) in progress; Phase 1's benchmark evidence pending.** The headless CLI runs tasks end to end with a native model loop or an external agent CLI, verifies them with checks bound to the exact workspace contents, judges requirements no command can check, diagnoses failures down to where they start, and reviews the change. A Tauri desktop app with a status island sits on the same runtime.
+**Status: all twelve phases of the plan are built; the Orca parity rows still open are in [docs/BACKLOG.md](docs/BACKLOG.md), and Phase 1's benchmark evidence is pending.** The headless CLI runs tasks end to end with a native model loop or an external agent CLI, verifies them with checks bound to the exact workspace contents, judges requirements no command can check, diagnoses failures down to where they start, and reviews the change. A Tauri desktop app with a status island sits on the same runtime.
 
 ## Quickstart
 
@@ -237,7 +237,7 @@ director rsi strategy trial k-20261223-...
 director automations add nightly-rsi --schedule "0 2 * * *" --rsi
 ```
 
-The desktop app's **RSI** view shows the objective, the baseline, every candidate with its verdict, the strategy and what cycles learned. From it you can turn RSI on or off, start a cycle, apply a kept candidate and try a strategy.
+RSI's tile in the desktop app shows the objective, the baseline, every candidate with its verdict, the strategy and what cycles learned. From it you can turn RSI on or off, start a cycle, apply a kept candidate and try a strategy.
 
 ### Desktop app and local API
 
@@ -246,18 +246,47 @@ The desktop app's **RSI** view shows the objective, the baseline, every candidat
   - Events carry a cursor, so a client that reconnects resumes where it stopped.
   - Starting an Advisor handoff over the API needs `confirm` and the SHA-256 of the exact text the user saw.
 - **The desktop app** (`apps/desktop`, Tauri 2) starts that API itself. It has:
-  - projects;
+  - **one page of agents for each project**: the Orchestrator, RSI, agent CLIs and Director's own runs side by side, each in a workspace of its own ([Agents side by side](#agents-side-by-side));
+  - bots and schedules ([Bots](#bots-schedules-and-webhooks));
+  - an inbox of what needs you, over all projects, with notifications of the system;
+  - search over everything with Ctrl+K, and files with Ctrl+P;
   - the Advisor workspace;
-  - a task panel: start or stop a task, live activity;
+  - review of changes, pull requests and issues;
   - session history;
   - providers: connect a model, the key goes to the keychain;
   - the Time Machine: the project's versions, saved and restored over the API.
-  - the Orchestrator: the board of work items and workers, steered over the API.
 - **The status island** is a separate always-on-top window, pinned to the top of the screen. It shows what needs you first, then problems, finished tasks and work in progress. It can be on, limited to "when needed", or off.
 
 ```powershell
 cd apps/desktop; npm ci; npm run tauri dev
 ```
+
+### Agents side by side
+
+Six or seven agents can work on one project at once, and you never get a merge conflict to solve (ADR-054).
+
+- **New agent** starts Claude Code, Codex, Gemini CLI or any other in a workspace of its own. Several can start at once.
+- **A mark** shows when two of them change the same lines, while they still work.
+- **Land** brings one agent's work into the project: merged with what is newest, checked, and only then in. If it collides, its own agent is told in its terminal, settles it and it lands by itself.
+- **The Orchestrator** plans so that no two workers change the same file at the same time, and does an item again when its result does not fit the others.
+
+### Bots, schedules and webhooks
+
+A bot waits for work: from you, on a schedule, from another program, or from people you name on Telegram, Slack, Discord, GitHub or Linear (ADR-052).
+
+```powershell
+director bots templates
+director bots add triage --template issue-triage --agent claude
+director bots ask triage "What is new since Monday?"
+director bots connect triage telegram
+director bots allow triage telegram:123456
+director automations add standup --schedule "RRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;BYHOUR=9" --bot triage --task "Write today's standup."
+director inbox
+```
+
+What other people write is only looked at: a bot changes nothing on their word until you have read what it would do and said yes. A schedule `webhook` gets an address and a secret with `director automations hook NAME`; calls must be signed with it. Through your own relay the address works from outside, and the relay can read what a call says.
+
+A paired phone can be told when an agent needs you or is done: open its page from `director cloud pair` and turn notifications on.
 
 ### Continue on another machine
 

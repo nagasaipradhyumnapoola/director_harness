@@ -14,6 +14,7 @@ pub mod forecast;
 pub mod host;
 pub mod jobs;
 pub mod provision;
+pub mod push;
 pub mod relay;
 pub mod runtime;
 pub mod s3;
@@ -41,6 +42,7 @@ pub(crate) fn alone<T>(
 
 pub use folder::FolderStore;
 pub use jobs::{Job, JobResult, JobView, Lease, Message, Queued, new_id};
+pub use push::{Notice, Told};
 pub use relay::{Invite, Pairing, Relay, RelayStore};
 pub use runtime::{Budget, Runtime, RuntimeConfig, RuntimeStatus};
 pub use s3::{Credentials, S3Config, S3Store};

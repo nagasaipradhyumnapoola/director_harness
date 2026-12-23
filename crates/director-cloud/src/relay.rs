@@ -173,6 +173,13 @@ impl Relay {
     /// Rotating the key means starting a new project in the cloud.
     pub async fn revoke(&self, name: &str) -> Result<bool, StoreError> {
         let mut guard = self.tokens.write().await;
+        // It gets no more notifications either. First, so that a revoke that
+        // reports success has done this too.
+        for e in guard.tokens.iter().filter(|e| e.name == name && !e.admin) {
+            if let Some(p) = &e.project {
+                self.store.delete(&format!("p/{p}/push/{name}")).await?;
+            }
+        }
         let mut tokens = Tokens {
             tokens: guard.tokens.clone(),
         };
@@ -251,11 +258,22 @@ fn device_may_write(key: &str, cond: &Put) -> bool {
     let cas = matches!(cond, Put::IfAbsent | Put::IfMatch(_));
     match rest.as_slice() {
         // What a phone reads to look at files (ADR-042) is written once too.
-        ["o" | "b" | "t", _] | ["j", _, "job" | "result"] | ["j", _, "m", _] => create_only,
+        ["o" | "b" | "t", _] | ["j", _, "job" | "result"] | ["j", _, "m", _] | ["vapid"] => {
+            create_only
+        }
         ["head"] | ["j", _, "lease"] => cas,
-        ["rt", _] => true,
+        ["rt", _] | ["hook", _] | ["push", _] => true,
         _ => false,
     }
+}
+
+/// What a device may take away: a webhook, and the calls it has read.
+fn device_may_delete(key: &str) -> bool {
+    let rest: Vec<&str> = key.splitn(3, '/').nth(2).unwrap_or("").split('/').collect();
+    matches!(
+        rest.as_slice(),
+        ["hook", _] | ["hook-in", _, _] | ["push", _]
+    )
 }
 
 fn error(status: StatusCode, msg: &str) -> Response {
@@ -337,6 +355,13 @@ async fn put_value(
             "devices may only create this value or move it from the version they read",
         );
     }
+    // Where a phone is reached goes away with its token, by its name.
+    if let Some(p) = who.project.as_deref().filter(|_| !who.admin)
+        && let Some(name) = key.strip_prefix(&format!("p/{p}/push/"))
+        && name != who.name
+    {
+        return error(StatusCode::FORBIDDEN, "a device registers itself alone");
+    }
     match r.store.put(&key, body.to_vec(), cond).await {
         Ok(tag) => {
             let mut resp = StatusCode::OK.into_response();
@@ -351,8 +376,8 @@ async fn delete_value(State(r): Shared, UrlPath(key): UrlPath<String>, h: Header
     let Some(who) = r.caller(&h).await else {
         return error(StatusCode::UNAUTHORIZED, "unknown token");
     };
-    if !who.admin {
-        return error(StatusCode::FORBIDDEN, "only the admin token deletes");
+    if !who.admin && !device_may_delete(&key) {
+        return error(StatusCode::FORBIDDEN, "only the admin token deletes this");
     }
     if check_key(&key).is_err() || !may_touch(&who, &key) {
         return error(StatusCode::FORBIDDEN, "not this token's project");
@@ -378,6 +403,74 @@ async fn list_values(State(r): Shared, Query(q): Query<ListQuery>, h: HeaderMap)
     }
     match r.store.list(&q.prefix).await {
         Ok(keys) => Json(serde_json::json!({ "keys": keys })).into_response(),
+        Err(e) => store_error(&e),
+    }
+}
+
+/// Largest call a webhook takes, and how many wait for a computer that is
+/// asleep.
+const MAX_CALL: usize = 256 * 1024;
+const MAX_CALLS: usize = 200;
+/// The headers kept: what the signature needs, and what happened.
+const CALL_HEADERS: [&str; 8] = [
+    "x-hub-signature-256",
+    "x-github-event",
+    "linear-signature",
+    "x-gitlab-token",
+    "x-gitlab-event",
+    "x-gitlab-event-uuid",
+    "x-director-signature",
+    "x-director-timestamp",
+];
+
+/// Keeps a webhook's call until the user's computer fetches it. Anyone
+/// who knows the address can leave one; the computer checks its signature
+/// and drops what is not right. Unlike the project itself a call is not
+/// sealed: the service that sends it cannot.
+async fn take_call(
+    State(r): Shared,
+    UrlPath((project, hook)): UrlPath<(String, String)>,
+    h: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let place = format!("p/{project}/hook/{hook}");
+    let unknown = || error(StatusCode::NOT_FOUND, "not found");
+    if check_key(&place).is_err() {
+        return unknown();
+    }
+    match r.store.get(&place).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return unknown(),
+        Err(e) => return store_error(&e),
+    }
+    let Ok(body) = std::str::from_utf8(&body) else {
+        return error(StatusCode::BAD_REQUEST, "the body must be text");
+    };
+    let queue = format!("p/{project}/hook-in/{hook}/");
+    match r.store.list(&queue).await {
+        Ok(k) if k.len() >= MAX_CALLS => {
+            return error(StatusCode::TOO_MANY_REQUESTS, "too many calls are waiting");
+        }
+        Ok(_) => {}
+        Err(e) => return store_error(&e),
+    }
+    let headers: BTreeMap<&str, &str> = CALL_HEADERS
+        .iter()
+        .filter_map(|n| Some((*n, h.get(*n)?.to_str().ok()?)))
+        .collect();
+    let mut rand = [0u8; 8];
+    if getrandom::fill(&mut rand).is_err() {
+        return error(StatusCode::INTERNAL_SERVER_ERROR, "no randomness");
+    }
+    let rand: String = rand.iter().map(|b| format!("{b:02x}")).collect();
+    let key = format!("{queue}{:013}-{rand}", Utc::now().timestamp_millis());
+    let call = serde_json::json!({ "headers": headers, "body": body }).to_string();
+    match r.store.put(&key, call.into_bytes(), Put::IfAbsent).await {
+        Ok(_) => (
+            StatusCode::ACCEPTED,
+            Json(serde_json::json!({ "queued": true })),
+        )
+            .into_response(),
         Err(e) => store_error(&e),
     }
 }
@@ -421,6 +514,12 @@ const APP_HTML: &str = include_str!("app/index.html");
 const APP_JS: &str = include_str!("app/app.js");
 const APP_CSS: &str = include_str!("app/app.css");
 const SEAL_JS: &str = include_str!("app/seal.js");
+const PUSH_JS: &str = include_str!("app/push.js");
+const SW_JS: &str = include_str!("app/sw.js");
+const ICON: &str = include_str!("app/icon.svg");
+/// Without it a phone cannot keep the page as an app, which an iPhone
+/// needs before it shows notifications.
+const MANIFEST: &str = r##"{"name":"Director","short_name":"Director","start_url":"/","display":"standalone","background_color":"#000000","theme_color":"#000000","icons":[{"src":"/icon.svg","sizes":"any","type":"image/svg+xml"}]}"##;
 
 fn asset(body: &'static str, kind: &'static str) -> Response {
     let mut resp = body.into_response();
@@ -430,7 +529,7 @@ fn asset(body: &'static str, kind: &'static str) -> Response {
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static(
             "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; \
-             img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+             img-src 'self' data:; worker-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
         ),
     );
     h.insert(
@@ -470,10 +569,27 @@ pub fn router(relay: Arc<Relay>) -> Router {
             get(|| async { asset(SEAL_JS, "text/javascript; charset=utf-8") }),
         )
         .route(
+            "/push.js",
+            get(|| async { asset(PUSH_JS, "text/javascript; charset=utf-8") }),
+        )
+        .route(
+            "/sw.js",
+            get(|| async { asset(SW_JS, "text/javascript; charset=utf-8") }),
+        )
+        .route("/icon.svg", get(|| async { asset(ICON, "image/svg+xml") }))
+        .route(
+            "/manifest.webmanifest",
+            get(|| async { asset(MANIFEST, "application/manifest+json") }),
+        )
+        .route(
             "/app.css",
             get(|| async { asset(APP_CSS, "text/css; charset=utf-8") }),
         )
         .layer(DefaultBodyLimit::max(MAX_VALUE))
+        .route(
+            "/v1/hook/{project}/{hook}",
+            post(take_call).layer(DefaultBodyLimit::max(MAX_CALL)),
+        )
         .with_state(relay)
 }
 
@@ -782,7 +898,7 @@ pub async fn serve(relay: Arc<Relay>, listener: tokio::net::TcpListener) -> std:
 
 const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
-fn b64url(data: &[u8]) -> String {
+pub(crate) fn b64url(data: &[u8]) -> String {
     let mut out = String::new();
     for chunk in data.chunks(3) {
         let n = chunk
@@ -796,7 +912,7 @@ fn b64url(data: &[u8]) -> String {
     out
 }
 
-fn b64url_decode(s: &str) -> Option<Vec<u8>> {
+pub(crate) fn b64url_decode(s: &str) -> Option<Vec<u8>> {
     let mut vals = Vec::with_capacity(s.len());
     for c in s.bytes() {
         vals.push(B64.iter().position(|&b| b == c)? as u32);

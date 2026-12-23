@@ -40,6 +40,21 @@ pub struct AgentInvocation<'a> {
     /// MCP servers the user added for every agent (ADR-045). Never given to
     /// a read-only (review) run: the repository it reads is untrusted.
     pub mcp: Option<&'a crate::mcp::Registry>,
+    /// Goes on with this earlier session of the agent instead of a new
+    /// one; see [`can_resume`].
+    pub resume: Option<&'a str>,
+}
+
+/// Whether Director knows how to go on with a session of this agent.
+pub fn can_resume(id: &str) -> bool {
+    matches!(id, "claude" | "codex")
+}
+
+/// A session's id as an argument: it can be nothing else.
+pub fn valid_session(id: &str) -> bool {
+    (8..=80).contains(&id.len())
+        && !id.starts_with('-')
+        && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
 }
 
 impl AgentInvocation<'_> {
@@ -68,6 +83,8 @@ pub struct AgentOutcome {
     pub usage: Usage,
     /// Tail of stderr, for diagnosing failures.
     pub stderr_tail: String,
+    /// The agent's own id of this session, when it says one.
+    pub session: Option<String>,
 }
 
 /// Builds the argument list for a headless run.
@@ -99,6 +116,19 @@ pub fn build_args(spec: &AgentSpec, inv: &AgentInvocation<'_>) -> Result<Vec<Str
         AgentPermissions::ReadOnly => h.review_args,
     };
     args.extend(perm.iter().map(|s| (*s).to_owned()));
+    if let Some(id) = inv.resume {
+        if !can_resume(spec.id) || !valid_session(id) {
+            return Err(AgentError::NoResume(spec.id));
+        }
+        if spec.id == "codex" {
+            // A subcommand after the options of `exec`, which keep the
+            // sandbox; its own `-` reads the prompt from stdin.
+            args.retain(|a| a != "-");
+            args.extend(["resume", id, "-"].map(str::to_owned));
+        } else {
+            args.extend(["--resume", id].map(str::to_owned));
+        }
+    }
     Ok(args)
 }
 
@@ -220,6 +250,7 @@ struct Accumulator {
     last_text: String,
     plain: String,
     usage: Usage,
+    session: Option<String>,
 }
 
 impl Accumulator {
@@ -236,6 +267,7 @@ impl Accumulator {
                 cost_usd_estimate: 0.0,
                 wall_ms: 0,
             },
+            session: None,
         }
     }
 
@@ -247,6 +279,14 @@ impl Accumulator {
             return;
         };
         let n = |u: &Value, k: &str| u[k].as_u64().unwrap_or(0);
+        let named = match self.dialect {
+            OutputDialect::ClaudeStreamJson => v["session_id"].as_str(),
+            OutputDialect::CodexJsonl if v["type"] == "thread.started" => v["thread_id"].as_str(),
+            _ => None,
+        };
+        if let Some(id) = named.filter(|id| valid_session(id)) {
+            self.session = Some(id.to_owned());
+        }
         match self.dialect {
             OutputDialect::ClaudeStreamJson if v["type"] == "result" => {
                 if let Some(t) = v["result"].as_str() {
@@ -300,6 +340,7 @@ impl Accumulator {
             final_text,
             usage: self.usage,
             stderr_tail,
+            session: self.session,
         }
     }
 }
@@ -317,6 +358,7 @@ mod tests {
         let inv = AgentInvocation {
             env: &[],
             mcp: None,
+            resume: None,
             prompt: "fix the bug",
             model: Some("sonnet"),
             permissions: AgentPermissions::Edits,
@@ -339,6 +381,7 @@ mod tests {
         let inv = AgentInvocation {
             env: &[],
             mcp: None,
+            resume: None,
             prompt: "review this",
             model: None,
             permissions: AgentPermissions::ReadOnly,
@@ -371,6 +414,53 @@ mod tests {
         // An agent with no read-only mode cannot review.
         let gemini = build_args(find("gemini").expect("gemini"), &inv);
         assert!(matches!(gemini, Err(AgentError::NoReadOnly("gemini"))));
+    }
+
+    #[test]
+    fn a_session_goes_on_with_the_same_permissions() {
+        let id = "0199a213-81c0-7800-8aa1-bbab2a035a53";
+        let mut inv = AgentInvocation {
+            env: &[],
+            mcp: None,
+            resume: Some(id),
+            prompt: "again",
+            model: None,
+            permissions: AgentPermissions::ReadOnly,
+            timeout: Duration::from_secs(1),
+        };
+        let codex = build_args(find("codex").expect("codex"), &inv).expect("args");
+        assert_eq!(
+            codex,
+            [
+                "exec",
+                "--json",
+                "--skip-git-repo-check",
+                "--sandbox",
+                "read-only",
+                "--ignore-rules",
+                "resume",
+                id,
+                "-"
+            ]
+        );
+        let claude = build_args(find("claude").expect("claude"), &inv).expect("args");
+        assert!(claude.windows(2).any(|w| w == ["--resume", id]));
+        for (agent, id) in [
+            ("gemini", id),
+            ("claude", "--yolo-mode"),
+            ("codex", "a b c d e"),
+        ] {
+            inv.resume = Some(id);
+            inv.permissions = AgentPermissions::Edits;
+            assert!(
+                build_args(find(agent).expect(agent), &inv).is_err(),
+                "{agent} {id}"
+            );
+        }
+        let mut acc = Accumulator::new(OutputDialect::CodexJsonl);
+        let line = serde_json::json!({"type": "thread.started", "thread_id": id});
+        acc.feed("", Some(&line));
+        assert_eq!(acc.finish(Some(0), false, &[]).session.as_deref(), Some(id));
     }
 
     /// The prompt reaches the agent on stdin, newlines and all.
@@ -410,6 +500,7 @@ mod tests {
         let inv = AgentInvocation {
             env: &[],
             mcp: None,
+            resume: None,
             prompt: &prompt,
             model: None,
             permissions: AgentPermissions::Edits,
@@ -433,6 +524,7 @@ mod tests {
         let inv = AgentInvocation {
             env: &[],
             mcp: None,
+            resume: None,
             prompt: "x",
             model: None,
             permissions: AgentPermissions::Edits,

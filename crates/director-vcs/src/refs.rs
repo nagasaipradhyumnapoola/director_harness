@@ -49,7 +49,7 @@ impl Default for Refs {
 
 impl Refs {
     pub fn load(path: &Path) -> Result<Self, VcsError> {
-        match std::fs::read(path) {
+        match crate::store::read(path) {
             Ok(b) => Ok(serde_json::from_slice(&b)?),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(e.into()),
@@ -112,11 +112,13 @@ impl Lock {
     pub fn acquire(path: &Path) -> Result<Self, VcsError> {
         let deadline = SystemTime::now() + Duration::from_secs(10);
         loop {
-            match std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(path)
-            {
+            // One that is just being let go is refused for a moment.
+            match crate::store::patient(|| {
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(path)
+            }) {
                 Ok(mut f) => {
                     let _ = writeln!(f, "{}", std::process::id());
                     return Ok(Self {

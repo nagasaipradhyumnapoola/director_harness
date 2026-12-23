@@ -15,6 +15,7 @@ pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route("/projects/{id}/rsi", get(show))
         .route("/projects/{id}/rsi/control", post(control))
+        .route("/projects/{id}/rsi/setup", post(setup))
         .route("/projects/{id}/rsi/run", post(run))
         .route(
             "/projects/{id}/rsi/candidates/{candidate}/promote",
@@ -34,7 +35,9 @@ fn rsi_error(e: director_rsi::RsiError) -> ApiError {
 fn running(s: &AppState, project: &str) -> bool {
     s.0.runs.lock().is_ok_and(|runs| {
         runs.values().any(|r| {
-            r.info.project == project && r.info.task == RUN_LABEL && r.info.status == "running"
+            r.info.project == project
+                && r.info.what == runs::What::Rsi
+                && r.info.status == "running"
         })
     })
 }
@@ -70,6 +73,107 @@ async fn show(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> ApiRes
         "mode": if orchestrator { "orchestrated" } else { "independent" },
         "running": running(&s, &id),
     })))
+}
+
+/// What RSI works towards. What is not asked for here stays as it was set
+/// with `director rsi`.
+#[derive(Deserialize)]
+struct Setup {
+    objective: String,
+    model: String,
+    /// The command that measures the objective.
+    measure: String,
+    /// It prints a number; it passes or fails otherwise.
+    #[serde(default)]
+    number: bool,
+    /// Less of it is better.
+    #[serde(default)]
+    lower: bool,
+    /// Commands that must keep passing.
+    #[serde(default)]
+    must_pass: Vec<String>,
+    /// Paths it may not change.
+    #[serde(default)]
+    protect: Vec<String>,
+    max_iterations: Option<u32>,
+    max_minutes: Option<u64>,
+}
+
+/// Sets RSI up and turns it on.
+async fn setup(
+    State(s): State<AppState>,
+    UrlPath(id): UrlPath<String>,
+    Json(b): Json<Setup>,
+) -> ApiResult {
+    let p = project(&s, &id)?;
+    if !runs::is_model(&b.model) {
+        return Err(ApiError::bad("a model is given as preset/model"));
+    }
+    if b.max_iterations == Some(0) || b.max_minutes == Some(0) {
+        return Err(ApiError::bad("a limit must be more than 0"));
+    }
+    let mut c = config::load(&p.state_dir)
+        .map_err(rsi_error)?
+        .unwrap_or_else(|| config::Config::new(""));
+    b.objective.trim().clone_into(&mut c.objective);
+    c.model = Some(b.model);
+    let measure = b.measure.trim();
+    let old = std::mem::take(&mut c.metrics);
+    let mut goal = old
+        .iter()
+        .find(|m| m.primary)
+        .cloned()
+        .unwrap_or_else(|| passes("objective", measure));
+    measure.clone_into(&mut goal.command);
+    (goal.primary, goal.mandatory) = (true, false);
+    goal.kind = match (b.number, goal.kind) {
+        (false, _) => config::MetricKind::Pass,
+        (true, k @ config::MetricKind::Number { .. }) => k,
+        (true, config::MetricKind::Pass) => config::MetricKind::Number { pattern: None },
+    };
+    goal.direction = if b.lower {
+        config::Direction::Lower
+    } else {
+        config::Direction::Higher
+    };
+    c.metrics.push(goal);
+    for cmd in runs::commands(b.must_pass) {
+        let m = old
+            .iter()
+            .find(|m| m.mandatory && m.command == cmd)
+            .cloned()
+            .unwrap_or_else(|| passes(&cmd, &cmd));
+        if c.metrics.iter().all(|x| x.name != m.name) {
+            c.metrics.push(m);
+        }
+    }
+    c.protected = runs::commands(b.protect);
+    if let Some(n) = b.max_iterations {
+        c.budget.max_iterations = n;
+    }
+    if let Some(n) = b.max_minutes {
+        c.budget.max_minutes = n;
+    }
+    c.enabled = true;
+    c.check().map_err(rsi_error)?;
+    config::save(&p.state_dir, &c).map_err(rsi_error)?;
+    Ok(Json(json!({ "config": c })))
+}
+
+/// A command that must keep passing.
+fn passes(name: &str, command: &str) -> config::Metric {
+    config::Metric {
+        name: name.to_owned(),
+        command: command.to_owned(),
+        kind: config::MetricKind::Pass,
+        direction: config::Direction::Higher,
+        primary: false,
+        mandatory: true,
+        min_effect: 0.0,
+        tolerance: 0.0,
+        target: None,
+        timeout_secs: 600,
+    }
 }
 
 #[derive(Deserialize)]
@@ -131,7 +235,12 @@ pub(super) async fn start_cycle(s: &AppState, p: &Project) -> Result<RunInfo, Ap
         "--repo".to_owned(),
         p.repo.display().to_string(),
     ];
-    spawn_director(s, &p.repo, &p.state_dir, args, RUN_LABEL).await
+    let by = Doing {
+        what: runs::What::Rsi,
+        model: cfg.model,
+        agent: None,
+    };
+    spawn_director(s, &p.repo, &p.state_dir, args, RUN_LABEL, by).await
 }
 
 #[derive(Deserialize, Default)]

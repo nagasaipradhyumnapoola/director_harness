@@ -2,7 +2,12 @@
 //! schedules, starts, watches, replaces and integrates; the Orchestrator's
 //! model is called only when an event needs judgement.
 
-use std::{collections::BTreeMap, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+    sync::Arc,
+    time::Duration,
+};
 
 use chrono::Utc;
 use director_contracts::Usage;
@@ -19,6 +24,7 @@ use crate::{
     agent::{self, AgentEnv},
     board::{Board, Event, Item, Status},
     bus::WorkerBus,
+    claims,
     integrate::{self, Integration},
     settings::Settings,
     worker::{self, Executor, Job, Outcome},
@@ -53,6 +59,9 @@ pub struct Report {
 
 struct Live {
     item: String,
+    touches: Vec<String>,
+    /// Nothing else may start while it works.
+    alone: bool,
     cancel: CancellationToken,
     abort: tokio::task::AbortHandle,
     deadline: chrono::DateTime<Utc>,
@@ -70,6 +79,11 @@ impl Live {
         }
     }
 }
+
+/// How often work that met other work is done again. The last time it runs
+/// alone, so nothing of Director's can land before it.
+const REDO: u32 = 2;
+const REDO_MARK: &str = "[Other work landed first]";
 
 /// How long a stopped worker has to wind down before it is aborted.
 const GRACE: chrono::TimeDelta = chrono::TimeDelta::seconds(30);
@@ -156,6 +170,7 @@ impl Supervisor {
         live: &mut BTreeMap<String, Live>,
         set: &mut JoinSet<(String, Outcome)>,
         ids: &mut BTreeMap<tokio::task::Id, String>,
+        held: &mut BTreeSet<(String, String)>,
     ) -> Result<()> {
         let free = (settings.max_workers as usize).saturating_sub(live.len());
         if free == 0 {
@@ -168,8 +183,29 @@ impl Supervisor {
         let protected = agent::protected(&self.repo, &self.state_dir);
         let mut started = 0;
         for item in self.board.ready().await? {
-            if started == free {
+            if started == free || live.values().any(|l| l.alone) {
                 break;
+            }
+            let alone = item.redone >= REDO;
+            if alone && !live.is_empty() {
+                // What came later waits as well, or its turn never comes.
+                break;
+            }
+            // Items that change the same files take turns.
+            if let Some((other, path)) = live.values().find_map(|l| {
+                claims::overlap(&item.touches, &l.touches)
+                    .map(|(p, _)| (l.item.clone(), p.to_owned()))
+            }) {
+                if held.insert((item.id.clone(), other.clone())) {
+                    self.board
+                        .event(
+                            "held",
+                            Some(&item.id),
+                            json!({"until": other, "path": path}),
+                        )
+                        .await?;
+                }
+                continue;
             }
             // Checks run as commands. Work the user did not plan by hand
             // runs only checks the user allows now, whoever planned it and
@@ -244,6 +280,8 @@ impl Supervisor {
                 worker,
                 Live {
                     item: item.id.clone(),
+                    touches: item.touches.clone(),
+                    alone,
                     cancel,
                     abort,
                     deadline: Utc::now() + lease,
@@ -253,6 +291,105 @@ impl Supervisor {
             );
         }
         Ok(())
+    }
+
+    /// Puts `item`, whose work met other work, back in line: its next worker
+    /// starts from the project as it is now, with what it did before at
+    /// hand. Items that landed meanwhile in `paths` (anywhere, when there
+    /// are none) must still pass their checks with it.
+    async fn redo(
+        &self,
+        vcs: &Vcs,
+        item: &Item,
+        base: &ObjectId,
+        paths: &[String],
+        why: &str,
+    ) -> Result<bool> {
+        if item.redone >= REDO {
+            return Ok(false);
+        }
+        let since = self
+            .board
+            .workers()
+            .await?
+            .into_iter()
+            .find(|w| Some(&w.id) == item.worker.as_ref())
+            .map(|w| w.started_at);
+        let mut beside = item.beside.clone();
+        for e in self.board.recent_events(1_000).await? {
+            let Some(id) = e.item.filter(|_| e.kind == "task_completed") else {
+                continue;
+            };
+            let files: Vec<String> =
+                serde_json::from_value(e.detail["files_changed"].clone()).unwrap_or_default();
+            if since.is_some_and(|t| e.at >= t)
+                && !files.is_empty()
+                && (paths.is_empty() || files.iter().any(|f| paths.contains(f)))
+                && id != item.id
+                && !beside.contains(&id)
+            {
+                beside.push(id);
+            }
+        }
+        let mut say = format!(
+            "{REDO_MARK} {why}. You start from the project as it is now, with that work in it. Do \
+             your work again on top of it, and keep theirs."
+        );
+        for other in self.board.items().await? {
+            if beside.contains(&other.id) {
+                say.push_str(&format!(
+                    "\nThis landed first and must keep passing: {} ({}): {}",
+                    other.id,
+                    other.title,
+                    other.checks.join(" ; ")
+                ));
+            }
+        }
+        let copy = item
+            .worker
+            .as_ref()
+            .and_then(|w| Workspace::new(self.work_dir(w).join("copy")).ok());
+        let mut left = 9_000_usize;
+        for p in paths {
+            let Some(ws) = copy.as_ref().filter(|_| left > 0) else {
+                break;
+            };
+            if director_tools::is_secret_path(p) {
+                continue;
+            }
+            let d = vcs
+                .file_diff(ws, Some(&short(base)), None, p)
+                .unwrap_or_default();
+            let d = director_core::prompt::clip(&d, left.min(3_000));
+            left = left.saturating_sub(d.len());
+            say.push_str(&format!("\n\nWhat you did in {p} last time:\n{d}"));
+        }
+        // Direction the user or the Orchestrator gave stays.
+        let given = item.guidance.as_deref().unwrap_or_default();
+        let given = given.split(REDO_MARK).next().unwrap_or_default().trim();
+        let guidance = if given.is_empty() {
+            say
+        } else {
+            format!("{given}\n\n{say}")
+        };
+        let mut touches = item.touches.clone();
+        touches.extend(paths.iter().cloned());
+        let touches = claims::clean(&touches).unwrap_or_else(|_| item.touches.clone());
+        if !self
+            .board
+            .redo(&item.id, &guidance, why, &touches, &beside)
+            .await?
+        {
+            return Ok(false);
+        }
+        self.board
+            .event(
+                "redone",
+                Some(&item.id),
+                json!({"paths": paths, "beside": beside, "alone": item.redone + 1 >= REDO}),
+            )
+            .await?;
+        Ok(true)
     }
 
     /// Integrates a verified item, or records why it cannot be.
@@ -267,6 +404,18 @@ impl Supervisor {
         let dir = self.work_dir(worker);
         let mut checks = item.checks.clone();
         checks.extend(settings.integration_checks.iter().cloned());
+        // Work it met on the way must hold with it.
+        let mut theirs: Vec<(String, String)> = Vec::new();
+        for o in self.board.items().await? {
+            if o.status == Status::Integrated && item.beside.contains(&o.id) {
+                for c in o.checks {
+                    if !checks.contains(&c) {
+                        checks.push(c.clone());
+                        theirs.push((c, o.id.clone()));
+                    }
+                }
+            }
+        }
         let mut cp = Checkpoint::new(
             CheckpointKind::Merge,
             format!("Integrated {}: {}", item.id, item.title),
@@ -352,6 +501,10 @@ impl Supervisor {
                     .await?;
             }
             Ok(Integration::Conflict { paths }) => {
+                let why = format!("other work changed the same places in {}", paths.join(", "));
+                if self.redo(vcs, item, &base, &paths, &why).await? {
+                    return Ok(());
+                }
                 let note = format!(
                     "its changes conflict with changes the project made since it started, in {}",
                     paths.join(", ")
@@ -364,6 +517,59 @@ impl Supervisor {
                     .await?;
             }
             Ok(Integration::Regression { failed }) => {
+                let clash: BTreeSet<&str> = theirs
+                    .iter()
+                    .filter(|(c, _)| failed.iter().any(|(f, _)| f == c))
+                    .map(|(_, id)| id.as_str())
+                    .collect();
+                if !clash.is_empty() {
+                    let with = clash.into_iter().collect::<Vec<_>>();
+                    let note = format!(
+                        "it undoes what {} did: both cannot hold as they are",
+                        with.join(" and ")
+                    );
+                    self.board
+                        .transition(&item.id, &from, Status::Conflict, Some(&note))
+                        .await?;
+                    self.board
+                        .event(
+                            "conflict",
+                            Some(&item.id),
+                            json!({"with": with, "failed": failed.iter().map(|(c, _)| c).collect::<Vec<_>>()}),
+                        )
+                        .await?;
+                    return self.report_back(item).await;
+                }
+                // It passes on its own, so it is the mix with work that
+                // landed meanwhile that fails.
+                let mut alone_ok = vcs.head()? != Some(base);
+                for (c, _) in &failed {
+                    alone_ok = alone_ok
+                        && director_tools::run_check(
+                            c,
+                            &dir.join("copy"),
+                            Duration::from_secs(settings.check_seconds),
+                            &self.secrets,
+                        )
+                        .await
+                        .is_ok_and(|o| !o.timed_out && o.exit_code == Some(0));
+                }
+                if alone_ok {
+                    let why = format!(
+                        "together with work that landed meanwhile it fails {}",
+                        failed
+                            .iter()
+                            .map(|(c, out)| format!(
+                                "`{c}`: {}",
+                                director_core::prompt::clip(out, 600)
+                            ))
+                            .collect::<Vec<_>>()
+                            .join("; ")
+                    );
+                    if self.redo(vcs, item, &base, &[], &why).await? {
+                        return Ok(());
+                    }
+                }
                 let note = format!(
                     "the merged result fails {}",
                     failed
@@ -393,7 +599,11 @@ impl Supervisor {
                     .await?;
             }
         }
-        // A delegated item reports back to the item that delegated it.
+        self.report_back(item).await
+    }
+
+    /// A delegated item reports back to the item that delegated it.
+    async fn report_back(&self, item: &Item) -> Result<()> {
         if let (Some(parent), Some(now)) = (&item.parent, self.board.item(&item.id).await?) {
             self.board
                 .send(
@@ -496,7 +706,7 @@ impl Supervisor {
                 json!({"worker": worker, "why": why}),
             )
             .await?;
-        if item.attempts < settings.max_attempts {
+        if item.attempts.saturating_sub(item.redone) < settings.max_attempts {
             // A replacement worker takes the next attempt (spec §52).
             self.board
                 .transition(&item.id, &[Status::Running], Status::Pending, Some(&why))
@@ -587,6 +797,7 @@ impl Supervisor {
         let mut live: BTreeMap<String, Live> = BTreeMap::new();
         let mut set: JoinSet<(String, Outcome)> = JoinSet::new();
         let mut ids: BTreeMap<tokio::task::Id, String> = BTreeMap::new();
+        let mut held: BTreeSet<(String, String)> = BTreeSet::new();
         let mut idle_reported = false;
         let mut deadlock_reported = false;
         loop {
@@ -644,7 +855,7 @@ impl Supervisor {
             }
             self.board.block_dependents().await?;
             if !settings.paused {
-                self.dispatch(&vcs, &settings, &mut live, &mut set, &mut ids)
+                self.dispatch(&vcs, &settings, &mut live, &mut set, &mut ids, &mut held)
                     .await?;
             }
             // Judgement, when an event needs it.

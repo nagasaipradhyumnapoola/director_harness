@@ -995,6 +995,7 @@ mod tests {
                 objective: format!("Create {w}.txt containing {w}"),
                 checks: vec![contains(w, &format!("{w}.txt"))],
                 depends_on: vec![],
+                touches: vec![],
             })
             .collect();
         board
@@ -1106,6 +1107,7 @@ mod tests {
             objective: "Create ALPHA.txt containing ALPHA".into(),
             checks: vec![check.into()],
             depends_on: vec![],
+            touches: vec![],
         };
         s.board
             .add_items(&[item], "user", None, 0, 10)

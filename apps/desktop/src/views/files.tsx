@@ -46,13 +46,22 @@ async function dropped(items: DataTransferItemList): Promise<Item[]> {
 const topName = (i: Item) => i.path.split("/")[0]!;
 
 /** The project's files, here and on the machines it is on. */
-export function FilesView({ client, project }: { client: Client; project: Project }) {
+export function FilesView({
+  client,
+  project,
+  start = "",
+}: {
+  client: Client;
+  project: Project;
+  /** The file to open first. */
+  start?: string;
+}) {
   const [hosts, setHosts] = useState<string[]>([]);
   const [host, setHost] = useState("");
-  const [dir, setDir] = useState("");
+  const [dir, setDir] = useState(() => split(start).dir);
   const [entries, setEntries] = useState<FileEntry[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [open, setOpen] = useState<string | null>(null);
+  const [open, setOpen] = useState<string | null>(() => split(start).name || null);
   const [asking, setAsking] = useState<Item[]>([]);
   const [sending, setSending] = useState<string | null>(null);
   const [over, setOver] = useState(false);

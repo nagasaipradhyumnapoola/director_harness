@@ -21,7 +21,7 @@ use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand, ValueEnum};
 use director_cloud::{
     Budget, Cloud, CloudError, Credentials, FolderStore, Invite, Job, ObjectStore, Pairing,
-    PushReport, Relay, RelayStore, Runtime, RuntimeConfig, S3Config, S3Store, new_id, relay,
+    PushReport, Put, Relay, RelayStore, Runtime, RuntimeConfig, S3Config, S3Store, new_id, relay,
 };
 use director_contracts::Pricing;
 use director_core::{
@@ -180,6 +180,31 @@ pub enum CloudCommand {
     Job { id: String },
     /// Send a message to a running job.
     Message { id: String, text: String },
+    /// Give a webhook an address at this project's relay, or take it away.
+    /// `director automations hook` does the rest.
+    #[command(hide = true)]
+    Hook {
+        #[arg(long, conflicts_with = "remove")]
+        add: Option<String>,
+        #[arg(long)]
+        remove: Option<String>,
+    },
+    /// The webhook calls waiting at the relay; --done removes ones read
+    /// before.
+    #[command(hide = true)]
+    HookCalls {
+        #[arg(long)]
+        done: Vec<String>,
+    },
+    /// Show a notification on the paired phones that asked for them.
+    Notify {
+        #[arg(long, default_value = "Director")]
+        title: String,
+        /// A later one with the same tag takes its place.
+        #[arg(long, default_value = "director")]
+        tag: String,
+        text: String,
+    },
     /// Forget the cloud settings and this device's saved credentials. The
     /// cloud copy is left as it is.
     Disconnect,
@@ -483,6 +508,58 @@ pub(crate) fn open_cloud(p: &Project, vcs: &Vcs) -> Result<(Cloud, CloudConfig)>
     Ok((cloud, cfg))
 }
 
+/// The project's relay, for webhooks.
+fn hook_store(p: &Project, vcs: &Vcs) -> Result<(Arc<dyn ObjectStore>, String, String)> {
+    let cfg = load_config(&p.state)?;
+    let Storage::Relay { url } = &cfg.storage else {
+        bail!("only a relay has an address other services can call");
+    };
+    let (project, _) = vcs.identity()?;
+    let store = store_for(&cfg.storage, default_store().as_ref(), &project)?;
+    Ok((store, project, url.clone()))
+}
+
+async fn hook(p: &Project, vcs: &Vcs, add: Option<String>, remove: Option<String>) -> Result<()> {
+    let (store, project, url) = hook_store(p, vcs)?;
+    if let Some(id) = add {
+        store
+            .put(&format!("p/{project}/hook/{id}"), b"1".to_vec(), Put::Any)
+            .await?;
+        return print_json(&json!({ "url": format!("{url}/v1/hook/{project}/{id}") }));
+    }
+    let id = remove.context("give --add or --remove")?;
+    store.delete(&format!("p/{project}/hook/{id}")).await?;
+    for k in store.list(&format!("p/{project}/hook-in/{id}/")).await? {
+        store.delete(&k).await?;
+    }
+    print_json(&json!({ "removed": id }))
+}
+
+async fn hook_calls(p: &Project, vcs: &Vcs, done: &[String]) -> Result<()> {
+    let (store, project, _) = hook_store(p, vcs)?;
+    let at = format!("p/{project}/hook-in/");
+    for k in done {
+        store.delete(&format!("{at}{k}")).await?;
+    }
+    let mut calls = Vec::new();
+    // The rest comes with the next look.
+    for k in store.list(&at).await?.into_iter().take(20) {
+        let Some((hook, _)) = k.strip_prefix(&at).and_then(|r| r.split_once('/')) else {
+            continue;
+        };
+        let Some((b, _)) = store.get(&k).await? else {
+            continue;
+        };
+        // One that cannot be read is passed on empty, to be dropped.
+        let call = serde_json::from_slice::<serde_json::Value>(&b)
+            .ok()
+            .filter(|c| c["headers"].is_object() && c["body"].is_string())
+            .unwrap_or_else(|| json!({ "headers": {}, "body": "" }));
+        calls.push(json!({ "at": &k[at.len()..], "hook": hook, "call": call }));
+    }
+    print_json(&json!({ "calls": calls }))
+}
+
 fn print_json(v: &impl Serialize) -> Result<()> {
     println!("{}", serde_json::to_string_pretty(v)?);
     Ok(())
@@ -512,6 +589,12 @@ pub async fn run(args: CloudArgs) -> Result<()> {
             if let CloudCommand::Handoff { when } = command {
                 return handoff(&p, when, json);
             }
+            if let CloudCommand::Hook { add, remove } = command {
+                return hook(&p, &vcs, add, remove).await;
+            }
+            if let CloudCommand::HookCalls { done } = command {
+                return hook_calls(&p, &vcs, &done).await;
+            }
             let verified = matches!(
                 &command,
                 CloudCommand::Push {
@@ -527,6 +610,22 @@ pub async fn run(args: CloudArgs) -> Result<()> {
                 opened?
             };
             match command {
+                CloudCommand::Notify { title, tag, text } => {
+                    let n = director_cloud::Notice {
+                        title,
+                        body: text,
+                        tag,
+                    };
+                    let t = cloud.notify_phones(&n).await?;
+                    if json {
+                        return print_json(&t);
+                    }
+                    println!("{} phone(s) told.", t.sent);
+                    for f in t.failed {
+                        say!("{f}");
+                    }
+                    Ok(())
+                }
                 CloudCommand::Status => status(&p, &vcs, &cloud, &cfg, json).await,
                 CloudCommand::Push {
                     allow_secrets,
@@ -584,6 +683,8 @@ pub async fn run(args: CloudArgs) -> Result<()> {
                 | CloudCommand::Connect { .. }
                 | CloudCommand::Sync { .. }
                 | CloudCommand::Handoff { .. }
+                | CloudCommand::Hook { .. }
+                | CloudCommand::HookCalls { .. }
                 | CloudCommand::Disconnect => {
                     unreachable!("handled above")
                 }

@@ -59,7 +59,11 @@ impl From<Trouble> for ApiError {
 }
 
 /// The folder a request is about: the project, or one of its workspaces.
-async fn folder(s: &AppState, p: &Project, workspace: Option<&str>) -> Result<PathBuf, ApiError> {
+pub(super) async fn folder(
+    s: &AppState,
+    p: &Project,
+    workspace: Option<&str>,
+) -> Result<PathBuf, ApiError> {
     let Some(name) = workspace.filter(|w| !w.is_empty()) else {
         return Ok(p.repo.clone());
     };

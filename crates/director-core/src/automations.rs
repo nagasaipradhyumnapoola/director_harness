@@ -2,149 +2,30 @@
 //! schedule, after an optional check that there is something to do.
 //!
 //! Automations live in the project's state folder, not in the repository:
-//! a cloned repository cannot schedule work. The schedule is a five-field
-//! cron line in local time. A run missed while the computer slept runs
+//! a cloned repository cannot schedule work. When it runs is a [`Schedule`],
+//! in its own timezone or the computer's. A run missed while the computer slept runs
 //! once on waking if the window was no longer ago than the grace period,
 //! and is recorded as missed otherwise; several missed windows give one run.
 
 use std::path::Path;
 
-use chrono::{DateTime, Datelike, Duration, Local, TimeZone, Timelike, Utc};
+use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 
+use crate::schedule::Schedule;
+
 pub const FILE: &str = "automations.json";
-/// How far back a schedule is searched for its latest window.
-const LOOK_BACK_DAYS: i64 = 400;
-
-/// A five-field cron schedule: minute, hour, day of month, month, day of
-/// week (0 or 7 is Sunday). Each field takes `*`, numbers, `a-b` ranges,
-/// lists and `/step`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Cron {
-    minute: u64,
-    hour: u32,
-    dom: u32,
-    month: u16,
-    dow: u8,
-    dom_any: bool,
-    dow_any: bool,
-}
-
-fn field(text: &str, lo: u32, hi: u32, what: &str) -> Result<(u64, bool), String> {
-    let mut bits = 0u64;
-    let any = text == "*";
-    for part in text.split(',') {
-        let (range, step) = match part.split_once('/') {
-            Some((r, s)) => (
-                r,
-                s.parse::<u32>()
-                    .map_err(|_| format!("{what}: bad step in {part:?}"))?,
-            ),
-            None => (part, 1),
-        };
-        if step == 0 {
-            return Err(format!("{what}: a step of 0"));
-        }
-        let (a, b) = if range == "*" {
-            (lo, hi)
-        } else if let Some((a, b)) = range.split_once('-') {
-            let a = a.parse::<u32>().map_err(|_| format!("{what}: {part:?}"))?;
-            let b = b.parse::<u32>().map_err(|_| format!("{what}: {part:?}"))?;
-            (a, b)
-        } else {
-            let a = range
-                .parse::<u32>()
-                .map_err(|_| format!("{what}: {part:?}"))?;
-            // `5/15` means from 5 to the end, every 15.
-            (a, if part.contains('/') { hi } else { a })
-        };
-        if a < lo || b > hi || a > b {
-            return Err(format!("{what}: {part:?} is outside {lo}-{hi}"));
-        }
-        let mut v = a;
-        while v <= b {
-            bits |= 1 << v;
-            v += step;
-        }
-    }
-    Ok((bits, any))
-}
-
-impl Cron {
-    pub fn parse(line: &str) -> Result<Self, String> {
-        let f: Vec<&str> = line.split_whitespace().collect();
-        if f.len() != 5 {
-            return Err(format!(
-                "{line:?}: a schedule has five fields: minute hour day-of-month month day-of-week"
-            ));
-        }
-        let (minute, _) = field(f[0], 0, 59, "minute")?;
-        let (hour, _) = field(f[1], 0, 23, "hour")?;
-        let (dom, dom_any) = field(f[2], 1, 31, "day of month")?;
-        let (month, _) = field(f[3], 1, 12, "month")?;
-        let (mut dow, dow_any) = field(f[4], 0, 7, "day of week")?;
-        if dow & (1 << 7) != 0 {
-            dow |= 1;
-        }
-        Ok(Self {
-            minute,
-            hour: hour as u32,
-            dom: dom as u32,
-            month: month as u16,
-            dow: (dow & 0x7f) as u8,
-            dom_any,
-            dow_any,
-        })
-    }
-
-    /// Whether the schedule fires at this minute.
-    pub fn matches<Tz: TimeZone>(&self, t: &DateTime<Tz>) -> bool {
-        let day_dom = self.dom & (1 << t.day()) != 0;
-        let day_dow = self.dow & (1 << t.weekday().num_days_from_sunday()) != 0;
-        // As cron does: when both days are given, either one will do.
-        let day = match (self.dom_any, self.dow_any) {
-            (true, true) => true,
-            (false, true) => day_dom,
-            (true, false) => day_dow,
-            (false, false) => day_dom || day_dow,
-        };
-        self.minute & (1 << t.minute()) != 0
-            && self.hour & (1 << t.hour()) != 0
-            && self.month & (1 << t.month()) != 0
-            && day
-    }
-
-    /// The latest minute in `(after, until]` the schedule fires at.
-    pub fn latest(&self, after: DateTime<Utc>, until: DateTime<Utc>) -> Option<DateTime<Utc>> {
-        let floor = after.max(until - Duration::days(LOOK_BACK_DAYS));
-        let mut t = until.with_second(0)?.with_nanosecond(0)?;
-        while t > floor {
-            if self.matches(&t.with_timezone(&Local)) {
-                return Some(t);
-            }
-            t -= Duration::minutes(1);
-        }
-        None
-    }
-
-    /// The next minute after `from` the schedule fires at.
-    pub fn next(&self, from: DateTime<Utc>) -> Option<DateTime<Utc>> {
-        let mut t = from.with_second(0)?.with_nanosecond(0)? + Duration::minutes(1);
-        let end = from + Duration::days(LOOK_BACK_DAYS);
-        while t < end {
-            if self.matches(&t.with_timezone(&Local)) {
-                return Some(t);
-            }
-            t += Duration::minutes(1);
-        }
-        None
-    }
-}
+/// How many past runs are kept with each automation.
+const KEPT: usize = 20;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Automation {
     pub name: String,
+    /// See [`Schedule::parse`].
     pub schedule: String,
+    /// An IANA timezone; the computer's own without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tz: Option<String>,
     /// The task; for an RSI cycle, a label.
     #[serde(default)]
     pub task: String,
@@ -157,6 +38,19 @@ pub struct Automation {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
+    /// A bot of the project that gets the task, instead of a model or an
+    /// agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot: Option<String>,
+    /// Each run goes on in the agent's session of the one before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reuse_session: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_minutes: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_cost_usd: Option<f64>,
     /// Run first in the project; the task runs only when it exits 0.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub precheck: Option<String>,
@@ -171,7 +65,16 @@ pub struct Automation {
     pub handled: Option<DateTime<Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last: Option<Outcome>,
+    /// Where it is called, when its schedule is `webhook`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hook: Option<crate::hooks::Hook>,
+    /// How the last ones went, newest last.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history: Vec<Outcome>,
 }
+
+/// Two runs that end at once each change the file, one after the other.
+static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 const fn default_grace() -> u32 {
     60
@@ -183,12 +86,21 @@ const fn yes() -> bool {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Outcome {
     pub at: DateTime<Utc>,
-    /// `started`, `nothing to do`, `missed` or `failed`.
+    /// `started`, `asked`, `nothing to do`, `still running`, `missed` or
+    /// `failed`; once its run is over, `done` or `failed`.
     pub what: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_id: Option<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub detail: String,
+}
+
+/// How the run of an automation ended.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RunEnd {
+    pub ok: bool,
+    pub detail: String,
+    pub session: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -201,24 +113,46 @@ pub enum Due {
 }
 
 impl Automation {
-    pub fn check(&self) -> Result<Cron, String> {
+    pub fn when(&self) -> Result<Schedule, String> {
+        Schedule::parse(&self.schedule, self.tz.as_deref(), self.created_at)
+    }
+
+    pub fn check(&self) -> Result<Schedule, String> {
         check_name(&self.name)?;
+        if self.max_minutes == Some(0)
+            || self
+                .max_cost_usd
+                .is_some_and(|c| !c.is_finite() || c <= 0.0)
+        {
+            return Err("a limit must be more than 0".into());
+        }
         if self.rsi {
             // RSI's own model and budget apply.
-            return Cron::parse(&self.schedule);
+            return self.when();
         }
         if self.task.trim().is_empty() {
             return Err("the task is empty".into());
         }
-        if self.model.is_some() == self.agent.is_some() {
-            return Err("give exactly one of a model or an agent".into());
+        let who = [&self.model, &self.agent, &self.bot];
+        if who.into_iter().flatten().count() != 1 {
+            return Err("give exactly one of a model, an agent or a bot".into());
         }
-        Cron::parse(&self.schedule)
+        if let Some(b) = &self.bot {
+            crate::bots::check_name(b)?;
+        }
+        let resumes = self
+            .agent
+            .as_deref()
+            .is_some_and(director_agents::can_resume);
+        if self.reuse_session && !resumes {
+            return Err("only claude and codex can go on with their last session".into());
+        }
+        self.when()
     }
 
     /// What is due now.
     pub fn due(&self, now: DateTime<Utc>) -> Due {
-        let Ok(c) = Cron::parse(&self.schedule) else {
+        let Ok(c) = self.when() else {
             return Due::Not;
         };
         if !self.enabled {
@@ -235,7 +169,7 @@ impl Automation {
     }
 
     pub fn next(&self, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
-        Cron::parse(&self.schedule).ok()?.next(now)
+        self.when().ok()?.next(now)
     }
 }
 
@@ -281,13 +215,38 @@ pub fn record(
     window: DateTime<Utc>,
     outcome: Outcome,
 ) -> Result<(), String> {
+    let _one = ONE.lock().map_err(|e| e.to_string())?;
     let mut all = load(state)?;
     let a = all
         .iter_mut()
         .find(|a| a.name == name)
         .ok_or_else(|| format!("there is no automation called {name}"))?;
     a.handled = Some(window);
+    if outcome.what != "starting" {
+        a.history.push(outcome.clone());
+        let over = a.history.len().saturating_sub(KEPT);
+        a.history.drain(..over);
+    }
     a.last = Some(outcome);
+    save(state, &all)
+}
+
+/// Records how the run `run_id` ended. A session that did not work out is
+/// not gone on with.
+pub fn finish(state: &Path, name: &str, run_id: &str, end: RunEnd) -> Result<(), String> {
+    let _one = ONE.lock().map_err(|e| e.to_string())?;
+    let mut all = load(state)?;
+    let Some(a) = all.iter_mut().find(|a| a.name == name) else {
+        return Ok(());
+    };
+    let its = |o: &&mut Outcome| o.run_id.as_deref() == Some(run_id);
+    for o in a.last.iter_mut().chain(a.history.iter_mut()).filter(its) {
+        o.what = if end.ok { "done" } else { "failed" }.into();
+        o.detail = crate::prompt::clip(&end.detail, 2000);
+    }
+    if a.reuse_session {
+        a.session = end.session.filter(|_| end.ok);
+    }
     save(state, &all)
 }
 
@@ -296,50 +255,9 @@ mod tests {
     use super::*;
 
     fn at(s: &str) -> DateTime<Utc> {
-        Local
-            .from_local_datetime(
-                &chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M").expect("time"),
-            )
-            .single()
-            .expect("local")
-            .with_timezone(&Utc)
-    }
-
-    #[test]
-    fn cron_lines_mean_what_cron_means() {
-        let c = Cron::parse("30 9 * * 1-5").expect("weekdays");
-        assert!(
-            c.matches(&at("2026-12-21 09:30").with_timezone(&Local)),
-            "a Monday"
-        );
-        assert!(
-            !c.matches(&at("2026-12-20 09:30").with_timezone(&Local)),
-            "a Sunday"
-        );
-        let c = Cron::parse("*/15 * * * *").expect("quarters");
-        assert!(c.matches(&at("2026-12-21 10:45").with_timezone(&Local)));
-        assert!(!c.matches(&at("2026-12-21 10:46").with_timezone(&Local)));
-        assert!(
-            Cron::parse("0 0 * * 7")
-                .expect("sun")
-                .matches(&at("2026-12-20 00:00").with_timezone(&Local))
-        );
-        for bad in [
-            "* * * *",
-            "60 * * * *",
-            "* * 0 * *",
-            "*/0 * * * *",
-            "a * * * *",
-            "5-1 * * * *",
-        ] {
-            assert!(Cron::parse(bad).is_err(), "{bad}");
-        }
-        assert_eq!(
-            Cron::parse("0 6 * * *")
-                .expect("daily")
-                .next(at("2026-12-21 07:00")),
-            Some(at("2026-12-22 06:00"))
-        );
+        chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M")
+            .expect("time")
+            .and_utc()
     }
 
     #[test]
@@ -347,17 +265,25 @@ mod tests {
         let mut a = Automation {
             name: "nightly".into(),
             schedule: "0 2 * * *".into(),
+            tz: Some("UTC".into()),
             task: "update dependencies".into(),
             rsi: false,
             checks: vec![],
             model: None,
             agent: Some("claude".into()),
+            bot: None,
+            reuse_session: true,
+            session: None,
+            max_minutes: None,
+            max_cost_usd: None,
             precheck: None,
             grace_minutes: 120,
             enabled: true,
             created_at: at("2026-12-01 00:00"),
             handled: None,
             last: None,
+            hook: None,
+            history: vec![],
         };
         a.check().expect("valid");
         // Asleep from 01:00 to 03:30: the 02:00 window runs once on waking.
@@ -375,6 +301,44 @@ mod tests {
         a.enabled = false;
         assert_eq!(a.due(at("2026-12-05 02:00")), Due::Not);
         a.agent = None;
-        assert!(a.check().is_err(), "a model or an agent");
+        assert!(a.check().is_err(), "a model, an agent or a bot");
+        a.bot = Some("scout".into());
+        assert!(a.check().is_err(), "a bot has no session to reuse");
+        a.reuse_session = false;
+        a.check().expect("a bot");
+    }
+
+    #[test]
+    fn a_run_that_worked_leaves_its_session_and_a_failed_one_does_not() {
+        let t = tempfile::tempdir().expect("tmp");
+        let a: Automation = serde_json::from_value(serde_json::json!({
+            "name": "n", "schedule": "0 2 * * *", "task": "t", "agent": "codex",
+            "reuse_session": true, "created_at": "2026-12-01T00:00:00Z",
+        }))
+        .expect("old files still load");
+        save(t.path(), &[a]).expect("save");
+        let now = at("2026-12-02 02:00");
+        let started = |id: &str| Outcome {
+            at: now,
+            what: "started".into(),
+            run_id: Some(id.into()),
+            detail: String::new(),
+        };
+        let end = |ok| RunEnd {
+            ok,
+            detail: "said".into(),
+            session: Some("s-1".into()),
+        };
+        record(t.path(), "n", now, started("r1")).expect("record");
+        finish(t.path(), "n", "r1", end(true)).expect("finish");
+        let a = load(t.path()).expect("load").remove(0);
+        assert_eq!(a.session.as_deref(), Some("s-1"));
+        assert_eq!(a.last.expect("last").what, "done");
+        record(t.path(), "n", now, started("r2")).expect("record");
+        finish(t.path(), "n", "r2", end(false)).expect("finish");
+        let a = load(t.path()).expect("load").remove(0);
+        assert_eq!(a.session, None);
+        let went: Vec<_> = a.history.iter().map(|o| o.what.as_str()).collect();
+        assert_eq!(went, ["done", "failed"]);
     }
 }

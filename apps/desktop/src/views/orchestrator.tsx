@@ -1,220 +1,314 @@
-import { Check, CornerDownRight, Pause, Play, Power, Send, X } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { Check, CornerDownLeft, CornerDownRight, Pause, Play, Power, Settings2, X } from "lucide-react";
+import { useCallback, useState } from "react";
+import { Field, Lines, Shell, linesOf, useRequest } from "@/components/form";
 import { LiveDot, PixelGlyph } from "@/components/glyph";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import type { BoardEvent, Client, OrchestratorBoard, OrchestratorSettings, Project, WorkItem, WorkerRow } from "@/lib/api";
-import { ago, togglePlace, workLook, workTree } from "@/lib/format";
+import { DropdownMenuItem } from "@/components/ui/menu";
+import { IconButton } from "@/components/ui/tip";
+import { WhoField, remember, useKnown } from "@/components/who";
+import type { BoardEvent, OrchestratorBoard, WorkItem, WorkerRow } from "@/lib/api";
+import { type Tone, ago, togglePlace, workLook, workTree } from "@/lib/format";
+import { same, usePoll } from "@/lib/hooks";
+import { type Frame, TileFrame, useFault, useGrid } from "@/views/tile";
 
-/** The Orchestrator (spec §45, §50): the plan as a tree of work items and
- *  the workers on each, what happened, and the messages between agents.
- *  The Orchestrator never writes code: workers change isolated copies and
- *  Director integrates what they verify. */
-export function OrchestratorView({ client, project }: { client: Client; project: Project }) {
+/** The Orchestrator (spec §45, §50), one of the agents on the grid: it plans
+ *  the goal, and its workers change isolated copies that Director
+ *  integrates once they are verified. */
+export function OrchestratorTile({ frame }: { frame: Frame }) {
+  const g = useGrid();
+  const { client, project } = g;
   const [b, setB] = useState<OrchestratorBoard | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [message, setMessage] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [text, setText] = useState("");
+  const [setting, setSetting] = useState(false);
+  const act = useRequest();
+  const fault = useFault("orchestrator");
 
-  const load = useCallback(
-    () =>
-      client
-        .orchestrator(project.id)
-        .then((v) => {
-          setB(v);
-          setError(null);
-        })
-        .catch((e: Error) => setError(e.message)),
-    [client, project.id],
-  );
-  useEffect(() => {
-    void load();
-    const i = setInterval(() => void load(), 2000);
-    return () => clearInterval(i);
-  }, [load]);
+  const load = useCallback(async () => {
+    try {
+      const v = await client.orchestrator(project.id);
+      setB((old) => same(old, v));
+      setError(null);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }, [client, project.id]);
+  usePoll(load, 2000);
 
-  const [hosts, setHosts] = useState<string[]>([]);
-  useEffect(() => {
-    client
-      .hosts()
-      .then((h) => setHosts(h.hosts.map((x) => x.name)))
-      .catch(() => setHosts([]));
-  }, [client]);
-
-  const act = (p: Promise<unknown>) => {
-    setBusy(true);
-    p.then(load)
-      .catch((e: Error) => setError(e.message))
-      .finally(() => setBusy(false));
-  };
+  const bad = act.error ?? error ?? fault;
   const s = b?.settings;
-  const running = b?.items.filter((i) => i.status === "running").length ?? 0;
+  const working = b?.items.filter((i) => i.status === "running").length ?? 0;
   const waiting = b?.items.filter((i) => i.status === "awaiting_approval").length ?? 0;
+  const open = b?.items.some((i) => ["pending", "running", "awaiting_approval", "approved"].includes(i.status)) ?? false;
+  const busy = !!b?.run || working > 0;
+  const look: { tone: Tone; verb: string } = waiting
+    ? { tone: "warning", verb: "Needs you" }
+    : busy
+      ? s?.paused
+        ? { tone: "idle", verb: "Paused" }
+        : { tone: "creating", verb: working ? `${working} working` : "Planning" }
+      : { tone: "idle", verb: b?.finished ? "Finished" : "Idle" };
+
+  const does = (f: () => Promise<unknown>) =>
+    act.run(async () => {
+      await f();
+      await Promise.all([load(), g.refresh()]);
+    });
+  const start = (goal?: string) =>
+    does(async () => {
+      await client.orchestratorStart(project.id, goal);
+      setText("");
+    });
+  const send = () => {
+    const t = text.trim();
+    if (!t || act.busy) return;
+    if (busy) {
+      void does(async () => {
+        await client.orchestratorSay(project.id, t);
+        setText("");
+      });
+    } else if (s?.model) void start(t);
+    // It needs a model first; the goal stays until there is one.
+    else setSetting(true);
+  };
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
-      <header className="flex items-center gap-3 border-b border-line px-5 py-3">
-        <PixelGlyph tone={running ? "creating" : waiting ? "warning" : "idle"} size={14} />
-        <div className="min-w-0 flex-1">
-          <div className="text-[14px] font-semibold text-text-1">Orchestrator</div>
-          <div className="truncate text-[12px] text-text-3">
-            {!s
-              ? "Reading the board…"
-              : !s.enabled
-                ? "Off. When on, it plans and supervises; workers write the code in isolated copies."
-                : `${s.paused ? "Paused" : "On"} · ${running} working · ${waiting} waiting for you · up to ${s.max_workers} workers · ${s.require_approval ? "integration needs approval" : "verified work integrates"}`}
+    <TileFrame
+      frame={frame}
+      tone={look.tone}
+      title="Orchestrator"
+      verb={look.verb}
+      actions={
+        s && busy ? (
+          <IconButton
+            label={s.paused ? "Resume" : "Pause: workers finish, no new ones start"}
+            disabled={act.busy}
+            onClick={() => void does(() => client.orchestratorControl(project.id, s.paused ? "resume" : "pause"))}
+          >
+            {s.paused ? <Play /> : <Pause />}
+          </IconButton>
+        ) : undefined
+      }
+      menu={
+        <>
+          <DropdownMenuItem onSelect={() => setSetting(true)}>
+            <Settings2 /> Settings
+          </DropdownMenuItem>
+          {s?.enabled && (
+            <DropdownMenuItem onSelect={() => void does(() => client.orchestratorControl(project.id, "disable"))}>
+              <Power /> Turn off
+            </DropdownMenuItem>
+          )}
+        </>
+      }
+    >
+      <div className="@container flex h-full flex-col">
+        {b?.goal && (
+          <div className="shrink-0 border-b border-line px-3 py-1.5 text-[12px] text-text-1">
+            <span className="line-clamp-2">{b.goal}</span>
+            {b.finished && <span className="line-clamp-2 text-success">{b.finished}</span>}
           </div>
-        </div>
-        {s && (
-          <>
-            {s.enabled && (
-              <Button
-                variant="ghost"
-                disabled={busy}
-                onClick={() => act(client.orchestratorControl(project.id, s.paused ? "resume" : "pause"))}
-              >
-                {s.paused ? <Play /> : <Pause />} {s.paused ? "Resume" : "Pause"}
+        )}
+        <div className="flex min-h-0 flex-1">
+          <div className="min-h-0 min-w-0 flex-1 overflow-y-auto p-1.5">
+            {b?.items.length === 0 && (
+              <div className="p-2 text-[12px] leading-relaxed text-text-3">
+                Give it a goal. It splits the work so that no two workers change the same files, and brings in what they
+                verified.
+              </div>
+            )}
+            {b &&
+              workTree(b.items).map(({ item, depth }) => (
+                <ItemRow
+                  key={item.id}
+                  item={item}
+                  depth={depth}
+                  workers={b.workers.filter((w) => w.item === item.id)}
+                  busy={act.busy}
+                  onApprove={() => void does(() => client.workItem(project.id, item.id, "approve"))}
+                  onCancel={() => void does(() => client.workItem(project.id, item.id, "cancel"))}
+                />
+              ))}
+            {b && !busy && open && (
+              <Button size="sm" className="m-1.5" disabled={act.busy} onClick={() => void start()}>
+                <Play /> Go on with this work
               </Button>
             )}
-            <Button
-              variant={s.enabled ? "ghost" : "default"}
-              disabled={busy}
-              onClick={() => act(client.orchestratorControl(project.id, s.enabled ? "disable" : "enable"))}
-            >
-              <Power /> {s.enabled ? "Turn off" : "Turn on"}
-            </Button>
-          </>
-        )}
-      </header>
-      {s && (hosts.length > 0 || s.machines.length > 0) && (
-        <Places
-          settings={s}
-          hosts={hosts}
-          busy={busy}
-          onChange={(machines, here) => act(client.workerMachines(project.id, machines, here))}
-        />
-      )}
-      {b?.goal && (
-        <div className="border-b border-line px-5 py-2 text-[12px] text-text-2">
-          <span className="text-text-3">Goal · </span>
-          {b.goal}
-          {b.finished && <span className="text-success"> · finished: {b.finished}</span>}
-        </div>
-      )}
-      <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)_320px]">
-        <div className="min-h-0 overflow-y-auto p-3">
-          {error && <div className="p-3 text-danger">{error}</div>}
-          {b && b.items.length === 0 && (
-            <div className="p-3 text-text-3">
-              No work planned yet. Start an orchestration with{" "}
-              <span className="font-mono text-text-2">director orchestrate run --goal "…"</span>.
-            </div>
-          )}
-          {b &&
-            workTree(b.items).map(({ item, depth }) => (
-              <ItemRow
-                key={item.id}
-                item={item}
-                depth={depth}
-                workers={b.workers.filter((w) => w.item === item.id)}
-                busy={busy}
-                onApprove={() => act(client.workItem(project.id, item.id, "approve"))}
-                onCancel={() => act(client.workItem(project.id, item.id, "cancel"))}
-              />
-            ))}
-        </div>
-        <aside className="flex min-h-0 flex-col border-l border-line">
-          <div className="px-4 pb-1 pt-3 text-[11px] font-medium uppercase tracking-wide text-text-3">Messages</div>
-          <div className="max-h-[45%] min-h-0 overflow-y-auto px-4">
-            {b?.messages.length === 0 && <div className="text-[12px] text-text-3">None yet.</div>}
+          </div>
+          <aside className="hidden min-h-0 w-72 shrink-0 overflow-y-auto border-l border-line px-3 py-2 @2xl:block">
             {b?.messages
-              .slice()
+              .slice(-30)
               .reverse()
               .map((m) => (
-                <div key={m.id} className="py-1.5 text-[12px]">
+                <div key={m.id} className="py-1 text-[12px]">
                   <div className="font-mono text-[11px] text-text-3">
-                    {m.from} → {m.to} · {m.kind} · {ago(m.at)}
+                    {m.from} to {m.to} · {ago(m.at)}
                   </div>
                   <div className="line-clamp-3 whitespace-pre-wrap text-text-2">{m.body}</div>
                 </div>
               ))}
-          </div>
-          <div className="px-4 pb-1 pt-3 text-[11px] font-medium uppercase tracking-wide text-text-3">Events</div>
-          <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-3">
             {b?.events
-              .slice()
+              .slice(-60)
               .reverse()
               .map((e) => <EventLine key={e.seq} e={e} />)}
-          </div>
-          <div className="flex gap-2 border-t border-line p-3">
+          </aside>
+        </div>
+        <form
+          className="shrink-0 border-t border-line p-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            send();
+          }}
+        >
+          {bad && (
+            <div role="alert" className="mb-1.5 line-clamp-3 text-[12px] text-danger">
+              {bad}
+            </div>
+          )}
+          <div className="flex gap-1.5">
             <Input
-              value={message}
-              onChange={(e) => setMessage(e.target.value)}
-              placeholder="Tell the Orchestrator"
-              aria-label="Message to the Orchestrator"
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && message.trim() && !busy) {
-                  act(client.orchestratorSay(project.id, message.trim()).then(() => setMessage("")));
-                }
-              }}
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+              placeholder={busy ? "Tell it something" : "A goal for the team"}
+              aria-label={busy ? "Tell the Orchestrator" : "Goal for the Orchestrator"}
             />
-            <Button
-              variant="ghost"
-              size="sm"
-              aria-label="Send"
-              disabled={!message.trim() || busy}
-              onClick={() => act(client.orchestratorSay(project.id, message.trim()).then(() => setMessage("")))}
-            >
-              <Send />
+            <Button type="submit" size="icon" variant="ghost" aria-label="Send" disabled={!b || !text.trim() || act.busy}>
+              <CornerDownLeft />
             </Button>
           </div>
-        </aside>
+        </form>
       </div>
-    </div>
+      {setting && b && (
+        <SettingsDialog
+          board={b}
+          goal={busy ? "" : text.trim()}
+          onClose={() => setSetting(false)}
+          onSaved={(goal) => {
+            setSetting(false);
+            if (goal) void start(goal);
+            else void load();
+          }}
+        />
+      )}
+    </TileFrame>
   );
 }
 
-/** Where workers run: this computer and the user's connected machines. */
-function Places({
-  settings,
-  hosts,
-  busy,
-  onChange,
+/** Who plans, who works and where, and what has to pass. */
+function SettingsDialog({
+  board,
+  goal,
+  onClose,
+  onSaved,
 }: {
-  settings: OrchestratorSettings;
-  hosts: string[];
-  busy: boolean;
-  onChange: (machines: string[], here: boolean) => void;
+  board: OrchestratorBoard;
+  /** Typed before there was a model; it starts once this is saved. */
+  goal: string;
+  onClose: () => void;
+  onSaved: (goal: string) => void;
 }) {
+  const { client, project } = useGrid();
+  const known = useKnown(client);
+  const s = board.settings;
+  const [model, setModel] = useState(s.model ?? "");
+  const [worker, setWorker] = useState(s.worker_model ?? "");
+  const [most, setMost] = useState(String(s.max_workers));
+  const [ask, setAsk] = useState(s.require_approval);
+  const [checks, setChecks] = useState(s.integration_checks.join("\n"));
+  const [allowed, setAllowed] = useState(s.allowed_checks.join("\n"));
+  const [places, setPlaces] = useState({ machines: s.machines, work_here: s.work_here });
+  const [hosts, setHosts] = useState<string[]>([]);
+  const { busy, error, run } = useRequest();
+  usePoll(
+    useCallback(() => client.hosts().then((h) => setHosts(h.hosts.map((x) => x.name))), [client]),
+    60_000,
+  );
   // A machine that was disconnected since is shown, so it can be turned off.
-  const names = [...new Set([...hosts, ...settings.machines])];
-  const chip = (name: string | null, on: boolean) => {
-    const next = togglePlace(settings, name);
-    return (
-      <button
-        key={name ?? ""}
-        type="button"
-        aria-pressed={on}
-        disabled={busy || !next}
-        title={next ? undefined : "Workers need at least one place"}
-        onClick={() => next && onChange(next.machines, next.work_here)}
-        className={`rounded-full border px-2.5 py-0.5 text-[12px] disabled:cursor-default ${on ? "border-line bg-surface-2 text-text-1" : "border-line text-text-3 hover:text-text-2"}`}
-      >
-        {name ?? "This computer"}
-      </button>
-    );
-  };
+  const names = [...new Set([...hosts, ...s.machines])];
+  const n = Number(most);
+  const right = Number.isInteger(n) && n >= 1 && n <= 16;
   return (
-    <div className="flex flex-wrap items-center gap-2 border-b border-line px-5 py-2">
-      <span className="text-[12px] text-text-3">Workers run on</span>
-      {chip(null, settings.work_here)}
-      {names.map((n) => chip(n, settings.machines.includes(n)))}
-      {settings.machines.length > 0 && (
-        <span className="text-[12px] text-text-3">
-          They get the project's files. Model keys stay on this computer.
-        </span>
+    <Shell
+      title="Orchestrator"
+      text="It plans and supervises. Workers write the code, each in its own copy of the project."
+      action={goal ? "Save and start" : "Save"}
+      busy={busy}
+      disabled={!model.includes("/") || !right}
+      error={error}
+      onClose={onClose}
+      onAction={() =>
+        void run(async () => {
+          await client.orchestratorSet(project.id, {
+            model,
+            worker_model: worker,
+            max_workers: n,
+            require_approval: ask,
+            checks: linesOf(checks),
+            allowed_checks: linesOf(allowed),
+          });
+          if (places.work_here !== s.work_here || places.machines.join() !== s.machines.join()) {
+            await client.workerMachines(project.id, places.machines, places.work_here);
+          }
+          remember(model);
+          onSaved(goal);
+        })
+      }
+    >
+      <WhoField label="Model that plans" known={known} agents={false} value={model} onChange={setModel} />
+      <WhoField
+        label="Model of the workers"
+        known={known}
+        agents={false}
+        value={worker}
+        onChange={setWorker}
+        none="The same"
+      />
+      <Field
+        label="Workers at the same time"
+        type="number"
+        min={1}
+        max={16}
+        value={most}
+        onChange={(e) => setMost(e.target.value)}
+      />
+      {names.length > 0 && (
+        <fieldset>
+          <legend className="mb-1 text-[12px] text-text-2">Workers run on</legend>
+          {[null, ...names].map((name) => {
+            const on = name === null ? places.work_here : places.machines.includes(name);
+            const next = togglePlace(places, name);
+            return (
+              <label key={name ?? ""} className="flex items-center gap-2 py-0.5 text-text-1">
+                <input type="checkbox" checked={on} disabled={!next} onChange={() => next && setPlaces(next)} />
+                {name ?? "This computer"}
+              </label>
+            );
+          })}
+          <div className="mt-1 text-[11px] text-text-3">
+            Machines get the project's files. Model keys stay on this computer.
+          </div>
+        </fieldset>
       )}
-    </div>
+      <Lines
+        label="Checks before work is brought in"
+        value={checks}
+        onChange={setChecks}
+        placeholder="cargo test"
+        hint="One command a line."
+      />
+      <Lines
+        label="Checks it may give its workers"
+        value={allowed}
+        onChange={setAllowed}
+        placeholder="npm test"
+        hint="One command a line. It cannot run others."
+      />
+      <label className="flex items-center gap-2 text-text-1">
+        <input type="checkbox" checked={ask} onChange={(e) => setAsk(e.target.checked)} />
+        Ask me before work is brought in
+      </label>
+    </Shell>
   );
 }
 
@@ -234,77 +328,85 @@ function ItemRow({
   onCancel: () => void;
 }) {
   const look = workLook(item.status);
-  const cancellable = ["pending", "running", "awaiting_approval"].includes(item.status);
+  const last = workers.at(-1);
+  const stops = ["pending", "running", "awaiting_approval"].includes(item.status);
+  const touches = item.touches ?? [];
+  const beside = item.beside ?? [];
   return (
-    <div className="group rounded-[12px] px-3 py-2.5 hover:bg-surface-2" style={{ marginLeft: depth * 20 }}>
-      <div className="flex items-center gap-2">
-        {depth > 0 && <CornerDownRight className="size-3.5 shrink-0 text-text-3" />}
-        {item.status === "running" ? <PixelGlyph tone={look.tone} size={11} /> : <LiveDot tone={look.tone} />}
-        <span className="font-mono text-[11px] text-text-3">{item.id}</span>
-        <span className="line-clamp-1 flex-1 text-text-1">{item.title}</span>
-        <span className="shrink-0 text-[11px] text-text-2">{look.label}</span>
+    <div className="group rounded-[8px] px-2 py-1.5 hover:bg-surface-2" style={{ marginLeft: Math.min(depth, 4) * 12 }}>
+      <div className="flex items-center gap-2 text-[12px]">
+        {depth > 0 && <CornerDownRight className="size-3 shrink-0 text-text-3" />}
+        {item.status === "running" ? <PixelGlyph tone={look.tone} size={10} /> : <LiveDot tone={look.tone} />}
+        <span className="min-w-0 flex-1 truncate text-text-1" title={item.objective}>
+          {item.title}
+        </span>
+        <span className="shrink-0 text-[11px] text-text-3">{look.label}</span>
         {item.status === "awaiting_approval" && (
-          <Button size="sm" variant="default" disabled={busy} onClick={onApprove}>
+          <Button size="sm" variant="default" className="h-6" disabled={busy} onClick={onApprove}>
             <Check /> Approve
           </Button>
         )}
-        {cancellable && (
-          <Button
-            size="sm"
-            variant="ghost"
-            className="opacity-0 group-hover:opacity-100"
+        {stops && (
+          <button
+            type="button"
+            aria-label={`Cancel ${item.title}`}
             disabled={busy}
             onClick={onCancel}
-            aria-label={`Cancel ${item.id}`}
+            className="rounded-full p-0.5 text-text-3 opacity-0 outline-none hover:text-text-1 focus-visible:opacity-100 group-hover:opacity-100"
           >
-            <X />
-          </Button>
+            <X className="size-3" />
+          </button>
         )}
       </div>
-      <div className="mt-0.5 line-clamp-2 pl-5 text-[12px] text-text-3">{item.objective}</div>
-      <div className="mt-1 flex flex-wrap gap-x-3 pl-5 font-mono text-[11px] text-text-3">
-        <span>by {item.created_by}</span>
-        {item.depends_on.length > 0 && <span>after {item.depends_on.join(", ")}</span>}
-        <span>
-          {item.attempts} attempt{item.attempts === 1 ? "" : "s"}
-        </span>
-        {item.version && <span>version {item.version.slice(0, 12)}</span>}
-        <span>{ago(item.updated_at)}</span>
+      <div className="truncate pl-3.5 text-[11px] text-text-3">
+        {last?.machine && `on ${last.machine} · `}
+        {touches.length > 0 && <span className="font-mono">{touches.join(", ")}</span>}
+        {item.redone > 0 && ` · done again${beside.length ? ` after ${beside.join(", ")} landed` : ""}`}
       </div>
       {item.note && item.status !== "integrated" && (
         <div
-          className={`mt-1 line-clamp-2 pl-5 text-[12px] ${look.tone === "danger" ? "text-danger" : look.tone === "warning" ? "text-warning" : "text-text-3"}`}
+          className={`line-clamp-2 pl-3.5 text-[11px] ${look.tone === "danger" ? "text-danger" : look.tone === "warning" ? "text-warning" : "text-text-3"}`}
         >
           {item.note}
         </div>
       )}
-      {workers.map((w) => (
-        <div key={w.id} className="mt-1 flex items-center gap-2 pl-5 font-mono text-[11px] text-text-3">
-          <span className="shrink-0 text-text-2">{w.id}</span>
-          <span className="shrink-0">{w.status.replaceAll("_", " ")}</span>
-          {w.machine && <span className="shrink-0">on {w.machine}</span>}
-          {w.summary && <span className="line-clamp-1 font-sans">{w.summary}</span>}
-        </div>
-      ))}
     </div>
   );
 }
 
+/** What an event says where its name alone does not. */
+function said(e: BoardEvent): string {
+  const d = e.detail ?? {};
+  const text = (v: unknown) => (Array.isArray(v) ? v.join(", ") : typeof v === "string" ? v : "");
+  switch (e.kind) {
+    case "held":
+      return `waits for ${text(d.until)}: both change ${text(d.path)}`;
+    case "redone":
+      return `done again, ${text(d.beside) || "other work"} landed first`;
+    default:
+      return e.kind.replaceAll("_", " ");
+  }
+}
+
+const BAD = ["policy_violation", "task_failed", "integration_rejected"];
+const LOOK = ["conflict", "escalation", "deadlock", "outside_change", "machine_failed"];
+
 function EventLine({ e }: { e: BoardEvent }) {
-  const tone =
-    e.kind === "policy_violation" || e.kind === "task_failed" || e.kind === "integration_rejected"
-      ? "danger"
-      : e.kind === "conflict" || e.kind === "escalation" || e.kind === "deadlock" || e.kind === "outside_change" || e.kind === "machine_failed"
-        ? "warning"
-        : e.kind === "task_completed"
-          ? "success"
-          : "idle";
+  const tone: Tone = BAD.includes(e.kind)
+    ? "danger"
+    : LOOK.includes(e.kind)
+      ? "warning"
+      : e.kind === "task_completed"
+        ? "success"
+        : "idle";
   return (
-    <div className="flex items-center gap-2 py-0.5 text-[12px]">
+    <div className="flex items-center gap-2 py-0.5 text-[11px]">
       <LiveDot tone={tone} />
-      <span className="text-text-2">{e.kind.replaceAll("_", " ")}</span>
-      {e.item && <span className="font-mono text-[11px] text-text-3">{e.item}</span>}
-      <span className="ml-auto shrink-0 font-mono text-[11px] text-text-3">{ago(e.at)}</span>
+      <span className="min-w-0 truncate text-text-2" title={said(e)}>
+        {e.item && <span className="font-mono text-text-3">{e.item} </span>}
+        {said(e)}
+      </span>
+      <span className="ml-auto shrink-0 font-mono text-text-3">{ago(e.at)}</span>
     </div>
   );
 }

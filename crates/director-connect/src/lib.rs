@@ -7,16 +7,19 @@
 //! - Linear and Jira keys are the user's, in the OS keychain or the
 //!   environment, never in a file.
 //! - Everything here that reaches other people (push, open, merge, comment,
-//!   move) happens only when the user asks for exactly that.
+//!   move) happens only when the user asks for exactly that. A bot answers
+//!   on its own, but only people its owner listed, and only where they asked.
 //! - What comes back (titles, descriptions, comments) was written by other
 //!   people. It is shown, and handed to an agent only marked as such.
 
 pub mod accounts;
+pub mod channels;
 pub mod draft;
 pub mod forge;
 pub mod git;
 pub mod issues;
 mod jira;
+pub mod landing;
 mod linear;
 pub mod links;
 mod program;

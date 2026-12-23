@@ -3,25 +3,36 @@ import { useCallback, useEffect, useState } from "react";
 import { Segments, Shell, useRequest } from "@/components/form";
 import { PixelGlyph } from "@/components/glyph";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { TARGET_KEY, WhoField, remember, useKnown } from "@/components/who";
 import type { Client, GitAction, GitView, Project } from "@/lib/api";
 import { ago } from "@/lib/format";
 import { lanes, who } from "@/lib/review";
 import { Changes } from "@/views/review-changes";
 import { Issues } from "@/views/review-issues";
 import { Pulls } from "@/views/review-pulls";
-import { TARGET_KEY } from "@/views/tasks";
 
 export type Repo = { client: Client; project: string; workspace: string };
 type Tab = "changes" | "commits" | "pulls" | "issues";
 
 /** Review (ADR-051): what changed in the project's Git repository, comments
  *  on it that become one task, commits, pull requests and issues. */
-export function ReviewView({ client, project }: { client: Client; project: Project }) {
-  const [workspace, setWorkspace] = useState("");
+export function ReviewView({
+  client,
+  project,
+  start = "",
+  saved = false,
+}: {
+  client: Client;
+  project: Project;
+  /** The workspace to show first. */
+  start?: string;
+  /** All of its work is committed: that is where to look. */
+  saved?: boolean;
+}) {
+  const [workspace, setWorkspace] = useState(start);
   const [g, setG] = useState<GitView | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [tab, setTab] = useState<Tab>("changes");
+  const [tab, setTab] = useState<Tab>(saved ? "commits" : "changes");
   const [forcing, setForcing] = useState(false);
   const act = useRequest();
 
@@ -177,19 +188,20 @@ export function ReviewView({ client, project }: { client: Client; project: Proje
 
 /** Names who writes a draft or does the work: the same choice as a new
  *  task's, and remembered with it. */
-export function useTarget() {
+export function useTarget(client: Client) {
+  const known = useKnown(client);
   const [target, set] = useState(() => localStorage.getItem(TARGET_KEY) ?? "");
   const field = (
-    <Input
+    <WhoField
+      bare
+      label="Agent or model"
+      known={known}
       value={target}
-      onChange={(e) => {
-        set(e.target.value);
-        localStorage.setItem(TARGET_KEY, e.target.value.trim());
+      className="w-48"
+      onChange={(v) => {
+        set(v);
+        if (v) remember(v);
       }}
-      placeholder="codex or preset/model"
-      className="w-44 font-mono text-[12px]"
-      aria-label="Agent or model"
-      spellCheck={false}
     />
   );
   return { who: who(target), field };

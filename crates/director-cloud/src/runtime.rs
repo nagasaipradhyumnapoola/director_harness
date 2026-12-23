@@ -496,6 +496,15 @@ impl Runtime {
                 );
             }
         }
+        let news = crate::Notice {
+            title: crate::push::first_line(&job.objective, 120),
+            body: format!(
+                "{} on {}",
+                state.to_lowercase().replace('_', " "),
+                self.cfg.holder
+            ),
+            tag: format!("job:{}", job.id),
+        };
         self.cloud
             .complete(
                 &job.id,
@@ -510,7 +519,17 @@ impl Runtime {
                     cost_usd: cost,
                 },
             )
-            .await
+            .await?;
+        // The work is done and kept, whether or not a phone hears of it.
+        match self.cloud.notify_phones(&news).await {
+            Ok(t) => {
+                for why in t.failed {
+                    eprintln!("{} notifying {why}", Utc::now());
+                }
+            }
+            Err(e) => eprintln!("{} notifying: {e}", Utc::now()),
+        }
+        Ok(())
     }
 }
 

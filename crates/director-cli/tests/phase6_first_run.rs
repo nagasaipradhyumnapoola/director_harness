@@ -13,6 +13,13 @@ use axum::routing::post;
 use director_server::{Config, bind, serve};
 use serde_json::{Value, json};
 
+/// The program under test. `DIRECTOR_TEST_BIN` names it when the tests were
+/// built on another system than they run on.
+fn program() -> std::path::PathBuf {
+    std::env::var_os("DIRECTOR_TEST_BIN")
+        .map_or_else(|| env!("CARGO_BIN_EXE_director").into(), Into::into)
+}
+
 /// A model that writes the file when it may, then says so; with no write
 /// tool (the Advisor) it gives advice.
 async fn scripted(Json(req): Json<Value>) -> Json<Value> {
@@ -95,7 +102,7 @@ async fn s161_a_new_user_reaches_a_verified_result_through_the_app_api() {
 
     let (listener, state) = bind(Config {
         home: home.clone(),
-        exe: env!("CARGO_BIN_EXE_director").into(),
+        exe: program(),
         addr: "127.0.0.1:0".parse().expect("addr"),
         keys: Some(std::sync::Arc::new(
             director_providers::keys::MemoryKeys::default(),
@@ -240,7 +247,7 @@ async fn a_run_started_through_the_api_can_be_cancelled() {
 
     let (listener, state) = bind(Config {
         home: home.clone(),
-        exe: env!("CARGO_BIN_EXE_director").into(),
+        exe: program(),
         addr: "127.0.0.1:0".parse().expect("addr"),
         keys: Some(std::sync::Arc::new(
             director_providers::keys::MemoryKeys::default(),

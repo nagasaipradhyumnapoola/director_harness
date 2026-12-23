@@ -95,6 +95,7 @@ async fn write(
                 &AgentInvocation {
                     env: &[],
                     mcp: None,
+                    resume: None,
                     prompt: &prompt,
                     model: *model,
                     permissions: AgentPermissions::ReadOnly,

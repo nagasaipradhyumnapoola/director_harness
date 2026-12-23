@@ -121,8 +121,19 @@ pub struct Item {
     /// merged result before it reaches the project.
     pub checks: Vec<String>,
     pub depends_on: Vec<String>,
+    /// The files and folders it says it will change, or was seen to.
+    /// Items that share one never run at the same time.
+    #[serde(default)]
+    pub touches: Vec<String>,
     pub status: Status,
     pub attempts: u32,
+    /// How often it was done again because other work landed first.
+    /// Those attempts do not count against it.
+    #[serde(default)]
+    pub redone: u32,
+    /// Items whose work it met; their checks must still pass with it.
+    #[serde(default)]
+    pub beside: Vec<String>,
     pub depth: u32,
     /// The current or last worker.
     pub worker: Option<String>,
@@ -151,6 +162,9 @@ pub struct NewItem {
     /// Existing item ids or keys of the same batch.
     #[serde(default)]
     pub depends_on: Vec<String>,
+    /// Files and folders it will change, relative to the project.
+    #[serde(default)]
+    pub touches: Vec<String>,
 }
 
 /// A worker: one attempt at one item.
@@ -216,6 +230,9 @@ CREATE TABLE IF NOT EXISTS items (
   version TEXT,
   note TEXT,
   guidance TEXT,
+  touches TEXT NOT NULL DEFAULT '[]',
+  redone INTEGER NOT NULL DEFAULT 0,
+  beside TEXT NOT NULL DEFAULT '[]',
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -273,16 +290,44 @@ impl Board {
             .create_if_missing(true);
         let pool = director_core::sqlite::wal_pool(opts, 4).await?;
         sqlx::raw_sql(SCHEMA).execute(&pool).await?;
-        // Boards from before workers ran on other machines. Two programs may
-        // open one at the same time, so what counts is that it is there.
-        let has = "SELECT COUNT(*) FROM pragma_table_info('workers') WHERE name = 'machine'";
-        if sqlx::query_scalar::<_, i64>(has).fetch_one(&pool).await? == 0
-            && let Err(e) = sqlx::raw_sql("ALTER TABLE workers ADD COLUMN machine TEXT")
-                .execute(&pool)
-                .await
-            && sqlx::query_scalar::<_, i64>(has).fetch_one(&pool).await? == 0
-        {
-            return Err(e.into());
+        // Boards from before these were kept. Two programs may open one at the
+        // same time, so what counts is that it is there.
+        for (table, column, add) in [
+            (
+                "workers",
+                "machine",
+                "ALTER TABLE workers ADD COLUMN machine TEXT",
+            ),
+            (
+                "items",
+                "touches",
+                "ALTER TABLE items ADD COLUMN touches TEXT NOT NULL DEFAULT '[]'",
+            ),
+            (
+                "items",
+                "redone",
+                "ALTER TABLE items ADD COLUMN redone INTEGER NOT NULL DEFAULT 0",
+            ),
+            (
+                "items",
+                "beside",
+                "ALTER TABLE items ADD COLUMN beside TEXT NOT NULL DEFAULT '[]'",
+            ),
+        ] {
+            let has = || {
+                sqlx::query_scalar::<_, i64>(
+                    "SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?",
+                )
+                .bind(table)
+                .bind(column)
+                .fetch_one(&pool)
+            };
+            if has().await? == 0
+                && let Err(e) = sqlx::raw_sql(add).execute(&pool).await
+                && has().await? == 0
+            {
+                return Err(e.into());
+            }
         }
         Ok(Self { pool })
     }
@@ -369,6 +414,9 @@ impl Board {
             objective: row.get("objective"),
             checks: serde_json::from_str(&row.get::<String, _>("checks"))?,
             depends_on: deps,
+            touches: serde_json::from_str(&row.get::<String, _>("touches"))?,
+            redone: u32::try_from(row.get::<i64, _>("redone")).unwrap_or(0),
+            beside: serde_json::from_str(&row.get::<String, _>("beside"))?,
             status: row.get::<String, _>("status").parse()?,
             attempts: u32::try_from(row.get::<i64, _>("attempts")).unwrap_or(0),
             depth: u32::try_from(row.get::<i64, _>("depth")).unwrap_or(0),
@@ -433,6 +481,10 @@ impl Board {
                 existing.len() + batch.len()
             )));
         }
+        let touches = batch
+            .iter()
+            .map(|n| crate::claims::clean(&n.touches))
+            .collect::<Result<Vec<_>>>()?;
         let mut keys: BTreeMap<String, usize> = BTreeMap::new();
         for (i, n) in batch.iter().enumerate() {
             if n.title.trim().is_empty() || n.objective.trim().is_empty() {
@@ -498,7 +550,8 @@ impl Board {
             let n = &batch[i];
             let row = sqlx::query(
                 "INSERT INTO items (id, parent, created_by, title, objective, checks, status, \
-                 depth, created_at, updated_at) VALUES ('', ?, ?, ?, ?, ?, 'pending', ?, ?, ?) \
+                 depth, touches, created_at, updated_at) \
+                 VALUES ('', ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?) \
                  RETURNING n",
             )
             .bind(parent)
@@ -507,6 +560,7 @@ impl Board {
             .bind(n.objective.trim())
             .bind(serde_json::to_string(&n.checks)?)
             .bind(i64::from(depth))
+            .bind(serde_json::to_string(&touches[i])?)
             .bind(&now)
             .bind(&now)
             .fetch_all(&mut *tx)
@@ -704,7 +758,7 @@ impl Board {
         let Some(it) = self.item(id).await? else {
             return Err(OrchestratorError::Invalid(format!("no work item `{id}`")));
         };
-        if it.attempts >= cap {
+        if it.attempts.saturating_sub(it.redone) >= cap {
             return Err(OrchestratorError::Invalid(format!(
                 "`{id}` has had {} attempts; the limit is {cap}",
                 it.attempts
@@ -728,6 +782,32 @@ impl Board {
             self.update(id, Some(guidance), None).await?;
         }
         Ok(moved)
+    }
+
+    /// Puts an item whose work met other work back in line, to be done
+    /// again from the project as it is now. Returns whether it moved.
+    pub async fn redo(
+        &self,
+        id: &str,
+        guidance: &str,
+        note: &str,
+        touches: &[String],
+        beside: &[String],
+    ) -> Result<bool> {
+        let r = sqlx::query(
+            "UPDATE items SET status = 'pending', redone = redone + 1, guidance = ?, note = ?, \
+             touches = ?, beside = ?, updated_at = ? \
+             WHERE id = ? AND status IN ('running', 'approved')",
+        )
+        .bind(guidance)
+        .bind(note)
+        .bind(serde_json::to_string(touches)?)
+        .bind(serde_json::to_string(beside)?)
+        .bind(Utc::now().to_rfc3339())
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
+        Ok(r.rows_affected() == 1)
     }
 
     /// Pending items whose dependencies are all integrated, oldest first.
@@ -933,6 +1013,7 @@ mod tests {
             objective: format!("do {key}"),
             checks: vec![],
             depends_on: deps.iter().map(|d| (*d).to_owned()).collect(),
+            touches: vec![],
         }
     }
 

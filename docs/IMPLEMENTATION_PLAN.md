@@ -330,7 +330,7 @@ Status as of 2026-12-23:
 | Documentation | Compatibility matrix, acceptance map, backlog, security audit | `docs/COMPATIBILITY.md`, `docs/ACCEPTANCE.md`, `docs/BACKLOG.md` |
 | Compatibility matrix | Written from what the tests run | `docs/COMPATIBILITY.md` |
 | Regression suites | Every phase's exit tests run on every push on three systems | CI |
-| Final parity audit | 25 of 89 rows complete; the other 64 listed with their gaps | `docs/BACKLOG.md` |
+| Final parity audit | 34 of 89 rows complete; the other 55 listed with their gaps | `docs/BACKLOG.md` |
 | Reproducible benchmarks | The adapter and evaluation harness pin their tasks; a run needs keys and a container runtime | B-02 |
 
 ## Blocked on user

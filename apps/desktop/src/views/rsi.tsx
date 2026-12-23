@@ -1,220 +1,346 @@
-import { Play, Power } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
-import { PixelGlyph } from "@/components/glyph";
+import { Play, Power, Settings2, Square } from "lucide-react";
+import { useCallback, useState } from "react";
+import { Field, Lines, Segments, Shell, linesOf, useRequest } from "@/components/form";
 import { Button } from "@/components/ui/button";
-import type { Client, Project, RsiCandidate, RsiState } from "@/lib/api";
-import { ago } from "@/lib/format";
+import { DropdownMenuItem } from "@/components/ui/menu";
+import { WhoField, remember, useKnown } from "@/components/who";
+import type { RsiCandidate, RsiConfig, RsiState } from "@/lib/api";
+import { type Tone, ago } from "@/lib/format";
+import { same, usePoll } from "@/lib/hooks";
 import { candidateTone, verdictLine } from "@/lib/rsi";
+import { type Frame, TileFrame, useFault, useGrid } from "@/views/tile";
 
-/** RSI (spec §47–50): what it works towards, how far it got, what it tried
- *  and learned. It never changes the project: a kept candidate reaches it
- *  only when promoted here, after Director measures it again. */
-export function RsiView({ client, project }: { client: Client; project: Project }) {
+const KEPT = ["preserved", "recommended", "escalated"];
+
+/** RSI (spec §47–50), one of the agents on the grid: it tries to better one
+ *  measured thing. A kept candidate reaches the project only when applied
+ *  here, after Director measured it again. */
+export function RsiTile({ frame }: { frame: Frame }) {
+  const g = useGrid();
+  const { client, project } = g;
   const [r, setR] = useState<RsiState | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [setting, setSetting] = useState(false);
+  const act = useRequest();
+  const fault = useFault("rsi");
 
-  const load = useCallback(
-    () =>
-      client
-        .rsi(project.id)
-        .then((v) => {
-          setR(v);
-          setError(null);
-        })
-        .catch((e: Error) => setError(e.message)),
-    [client, project.id],
-  );
-  useEffect(() => {
-    void load();
-    const i = setInterval(() => void load(), 3000);
-    return () => clearInterval(i);
-  }, [load]);
+  const load = useCallback(async () => {
+    try {
+      const v = await client.rsi(project.id);
+      setR((old) => same(old, v));
+      setError(null);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }, [client, project.id]);
+  usePoll(load, 3000);
 
-  const act = (p: Promise<unknown>, said?: (v: unknown) => string) => {
-    setBusy(true);
-    setNote(null);
-    p.then((v) => {
-      if (said) setNote(said(v));
-      return load();
-    })
-      .catch((e: Error) => setError(e.message))
-      .finally(() => setBusy(false));
-  };
+  /** Does it, looks again, and says `told` of what came back. */
+  const does = <T,>(f: () => Promise<T>, told?: (v: T) => string) =>
+    void act.run(async () => {
+      setNote(null);
+      const v = await f();
+      if (told) setNote(told(v));
+      await Promise.all([load(), g.refresh()]);
+    });
 
   const c = r?.config;
-  if (r && !c) {
-    return (
-      <div className="p-6 text-text-3">
-        RSI is not set up for this project. Give it an objective and how to measure it:
-        <pre className="mt-3 font-mono text-[12px] text-text-2">
-          {'director rsi set --objective "…" --model <preset/model>\n'}
-          {'director rsi metric add speed --command "…" --number --primary\n'}
-          {"director rsi enable"}
-        </pre>
-      </div>
-    );
-  }
-  const strategies = r?.candidates.filter((k) => k.kind === "strategy") ?? [];
+  const now = g.runs.find((x) => x.what === "rsi" && x.status === "running");
+  const ways = r?.candidates.filter((k) => k.kind === "strategy" && k.status === "proposed") ?? [];
   const tried = r?.candidates.filter((k) => k.kind !== "strategy") ?? [];
+  const wait = tried.filter((k) => KEPT.includes(k.status)).length;
+  const last = r?.cycles[0];
+  const ended =
+    !r?.running && last?.ended_at ? `Last cycle ended ${ago(last.ended_at)}: ${last.stop ?? "stopped"}` : null;
+  const bad = act.error ?? error ?? fault;
+  const look: { tone: Tone; verb: string } = r?.running
+    ? { tone: "thinking", verb: "Trying" }
+    : wait
+      ? { tone: "warning", verb: `${wait} to apply` }
+      : { tone: "idle", verb: !r ? "" : c ? (c.enabled ? "Idle" : "Off") : "Not set up" };
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
-      <header className="flex items-center gap-3 border-b border-line px-5 py-3">
-        <PixelGlyph tone={r?.running ? "creating" : r?.valid ? "warning" : "idle"} size={14} />
-        <div className="min-w-0 flex-1">
-          <div className="text-[14px] font-semibold text-text-1">RSI</div>
-          <div className="truncate text-[12px] text-text-3">
-            {!c
-              ? "Reading…"
-              : `${c.objective} · ${c.enabled ? "on" : "off"}${r?.valid ? ` (not ready: ${r.valid})` : ""} · ${
-                  r?.mode === "orchestrated" ? "recommends to the Orchestrator" : "kept candidates wait for you"
-                }${r?.running ? " · a cycle is running" : ""}`}
-          </div>
-        </div>
-        {c && (
+    <TileFrame
+      frame={frame}
+      tone={look.tone}
+      title="RSI"
+      verb={look.verb}
+      actions={
+        c?.enabled && !r?.running ? (
+          <Button
+            size="sm"
+            className="h-6"
+            disabled={act.busy || !c.model || !!r?.valid}
+            onClick={() => does(() => client.rsiRun(project.id))}
+          >
+            <Play /> Run a cycle
+          </Button>
+        ) : now ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            className="h-6"
+            disabled={act.busy}
+            onClick={() => does(() => client.cancelRun(project.id, now.id))}
+          >
+            <Square /> Stop
+          </Button>
+        ) : undefined
+      }
+      menu={
+        c ? (
           <>
-            <Button
-              variant="ghost"
-              disabled={busy || !c.enabled || !c.model || r?.running}
-              title={c.model ? undefined : "RSI needs a model: director rsi set --model"}
-              onClick={() => act(client.rsiRun(project.id), () => "A cycle started; it shows in the runs.")}
-            >
-              <Play /> Run a cycle
-            </Button>
-            <Button
-              variant={c.enabled ? "ghost" : "default"}
-              disabled={busy}
-              onClick={() => act(client.rsiControl(project.id, c.enabled ? "disable" : "enable"))}
-            >
+            <DropdownMenuItem onSelect={() => setSetting(true)}>
+              <Settings2 /> Settings
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => does(() => client.rsiControl(project.id, c.enabled ? "disable" : "enable"))}>
               <Power /> {c.enabled ? "Turn off" : "Turn on"}
-            </Button>
+            </DropdownMenuItem>
           </>
+        ) : undefined
+      }
+    >
+      <div className="@container flex h-full flex-col text-[12px]">
+        {(bad ?? note ?? r?.valid) && (
+          <div
+            role="status"
+            className={`shrink-0 border-b border-line px-3 py-1.5 ${bad ? "text-danger" : note ? "text-text-2" : "text-warning"}`}
+          >
+            {bad ?? note ?? r?.valid}
+          </div>
         )}
-      </header>
-      {c && (
-        <div className="flex flex-wrap gap-x-5 gap-y-1 border-b border-line px-5 py-2 text-[12px] text-text-2">
-          {c.metrics.map((m) => {
-            const b = r?.baseline?.measurements.find((x) => x.metric === m.name);
-            const v = b?.values.length ? b.values.reduce((a, x) => a + x, 0) / b.values.length : null;
-            return (
-              <span key={m.name}>
-                <span className="text-text-3">{m.primary ? "primary " : m.mandatory ? "must hold " : ""}</span>
-                {m.name} <span className="font-mono">{v === null ? "–" : String(Math.round(v * 1000) / 1000)}</span>
-              </span>
-            );
-          })}
-          {r?.baseline && (
-            <span className="text-text-3">
-              baseline {ago(r.baseline.at)}
-              {r.fresh ? "" : " (taken under other metrics)"}
-            </span>
-          )}
-          <span className="text-text-3">
-            {c.held_out.length} held-out task{c.held_out.length === 1 ? "" : "s"} · up to {c.budget.max_iterations}{" "}
-            experiments a cycle
-          </span>
-        </div>
-      )}
-      {(error || note) && (
-        <div className={`border-b border-line px-5 py-2 text-[12px] ${error ? "text-danger" : "text-text-2"}`}>
-          {error ?? note}
-        </div>
-      )}
-      <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)_320px]">
-        <div className="min-h-0 overflow-y-auto p-3">
-          {r && tried.length === 0 && <div className="p-3 text-text-3">No candidates yet.</div>}
-          {tried.map((k) => (
-            <CandidateRow
-              key={k.id}
-              k={k}
-              busy={busy}
-              onPromote={(accept) =>
-                act(client.rsiPromote(project.id, k.id, accept), (v) => `Applied: ${(v as { applied: string }).applied}`)
-              }
-            />
-          ))}
-        </div>
-        <aside className="flex min-h-0 flex-col border-l border-line">
-          <div className="px-4 pb-1 pt-3 text-[11px] font-medium uppercase tracking-wide text-text-3">Strategy</div>
-          <div className="px-4 text-[12px] text-text-2">
-            {r?.strategy.trial ? (
-              <div>
-                On trial for {r.strategy.trial.cycles} cycle{r.strategy.trial.cycles === 1 ? "" : "s"}:{" "}
-                {r.strategy.trial.strategy.text}
+        {r && !c && (
+          <div className="p-3">
+            <p className="leading-relaxed text-text-3">
+              It betters one thing you can measure, by experiments in copies of the project. Nothing changes until you
+              apply it.
+            </p>
+            <Button size="sm" className="mt-2.5" onClick={() => setSetting(true)}>
+              Set it up
+            </Button>
+          </div>
+        )}
+        {c && (
+          <div className="shrink-0 border-b border-line px-3 py-1.5">
+            <div className="line-clamp-2 text-text-1">{c.objective}</div>
+            <div className="flex flex-wrap gap-x-3 text-text-3">
+              {c.metrics.map((m) => {
+                const found = r?.baseline?.measurements.find((x) => x.metric === m.name);
+                const v = found?.values.length ? found.values.reduce((a, x) => a + x, 0) / found.values.length : null;
+                return (
+                  <span key={m.name} title={m.command}>
+                    {m.name}{" "}
+                    <span className="font-mono text-text-2">
+                      {v === null ? "not measured" : String(Math.round(v * 1000) / 1000)}
+                    </span>
+                  </span>
+                );
+              })}
+              {r?.baseline && <span>measured {ago(r.baseline.at)}</span>}
+            </div>
+            {ended && (
+              <div className="truncate text-text-3" title={ended}>
+                {ended}
+              </div>
+            )}
+          </div>
+        )}
+        <div className="flex min-h-0 flex-1">
+          <div className="min-h-0 min-w-0 flex-1 overflow-y-auto p-1.5">
+            {c && tried.length === 0 && (
+              <div className="p-1.5 text-text-3">
+                {!r?.running && last?.ended_at && r?.lessons[0] ? `Nothing was tried. ${r.lessons[0].statement}.` : "No experiment yet."}
+              </div>
+            )}
+            {tried.map((k) => (
+              <CandidateRow
+                key={k.id}
+                k={k}
+                busy={act.busy}
+                onApply={(accept) =>
+                  does(
+                    () => client.rsiPromote(project.id, k.id, accept),
+                    (v) => `Applied: ${v.applied}`,
+                  )
+                }
+              />
+            ))}
+            {ways.map((k) => (
+              <div key={k.id} className="flex items-center gap-2 px-2 py-1.5">
+                <span className="min-w-0 flex-1 truncate text-text-2" title={k.hypothesis}>
+                  New way of working: {k.hypothesis.split("\n")[0]}
+                </span>
                 <Button
                   variant="ghost"
                   size="sm"
-                  disabled={busy}
-                  onClick={() => act(client.rsiStrategy(project.id, "stop"))}
+                  disabled={act.busy || !!r?.strategy.trial}
+                  onClick={() => does(() => client.rsiStrategy(project.id, "trial", k.id))}
+                >
+                  Try
+                </Button>
+              </div>
+            ))}
+            {r?.strategy.trial && (
+              <div className="flex items-center gap-2 px-2 py-1.5">
+                <span className="min-w-0 flex-1 truncate text-text-2" title={r.strategy.trial.strategy.text}>
+                  On trial: {r.strategy.trial.strategy.text}
+                </span>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  disabled={act.busy}
+                  onClick={() => does(() => client.rsiStrategy(project.id, "stop"))}
                 >
                   End trial
                 </Button>
               </div>
-            ) : r?.strategy.current ? (
-              <div>Kept: {r.strategy.current.text}</div>
-            ) : (
-              <div className="text-text-3">Its own judgement.</div>
             )}
-            {strategies
-              .filter((k) => k.status === "proposed")
-              .map((k) => (
-                <div key={k.id} className="flex items-start gap-2 py-1">
-                  <span className="min-w-0 flex-1">{k.hypothesis.split("\n")[0]}</span>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    disabled={busy || !!r?.strategy.trial}
-                    onClick={() => act(client.rsiStrategy(project.id, "trial", k.id))}
-                  >
-                    Try
-                  </Button>
+          </div>
+          {!!r?.lessons.length && (
+            <aside className="hidden min-h-0 w-72 shrink-0 overflow-y-auto border-l border-line px-3 py-2 @2xl:block">
+              <div className="pb-1 text-[11px] text-text-3">What it learned</div>
+              {r.lessons.map((l, i) => (
+                <div key={`${l.at}-${i}`} className="py-0.5 text-text-2">
+                  <span className={l.positive ? "text-success" : "text-warning"}>{l.positive ? "+ " : "− "}</span>
+                  {l.statement}
                 </div>
               ))}
-          </div>
-          <div className="px-4 pb-1 pt-3 text-[11px] font-medium uppercase tracking-wide text-text-3">Lessons</div>
-          <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-3">
-            {r?.lessons.map((l, i) => (
-              <div key={`${l.at}-${i}`} className="py-1 text-[12px]">
-                <span className={l.positive ? "text-text-3" : "text-warning"}>{l.positive ? "+ " : "− "}</span>
-                <span className="text-text-2">{l.statement}</span>
-              </div>
-            ))}
-          </div>
-        </aside>
+            </aside>
+          )}
+        </div>
       </div>
-    </div>
+      {setting && (
+        <SetupDialog
+          config={c ?? null}
+          onClose={() => setSetting(false)}
+          onSaved={() => {
+            setSetting(false);
+            void load();
+          }}
+        />
+      )}
+    </TileFrame>
   );
 }
 
-function CandidateRow({
-  k,
-  busy,
-  onPromote,
-}: {
-  k: RsiCandidate;
-  busy: boolean;
-  onPromote: (acceptEscalated: boolean) => void;
-}) {
-  const kept = k.status === "preserved" || k.status === "recommended";
-  const tone = candidateTone(k.status);
+function CandidateRow({ k, busy, onApply }: { k: RsiCandidate; busy: boolean; onApply: (accept: boolean) => void }) {
+  const escalated = k.verdict?.verdict === "escalate";
   return (
-    <div className="flex items-start gap-3 rounded-md px-3 py-2 hover:bg-surface-2">
-      <span className={`mt-1 size-2 shrink-0 rounded-full ${tone}`} aria-hidden />
+    <div className="flex items-start gap-2 rounded-[8px] px-2 py-1.5 hover:bg-surface-2">
+      <span className={`mt-1.5 size-1.5 shrink-0 rounded-full ${candidateTone(k.status)}`} aria-hidden />
       <div className="min-w-0 flex-1">
-        <div className="truncate text-[13px] text-text-1">{k.hypothesis.split("\n")[0]}</div>
-        <div className="truncate text-[12px] text-text-3">
-          {k.kind} · generation {k.generation} · {k.status}
+        <div className="truncate text-text-1" title={k.hypothesis}>
+          {k.hypothesis.split("\n")[0]}
+        </div>
+        <div className="truncate text-[11px] text-text-3">
+          {k.status}
           {k.verdict ? ` · ${verdictLine(k.verdict)}` : ""}
           {k.changed.length > 0 ? ` · ${k.changed.length} file${k.changed.length === 1 ? "" : "s"}` : ""}
         </div>
       </div>
-      {(kept || k.status === "escalated") && (
-        <Button variant="ghost" size="sm" disabled={busy} onClick={() => onPromote(k.verdict?.verdict === "escalate")}>
-          {k.verdict?.verdict === "escalate" ? "Accept and apply" : "Apply"}
+      {KEPT.includes(k.status) && (
+        <Button size="sm" className="h-6" disabled={busy} onClick={() => onApply(escalated)}>
+          {escalated ? "Accept and apply" : "Apply"}
         </Button>
       )}
     </div>
+  );
+}
+
+/** What it betters, how that is measured, and how far it may go. */
+function SetupDialog({
+  config: c,
+  onClose,
+  onSaved,
+}: {
+  config: RsiConfig | null;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const { client, project } = useGrid();
+  const known = useKnown(client);
+  const main = c?.metrics.find((m) => m.primary);
+  const [objective, setObjective] = useState(c?.objective ?? "");
+  const [model, setModel] = useState(c?.model ?? "");
+  const [measure, setMeasure] = useState(main?.command ?? "");
+  const [how, setHow] = useState<"pass" | "higher" | "lower">(
+    main ? (main.kind.type === "number" ? main.direction : "pass") : "higher",
+  );
+  const [must, setMust] = useState(
+    (c?.metrics ?? [])
+      .filter((m) => m.mandatory && !m.primary)
+      .map((m) => m.command)
+      .join("\n"),
+  );
+  const [protect, setProtect] = useState(c?.protected.join("\n") ?? "");
+  const [tries, setTries] = useState(c ? String(c.budget.max_iterations) : "");
+  const [minutes, setMinutes] = useState(c ? String(c.budget.max_minutes) : "");
+  const { busy, error, run } = useRequest();
+  const count = (t: string) => (t.trim() ? Number(t) : undefined);
+  const right = [tries, minutes].every((t) => !t.trim() || (Number.isInteger(Number(t)) && Number(t) > 0));
+  return (
+    <Shell
+      title="RSI"
+      text="It tries changes in copies of the project, measures each, and keeps what is better. You apply what you want."
+      action="Save"
+      busy={busy}
+      disabled={!objective.trim() || !model.includes("/") || !measure.trim() || !right}
+      error={error}
+      onClose={onClose}
+      onAction={() =>
+        void run(async () => {
+          await client.rsiSetup(project.id, {
+            objective: objective.trim(),
+            model,
+            measure: measure.trim(),
+            number: how !== "pass",
+            lower: how === "lower",
+            must_pass: linesOf(must),
+            protect: linesOf(protect),
+            max_iterations: count(tries),
+            max_minutes: count(minutes),
+          });
+          remember(model);
+          onSaved();
+        })
+      }
+    >
+      <Field
+        label="What should get better"
+        value={objective}
+        onChange={(e) => setObjective(e.target.value)}
+        placeholder="Make the parser faster"
+      />
+      <WhoField label="Model" known={known} agents={false} value={model} onChange={setModel} />
+      <Field
+        label="Command that measures it"
+        value={measure}
+        onChange={(e) => setMeasure(e.target.value)}
+        placeholder="node bench.js"
+      />
+      <Segments
+        label="How the measure is read"
+        value={how}
+        onChange={setHow}
+        options={[
+          ["higher", "Number, more is better"],
+          ["lower", "Number, less is better"],
+          ["pass", "Passes or fails"],
+        ]}
+      />
+      <Lines
+        label="Must keep passing"
+        value={must}
+        onChange={setMust}
+        placeholder="npm test"
+        hint="One command a line. A change that breaks one is never kept."
+      />
+      <Lines label="May not change" value={protect} onChange={setProtect} placeholder="tests/**" hint="One path a line." />
+      <div className="grid grid-cols-2 gap-3">
+        <Field label="Experiments a cycle" type="number" min={1} value={tries} onChange={(e) => setTries(e.target.value)} />
+        <Field label="Minutes a cycle" type="number" min={1} value={minutes} onChange={(e) => setMinutes(e.target.value)} />
+      </div>
+    </Shell>
   );
 }

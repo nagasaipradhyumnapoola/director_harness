@@ -3,6 +3,7 @@
 // the phone. Everything shown is set with textContent, never as HTML.
 
 import { sealer } from "./seal.js";
+import { isOn, possible, turnOff, turnOn } from "./push.js";
 
 const STORE = "director.pairing.v1";
 const $ = (id) => document.getElementById(id);
@@ -86,6 +87,16 @@ async function client(p) {
       if (r.status === 412) return "exists";
       if (!r.ok) throw new Error(`relay: ${r.status}`);
       return "created";
+    },
+    async put(rest, value) {
+      const key = base + rest;
+      const body = await s.seal(key, enc.encode(JSON.stringify(value)));
+      const r = await fetch(`/v1/o/${key}`, { method: "PUT", headers: auth, body });
+      if (!r.ok) throw new Error(`relay: ${r.status}`);
+    },
+    async remove(rest) {
+      const r = await fetch(`/v1/o/${base + rest}`, { method: "DELETE", headers: auth });
+      if (!r.ok && r.status !== 404) throw new Error(`relay: ${r.status}`);
     },
     async list(rest) {
       const r = await fetch(`/v1/list?prefix=${encodeURIComponent(base + rest)}`, { headers: auth, cache: "no-store" });
@@ -289,7 +300,47 @@ function renderJobs(views, open) {
   }
 }
 
+// The card that turns notifications on and off, or says what they need.
+async function notifications(api, device) {
+  $("push-card").hidden = false;
+  const note = $("push-note");
+  const btn = $("push");
+  if (!device || !possible()) {
+    note.textContent = !isSecureContext
+      ? "They need an https address for the relay."
+      : "On an iPhone, add this page to the Home Screen and pair it there.";
+    return;
+  }
+  let on = false;
+  const show = () => {
+    btn.hidden = false;
+    btn.textContent = on ? "Turn off" : "Turn on";
+    note.textContent = on ? "This phone hears when an agent is done or needs you." : "Hear when an agent is done or needs you.";
+  };
+  on = await isOn(api, device);
+  show();
+  btn.addEventListener("click", async () => {
+    btn.disabled = true;
+    try {
+      await (on ? turnOff(api, device) : turnOn(api, device));
+      on = !on;
+      show();
+    } catch (e) {
+      note.textContent = String(e.message || e);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+}
+
 async function main() {
+  $("pair-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const m = $("pair-link").value.trim().match(/#pair=[A-Za-z0-9_-]+$/);
+    if (!m) return island("Not a pairing link", "Director", "bad");
+    location.hash = m[0];
+    location.reload();
+  });
   const p = readPairing();
   if (!p) {
     $("unpaired").hidden = false;
@@ -478,12 +529,14 @@ async function main() {
     }
   });
 
-  $("forget").addEventListener("click", () => {
+  $("forget").addEventListener("click", async () => {
     if (!confirm("Unpair this phone? It forgets the project key; pair again from the computer.")) return;
+    if (possible() && p.device) await turnOff(api, p.device).catch(() => {});
     try { localStorage.removeItem(STORE); } catch {}
     location.reload();
   });
 
+  notifications(api, p.device).catch((e) => ($("push-note").textContent = String(e.message || e)));
   await refresh();
   setInterval(refresh, 5000);
 }

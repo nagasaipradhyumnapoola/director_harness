@@ -35,6 +35,10 @@ pub struct Config {
     /// Folders linked to the main checkout's, not copied.
     #[serde(default)]
     pub share: Vec<String>,
+    /// Run in a workspace before its work lands in the project: each must
+    /// pass on the merged result.
+    #[serde(default)]
+    pub checks: Vec<String>,
     /// Put before the workspace's name to make its branch.
     #[serde(default)]
     pub branch_prefix: Option<String>,
@@ -159,6 +163,48 @@ async fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
         ));
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// The right to add or remove a worktree of `repo`, one at a time whoever
+/// asks: git reads what it notes about the others, and fails on a note that
+/// is half written. Held until it is dropped.
+pub async fn turn(home: &Path, repo: &Path) -> Result<std::fs::File, String> {
+    let root = root(home, repo)?;
+    std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+    let f = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(root.with_extension("worktrees"))
+        .map_err(|e| e.to_string())?;
+    let until = tokio::time::Instant::now() + GIT * 2;
+    loop {
+        match f.try_lock() {
+            Ok(()) => return Ok(f),
+            Err(std::fs::TryLockError::Error(e)) => return Err(e.to_string()),
+            Err(std::fs::TryLockError::WouldBlock) if tokio::time::Instant::now() > until => {
+                return Err("another workspace is still being made".into());
+            }
+            Err(std::fs::TryLockError::WouldBlock) => {
+                tokio::time::sleep(Duration::from_millis(30)).await;
+            }
+        }
+    }
+}
+
+/// What git says of all worktrees. One that is being made at this moment
+/// can make it fail; then it is asked again.
+async fn listed(repo: &Path) -> Result<String, String> {
+    let args = ["worktree", "list", "--porcelain"];
+    for _ in 0..20 {
+        match git(repo, &args).await {
+            Err(e) if e.contains("commondir") => {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            done => return done,
+        }
+    }
+    git(repo, &args).await
 }
 
 /// A path the workspace file names, inside the main checkout.
@@ -308,6 +354,7 @@ pub async fn create(
     std::fs::create_dir_all(path.parent().unwrap_or(&path)).map_err(|e| e.to_string())?;
     let branch = format!("{}{name}", c.prefix());
     let p = path.to_string_lossy().into_owned();
+    let mine = turn(home, repo).await?;
     git(
         repo,
         &[
@@ -321,6 +368,7 @@ pub async fn create(
         ],
     )
     .await?;
+    drop(mine);
     let mut copied = Vec::new();
     for item in &c.copy {
         let (src, rel) = inside(repo, item)?;
@@ -363,7 +411,7 @@ pub async fn create(
 pub async fn list(home: &Path, repo: &Path) -> Result<Vec<Info>, String> {
     let r = root(home, repo)?;
     let r = r.canonicalize().unwrap_or(r);
-    let text = git(repo, &["worktree", "list", "--porcelain"]).await?;
+    let text = listed(repo).await?;
     let mut out = Vec::new();
     for block in text.split("\n\n") {
         let mut path = None;
@@ -414,6 +462,11 @@ pub async fn remove(
     force: bool,
 ) -> Result<Removed, String> {
     check_name(name)?;
+    if let Some(b) = crate::bots::owner_of(&crate::home::project_state_dir(home, repo), name) {
+        return Err(format!(
+            "{name} is the workspace of the bot {b}; remove the bot first"
+        ));
+    }
     let (c, text) = load(repo)?;
     let w = list(home, repo)
         .await?
@@ -443,6 +496,7 @@ pub async fn remove(
         args.push("--force");
     }
     args.extend(["--", p.as_str()]);
+    let _mine = turn(home, repo).await?;
     git(repo, &args).await?;
     let mut branch_deleted = false;
     if let Some(b) = w.branch.as_deref().filter(|_| !keep_branch) {

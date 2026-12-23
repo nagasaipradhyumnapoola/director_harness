@@ -7,6 +7,13 @@ use std::{path::PathBuf, time::Duration};
 use axum::{Json, routing::post};
 use serde_json::{Value, json};
 
+/// The program under test. `DIRECTOR_TEST_BIN` names it when the tests were
+/// built on another system than they run on.
+fn program() -> std::path::PathBuf {
+    std::env::var_os("DIRECTOR_TEST_BIN")
+        .map_or_else(|| env!("CARGO_BIN_EXE_director").into(), Into::into)
+}
+
 /// A worker model: writes notes.txt once, then reports.
 async fn scripted(Json(req): Json<Value>) -> Json<Value> {
     let wrote = req["messages"]
@@ -34,7 +41,7 @@ struct Env {
 
 impl Env {
     fn command(&self, args: &[&str]) -> tokio::process::Command {
-        let mut c = tokio::process::Command::new(env!("CARGO_BIN_EXE_director"));
+        let mut c = tokio::process::Command::new(program());
         c.arg("orchestrate")
             .args(args)
             .arg("--repo")
@@ -45,7 +52,7 @@ impl Env {
 
     /// Another `director` command on the same project, with JSON output.
     async fn other(&self, args: &[&str]) -> Value {
-        let out = tokio::process::Command::new(env!("CARGO_BIN_EXE_director"))
+        let out = tokio::process::Command::new(program())
             .args(args)
             .arg("--json")
             .arg("--repo")
@@ -220,7 +227,7 @@ async fn orchestrate_from_the_command_line() {
 
     // Its worker's calls are in the costs, and count once there is a price.
     let costs = async || {
-        let out = tokio::process::Command::new(env!("CARGO_BIN_EXE_director"))
+        let out = tokio::process::Command::new(program())
             .args(["costs", "--json"])
             .env("DIRECTOR_HOME", &env.home)
             .output()

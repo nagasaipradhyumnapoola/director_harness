@@ -1,18 +1,13 @@
-import { Play, Square } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { LiveDot, PixelGlyph } from "@/components/glyph";
-import { Button } from "@/components/ui/button";
-import { Input, Textarea } from "@/components/ui/input";
-import type { Client, DirectorEvent, Project, RunInfo, TaskRow } from "@/lib/api";
+import type { Client, DirectorEvent, Project, TaskRow } from "@/lib/api";
 import { ago, eventLine, stateLook } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 const KEEP = 200;
-export const TARGET_KEY = "director.run.target";
 
-/** The right rail: the project's tasks, a live activity timeline from the
- *  event stream, and a box to start a task. */
-export function TaskPanel({ client, project }: { client: Client; project: Project }) {
+/** Every task of the project, and what happens as it happens. */
+export function ActivityView({ client, project }: { client: Client; project: Project }) {
   const [tasks, setTasks] = useState<TaskRow[]>([]);
   const [events, setEvents] = useState<{ cursor: number; e: DirectorEvent }[]>([]);
   const [live, setLive] = useState(false);
@@ -48,10 +43,9 @@ export function TaskPanel({ client, project }: { client: Client; project: Projec
   );
 
   return (
-    <aside className="flex w-80 shrink-0 flex-col border-l border-line bg-surface-1">
-      <NewTask client={client} project={project} />
+    <div className="mx-auto flex h-full max-w-3xl flex-col">
       <div className="flex items-center justify-between px-4 pb-1 pt-3">
-        <span className="text-[11px] font-medium uppercase tracking-wide text-text-3">Tasks</span>
+        <span className="text-[11px] text-text-3">Tasks</span>
         <span className="text-[11px] text-text-3">{tasks.length}</span>
       </div>
       <div className="max-h-[34%] overflow-y-auto px-2">
@@ -80,7 +74,7 @@ export function TaskPanel({ client, project }: { client: Client; project: Projec
         })}
       </div>
       <div className="flex items-center justify-between px-4 pb-1 pt-4">
-        <span className="text-[11px] font-medium uppercase tracking-wide text-text-3">
+        <span className="text-[11px] text-text-3">
           Activity{focus ? " · this task" : ""}
         </span>
         <span className="flex items-center gap-1.5 text-[11px] text-text-3">
@@ -104,86 +98,6 @@ export function TaskPanel({ client, project }: { client: Client; project: Projec
           </div>
         ))}
       </div>
-    </aside>
-  );
-}
-
-function NewTask({ client, project }: { client: Client; project: Project }) {
-  const [running, setRunning] = useState<RunInfo[]>([]);
-  useEffect(() => {
-    const load = () =>
-      client
-        .runs(project.id)
-        .then((r) => setRunning(r.filter((x) => x.status === "running")))
-        .catch(() => {});
-    void load();
-    const t = setInterval(load, 2000);
-    return () => clearInterval(t);
-  }, [client, project.id]);
-  const [task, setTask] = useState("");
-  const [target, setTarget] = useState(() => localStorage.getItem(TARGET_KEY) ?? "");
-  const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
-  const [busy, setBusy] = useState(false);
-  const start = async () => {
-    const t = target.trim();
-    if (!task.trim() || !t || busy) {
-      setNote({ ok: false, text: "Describe the task and name an agent (codex) or a model (preset/model)." });
-      return;
-    }
-    setBusy(true);
-    localStorage.setItem(TARGET_KEY, t);
-    try {
-      const r = await client.startRun(project.id, { task, ...(t.includes("/") ? { model: t } : { agent: t }) });
-      setTask("");
-      setNote({ ok: true, text: `Started run ${r.run}.` });
-    } catch (e) {
-      setNote({ ok: false, text: (e as Error).message });
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <div className="border-b border-line p-3">
-      <Textarea
-        rows={2}
-        value={task}
-        placeholder={`New task in ${project.name}`}
-        onChange={(e) => setTask(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) void start();
-        }}
-      />
-      <div className="mt-2 flex gap-2">
-        <Input
-          value={target}
-          onChange={(e) => setTarget(e.target.value)}
-          placeholder="codex or preset/model"
-          className="font-mono text-[12px]"
-          aria-label="Agent or model"
-        />
-        <Button variant="default" onClick={() => void start()} disabled={busy}>
-          <Play /> Run
-        </Button>
-      </div>
-      {note && <div className={cn("mt-2 text-[12px]", note.ok ? "text-text-3" : "text-danger")}>{note.text}</div>}
-      {running.map((r) => (
-        <div key={r.id} className="mt-2 flex items-center gap-2 text-[12px]">
-          <PixelGlyph tone="creating" size={11} />
-          <span className="min-w-0 flex-1 truncate text-text-2">{r.task}</span>
-          <Button
-            size="sm"
-            variant="danger"
-            onClick={() =>
-              void client
-                .cancelRun(project.id, r.id)
-                .then(() => setRunning((old) => old.filter((x) => x.id !== r.id)))
-                .catch((e: Error) => setNote({ ok: false, text: e.message }))
-            }
-          >
-            <Square /> Stop
-          </Button>
-        </div>
-      ))}
     </div>
   );
 }

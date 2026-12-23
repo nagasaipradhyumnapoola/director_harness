@@ -549,3 +549,50 @@ Format: context → decision → consequences. Status `accepted` unless noted. D
   - **Who wrote a line** comes from Director's versions, which record the person or agent, not from Git's author, which is the same for both.
   - A server whose name does not say whether it is GitHub or GitLab is named once with `git config director.forge gitlab`.
 - **Consequences:** pull requests need `gh` or `glab` installed and signed in. Everything here was tested against stand-ins for GitHub, GitLab, Linear and Jira, and against real Git with a local remote; not yet against the real services (backlog R-08). Blame is as fine as the saved versions: lines changed by two authors between two versions belong to whoever saved the later one.
+
+## ADR-052 Bots, schedules and webhooks
+
+- **Date:** 2026-12-23. **Context:** Orca has bots that wait for work, on a schedule or asked from a chat, and connectors that reach them (matrix rows O-G03, O-H01 to O-H05). A bot reads what strangers write and may change code, so who can make it do what is the design.
+- **Decision:**
+  - **A bot is a folder in the project's private state**: a purpose, instructions (`SOUL.md`), a memory (`MEMORY.md`), a model or an agent, and a list of who may ask. A cloned repository cannot bring one. Only a model or an agent with a read-only mode can be a bot.
+  - **Every request is an item in a file of its own**, whoever made it: the owner, a schedule, a webhook, another bot, or a person on a chat. The server works through them one at a time for each bot; the command line can add one while it does.
+  - **Other people's words only look.** A run that has read anything the owner did not write gets no tool that changes something. It says what it would do, and does it once the owner has read that and said yes. One function decides this (`bots::may_edit`), and work handed on between bots keeps the mark. A bot that may change files does so in a workspace of its own, which the owner lands.
+  - **A bot asks to remember**; the owner decides on each thing it would like to keep.
+  - **Director asks the services; none can reach this computer.** Telegram, Slack and Discord with a key made for that bot, GitHub and Linear with the user's own login. Whoever is not on the bot's list is not answered; the owner sees who asked. An answer goes only to where the question came from.
+  - **Schedules** are cron lines, iCalendar recurrence rules, one time, or a webhook, each in its own timezone. A schedule asks a bot, starts an agent or a model, or runs an RSI cycle, and can go on in the agent's last session.
+  - **A webhook is signed** with a secret made for that one schedule, in the way GitHub signs, or Director's own way with a time in it. The check is made on the user's computer, also for calls that came through the project's relay: a relay can lose a call but not make one up. A call counts once. What it says is data, so what it starts only looks.
+  - **An import** of a Hermes or OpenClaw folder reads instructions, memory and schedules. Files that hold logins are never opened, lines that look like a secret are left out, and its schedules arrive paused.
+- **Consequences:** bots work while `director serve`, the service or the app runs. The relay sees the text of a webhook call, which the sender did not encrypt; use a relay of your own. A reply inside a Slack thread is not heard, only a message that starts one. Google mail and calendar are not connected. The services were tested against stand-ins (backlog R-09).
+
+## ADR-053 The inbox, and news outside the window
+
+- **Date:** 2026-12-23. **Context:** with several agents at work, what matters is who waits for the user (rows O-J01, O-J02, O-I11).
+- **Decision:**
+  - **Nothing is written when something happens.** The inbox is made from the journals, the bots' items, the schedules, the terminals and the landings, which already say it all. Only what was read and what stays silent is kept.
+  - **A terminal that rings its bell or sends a notice asks for the user**, as agent CLIs do when they wait. One that has a task typed but not sent says so.
+  - **The app** shows a system notification when its window is not in front, the number of unread entries on its icon, and a short sound. Agents' words are shown as plain text. A muted project stays in the list and tells nothing.
+  - **A paired phone is told by Web Push.** Its browser gives an address at its maker's push service; the phone leaves that address, sealed, in the project's cloud. Whoever has news encrypts it to the phone. The relay sees neither the news nor the address, and the push service sees only when something was sent. Only the push services of known browsers are called, so an address cannot point into a private network.
+- **Consequences:** an iPhone shows notifications only once the page is kept on its home screen, as Apple requires. Not yet tried with a real phone (backlog R-10).
+
+## ADR-054 Agents side by side without merge conflicts
+
+- **Date:** 2026-12-23. **Context:** the user runs six or seven agents on one project at once and does not want to solve a merge conflict, of any kind.
+- **Decision:**
+  - **Each agent has a workspace of its own**, a git worktree on its own branch. Nobody writes in the user's folder.
+  - **Collisions are seen before they matter.** `git merge-tree` merges any two pieces of work in git's store without touching a file, so the app marks agents that change the same lines while they still work.
+  - **Work lands one piece after another.** The newest project is merged into the workspace, the project's trusted checks run on the result, and the project then moves forward to exactly what was checked. Unsaved work of the user in a file that would change stops the landing before it starts.
+  - **What collides goes back to its own agent**, in its own terminal, with the files and what to do. It settles it in its workspace, where it knows what it meant, and the landing goes on by itself. The user's folder never holds a conflict marker. What it settled counts as settled even when others landed meanwhile; after three tries in vain the user is asked.
+  - **The Orchestrator** has each item name the files it will change; items that share one take turns. An item whose result does not merge, or breaks a check only together with another, is done again with the other's work in it. When two wishes cannot both hold, the first stays and the user is asked.
+  - **Director's own version store** takes many writers: whoever finds it locked waits, and the first to come starts the history for all. Workspaces are made one at a time, since git fails on its note about another that is half written.
+- **Consequences:** git 2.38 or newer is needed for landing. A conflict of meaning that no check notices is not found; the checks are what stands between two changes that merge cleanly and do not work together. The settling is done by a model and can be wrong, so it is checked like any other work.
+
+## ADR-055 One page of agents
+
+- **Date:** 2026-12-23. **Context:** the user wants to see all agents of a project at once, the Orchestrator and RSI among them, with no two buttons that do the same.
+- **Decision:**
+  - **The project's first page is a grid of tiles**, one for each agent at work: the Orchestrator, RSI, agent CLIs in terminals, and Director's own runs. The Orchestrator and RSI are two tiles like the others. The window decides how many stand side by side, from one to four; tiles can be dragged, sized, or fill the page, and the arrangement is kept for each project.
+  - **A finished run stays until it is put away, work that has not landed always stays**, and a bot is there only while it works.
+  - **Every action has one place.** What is about an agent is on its tile, what is about the project is in the tabs, what is about everything is in the sidebar. The search (Ctrl+K, or Ctrl+Shift+P in a terminal) finds all of it; Ctrl+P finds files, Alt and a number goes to a tile.
+  - Tiles are moved with pointer events: Tauri takes HTML5 drag and drop on Windows for files.
+  - A view that fails is shown as such in its own place, and the rest goes on.
+- **Consequences:** tabs inside a tile, and an editor beside a terminal, are not built (rows O-B07, O-B08).

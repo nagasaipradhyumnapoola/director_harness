@@ -133,7 +133,7 @@ function Detail({ repo, row, onStarted }: { repo: Repo; row: Issue; onStarted: (
   const [states, setStates] = useState<string[]>([]);
   const [comment, setComment] = useState("");
   const [note, setNote] = useState<string | null>(null);
-  const target = useTarget();
+  const target = useTarget(repo.client);
   const req = useRequest();
   const load = useCallback(
     () =>

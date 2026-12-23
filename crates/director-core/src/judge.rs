@@ -217,6 +217,7 @@ async fn ask_agent(
     let inv = AgentInvocation {
         env: &[],
         mcp: None,
+        resume: None,
         prompt: &prompt,
         model: a.model.as_deref(),
         permissions: AgentPermissions::ReadOnly,

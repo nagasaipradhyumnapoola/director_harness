@@ -33,6 +33,9 @@ Sources: the Orca parity matrix (`docs/ORCA_PARITY_MATRIX.md`, generated from it
 | R-06 | Desktop app on macOS and Linux | Installers built by CI; not opened by hand |
 | R-07 | Exported environment Dockerfile | Not built: Docker was not running |
 | R-08 | GitHub, GitLab, Linear and Jira (`director pr`, `issues`) | Stand-in `gh` and `glab`, stand-in servers |
+| R-09 | Bots on Telegram, Slack, Discord, GitHub and Linear | Stand-in servers and `gh` |
+| R-10 | Notifications on a phone | A stand-in push service, and the page's own JavaScript in Node |
+| R-11 | Six or seven real agent CLIs side by side in the app | Stand-in agents in real terminals and real Git workspaces |
 
 ## Spec acceptance tests without a passing test
 
@@ -41,7 +44,6 @@ Sources: the Orca parity matrix (`docs/ORCA_PARITY_MATRIX.md`, generated from it
 | A-133 | §133 Visual correctness | Needs the browser and design-mode work (O-E rows) |
 | A-136 | §136 Token efficiency | B-03 |
 | A-141 | §141 Universal agent operation | Agents, BYOK models and local models run in one project separately; no single test runs them together with shared knowledge |
-| A-157 | §157 Bots and automation | Automations are built; bots (O-H rows) are not |
 | A-162 | §162 Final Orca parity | The rows below |
 
 ## Orca parity rows not complete
@@ -52,7 +54,7 @@ Sources: the Orca parity matrix (`docs/ORCA_PARITY_MATRIX.md`, generated from it
 |---|---|---|
 | O-I08 | Store distribution of mobile apps | Web client meanwhile |
 
-### Missing (32)
+### Missing (24)
 
 | ID | Orca feature | Gap and plan |
 |---|---|---|
@@ -60,9 +62,6 @@ Sources: the Orca parity matrix (`docs/ORCA_PARITY_MATRIX.md`, generated from it
 | O-A06 | Antigravity accounts, per-account usage | Accounts once Antigravity documents a way to choose its folder |
 | O-A11 | Hibernation of idle agent terminals with auto-resume | Idle window per workspace; pause the process tree, resume the same session on return |
 | O-B04 | Multi-repo projects and task folders with aligned worktrees, unified source control | Project groups over several repositories with one coordinated workspace |
-| O-B05 | Quick Open | Command palette in the app |
-| O-B07 | Session restore: worktrees, splits, scrollback, focused tab | Persist the app layout and terminal scrollback |
-| O-B08 | Tabs, panes, splits, pinned boundaries, tab groups | Pane layout in the app |
 | O-C03 | OSC 52 clipboard, inline images, kitty keyboard protocol | xterm.js addons |
 | O-C04 | Drop files and screenshots into the terminal | Paste path or upload to remote host |
 | O-C05 | Themes, Ghostty and Warp theme import, contrast | Theme import into the dark style |
@@ -77,11 +76,6 @@ Sources: the Orca parity matrix (`docs/ORCA_PARITY_MATRIX.md`, generated from it
 | O-E05 | Memory Saver, share page as artifact | Tab sleep; export snapshot |
 | O-G04 | Desktop computer use via accessibility trees and screenshots | Computer-use tool on Windows (UI Automation), macOS (AX), Linux (AT-SPI) |
 | O-G05 | Mobile emulator control | Android emulator via `adb`; iOS simulator via `simctl` on macOS |
-| O-H01 | Bots: create, give a job, schedule, groups, step in | Bots on top of runs and automations |
-| O-H02 | Connectors: Slack, GitHub, Linear, Google, webhooks | Connectors through the user's own relay or runtime, never a Director-hosted service |
-| O-H03 | Import bots from other apps | Importer for persona, memory and schedules |
-| O-H05 | Bot use-case templates | Templates for the eight jobs |
-| O-I11 | Mobile push notifications | Push through the user's relay or Web Push |
 | O-J04 | Voice dictation | Local Whisper-class dictation into the composer |
 | O-J05 | Plugins | Plugin API for views and commands |
 | O-J06 | Floating workspace | Detachable workspace window |
@@ -89,7 +83,7 @@ Sources: the Orca parity matrix (`docs/ORCA_PARITY_MATRIX.md`, generated from it
 | O-J08 | Managed configuration via OS policies | Policy file per OS read at start, locking settings |
 | O-J13 | Localization | UI strings catalogue |
 
-### Partial (31)
+### Partial (30)
 
 | ID | Orca feature | Gap and plan |
 |---|---|---|
@@ -107,20 +101,19 @@ Sources: the Orca parity matrix (`docs/ORCA_PARITY_MATRIX.md`, generated from it
 | O-A17 | Agent status indicators and dashboard with filters | Dashboard over every running agent, local and remote |
 | O-A18 | Hand off a conversation to another agent | Handoff action between agents |
 | O-B03 | `orca.yaml`: setup, archive, terminal defaults, issue commands | Terminal defaults and issue commands |
+| O-B07 | Session restore: worktrees, splits, scrollback, focused tab | The page and tile last in use |
+| O-B08 | Tabs, panes, splits, pinned boundaries, tab groups | Tabs in a tile, and an editor beside a terminal |
 | O-B09 | Workspace status comments and card statuses from agents | `director` command for agents to post status to their task card |
 | O-C01 | xterm.js terminal with panes, tabs, search, link actions, copy context, reset | Split panes; links; copying a selection as context for a chat |
 | O-C07 | Resource Manager terminals, memory limits | Memory and processor use of terminals on other machines |
 | O-F05 | GitHub and GitLab PRs, stacked PRs, CI checks, issues, Projects, auto-merge | GitHub Projects in the app, and moving their cards |
 | O-F07 | Linear issues, boards, agent CLI | A board of the issues by state |
-| O-G03 | Scheduled automations: cron and RRULE, prechecks, missed-run grace, session reuse | RRULE schedules, session reuse, automations in the app |
-| O-H04 | Bot security: who can ask, untrusted content, secrets, revocation | Per-bot allowlist of requesters |
+| O-H02 | Connectors: Slack, GitHub, Linear, Google, webhooks | Google mail and calendar; replies inside a Slack thread |
 | O-I01 | Four ways to run: local, SSH, Remote Server, per-workspace Cloud VM | A machine per workspace; a run on a real account |
 | O-I02 | SSH targets: host-key check, passphrases, MFA, Kerberos, FIDO2, port forwarding, managed server, Windows hosts | Windows as an SSH host; MFA and hardware keys are left to `ssh` and untested |
 | O-I03 | Sessions survive app close; reconnect and restart | Reconnecting a terminal to a phone |
 | O-I04 | Remote Orca Server, `orca serve`, as a service, GPU, machine images | GPU; machine images |
 | O-I07 | iOS and Android apps: chat, files, diffs, source control, terminal, browser view, account switcher | Terminal in the web client (needs a live connection); store apps |
-| O-J01 | Activity inbox of completions, blocking states and previews | Inbox view with read state |
-| O-J02 | Notifications: pings, dock badge, sounds, per-workspace mute | OS notifications with mute rules |
 | O-J03 | Settings panes: general, appearance, chat, git, terminal, agents, MCP, accounts, browser, voice, SSH, servers, shortcuts, plugins, experimental | Settings arranged by task, per the UI brief |
 | O-J10 | Logs and troubleshooting | Log bundle export |
 | O-J12 | First session: three agents racing on one task, pick a winner | Race mode across different agent CLIs with side-by-side diffs |

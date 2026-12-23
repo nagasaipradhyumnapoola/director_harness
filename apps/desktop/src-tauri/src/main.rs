@@ -6,6 +6,8 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod attention;
+
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -215,8 +217,15 @@ fn embedded(
 
 fn main() {
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_notification::init())
         .invoke_handler(tauri::generate_handler![
-            connection, island_fit, show_main, quit, stay
+            connection,
+            island_fit,
+            show_main,
+            quit,
+            stay,
+            attention::notify,
+            attention::badge
         ])
         .setup(|app| {
             let (api, service) = start_api()?;

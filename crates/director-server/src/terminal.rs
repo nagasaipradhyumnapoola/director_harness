@@ -16,12 +16,13 @@ use director_agents::{detect, shim};
 use director_core::home::Project;
 use director_core::quick_commands::{self, QuickCommand};
 use director_core::secrets::{self, For, Place, Who};
+use director_core::worktrees;
 use director_terminal::{Attached, Event, Info, Size, Spec, TerminalError};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
-use super::{ApiError, ApiResult, AppState, PROTOCOL, project, project_id};
+use super::{ApiError, ApiResult, AppState, PROTOCOL, lanes, project, project_id};
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
@@ -167,6 +168,11 @@ struct Open {
     command: Option<String>,
     /// One of the user's machines, instead of this computer.
     host: Option<String>,
+    /// One of the project's workspaces, instead of the project's folder.
+    workspace: Option<String>,
+    /// Make that workspace first; without a name, it gets one.
+    #[serde(default)]
+    new_workspace: bool,
     /// The recipe's setup instead of a shell.
     setup: Option<Setup>,
     /// The most memory its programs may use together, in MB.
@@ -212,7 +218,7 @@ async fn open(
     State(s): State<AppState>,
     UrlPath(id): UrlPath<String>,
     Json(mut b): Json<Open>,
-) -> Result<Json<Info>, ApiError> {
+) -> ApiResult {
     let p = project(&s, &id)?;
     // A saved command is a shell that runs it; a saved launch, its agent.
     let mut saved: Option<(String, String)> = None;
@@ -233,6 +239,43 @@ async fn open(
             }
         }
     }
+    let named = b.workspace.take().filter(|w| !w.is_empty());
+    let mut made = None;
+    let place = if b.new_workspace || named.is_some() {
+        if b.host.is_some() || b.setup.is_some() {
+            return Err(ApiError::bad("a workspace is on this computer"));
+        }
+        let (name, _taken) = match named {
+            Some(n) => (n, None),
+            None => {
+                let like = b.agent.as_deref().unwrap_or("work");
+                let n = lanes::free_name(&s, &p, like).await?;
+                (n.as_str().to_owned(), Some(n))
+            }
+        };
+        let path = if b.new_workspace {
+            // Before the folder is there: an agent that is not installed
+            // would leave it behind.
+            here(&p, &b)?;
+            let c = worktrees::create(&s.0.home, &p.repo, &name, None)
+                .await
+                .map_err(ApiError::bad)?;
+            let path = c.workspace.path.clone();
+            made = Some(c);
+            path
+        } else {
+            super::review::folder(&s, &p, Some(&name)).await?
+        };
+        if let Some(asked) = b.prompt.as_mut().filter(|t| !t.trim().is_empty())
+            && let Some(note) = lanes::neighbours(&s, &p, &name).await
+        {
+            asked.push_str("\n\n");
+            asked.push_str(&note);
+        }
+        Some((name, path))
+    } else {
+        None
+    };
     let mut spec = match (&b.setup, &b.host) {
         (Some(set), _) => setup(&s, &p, set, b.size)?,
         (None, Some(h)) => on_host(&s, &p, h, &b)?,
@@ -252,12 +295,20 @@ async fn open(
             spec
         }
     };
+    if let Some((name, path)) = place {
+        spec.cwd = Some(plain(&path));
+        spec.place = Some(name);
+    }
     if let Some((name, c)) = saved {
         spec.title = name;
         spec.prefill = Some(c);
         spec.submit = true;
     }
-    Ok(Json(s.0.terminals.open(spec)?))
+    let mut v = json!(s.0.terminals.open(spec)?);
+    if let Some(c) = made {
+        v["created"] = json!(c);
+    }
+    Ok(Json(v))
 }
 
 async fn list_commands(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> ApiResult {
@@ -368,6 +419,7 @@ fn here(p: &Project, b: &Open) -> Result<Spec, ApiError> {
         submit: false,
         memory_limit: b.memory()?,
         here: true,
+        place: None,
     };
     if let Some(id) = &b.agent {
         let a = agent(id)?;
@@ -461,6 +513,7 @@ fn setup(s: &AppState, p: &Project, b: &Setup, size: Size) -> Result<Spec, ApiEr
         memory_limit: None,
         // The setup itself runs on the machine.
         here: b.host.is_none(),
+        place: None,
     })
 }
 
@@ -509,6 +562,7 @@ fn on_host(s: &AppState, p: &Project, host: &str, b: &Open) -> Result<Spec, ApiE
         submit: false,
         memory_limit: limit,
         here: false,
+        place: None,
     })
 }
 

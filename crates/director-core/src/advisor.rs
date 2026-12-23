@@ -739,7 +739,7 @@ pub fn mark_sent(thread: &mut Thread, index: usize, to: impl Into<String>) {
 }
 
 /// A git worktree on a new branch `director/side-<name>`, for a side agent,
-/// under `<state>/worktrees`.
+/// under `<state>/worktrees`. The caller has the turn (`worktrees::turn`).
 pub fn side_worktree(
     repo: &Path,
     state_dir: &Path,

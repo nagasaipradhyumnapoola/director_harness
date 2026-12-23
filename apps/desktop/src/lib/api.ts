@@ -23,10 +23,85 @@ export interface RunInfo {
   task: string;
   pid: number;
   log: string;
+  what: "task" | "bot" | "rsi" | "orchestrator";
+  /** The workspace it works in; without one, the project itself. */
+  place?: string;
+  model?: string;
+  agent?: string;
   started_at: string;
   status: "running" | "exited" | "cancelled";
   exit_code: number | null;
+  /** How the task ended, such as `VERIFIED`. */
+  end?: string;
+  ended_at?: string;
 }
+
+/** What a run said since the last look, and where to look on from. */
+export interface RunOutput {
+  run: RunInfo;
+  events: DirectorEvent[];
+  text: string[];
+  result: { state: string; summary: string; blocker: string | null } | null;
+  cursor: number;
+}
+
+/** One agent's workspace beside the others (ADR-054). */
+export interface Lane {
+  name: string;
+  path: string;
+  branch: string | null;
+  ahead: number;
+  behind: number;
+  files: string[];
+  unsaved: boolean;
+  /** Files that collide with the project as it is now. */
+  clash: string[];
+  meets: { with: string; files: string[]; clash: string[] }[];
+  trouble?: string;
+}
+export interface LandingStep {
+  phase: "landing" | "asked" | "landed" | "nothing" | "clash" | "failed" | "stopped";
+  detail: string;
+  prompt?: string;
+  at: string;
+}
+export interface Lanes {
+  lanes: Lane[];
+  landings: Record<string, LandingStep>;
+  /** Why there are none, as in a folder without git. */
+  unavailable?: string;
+}
+
+/** The inbox: what needs the user, went wrong or is done. */
+export interface InboxEntry {
+  id: string;
+  project: string;
+  project_name: string;
+  kind: "needs_you" | "problem" | "done";
+  source: "task" | "bot" | "automation" | "terminal" | "workspace";
+  /** The task, bot, automation, terminal or workspace it is about. */
+  of: string;
+  bot: string | null;
+  title: string;
+  detail: string;
+  at: string;
+  read: boolean;
+  muted: boolean;
+}
+export interface InboxSettings {
+  muted: string[];
+  sound: boolean;
+  needs_you: boolean;
+  problems: boolean;
+  done: boolean;
+}
+export interface Inbox {
+  unread: number;
+  needs_you: number;
+  entries: InboxEntry[];
+  settings: InboxSettings;
+}
+export type InboxCounts = { unread: number; needs_you: number };
 
 export interface IslandItem {
   project: string;
@@ -198,7 +273,25 @@ export type RsiVerdict =
   | { verdict: "preserve"; gain: number; notes: string[] }
   | { verdict: "reject"; reason: string }
   | { verdict: "escalate"; reason: string; gain: number };
-export type RsiMetric = { name: string; command: string; primary: boolean; mandatory: boolean };
+export type RsiMetric = {
+  name: string;
+  command: string;
+  primary: boolean;
+  mandatory: boolean;
+  kind: { type: "pass" } | { type: "number"; pattern?: string | null };
+  direction: "higher" | "lower";
+};
+export type RsiSetup = {
+  objective: string;
+  model: string;
+  measure: string;
+  number: boolean;
+  lower: boolean;
+  must_pass: string[];
+  protect: string[];
+  max_iterations?: number;
+  max_minutes?: number;
+};
 export type RsiConfig = {
   enabled: boolean;
   objective: string;
@@ -207,7 +300,7 @@ export type RsiConfig = {
   model: string | null;
   web_research: boolean;
   held_out: { task: string; checks: string[] }[];
-  budget: { max_iterations: number; max_generations: number; concurrency: number };
+  budget: { max_iterations: number; max_generations: number; concurrency: number; max_minutes: number };
 };
 export type RsiCandidate = {
   id: string;
@@ -230,6 +323,8 @@ export type RsiState = {
   fresh?: boolean;
   candidates: RsiCandidate[];
   lessons: { at: string; candidate: string | null; positive: boolean; statement: string }[];
+  /** The newest first; one that still runs has not ended. */
+  cycles: { id: string; started_at: string; ended_at?: string | null; stop?: string | null }[];
   strategy: { current: RsiStrategy | null; trial: { strategy: RsiStrategy; cycles: number } | null };
   mode?: "independent" | "orchestrated";
   running: boolean;
@@ -263,6 +358,12 @@ export type WorkItem = {
   version: string | null;
   note: string | null;
   guidance: string | null;
+  /** The paths it was planned to change. */
+  touches: string[];
+  /** How often it was done again because other work landed first. */
+  redone: number;
+  /** The work it was last done again for. */
+  beside: string[];
   created_at: string;
   updated_at: string;
 };
@@ -307,6 +408,8 @@ export type OrchestratorBoard = {
   settings: OrchestratorSettings;
   goal: string | null;
   finished: string | null;
+  /** The run that carries it, when this Director started it. */
+  run: string | null;
   items: WorkItem[];
   workers: WorkerRow[];
   events: BoardEvent[];
@@ -535,6 +638,11 @@ export type TerminalInfo = {
   here: boolean;
   /** Why Director ended it, when it did so on its own. */
   ended_because?: string;
+  ended_at?: string;
+  /** The workspace it works in; without one, the project itself. */
+  place?: string;
+  /** It rang or asked for the user since they last typed. */
+  attention?: { at: string; text: string };
 };
 /** What a terminal's programs use together. */
 export type Usage = { memory: number; cpu: number; processes: number };
@@ -564,6 +672,10 @@ export type NewTerminal = {
   host?: string;
   /** The recipe's setup instead of a shell, on a machine or here. */
   setup?: { host?: string; secrets: string[]; digest: string };
+  /** The workspace to work in. */
+  workspace?: string;
+  /** Make it first; without a name, it gets one. */
+  new_workspace?: boolean;
   /** The most memory its programs may use together. */
   memory_mb?: number;
   cols: number;
@@ -697,6 +809,124 @@ export type BlameLine = {
 };
 /** Who writes or works: a model, or an installed agent. */
 export type Who = { model: string } | { agent: string };
+
+/** A service people can ask a bot on. */
+export type Service = "telegram" | "slack" | "discord" | "github" | "linear";
+
+export type BotTemplate = {
+  id: string;
+  name: string;
+  purpose: string;
+  soul: string;
+  edits: boolean;
+  gather: string[];
+  schedule: [when: string, task: string] | null;
+  example: string;
+};
+
+export type BotFields = {
+  name: string;
+  purpose: string;
+  model?: string | null;
+  agent?: string | null;
+  edits: boolean;
+  checks?: string[];
+  /** Commands whose output it is shown. */
+  gather?: string[];
+  who_can_ask: string[];
+  max_minutes?: number | null;
+  max_cost_usd?: number | null;
+  template?: string | null;
+  enabled: boolean;
+};
+
+export type BotItem = {
+  id: string;
+  bot: string;
+  from: { by: "owner" } | { by: "schedule" | "webhook" | "bot" | "person"; who: string };
+  text: string;
+  data?: string;
+  state: "pending" | "active" | "needs_you" | "completed" | "failed" | "cancelled";
+  created_at: string;
+  updated_at: string;
+  /** Someone else's words are in it. */
+  outside: boolean;
+  approved: boolean;
+  run_id?: string;
+  task_id?: string;
+  verified: boolean;
+  answer?: string;
+  notes?: { at: string; owner: boolean; text: string }[];
+  undelivered?: string;
+  to_remember?: string[];
+};
+
+export type Bot = BotFields & {
+  channels?: { service: Service; chats?: string[]; url?: string }[];
+  created_at: string;
+  waiting: number;
+  active: BotItem | null;
+  needs_you: number;
+  last: BotItem | null;
+};
+
+export type BotLine = {
+  service: Service;
+  chats: string[];
+  url: string | null;
+  read_at: string | null;
+  error: string | null;
+  /** Who asked without being on its list. */
+  wants: { who: string; name: string; at: string }[];
+};
+
+export type RoomMember = { project: string; bot: string };
+export type Room = { name: string; members: RoomMember[] };
+
+export type BotDetail = Bot & {
+  items: BotItem[];
+  lines: BotLine[];
+  soul: string;
+  memory: string;
+  neighbours: RoomMember[];
+};
+
+export type BroughtBot = {
+  soul: string;
+  memory: string;
+  schedules: { name: string; schedule: string; tz: string | null; task: string }[];
+  left_out: string[];
+};
+
+export type Outcome = { at: string; what: string; run_id?: string; detail?: string };
+
+export type AutomationFields = {
+  name: string;
+  schedule: string;
+  tz?: string | null;
+  task?: string;
+  rsi?: boolean;
+  checks?: string[];
+  model?: string | null;
+  agent?: string | null;
+  bot?: string | null;
+  reuse_session?: boolean;
+  max_minutes?: number | null;
+  max_cost_usd?: number | null;
+  precheck?: string | null;
+  grace_minutes?: number;
+  enabled: boolean;
+};
+
+export type Automation = AutomationFields & {
+  next: string | null;
+  last?: Outcome;
+  history?: Outcome[];
+  hook?: { id: string; url?: string };
+};
+
+/** The secret is shown this once. */
+export type NewHook = { secret: string; url: string | null; no_relay: string | null; local: string };
 
 export class Client {
   constructor(readonly conn: Connection) {}
@@ -849,8 +1079,78 @@ export class Client {
   projects = () => this.call<Project[]>("GET", "/projects");
   addProject = (repo: string) => this.call<Project>("POST", "/projects", { repo });
   tasks = (project: string) => this.call<TaskRow[]>("GET", `/projects/${project}/tasks`);
-  startRun = (project: string, body: { task: string; model?: string; agent?: string; checks?: string[] }) =>
-    this.call<{ run: string; pid: number; log: string }>("POST", `/projects/${project}/runs`, body);
+  startRun = (
+    project: string,
+    body: {
+      task: string;
+      model?: string;
+      agent?: string;
+      checks?: string[];
+      workspace?: string;
+      new_workspace?: boolean;
+    },
+  ) => this.call<{ run: string; place: string | null }>("POST", `/projects/${project}/runs`, body);
+  runOutput = (project: string, run: string, after: number | null) =>
+    this.call<RunOutput>("GET", `/projects/${project}/runs/${run}/output${after === null ? "" : `?after=${after}`}`);
+  lanes = (project: string) => this.call<Lanes>("GET", `/projects/${project}/lanes`);
+  landLane = (project: string, name: string) =>
+    this.call<unknown>("POST", `/projects/${project}/lanes/${encodeURIComponent(name)}/land`, {});
+  /** With `force`, work that never landed goes too. */
+  removeLane = (project: string, name: string, force: boolean) =>
+    this.call<{ branch_deleted: boolean }>("POST", `/projects/${project}/lanes/${encodeURIComponent(name)}/remove`, {
+      force,
+    });
+  botTemplates = () => this.call<BotTemplate[]>("GET", "/bots/templates");
+  bots = (project: string) => this.call<Bot[]>("GET", `/projects/${project}/bots`);
+  bot = (project: string, name: string) => this.call<BotDetail>("GET", `/projects/${project}/bots/${name}`);
+  /** What is not given stays as it was. */
+  saveBot = (
+    project: string,
+    b: Partial<BotFields> & { name: string; soul?: string; new?: boolean; schedule?: boolean },
+  ) => this.call<Bot>("POST", `/projects/${project}/bots`, b);
+  removeBot = (project: string, name: string) =>
+    this.call<unknown>("POST", `/projects/${project}/bots/${name}/remove`, {});
+  botPapers = (project: string, name: string, p: { soul?: string; memory?: string }) =>
+    this.call<BotDetail>("POST", `/projects/${project}/bots/${name}/papers`, p);
+  botPeople = (project: string, name: string, p: { allow: string } | { deny: string }) =>
+    this.call<BotDetail>("POST", `/projects/${project}/bots/${name}/people`, p);
+  askBot = (project: string, name: string, text: string) =>
+    this.call<BotItem>("POST", `/projects/${project}/bots/${name}/ask`, { text });
+  botItem = (
+    project: string,
+    name: string,
+    item: string,
+    action: "reply" | "approve" | "cancel" | "remember" | "forget",
+    text = "",
+  ) => this.call<BotItem>("POST", `/projects/${project}/bots/${name}/items/${item}/${action}`, { text });
+  /** What a folder of another assistant holds, without bringing it. */
+  lookAtBot = (project: string, from: string) =>
+    this.call<{ found: BroughtBot }>("POST", `/projects/${project}/bots/import`, { from, name: "", look: true });
+  importBot = (project: string, b: { from: string; name: string; model?: string; agent?: string }) =>
+    this.call<{ bot: Bot; found: BroughtBot }>("POST", `/projects/${project}/bots/import`, b);
+  /** The key goes to the keychain and is never sent back. */
+  connectBot = (project: string, name: string, c: { service: Service; chats: string[]; url?: string; key?: string }) =>
+    this.call<{ service: Service; called: string }>("POST", `/projects/${project}/bots/${name}/channels`, c);
+  disconnectBot = (project: string, name: string, service: Service) =>
+    this.call<unknown>("POST", `/projects/${project}/bots/${name}/channels/${service}/remove`, {});
+  rooms = () => this.call<Room[]>("GET", "/rooms");
+  /** A room without members is gone. */
+  saveRoom = (r: Room) => this.call<Room[]>("POST", "/rooms", r);
+  automations = (project: string) => this.call<Automation[]>("GET", `/projects/${project}/automations`);
+  saveAutomation = (project: string, a: AutomationFields) =>
+    this.call<Automation>("POST", `/projects/${project}/automations`, a);
+  removeAutomation = (project: string, name: string) =>
+    this.call<unknown>("POST", `/projects/${project}/automations/${encodeURIComponent(name)}/remove`, {});
+  runAutomation = (project: string, name: string) =>
+    this.call<Outcome>("POST", `/projects/${project}/automations/${encodeURIComponent(name)}/run`, {});
+  makeHook = (project: string, name: string) =>
+    this.call<NewHook>("POST", `/projects/${project}/automations/${encodeURIComponent(name)}/hook`, {});
+  removeHook = (project: string, name: string) =>
+    this.call<unknown>("POST", `/projects/${project}/automations/${encodeURIComponent(name)}/hook/remove`, {});
+  inbox = () => this.call<Inbox>("GET", "/inbox");
+  inboxRead = (what: { ids: string[] } | { all: true }) => this.call<Inbox>("POST", "/inbox/read", what);
+  inboxSettings = (b: Partial<Omit<InboxSettings, "muted">> & { project?: string; muted?: boolean }) =>
+    this.call<InboxSettings>("POST", "/inbox/settings", b);
   runs = (project: string) => this.call<RunInfo[]>("GET", `/projects/${project}/runs`);
   cancelRun = (project: string, run: string) =>
     this.call<{ cancelled: string }>("POST", `/projects/${project}/runs/${run}/cancel`, {});
@@ -871,10 +1171,13 @@ export class Client {
       ...v,
       candidates: v.candidates ?? [],
       lessons: v.lessons ?? [],
+      cycles: v.cycles ?? [],
       strategy: v.strategy ?? { current: null, trial: null },
     }));
   rsiControl = (project: string, action: "enable" | "disable") =>
     this.call<{ enabled: boolean }>("POST", `/projects/${project}/rsi/control`, { action });
+  rsiSetup = (project: string, b: RsiSetup) =>
+    this.call<{ config: RsiConfig }>("POST", `/projects/${project}/rsi/setup`, b);
   rsiRun = (project: string) => this.call<RunInfo>("POST", `/projects/${project}/rsi/run`, {});
   rsiPromote = (project: string, candidate: string, accept_escalated: boolean) =>
     this.call<{ applied: string }>(
@@ -892,6 +1195,20 @@ export class Client {
       machines,
       work_here,
     });
+  /** With a goal; without one, the work on the board goes on. */
+  orchestratorStart = (project: string, goal?: string) =>
+    this.call<RunInfo>("POST", `/projects/${project}/orchestrator/start`, goal ? { goal } : {});
+  orchestratorSet = (
+    project: string,
+    b: {
+      model?: string;
+      worker_model?: string;
+      max_workers?: number;
+      require_approval?: boolean;
+      checks?: string[];
+      allowed_checks?: string[];
+    },
+  ) => this.call<{ settings: OrchestratorSettings }>("POST", `/projects/${project}/orchestrator/settings`, b);
   orchestratorSay = (project: string, message: string) =>
     this.call<{ sent: boolean }>("POST", `/projects/${project}/orchestrator/say`, { message });
   workItem = (project: string, item: string, action: "approve" | "cancel") =>
@@ -1039,7 +1356,13 @@ export class Client {
 
   stream(
     project: string | null,
-    on: { event?: (cursor: number, e: DirectorEvent) => void; status?: (s: Island) => void; open?: (up: boolean) => void },
+    on: {
+      event?: (cursor: number, e: DirectorEvent) => void;
+      status?: (s: Island) => void;
+      open?: (up: boolean) => void;
+      inbox?: (c: InboxCounts) => void;
+      notify?: (e: InboxEntry, sound: boolean) => void;
+    },
   ): () => void {
     let cursor = 0;
     let closed = false;
@@ -1058,12 +1381,18 @@ export class Client {
       ws.onmessage = (m) => {
         const v = JSON.parse(String(m.data)) as
           | { type: "event"; cursor: number; event: DirectorEvent }
-          | { type: "status"; status: Island };
+          | { type: "status"; status: Island }
+          | { type: "inbox"; inbox: InboxCounts }
+          | { type: "notify"; entry: InboxEntry; sound: boolean };
         if (v.type === "event") {
           cursor = nextCursor(cursor, v.cursor);
           on.event?.(v.cursor, v.event);
-        } else {
+        } else if (v.type === "status") {
           on.status?.(v.status);
+        } else if (v.type === "inbox") {
+          on.inbox?.(v.inbox);
+        } else if (v.type === "notify") {
+          on.notify?.(v.entry, v.sound);
         }
       };
       ws.onclose = () => {
