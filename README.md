@@ -1,8 +1,8 @@
 # Director
 
-A Rust-first AI coding-agent harness for people who build by describing what they want.
+Director is an AI coding workspace and command-line tool that helps developers turn a task description into verified changes. It can work with AI models and existing coding agents, manage tasks and check their results instead of trusting the agent's completion message.
 
-Director runs a deterministic kernel around the model. The model proposes; the kernel decides. Work is only marked done when a Completion Gate has evidence, tied to the exact version it checked, that every acceptance criterion passes.
+It uses a Rust-based runtime that marks work complete only when the required checks have evidence for the exact final version. The detailed setup and verification behavior are documented below.
 
 **Status: all twelve phases of the plan are built; the Orca parity rows still open are in [docs/BACKLOG.md](docs/BACKLOG.md), and Phase 1's benchmark evidence is pending.** The headless CLI runs tasks end to end with a native model loop or an external agent CLI, verifies them with checks bound to the exact workspace contents, judges requirements no command can check, diagnoses failures down to where they start, and reviews the change. A Tauri desktop app with a status island sits on the same runtime.
 
