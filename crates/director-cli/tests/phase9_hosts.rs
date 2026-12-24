@@ -489,6 +489,11 @@ async fn git_says_what_changed(laptop: &Laptop) {
 
 /// What a terminal's programs use there is known here, by its id.
 async fn a_terminal_there_is_measured(laptop: &Laptop) {
+    // Each test has a mark of its own: they run at once on one computer, and
+    // each ends all that has its mark.
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mark = format!("beef{:x}{n:02x}", std::process::id());
     let mut c = laptop.command(&[
         "host",
         "shell",
@@ -498,7 +503,7 @@ async fn a_terminal_there_is_measured(laptop: &Laptop) {
         "-c",
         "echo up; while :; do :; done",
     ]);
-    c.env("DIRECTOR_TERMINAL", "beef02")
+    c.env("DIRECTOR_TERMINAL", &mark)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -511,7 +516,7 @@ async fn a_terminal_there_is_measured(laptop: &Laptop) {
         let (ok, out, err) = laptop.run(&["host", "--json", "load", "box"]).await;
         assert!(ok, "{out} {err}");
         seen = serde_json::from_str(&out).expect("json");
-        if seen["terminals"]["beef02"]["cpu"]
+        if seen["terminals"][&mark]["cpu"]
             .as_f64()
             .is_some_and(|c| c > 0.0)
         {
@@ -519,7 +524,7 @@ async fn a_terminal_there_is_measured(laptop: &Laptop) {
         }
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     }
-    let u = &seen["terminals"]["beef02"];
+    let u = &seen["terminals"][&mark];
     assert!(u["memory"].as_u64().is_some_and(|m| m > 0), "{seen}");
     assert!(u["cpu"].as_f64().is_some_and(|c| c > 0.0), "{seen}");
     let c = &seen["computer"];
@@ -527,17 +532,11 @@ async fn a_terminal_there_is_measured(laptop: &Laptop) {
         c["memory_total"].as_u64() > c["memory_used"].as_u64(),
         "{seen}"
     );
+    let end = "for f in $(grep -l DIRECTOR_TERMINAL=MARK /proc/[0-9]*/environ 2>/dev/null); do \
+               d=${f%/environ}; kill \"${d#/proc/}\"; done"
+        .replace("MARK", &mark);
     let _ = laptop
-        .run(&[
-            "host",
-            "shell",
-            "box",
-            "--",
-            "sh",
-            "-c",
-            "for f in $(grep -l DIRECTOR_TERMINAL=beef02 /proc/[0-9]*/environ 2>/dev/null); do \
-             d=${f%/environ}; kill \"${d#/proc/}\"; done",
-        ])
+        .run(&["host", "shell", "box", "--", "sh", "-c", &end])
         .await;
     let _ = busy.kill().await;
 }
