@@ -79,6 +79,7 @@ const IN_WSL: &str = "wsl:";
 enum Admin {
     Ready,
     /// Windows has it, and its settings do not allow that.
+    #[cfg_attr(not(windows), expect(dead_code))]
     Off,
     /// Another system, where the user types `sudo` in any shell.
     None,
