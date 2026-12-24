@@ -505,7 +505,9 @@ async fn a_terminal_there_is_measured(laptop: &Laptop) {
         .kill_on_drop(true);
     let mut busy = c.spawn().expect("shell");
     let mut seen = Value::Null;
-    for _ in 0..20 {
+    // It is there once its shell is, which a busy machine takes a while for.
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(40);
+    while std::time::Instant::now() < until {
         let (ok, out, err) = laptop.run(&["host", "--json", "load", "box"]).await;
         assert!(ok, "{out} {err}");
         seen = serde_json::from_str(&out).expect("json");
@@ -515,6 +517,7 @@ async fn a_terminal_there_is_measured(laptop: &Laptop) {
         {
             break;
         }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     }
     let u = &seen["terminals"]["beef02"];
     assert!(u["memory"].as_u64().is_some_and(|m| m > 0), "{seen}");
