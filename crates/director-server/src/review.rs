@@ -27,9 +27,13 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/projects/{id}/git/draft", post(git_draft))
         .route("/projects/{id}/pulls", get(pulls).post(open_pull))
         .route("/projects/{id}/pulls/current", get(current_pull))
+        .route("/projects/{id}/pulls/places", get(pulls_by_place))
         .route("/projects/{id}/pulls/draft", post(draft_pull))
         .route("/projects/{id}/pulls/{number}/{action}", post(pull_do))
+        .route("/projects/{id}/boards", get(boards))
+        .route("/projects/{id}/boards/{number}", get(board).post(move_card))
         .route("/projects/{id}/issues", get(list_issues))
+        .route("/projects/{id}/issues/columns", get(issue_columns))
         .route("/projects/{id}/issues/{tracker}/{key}", get(show_issue))
         .route(
             "/projects/{id}/issues/{tracker}/{key}/{action}",
@@ -108,11 +112,15 @@ async fn git_status(
             .remove(b),
         None => None,
     };
+    let name = q.workspace.as_deref().unwrap_or_default();
     Ok(Json(json!({
         "status": st,
         "issue": link,
         "host": Host::of_repo(&git).await.ok(),
+        "owner": git.remote_url().await.ok().and_then(|u| Host::owner_of(&u)),
         "workspaces": worktrees::list(&s.0.home, &p.repo).await.unwrap_or_default(),
+        "together": groups::members(&s, &p, name)?,
+        "agent": groups::agent_name(&s, &p, name),
     })))
 }
 
@@ -342,6 +350,37 @@ async fn pulls(
     Ok(Json(json!({ "stack": stack(&all, &branch), "pulls": all })))
 }
 
+/// The newest pull request of each workspace's branch, by the workspace;
+/// that of the project's own folder under an empty name.
+async fn pulls_by_place(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> ApiResult {
+    let p = project(&s, &id)?;
+    let programs = Programs::on_path();
+    let forge = Forge::of(&programs, &p.repo, None).await?;
+    let all = forge.latest().await?;
+    let own = Git {
+        programs: &programs,
+        repo: &p.repo,
+    }
+    .status()
+    .await?
+    .branch;
+    let trees = worktrees::list(&s.0.home, &p.repo)
+        .await
+        .map_err(ApiError::bad)?;
+    let mut places: Vec<(String, String)> = trees
+        .into_iter()
+        .filter_map(|w| Some((w.name, w.branch?)))
+        .collect();
+    places.extend(own.map(|b| (String::new(), b)));
+    let found = places.into_iter().filter_map(|(place, branch)| {
+        let p = all.iter().find(|p| p.head == branch)?;
+        let v = json!({"number": p.number, "title": p.title, "url": p.url,
+                       "state": if p.draft && p.state == "open" { "draft" } else { &p.state }});
+        Some((place, v))
+    });
+    Ok(Json(Value::Object(found.collect())))
+}
+
 async fn current_pull(
     State(s): State<AppState>,
     UrlPath(id): UrlPath<String>,
@@ -441,6 +480,72 @@ async fn list_issues(
     Ok(Json(json!(
         i.list(tracker(&q.tracker)?, q.search.as_deref()).await?
     )))
+}
+
+/// What a board of the issues has for columns.
+async fn issue_columns(
+    State(s): State<AppState>,
+    UrlPath(id): UrlPath<String>,
+    Query(q): Query<IssueQuery>,
+) -> ApiResult {
+    let p = project(&s, &id)?;
+    let programs = Programs::on_path();
+    let trackers = Trackers::load(&s.0.home, s.0.keys.as_ref())?;
+    let i = Issues {
+        programs: &programs,
+        repo: &p.repo,
+        trackers: &trackers,
+    };
+    Ok(Json(json!(i.columns(tracker(&q.tracker)?).await?)))
+}
+
+#[derive(Deserialize)]
+struct Owner {
+    owner: String,
+}
+
+async fn boards(
+    State(s): State<AppState>,
+    UrlPath(id): UrlPath<String>,
+    Query(q): Query<Owner>,
+) -> ApiResult {
+    let p = project(&s, &id)?;
+    let programs = Programs::on_path();
+    let f = Forge::of(&programs, &p.repo, None).await?;
+    Ok(Json(json!(f.boards(&q.owner).await?)))
+}
+
+async fn board(
+    State(s): State<AppState>,
+    UrlPath((id, number)): UrlPath<(String, u64)>,
+    Query(q): Query<Owner>,
+) -> ApiResult {
+    let p = project(&s, &id)?;
+    let programs = Programs::on_path();
+    let f = Forge::of(&programs, &p.repo, None).await?;
+    let (columns, cards) =
+        tokio::try_join!(f.columns(&q.owner, number), f.cards(&q.owner, number))?;
+    let names: Vec<_> = columns.1.into_iter().map(|c| c.name).collect();
+    Ok(Json(json!({"columns": names, "cards": cards})))
+}
+
+#[derive(Deserialize)]
+struct MoveCard {
+    owner: String,
+    card: String,
+    to: String,
+}
+
+async fn move_card(
+    State(s): State<AppState>,
+    UrlPath((id, number)): UrlPath<(String, u64)>,
+    Json(b): Json<MoveCard>,
+) -> ApiResult {
+    let p = project(&s, &id)?;
+    let programs = Programs::on_path();
+    let f = Forge::of(&programs, &p.repo, None).await?;
+    f.move_card(&b.owner, number, &b.card, &b.to).await?;
+    Ok(Json(json!({})))
 }
 
 async fn show_issue(

@@ -219,6 +219,8 @@ else chmod "$(printf %o $((0666 & ~$(umask))))" "$t"; fi
 cat > "$t"
 [ "$(wc -c < "$t")" -eq "$2" ] || { echo "the upload was cut short" >&2; exit 1; }
 mv -f -- "$t" "$1"
+d=$(cd -- "$d" && pwd)
+printf '%s' "${d%/}/$(basename -- "$1")"
 "#;
 
 /// Goes before one of the above to keep it inside the folder `$1`: turns
@@ -664,13 +666,16 @@ printf '%s' "$f"
     }
 
     /// A command on the host that uses this terminal: a shell, or an agent's
-    /// own interface. `lent` is what [`Self::lend`] returned.
+    /// own interface. `lent` is what [`Self::lend`] returned, and `mark`
+    /// the id of the terminal here, by which [`Self::load`] knows what runs
+    /// in it.
     pub fn terminal(
         &self,
         dir: Option<&str>,
         argv: &[String],
         lent: Option<&str>,
         memory: Option<u64>,
+        mark: Option<&str>,
     ) -> Result<tokio::process::Command, HostError> {
         // A memory limit is a systemd scope of the user's: the kernel holds
         // what runs in it to the limit. Where that cannot be had, or the
@@ -683,7 +688,8 @@ if [ -n "$2" ]; then
   rm -f -- "$2"
 fi
 m=$3
-shift 3
+[ -z "$4" ] || export DIRECTOR_TERMINAL="$4"
+shift 4
 [ $# -gt 0 ] || set -- "${SHELL:-/bin/sh}" -l
 [ -n "$m" ] || exec "$@"
 cannot() { echo "this machine cannot limit a terminal's memory: $1" >&2; exit 1; }
@@ -695,9 +701,19 @@ got=$(scope sh -c 'cat "/sys/fs/cgroup$(sed -n "s/^0:://p" /proc/self/cgroup)/me
 exec systemd-run --user --scope --quiet -p MemoryMax="$m" -p MemorySwapMax=0 -- "$@"
 "#;
         let memory = memory.map(|m| m.to_string()).unwrap_or_default();
-        let mut args = vec![dir.unwrap_or(""), lent.unwrap_or(""), &memory];
+        let mark = mark.unwrap_or("");
+        let mut args = vec![dir.unwrap_or(""), lent.unwrap_or(""), &memory, mark];
         args.extend(argv.iter().map(String::as_str));
         self.command(SCRIPT, &args, true)
+    }
+
+    /// What the terminals opened there use, and the machine's memory. It
+    /// looks twice, a second apart, for the processor.
+    pub async fn load(&self) -> Result<crate::load::Load, HostError> {
+        let out = self
+            .ok(crate::load::LOOK, &[], b"", Duration::from_secs(30))
+            .await?;
+        Ok(crate::load::parse(&String::from_utf8_lossy(&out)))
     }
 
     /// Makes `port` of the host's loopback reachable at `local` on this
@@ -908,7 +924,8 @@ mv -f "$t" "$b"
             .await
     }
 
-    /// Writes a file on the host, only when all of it arrived. One that
+    /// Writes a file on the host, only when all of it arrived, and returns
+    /// its whole path. One that
     /// exists is replaced whole, or refused without `replace`. `root` is as
     /// in [`Host::list`].
     pub async fn write(
@@ -917,7 +934,7 @@ mv -f "$t" "$b"
         path: &str,
         bytes: &[u8],
         replace: bool,
-    ) -> Result<(), HostError> {
+    ) -> Result<String, HostError> {
         let size = bytes.len().to_string();
         let how = if replace { "replace" } else { "new" };
         // Without a project folder, `WRITE` makes the folders itself.
@@ -927,9 +944,10 @@ mv -f "$t" "$b"
         } else {
             INSIDE_FILE
         };
-        self.files((WRITE, locate), root, &[path, &size, how], bytes)
+        let at = self
+            .files((WRITE, locate), root, &[path, &size, how], bytes)
             .await?;
-        Ok(())
+        Ok(String::from_utf8_lossy(&at).into_owned())
     }
 
     /// Files in the folder `root` whose path holds `query`, or with
@@ -1048,6 +1066,20 @@ pub struct ServiceStatus {
 }
 
 impl Host {
+    /// What the installed `director` prints for `args`, for what is on the
+    /// machine itself and in no project copy.
+    pub async fn ask(&self, args: &[&str], limit: Duration) -> Result<Vec<u8>, HostError> {
+        const SCRIPT: &str = r#"
+b="$HOME/$1"
+shift
+[ -x "$b" ] || { echo "Director is not installed there (director host install)" >&2; exit 127; }
+exec "$b" "$@"
+"#;
+        let mut a = vec![BIN];
+        a.extend(args);
+        self.ok(SCRIPT, &a, b"", limit).await
+    }
+
     /// Runs the installed `director` in a project copy, with the secrets
     /// kept for `id` in its environment.
     pub async fn director(

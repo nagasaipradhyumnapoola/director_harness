@@ -13,21 +13,37 @@
 //! - Nothing proposed by the Advisor runs unless the request confirms it
 //!   and echoes the SHA-256 of the exact task text it showed.
 
+mod asleep;
 mod automations;
 mod bots;
 mod channels;
+mod chats;
+mod choices;
 mod cloud;
 mod dashboard;
+mod dictation;
+mod dropped;
+mod editor;
 mod environment;
 mod files;
+mod groups;
 mod handoff;
 mod inbox;
 mod lanes;
+mod load;
+mod mcp;
+mod panes;
+mod plugins;
 mod races;
 mod review;
 mod rsi;
 mod runs;
+mod said;
 mod terminal;
+pub mod usage;
+mod wsl;
+
+pub use cloud::show_page;
 
 use director_contracts::managed::Managed;
 use director_core::support;
@@ -117,6 +133,19 @@ struct Inner {
     /// The last automatic push of each project, by project id.
     auto: std::sync::Mutex<HashMap<String, cloud::AutoPush>>,
     terminals: director_terminal::Terminals,
+    /// What was last seen of the machines terminals are on.
+    loads: std::sync::Mutex<load::Loads>,
+    /// How its agents were started, to wake them.
+    asleep: std::sync::Mutex<asleep::Asleep>,
+    chats: chats::Chats,
+    /// Sign-ins to MCP servers that wait for the user, by server.
+    signing: std::sync::Mutex<HashMap<String, mcp::Signing>>,
+    /// Why what dictation needs could not be fetched.
+    dictation: std::sync::Mutex<Option<String>>,
+    /// The key in the address of each plugin's pages.
+    plugins: std::sync::Mutex<HashMap<String, String>>,
+    /// Held while the list of MCP servers is changed.
+    servers: std::sync::Mutex<()>,
 }
 
 /// Finished runs a server keeps listing: one that runs for weeks as a
@@ -267,7 +296,16 @@ pub async fn bind(cfg: Config) -> std::io::Result<(TcpListener, AppState)> {
         machines: Arc::default(),
         auto: std::sync::Mutex::default(),
         terminals: director_terminal::Terminals::default(),
+        loads: std::sync::Mutex::default(),
+        asleep: std::sync::Mutex::default(),
+        chats: chats::Chats::default(),
+        signing: std::sync::Mutex::default(),
+        dictation: std::sync::Mutex::default(),
+        plugins: std::sync::Mutex::default(),
+        servers: std::sync::Mutex::default(),
     }));
+    asleep::restore(&state);
+    chats::restore(&state);
     Ok((listener, state))
 }
 
@@ -298,12 +336,16 @@ pub async fn serve(
     let lines = tokio::spawn(channels::listen(state.clone()));
     let calls = tokio::spawn(channels::fetch_calls(state.clone()));
     let news = tokio::spawn(inbox::tell(state.clone()));
+    let rest = tokio::spawn(asleep::work(state.clone()));
     let terminals = state.0.terminals.clone();
-    let ending = terminals.clone();
+    let ending = state.clone();
     let shutdown = async move {
         shutdown.await;
+        // They are asleep when Director is back.
+        let _ = asleep::keep(&ending);
+        chats::end_all(&ending).await;
         // An open terminal is an open connection, which is waited for.
-        ending.close_all();
+        ending.0.terminals.close_all();
     };
     let r = axum::serve(listener, router(state))
         .with_graceful_shutdown(shutdown)
@@ -315,6 +357,7 @@ pub async fn serve(
     lines.abort();
     calls.abort();
     news.abort();
+    rest.abort();
     terminals.close_all();
     support::log(
         &home,
@@ -415,25 +458,42 @@ pub fn router(state: AppState) -> Router {
         .merge(automations::routes())
         .merge(bots::routes())
         .merge(channels::routes())
+        .merge(choices::routes())
         .merge(inbox::routes())
         .merge(lanes::routes())
+        .merge(mcp::routes())
+        .merge(panes::routes())
+        .merge(plugins::routes())
         .merge(races::routes())
         .merge(handoff::routes())
         .merge(cloud::routes())
         .merge(dashboard::routes())
+        .merge(dictation::routes())
+        .merge(dropped::routes())
+        .merge(editor::routes())
         .merge(environment::routes())
         .merge(files::routes())
+        .merge(groups::routes())
         .merge(review::routes())
         .merge(rsi::routes())
         .merge(runs::routes())
+        .merge(said::routes())
+        .merge(wsl::routes())
+        .merge(asleep::routes())
+        .merge(chats::routes())
         .merge(terminal::routes())
+        .merge(usage::routes())
         .layer(middleware::from_fn_with_state(state.clone(), log_refusals))
         .route("/managed", get(managed_policy))
         .route("/support", get(support_report))
         .layer(middleware::from_fn_with_state(state.clone(), require_token));
     Router::new()
         .route("/api/v1/health", get(health))
-        .nest("/api/v1", api.merge(channels::open_routes()))
+        .nest(
+            "/api/v1",
+            api.merge(channels::open_routes())
+                .merge(plugins::open_routes()),
+        )
         .layer(middleware::from_fn_with_state(state.clone(), require_host))
         .layer(cors)
         .with_state(state)
@@ -976,6 +1036,10 @@ struct RunOpts {
     label: Option<String>,
     /// It does a bot's request.
     bot: bool,
+    /// For an agent: the model it is told to use, and what it may do. What
+    /// the user chose for the agent, without them.
+    agent_model: Option<String>,
+    mode: Option<director_agents::settings::Mode>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1027,6 +1091,15 @@ async fn spawn_run_with(
     }
     if let Some(id) = &opts.session {
         args.push(format!("--agent-session={id}"));
+    }
+    if let Some(m) = &opts.agent_model {
+        director_agents::choices::check_model(m).map_err(ApiError::bad)?;
+        args.push(format!("--agent-model={m}"));
+    }
+    if let Some(m) = opts.mode.filter(|_| !opts.read_only) {
+        let full = m == director_agents::settings::Mode::Full;
+        let word = if full { "full" } else { "edits" };
+        args.push(format!("--agent-permissions={word}"));
     }
     if let Some(m) = opts.max_minutes {
         args.push(format!("--max-minutes={m}"));
@@ -1762,10 +1835,26 @@ struct SessionQuery {
     harness: Option<String>,
     q: Option<String>,
     limit: Option<usize>,
+    /// One of the user's machines, instead of this computer.
+    host: Option<String>,
+}
+
+/// Asks the Director on one of the user's machines about its sessions.
+async fn sessions_on(s: &AppState, host: &str, args: &[&str]) -> ApiResult {
+    let host = format!("--host={}", terminal::machine(host)?);
+    let mut all = vec!["sessions".to_owned(), "--json".into(), host];
+    all.extend(args.iter().map(|a| (*a).to_owned()));
+    cloud::director(s, all, Vec::new()).await
 }
 
 async fn sessions(State(s): State<AppState>, Query(q): Query<SessionQuery>) -> ApiResult {
     use director_agents::sessions::{Harness, all_sessions, matches};
+    if let Some(h) = &q.host {
+        return match q.q.as_deref() {
+            Some(text) => sessions_on(&s, h, &["search", "--", text]).await,
+            None => sessions_on(&s, h, &["list", "--limit=50"]).await,
+        };
+    }
     let hs: Vec<Harness> = match q.harness.as_deref() {
         None | Some("all") => Harness::ALL.to_vec(),
         Some(h) => vec![Harness::parse(h).ok_or_else(|| ApiError::bad("unknown harness"))?],
@@ -1775,14 +1864,17 @@ async fn sessions(State(s): State<AppState>, Query(q): Query<SessionQuery>) -> A
     let query = q.q.clone();
     let rows = tokio::task::spawn_blocking(move || {
         let scan = if query.is_some() { 400 } else { limit * 2 };
-        all_sessions(&hs, scan, Some(&home))
+        let found: Vec<_> = all_sessions(&hs, scan, Some(&home))
             .into_iter()
             .filter(|(s, _)| query.as_deref().is_none_or(|q| matches(s, q)))
             .take(limit)
-            .map(|(s, imported)| {
-                json!({"reference": s.summary.reference(), "summary": s.summary, "imported": imported})
-            })
-            .collect::<Vec<_>>()
+            .collect();
+        let of = terminal::projects_of(&s, found.iter().map(|(x, _)| x.summary.cwd.as_deref()));
+        let rows = found.iter().zip(of).map(|((x, imported), project)| {
+            json!({"reference": x.summary.reference(), "summary": x.summary,
+                   "imported": imported, "project": project})
+        });
+        rows.collect::<Vec<_>>()
     })
     .await
     .map_err(ApiError::internal)?;
@@ -1800,11 +1892,45 @@ async fn find_session(
         .map_err(ApiError::missing)
 }
 
-async fn session(State(s): State<AppState>, UrlPath(reference): UrlPath<String>) -> ApiResult {
+#[derive(Deserialize)]
+struct Where {
+    host: Option<String>,
+}
+
+async fn session(
+    State(s): State<AppState>,
+    UrlPath(reference): UrlPath<String>,
+    Query(q): Query<Where>,
+) -> ApiResult {
+    use director_agents::sessions;
+    if let Some(h) = &q.host {
+        let Json(mut v) = sessions_on(&s, h, &["show", "--", &reference]).await?;
+        let below = v["subagents"].take();
+        let m: Option<sessions::Summary> = serde_json::from_value(v["summary"].clone()).ok();
+        let command = m.filter(|m| m.parent.is_none()).and_then(|m| {
+            let agent = m.harness?.agent_id();
+            let args = sessions::resume_args(agent, &m.native_id)?;
+            Some(format!("{agent} {}", args.join(" ")))
+        });
+        return Ok(Json(json!({
+            "session": v,
+            "subagents": if below.is_null() { json!([]) } else { below },
+            "continuation": {"kind": "there", "command": command},
+        })));
+    }
     let found = find_session(&s, reference).await?;
-    let continuation = director_agents::sessions::plan_installed(&found.summary, None);
+    let (found, below) = tokio::task::spawn_blocking(move || {
+        let below: Vec<Value> = sessions::subagents(&found)
+            .iter()
+            .map(|b| json!({"reference": b.summary.reference(), "summary": b.summary}))
+            .collect();
+        (found, below)
+    })
+    .await
+    .map_err(ApiError::internal)?;
+    let continuation = sessions::plan_installed(&found.summary, None);
     Ok(Json(
-        json!({"session": found, "continuation": continuation}),
+        json!({"session": found, "subagents": below, "continuation": continuation}),
     ))
 }
 

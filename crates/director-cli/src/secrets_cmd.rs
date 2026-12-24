@@ -121,7 +121,7 @@ enum SecretsCommand {
     },
 }
 
-fn read_value(name: &str, from_env: Option<&str>) -> Result<String> {
+pub fn read_value(name: &str, from_env: Option<&str>) -> Result<String> {
     if let Some(var) = from_env {
         return std::env::var(var).with_context(|| format!("reading {var}"));
     }

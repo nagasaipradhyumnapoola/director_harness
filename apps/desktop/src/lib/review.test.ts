@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { countLines, fileTree, lanes, parseDiff, preview, who } from "./review";
+import { canPull, canPush, countLines, fileTree, lanes, parseDiff, parted, preview, standing, who } from "./review";
 
 describe("review", () => {
   it("numbers the lines of a diff, whatever they look like", () => {
@@ -75,6 +75,25 @@ describe("review", () => {
     expect(preview("a/B.PNG")).toEqual({ kind: "image", type: "image/png" });
     expect(preview("i.html")).toEqual({ kind: "page" });
     expect(preview("a.rs")).toBeNull();
+  });
+});
+
+describe("a branch and its remote one", () => {
+  const s = { branch: "main", head: "a1", upstream: "origin/main", ahead: 0, behind: 0 };
+  const can = (o: Partial<typeof s> | { upstream: null } | { head: null }) => {
+    const x = { ...s, ...o };
+    return [canPull(x), canPush(x), parted(x)];
+  };
+
+  it("is pulled, pushed or replaced, and only one of them", () => {
+    expect(can({})).toEqual([false, false, false]);
+    expect(can({ ahead: 2 })).toEqual([false, true, false]);
+    expect(can({ behind: 1 })).toEqual([true, false, false]);
+    expect(can({ ahead: 2, behind: 1 })).toEqual([false, false, true]);
+    expect(can({ upstream: null })).toEqual([false, true, false]);
+    expect(can({ upstream: null, head: null })).toEqual([false, false, false]);
+    expect(standing({ ...s, ahead: 2 })).toBe("2 to push, 0 to pull");
+    expect(standing({ ...s, upstream: null })).toBe("Not pushed yet");
   });
 });
 

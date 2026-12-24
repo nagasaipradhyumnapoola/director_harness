@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { asText, badName, crumbs, gitLook, join, MAX_SHOWN, size, split } from "./files";
+import { badName, crumbs, gitLook, join, size, split } from "./files";
 
 describe("files", () => {
   it("walks from the project down to a folder", () => {
@@ -10,13 +10,6 @@ describe("files", () => {
       { name: "src", path: "src" },
       { name: "a b", path: "src/a b" },
     ]);
-  });
-
-  it("shows text, and nothing that only looks like it", () => {
-    expect(asText(new TextEncoder().encode("café\n"))).toEqual({ text: "café\n" });
-    expect(asText(new Uint8Array([0xff, 0xfe, 0x41]))).toHaveProperty("why");
-    expect(asText(new Uint8Array([0x41, 0, 0x42]))).toHaveProperty("why");
-    expect(asText(new Uint8Array(MAX_SHOWN + 1).fill(65))).toHaveProperty("why");
   });
 
   it("writes sizes for people", () => {

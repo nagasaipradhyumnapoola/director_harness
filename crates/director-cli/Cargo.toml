@@ -29,9 +29,12 @@ director-providers = { version = "0.1.0", path = "../director-providers", defaul
 director-server = { version = "0.1.0", path = "../director-server", default-features = false }
 director-tools = { version = "0.1.0", path = "../director-tools" }
 director-vcs = { version = "0.1.0", path = "../director-vcs" }
+base64 = "0.22"
 chrono = "0.4.45"
+minisign-verify = "0.2"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
 rpassword = "7.5.5"
+semver = "1"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.10.9"

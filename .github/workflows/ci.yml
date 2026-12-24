@@ -92,7 +92,11 @@ jobs:
       - run: npm audit --omit=dev --audit-level=high
       - run: npm run typecheck
       - run: npm test
+      # No translation may reach the program instead of a person.
+      - run: npm run languages
       - run: npm run build
+      - run: node --test "scripts/*.test.mjs"
+        working-directory: .
 
   # The Tauri shell. Windows only: WebView2 ships with the runner, where
   # Linux would need the WebKitGTK stack installed first.

@@ -1,0 +1,948 @@
+//! Chats with agents in the app, over ACP (row O-A14, ADR-071).
+//!
+//! They belong to the server as terminals do. What was said is written to
+//! `<home>/server/chats`, and a chat is there again, asleep, when Director
+//! is back. The chats of one folder take turns, so that no two change its
+//! files at the same time.
+
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::time::Duration;
+
+use axum::extract::DefaultBodyLimit;
+use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
+use director_agents::chat::{
+    About, Chat, Head, Image, Launch, Launcher, Message, Reply, Status, Talk, program, seconds,
+    speaks,
+};
+use director_agents::mcp::To;
+use director_agents::settings::{self, Mode};
+use director_agents::{AgentSpec, find};
+use director_contracts::managed;
+use director_core::inbox::{Entry, Kind, Source};
+use director_core::secrets::{self, For, Place};
+use director_terminal::Size;
+
+use super::terminal::{self, Where, plain};
+use super::*;
+
+/// The most of one picture in base64, and the most of them in a message.
+const PICTURE: usize = 8 * 1024 * 1024;
+const PICTURES: usize = 6;
+const FILES: usize = 50;
+/// Changes that come faster are told as one.
+const PACE: Duration = Duration::from_millis(60);
+/// How long after a change it is written down.
+const WRITE: Duration = Duration::from_secs(1);
+
+pub(super) fn routes() -> Router<AppState> {
+    let limit = DefaultBodyLimit::max(PICTURE * PICTURES + 1024 * 1024);
+    Router::new()
+        .route("/projects/{id}/chats", get(list).post(open))
+        .route("/projects/{id}/chats/install", post(install))
+        .route("/projects/{id}/chats/past", get(past).post(go_on))
+        .route("/projects/{id}/chats/{chat}", post(act).layer(limit))
+        .route("/projects/{id}/chats/{chat}/files", get(files))
+        .route("/projects/{id}/chats/{chat}/attach", get(attach))
+        .route("/projects/{id}/chats/{chat}/terminal", post(to_terminal))
+        .route(
+            "/projects/{id}/terminals/{terminal}/chat",
+            post(from_terminal),
+        )
+}
+
+#[derive(Default)]
+pub(super) struct Chats {
+    open: std::sync::Mutex<BTreeMap<String, Arc<Chat>>>,
+    /// Of each folder: held by the chat that works in it.
+    turns: std::sync::Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>,
+    /// Held while the file of one is written or removed.
+    files: std::sync::Mutex<()>,
+}
+
+fn held<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn all(s: &AppState) -> Vec<Arc<Chat>> {
+    held(&s.0.chats.open).values().cloned().collect()
+}
+
+pub(super) fn heads(s: &AppState) -> Vec<Head> {
+    all(s).iter().map(|c| c.head()).collect()
+}
+
+pub(super) fn one(s: &AppState, project: &str, id: &str) -> Result<Arc<Chat>, ApiError> {
+    held(&s.0.chats.open)
+        .get(id)
+        .filter(|c| c.head().about.owner == project)
+        .cloned()
+        .ok_or_else(|| ApiError::missing(format!("no chat `{id}`")))
+}
+
+fn folder(s: &AppState) -> PathBuf {
+    server_dir(&s.0.home).join("chats")
+}
+
+fn write(s: &AppState, c: &Chat) -> std::io::Result<()> {
+    let t = c.talk();
+    let id = t.head.about.id.clone();
+    let _one = held(&s.0.chats.files);
+    // One that was closed meanwhile leaves nothing.
+    if !held(&s.0.chats.open).contains_key(&id) {
+        return Ok(());
+    }
+    let dir = folder(s);
+    std::fs::create_dir_all(&dir)?;
+    let (tmp, file) = (
+        dir.join(format!("{id}.tmp")),
+        dir.join(format!("{id}.json")),
+    );
+    std::fs::write(&tmp, serde_json::to_vec(&t)?)?;
+    std::fs::rename(&tmp, file)
+}
+
+/// Writes a chat down whenever it changed, until it is closed.
+async fn keeper(s: std::sync::Weak<Inner>, c: std::sync::Weak<Chat>) {
+    let Some(mut seen) = c.upgrade().map(|c| c.watch()) else {
+        return;
+    };
+    while seen.changed().await.is_ok() {
+        tokio::time::sleep(WRITE).await;
+        seen.borrow_and_update();
+        let (Some(s), Some(c)) = (s.upgrade().map(AppState), c.upgrade()) else {
+            return;
+        };
+        let written = tokio::task::spawn_blocking(move || {
+            if let Err(e) = write(&s, &c) {
+                support::log(&s.0.home, &format!("a chat was not written: {e}"));
+            }
+        });
+        let _ = written.await;
+    }
+}
+
+fn begin(s: &AppState, talk: Talk, now: bool) -> Arc<Chat> {
+    let a = &talk.head.about;
+    let (id, at) = (a.id.clone(), a.folder.clone());
+    let at = at.canonicalize().unwrap_or(at);
+    let turn = Arc::clone(held(&s.0.chats.turns).entry(at).or_default());
+    let c = Chat::open(talk, launcher(s), turn, now);
+    held(&s.0.chats.open).insert(id, Arc::clone(&c));
+    tokio::spawn(keeper(Arc::downgrade(&s.0), Arc::downgrade(&c)));
+    c
+}
+
+/// Brings back the chats of the last time, asleep.
+pub(super) fn restore(s: &AppState) {
+    let files = std::fs::read_dir(folder(s)).into_iter().flatten().flatten();
+    for f in files.map(|f| f.path()) {
+        if f.extension().is_none_or(|e| e != "json") {
+            continue;
+        }
+        let read = std::fs::read(&f).map_err(|e| e.to_string());
+        match read.and_then(|b| serde_json::from_slice::<Talk>(&b).map_err(|e| e.to_string())) {
+            Ok(t) => {
+                let a = &t.head.about;
+                if project(s, &a.owner).is_ok() && a.folder.is_dir() {
+                    begin(s, t, false);
+                }
+            }
+            Err(e) => support::log(&s.0.home, &format!("a chat cannot be read: {e}")),
+        }
+    }
+}
+
+/// Writes them all down and ends their programs, before Director ends.
+pub(super) async fn end_all(s: &AppState) {
+    for c in all(s) {
+        let _ = write(s, &c);
+        c.close().await;
+    }
+}
+
+/// Puts those to sleep that waited long enough.
+pub(super) async fn rest(s: &AppState, after: Duration) {
+    for c in all(s) {
+        let h = c.head();
+        let quiet = seconds().saturating_sub(h.at);
+        if h.status == Status::Idle && h.asks.is_empty() && quiet >= after.as_secs() {
+            let _ = c.sleep().await;
+        }
+    }
+}
+
+async fn close(s: &AppState, c: &Chat) {
+    let id = c.head().about.id;
+    held(&s.0.chats.open).remove(&id);
+    c.close().await;
+    let _one = held(&s.0.chats.files);
+    let _ = std::fs::remove_file(folder(s).join(format!("{id}.json")));
+}
+
+fn is_in(h: &Head, project: &str, place: &str) -> bool {
+    h.about.owner == project && h.about.place.as_deref() == Some(place)
+}
+
+/// The workspaces of a project that chats work in now.
+pub(super) fn places(s: &AppState, project: &str) -> Vec<String> {
+    let busy = heads(s).into_iter().filter(|h| h.status.is_busy());
+    let its = busy.filter(|h| h.about.owner == project);
+    its.filter_map(|h| h.about.place).collect()
+}
+
+/// Ends the programs in a workspace, which start again when needed.
+pub(super) async fn rest_in(s: &AppState, project: &str, place: &str) {
+    for c in all(s) {
+        if is_in(&c.head(), project, place) {
+            c.pause().await;
+        }
+    }
+}
+
+/// Closes those in a workspace that is gone.
+pub(super) async fn close_in(s: &AppState, project: &str, place: &str) {
+    for c in all(s) {
+        if is_in(&c.head(), project, place) {
+            close(s, &c).await;
+        }
+    }
+}
+
+/// The chat of a workspace that spoke last.
+pub(super) fn last_in(s: &AppState, project: &str, place: &str) -> Option<Arc<Chat>> {
+    let its = all(s).into_iter().map(|c| (c.head(), c));
+    its.filter(|(h, _)| is_in(h, project, place))
+        .max_by_key(|(h, _)| h.at)
+        .map(|(_, c)| c)
+}
+
+/// Has it do `text`, and waits until it is done or asks for the user.
+/// Whether it got to the end.
+pub(super) async fn ask(c: &Chat, text: String, most: Duration) -> bool {
+    let m = Message {
+        text,
+        ..Message::default()
+    };
+    let mut seen = c.watch();
+    if c.say(m, false).is_err() {
+        return false;
+    }
+    let done = seen.wait_for(|_| {
+        let h = c.head();
+        h.paused || (!h.status.is_busy() && c.waiting() == 0)
+    });
+    matches!(tokio::time::timeout(most, done).await, Ok(Ok(_))) && c.head().status == Status::Idle
+}
+
+/// What a chat's program is started with, made anew each time. It holds no
+/// server: that holds the chat.
+fn launcher(s: &AppState) -> Launcher {
+    let s = Arc::downgrade(&s.0);
+    Box::new(move |a| {
+        let s = s.upgrade().map(AppState).ok_or("Director ends")?;
+        launch(&s, a).map_err(|e| e.1)
+    })
+}
+
+fn agent(id: &str, full: bool) -> Result<&'static AgentSpec, ApiError> {
+    managed::check_agent(id, full).map_err(ApiError::refused)?;
+    find(id)
+        .filter(|a| speaks(a.id).is_some())
+        .ok_or_else(|| ApiError::bad(format!("no agent `{id}` that talks in the app")))
+}
+
+fn exe(a: &AgentSpec) -> Result<PathBuf, ApiError> {
+    program(a).ok_or_else(|| {
+        let more = speaks(a.id).and_then(|s| s.install);
+        ApiError::bad(match more {
+            Some(i) => format!("{} talks in the app through a program: {i}", a.name),
+            None => format!("{} is not installed here", a.name),
+        })
+    })
+}
+
+fn launch(s: &AppState, a: &About) -> Result<Launch, ApiError> {
+    let spec = agent(&a.agent, a.permissions == Mode::Full)?;
+    let p = project(s, &a.owner)?;
+    let given = secrets::env(&p.state_dir, s.0.keys.as_ref(), For::Agent, Place::Here);
+    let mut env: Vec<(String, OsString)> = given
+        .map_err(ApiError::bad)?
+        .into_iter()
+        .map(|(k, v)| (k, v.into()))
+        .collect();
+    env.extend(a.account.iter().map(|(k, d)| (k.clone(), d.into())));
+    env.push(("DIRECTOR_HOME".into(), s.0.home.clone().into()));
+    if let Some(dir) = terminal::with_director(&s.0.exe) {
+        let old = std::env::var_os("PATH").unwrap_or_default();
+        if let Ok(all) = std::env::join_paths(std::env::split_paths(&old).chain([dir])) {
+            env.push(("PATH".into(), all));
+        }
+    }
+    let to = To {
+        agent: spec.id,
+        project: Some(&a.owner),
+    };
+    let servers = director_agents::mcp::load(&s.0.home).map_err(ApiError::bad)?;
+    Ok(Launch {
+        exe: exe(spec)?,
+        args: speaks(spec.id)
+            .map(|x| x.args.iter().map(|a| (*a).to_owned()).collect())
+            .unwrap_or_default(),
+        env,
+        servers: servers.given(&plain(&s.0.exe), &s.0.home, to).servers,
+    })
+}
+
+/// The account `agent` runs as from now on.
+fn account(s: &AppState, agent: &str) -> Result<Option<(String, PathBuf)>, ApiError> {
+    let v = settings::launch_env(&s.0.home, agent).map_err(ApiError::bad)?;
+    Ok(v.into_iter().next().map(|(k, d)| (k, d.into())))
+}
+
+fn new_id() -> Result<String, ApiError> {
+    let mut raw = [0u8; 8];
+    getrandom::fill(&mut raw).map_err(ApiError::internal)?;
+    Ok(raw.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+async fn list(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> ApiResult {
+    project(&s, &id)?;
+    let mut v = heads(&s);
+    v.retain(|h| h.about.owner == id);
+    v.sort_by_key(|h| (h.about.started_at, h.about.id.clone()));
+    // What each can be set to is told to whoever looks at it.
+    for h in &mut v {
+        h.settings.clear();
+        h.commands.clear();
+    }
+    Ok(Json(json!(v)))
+}
+
+/// What the user set in the newest chat with `agent`, such as its model. A
+/// mode, such as planning, was for that one alone.
+fn set_last(s: &AppState, agent: &str) -> BTreeMap<String, Value> {
+    let its = all(s).into_iter().map(|c| c.talk());
+    let its = its.filter(|t| t.head.about.agent == agent && !t.head.settings.is_empty());
+    let Some(t) = its.max_by_key(|t| t.head.about.started_at) else {
+        return BTreeMap::new();
+    };
+    let mode = |id: &str| {
+        let mut all = t.head.settings.iter();
+        all.any(|s| s.id == id && (s.by_mode || s.category.as_deref() == Some("mode")))
+    };
+    let mut set = t.chosen.clone();
+    set.retain(|id, _| !mode(id));
+    set
+}
+
+#[derive(Deserialize)]
+struct OfAgent {
+    agent: String,
+}
+
+/// The conversations an agent had, in any folder, as it lists them itself:
+/// it is started for that, as in this project.
+async fn past(
+    State(s): State<AppState>,
+    UrlPath(id): UrlPath<String>,
+    Query(q): Query<OfAgent>,
+) -> ApiResult {
+    let p = project(&s, &id)?;
+    let a = agent(&q.agent, false)?;
+    let about = About {
+        id: String::new(),
+        agent: a.id.to_owned(),
+        name: a.name.to_owned(),
+        owner: id,
+        place: None,
+        folder: plain(&p.repo),
+        permissions: Mode::Ask,
+        account: account(&s, a.id)?,
+        started_at: seconds(),
+    };
+    let l = launch(&s, &about)?;
+    let all = director_agents::chat::past(&l, &about.folder)
+        .await
+        .map_err(|e| ApiError::bad(format!("{}: {e}", a.name)))?;
+    let rows = tokio::task::spawn_blocking(move || {
+        let of = terminal::projects_of(&s, all.iter().map(|x| Some(x.folder.as_path())));
+        let rows = all.iter().zip(of).map(|(x, p)| {
+            let mut v = json!(x);
+            v["project"] = p;
+            v
+        });
+        rows.collect::<Vec<_>>()
+    });
+    Ok(Json(json!(rows.await.map_err(ApiError::internal)?)))
+}
+
+#[derive(Deserialize)]
+struct GoOn {
+    agent: String,
+    session: String,
+    folder: PathBuf,
+    title: Option<String>,
+}
+
+/// Goes on in the app with a conversation the agent had, where it was.
+async fn go_on(
+    State(s): State<AppState>,
+    UrlPath(id): UrlPath<String>,
+    Json(b): Json<GoOn>,
+) -> ApiResult {
+    project(&s, &id)?;
+    if !director_agents::sessions::valid_id(&b.session) {
+        return Err(ApiError::bad("that is not a conversation"));
+    }
+    let has = |h: &Head| h.about.agent == b.agent && h.session.as_ref() == Some(&b.session);
+    if let Some(h) = heads(&s).into_iter().find(has) {
+        return Ok(Json(json!(h)));
+    }
+    let (p, place) = terminal::whose(&s, &b.folder).ok_or_else(|| {
+        ApiError::bad(format!(
+            "{} is in none of your projects: add it as one first",
+            b.folder.display()
+        ))
+    })?;
+    let usual = settings::load(&s.0.home).map_err(ApiError::bad)?;
+    let usual = usual.get(&b.agent).and_then(|a| a.permissions);
+    let permissions = usual.unwrap_or(Mode::Ask);
+    let a = agent(&b.agent, permissions == Mode::Full)?;
+    exe(a)?;
+    let mut talk = Talk::new(About {
+        id: new_id()?,
+        agent: a.id.to_owned(),
+        name: a.name.to_owned(),
+        owner: project_id(&p),
+        place,
+        folder: plain(&b.folder),
+        permissions,
+        account: account(&s, a.id)?,
+        started_at: seconds(),
+    });
+    talk.head.session = Some(b.session);
+    talk.head.title = b
+        .title
+        .map(|t| director_core::prompt::first_line(&t, 80))
+        .filter(|t| !t.is_empty());
+    Ok(Json(json!(begin(&s, talk, true).head())))
+}
+
+#[derive(Deserialize)]
+struct Install {
+    agent: String,
+    #[serde(flatten)]
+    size: Size,
+}
+
+/// A terminal with what installs the program an agent talks through. The
+/// user reads it and presses Enter.
+async fn install(
+    State(s): State<AppState>,
+    UrlPath(id): UrlPath<String>,
+    Json(b): Json<Install>,
+) -> ApiResult {
+    let p = project(&s, &id)?;
+    let a = agent(&b.agent, false)?;
+    let line = speaks(a.id)
+        .and_then(|x| x.install)
+        .ok_or_else(|| ApiError::bad(format!("{} needs nothing more", a.name)))?;
+    let spec = terminal::with_line(&s, &p, line, b.size)?;
+    Ok(Json(json!(s.0.terminals.open(spec)?)))
+}
+
+#[derive(Deserialize)]
+struct Named {
+    q: String,
+}
+
+/// Files of its folder whose path holds the text, to be named in a message.
+async fn files(
+    State(s): State<AppState>,
+    UrlPath((id, chat)): UrlPath<(String, String)>,
+    Query(q): Query<Named>,
+) -> ApiResult {
+    const MOST: usize = 20;
+    let at = one(&s, &id, &chat)?.head().about.folder;
+    if q.q.trim().is_empty() {
+        return Ok(Json(json!([])));
+    }
+    let find = move || director_tools::find_files(&at, &q.q, false);
+    let found = tokio::task::spawn_blocking(find)
+        .await
+        .map_err(ApiError::internal)?;
+    let found: Vec<_> = found.into_iter().take(MOST).map(|f| f.path).collect();
+    Ok(Json(json!(found)))
+}
+
+#[derive(Deserialize)]
+struct Open {
+    agent: String,
+    /// The first message.
+    prompt: Option<String>,
+    /// What it may do without asking; without it, what the user chose for
+    /// the agent, and else nothing.
+    permissions: Option<Mode>,
+    /// One of the project's workspaces, instead of the project's folder.
+    workspace: Option<String>,
+    #[serde(default)]
+    new_workspace: bool,
+    /// Other projects the task is over as well, by id (ADR-059).
+    #[serde(default)]
+    together: Vec<String>,
+}
+
+async fn open(
+    State(s): State<AppState>,
+    UrlPath(id): UrlPath<String>,
+    Json(b): Json<Open>,
+) -> ApiResult {
+    let p = project(&s, &id)?;
+    let usual = settings::load(&s.0.home).map_err(ApiError::bad)?;
+    let usual = usual.get(&b.agent).and_then(|a| a.permissions);
+    let permissions = b.permissions.or(usual).unwrap_or(Mode::Ask);
+    let a = agent(&b.agent, permissions == Mode::Full)?;
+    let w = Where {
+        named: b.workspace,
+        new: b.new_workspace,
+        together: b.together,
+        like: a.id.to_owned(),
+        prompt: b.prompt,
+    };
+    let placed = terminal::place(&s, &p, w, || exe(a).map(|_| ())).await?;
+    let (place, folder) = match placed.place {
+        Some((name, path)) => (Some(name), path),
+        None => (None, p.repo.clone()),
+    };
+    let about = About {
+        id: new_id()?,
+        agent: a.id.to_owned(),
+        name: a.name.to_owned(),
+        owner: id,
+        place,
+        folder: plain(&folder),
+        permissions,
+        account: account(&s, a.id)?,
+        started_at: seconds(),
+    };
+    let mut talk = Talk::new(about);
+    talk.chosen = set_last(&s, a.id);
+    let c = begin(&s, talk, true);
+    if let Some(text) = placed.prompt.filter(|t| !t.trim().is_empty()) {
+        let m = Message {
+            text,
+            ..Message::default()
+        };
+        c.say(m, false).map_err(ApiError::bad)?;
+    }
+    for (p, made) in placed.all.iter().zip(&placed.made) {
+        terminal::beside(&s, p, made);
+    }
+    let mut v = json!(c.head());
+    if let Some(made) = placed.made.first() {
+        v["created"] = json!(made);
+    }
+    Ok(Json(v))
+}
+
+/// What the user does in a chat.
+#[derive(Deserialize)]
+#[serde(tag = "act", rename_all = "snake_case")]
+enum Act {
+    Say {
+        #[serde(flatten)]
+        message: Message,
+        /// Before what waits, and instead of what it does.
+        #[serde(default)]
+        now: bool,
+    },
+    /// Changes a message that waits.
+    Edit {
+        message: u64,
+        text: String,
+    },
+    Remove {
+        message: u64,
+    },
+    Move {
+        message: u64,
+        to: usize,
+    },
+    SendNow {
+        message: u64,
+    },
+    Stop,
+    GoOn,
+    Sleep,
+    Set {
+        setting: String,
+        value: Value,
+    },
+    Permissions {
+        mode: Mode,
+    },
+    SignIn {
+        method: String,
+    },
+    Reply {
+        ask: u64,
+        reply: Reply,
+    },
+    Rename {
+        title: String,
+    },
+    Fork,
+    Close,
+}
+
+/// Whether the message can go to the agent as it is.
+fn check(h: &Head, m: &Message) -> Result<(), ApiError> {
+    if m.files.len() > FILES || m.images.len() > PICTURES {
+        return Err(ApiError::bad(format!(
+            "at most {FILES} files and {PICTURES} pictures go with a message"
+        )));
+    }
+    let ws = director_tools::Workspace::new(&h.about.folder)
+        .map_err(|e| ApiError::bad(e.to_string()))?;
+    for f in &m.files {
+        if !ws.resolve(f).is_ok_and(|p| p.exists()) {
+            return Err(ApiError::bad(format!("{f} is not in its folder")));
+        }
+    }
+    if !m.images.is_empty() && !h.can.images {
+        return Err(ApiError::bad(format!("{} takes no pictures", h.about.name)));
+    }
+    let base64 = |c: u8| c.is_ascii_alphanumeric() || b"+/=".contains(&c);
+    let fine = |i: &Image| {
+        matches!(
+            i.mime.as_str(),
+            "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+        ) && !i.data.is_empty()
+            && i.data.len() <= PICTURE
+            && i.data.bytes().all(base64)
+    };
+    if !m.images.iter().all(fine) {
+        return Err(ApiError::bad(
+            "a picture is a PNG, JPEG, GIF or WebP of up to 6 MB",
+        ));
+    }
+    Ok(())
+}
+
+async fn act(
+    State(s): State<AppState>,
+    UrlPath((id, chat)): UrlPath<(String, String)>,
+    Json(b): Json<Act>,
+) -> ApiResult {
+    let c = one(&s, &id, &chat)?;
+    let done = match b {
+        Act::Say { message, now } => {
+            check(&c.head(), &message)?;
+            c.say(message, now)
+        }
+        Act::Edit { message, text } => {
+            if text.trim().is_empty() {
+                return Err(ApiError::bad("there is nothing to say"));
+            }
+            c.edit(message, Some(text))
+        }
+        Act::Remove { message } => c.edit(message, None),
+        Act::Move { message, to } => c.move_to(message, to),
+        Act::SendNow { message } => c.send_now(message),
+        Act::Stop => {
+            c.stop().await;
+            Ok(())
+        }
+        Act::GoOn => {
+            c.go_on();
+            Ok(())
+        }
+        Act::Sleep => c.sleep().await,
+        Act::Set { setting, value } => c.set(&setting, value).await,
+        Act::Permissions { mode } => {
+            agent(&c.head().about.agent, mode == Mode::Full)?;
+            c.set_permissions(mode);
+            Ok(())
+        }
+        Act::SignIn { method } => c.sign_in(&method),
+        Act::Reply { ask, reply } => c.reply(ask, reply),
+        Act::Rename { title } => {
+            c.rename(&title);
+            Ok(())
+        }
+        Act::Fork => {
+            let about = About {
+                id: new_id()?,
+                started_at: seconds(),
+                ..c.head().about
+            };
+            let t = c.branch(about).map_err(ApiError::bad)?;
+            let new = begin(&s, t, true);
+            if let Some(title) = new.head().title {
+                let owner = new.head().about.owner;
+                let taken: Vec<_> = heads(&s)
+                    .into_iter()
+                    .filter(|h| h.about.owner == owner)
+                    .filter_map(|h| h.title)
+                    .collect();
+                new.rename(&another(&title, &taken));
+            }
+            return Ok(Json(json!(new.head())));
+        }
+        Act::Close => {
+            close(&s, &c).await;
+            return Ok(Json(json!({"closed": true})));
+        }
+    };
+    done.map_err(ApiError::bad)?;
+    Ok(Json(json!({"done": true})))
+}
+
+/// The name of a second chat like one that is there: `Tax`, `Tax (2)`.
+fn another(title: &str, taken: &[String]) -> String {
+    let numbered = title.strip_suffix(')').and_then(|t| t.rsplit_once(" ("));
+    let first = match numbered {
+        Some((t, n)) if n.parse::<u32>().is_ok() => t,
+        _ => title,
+    };
+    (2..)
+        .map(|n| format!("{first} ({n})"))
+        .find(|t| !taken.contains(t))
+        .unwrap_or_else(|| title.to_owned())
+}
+
+#[derive(Deserialize)]
+struct Since {
+    /// The revision the client has.
+    since: Option<u64>,
+}
+
+/// A WebSocket that tells how the chat stands, first at once and then each
+/// time it changed. `entries` holds only what is new or changed, `first` the
+/// oldest that is still kept.
+async fn attach(
+    State(s): State<AppState>,
+    UrlPath((id, chat)): UrlPath<(String, String)>,
+    Query(q): Query<Since>,
+    ws: WebSocketUpgrade,
+) -> Result<Response, ApiError> {
+    let c = one(&s, &id, &chat)?;
+    let since = q.since.unwrap_or(0);
+    let c = Arc::downgrade(&c);
+    Ok(ws
+        .protocols([PROTOCOL])
+        .max_message_size(1024)
+        .on_upgrade(move |socket| show(socket, c, since)))
+}
+
+async fn show(mut socket: WebSocket, c: std::sync::Weak<Chat>, mut since: u64) {
+    let Some(mut seen) = c.upgrade().map(|c| c.watch()) else {
+        return;
+    };
+    // After a restart the numbers begin lower.
+    if *seen.borrow() < since {
+        since = 0;
+    }
+    loop {
+        seen.borrow_and_update();
+        let Some(v) = c.upgrade().map(|c| c.view(since)) else {
+            break;
+        };
+        since = v["rev"].as_u64().unwrap_or(since);
+        let sent = socket.send(WsMessage::Text(v.to_string().into())).await;
+        if sent.is_err() {
+            return;
+        }
+        tokio::time::sleep(PACE).await;
+        loop {
+            tokio::select! {
+                r = seen.changed() => match r {
+                    Ok(()) => break,
+                    Err(_) => {
+                        let _ = socket.send(WsMessage::Close(None)).await;
+                        return;
+                    }
+                },
+                m = socket.recv() => if !matches!(m, Some(Ok(WsMessage::Ping(_) | WsMessage::Pong(_) | WsMessage::Text(_)))) {
+                    return;
+                },
+            }
+        }
+    }
+    let _ = socket.send(WsMessage::Close(None)).await;
+}
+
+/// Goes on with the conversation in the agent's own interface.
+async fn to_terminal(
+    State(s): State<AppState>,
+    UrlPath((id, chat)): UrlPath<(String, String)>,
+    Json(size): Json<Size>,
+) -> ApiResult {
+    let c = one(&s, &id, &chat)?;
+    let h = c.head();
+    if h.status.is_busy() {
+        return Err(ApiError::bad("it is at work; stop it first"));
+    }
+    let session = h
+        .session
+        .ok_or_else(|| ApiError::bad("nothing was said yet"))?;
+    let p = project(&s, &id)?;
+    let a = h.about;
+    let set = director_agents::settings::load(&s.0.home).map_err(ApiError::bad)?;
+    let how = asleep::How {
+        usual: set.get(&a.agent).cloned().unwrap_or_default(),
+        inside: None,
+        agent: a.agent,
+        model: None,
+        permissions: Some(a.permissions),
+        team: false,
+        memory_mb: None,
+        folder: a.folder,
+        account: a.account,
+    };
+    let mut spec = asleep::go_on(&s, &p, &how, Some(session), size)?;
+    spec.place = a.place;
+    // Only one of them has the conversation at a time.
+    let _ = c.sleep().await;
+    let t = s.0.terminals.open(spec)?;
+    asleep::remember(&s, &t.id, how);
+    close(&s, &c).await;
+    Ok(Json(json!(t)))
+}
+
+/// Goes on in the app with what an agent in a terminal does.
+async fn from_terminal(
+    State(s): State<AppState>,
+    UrlPath((id, terminal)): UrlPath<(String, String)>,
+) -> ApiResult {
+    terminal::owned(&s, &id, &terminal)?;
+    let t = s.0.terminals.info(&terminal)?;
+    let how = asleep::how(&s, &terminal)
+        .filter(|h| h.inside.is_none())
+        .ok_or_else(|| ApiError::bad("only an agent on this computer goes on in the app"))?;
+    let a = agent(&how.agent, how.permissions == Some(Mode::Full))?;
+    exe(a)?;
+    let session = t
+        .session
+        .clone()
+        .ok_or_else(|| ApiError::bad("its conversation is not known"))?;
+    asleep::end(&s, &terminal).await?;
+    let mut talk = Talk::new(About {
+        id: new_id()?,
+        agent: a.id.to_owned(),
+        name: a.name.to_owned(),
+        owner: id,
+        place: t.place,
+        folder: how.folder,
+        permissions: how.permissions.unwrap_or(Mode::Ask),
+        account: how.account,
+        started_at: seconds(),
+    });
+    talk.head.session = Some(session);
+    Ok(Json(json!(begin(&s, talk, true).head())))
+}
+
+fn at(secs: u64) -> chrono::DateTime<chrono::Utc> {
+    i64::try_from(secs)
+        .ok()
+        .and_then(|s| chrono::DateTime::from_timestamp(s, 0))
+        .unwrap_or_else(chrono::Utc::now)
+}
+
+/// What chats have for the inbox.
+pub(super) fn news(s: &AppState, projects: &[Project]) -> Vec<Entry> {
+    let mut out = Vec::new();
+    for c in all(s) {
+        let h = c.head();
+        let Some(p) = projects.iter().find(|p| p.id() == h.about.owner) else {
+            continue;
+        };
+        let mut add = |what: String, kind, detail: String, when| {
+            out.push(Entry {
+                id: format!("chat:{}:{what}", h.about.id),
+                project: p.id(),
+                project_name: p.name.clone(),
+                kind,
+                source: Source::Chat,
+                of: h.about.id.clone(),
+                bot: None,
+                title: match &h.title {
+                    Some(t) => format!("{}: {t}", h.about.name),
+                    None => h.about.name.clone(),
+                },
+                detail,
+                at: at(when),
+                read: false,
+                muted: false,
+            });
+        };
+        for a in &h.asks {
+            add(
+                format!("ask:{}", a.id),
+                Kind::NeedsYou,
+                a.title.clone(),
+                a.at,
+            );
+        }
+        let Some(done) = h.done_at else { continue };
+        match h.status {
+            Status::NeedsSignIn => {
+                let why = h.problem.clone().unwrap_or_default();
+                let why = format!("It asks you to sign in. {why}");
+                add(format!("sign-in:{done}"), Kind::NeedsYou, why, done);
+            }
+            Status::Failed => {
+                let why = h.problem.clone().unwrap_or_default();
+                add(format!("failed:{done}"), Kind::Problem, why, done);
+            }
+            _ if h.paused => {
+                let why = "It stopped, and messages wait".to_owned();
+                add(format!("paused:{done}"), Kind::Problem, why, done);
+            }
+            Status::Idle | Status::Asleep => {
+                let said = c.last_words().unwrap_or_else(|| "It is done".into());
+                add(format!("done:{done}"), Kind::Done, said, done);
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// How each does, for the page of all agents: who it is, what it is at,
+/// whether it needs the user, whether it works, and since when.
+pub(super) fn cards(
+    s: &AppState,
+) -> Vec<(Head, String, bool, bool, chrono::DateTime<chrono::Utc>)> {
+    all(s)
+        .iter()
+        .map(|c| {
+            let h = c.head();
+            let ask = h.asks.first().map(|a| a.title.clone());
+            let wrong = matches!(h.status, Status::NeedsSignIn | Status::Failed);
+            let needs = ask.is_some() || wrong || h.paused;
+            let waits = (h.status == Status::Waiting)
+                .then(|| "Waits for another chat in its folder".to_owned());
+            let detail = ask
+                .or_else(|| h.problem.clone())
+                .or(waits)
+                .or_else(|| h.title.clone())
+                .unwrap_or_default();
+            let when = at(h.done_at.unwrap_or(h.at));
+            let busy = h.status.is_busy();
+            (h, detail, needs, busy, when)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_second_chat_has_a_name_of_its_own() {
+        let taken = ["Tax", "Tax (2)", "f (x)"].map(str::to_owned);
+        assert_eq!(super::another("Tax", &taken), "Tax (3)");
+        assert_eq!(super::another("Tax (2)", &taken), "Tax (3)");
+        assert_eq!(super::another("f (x)", &taken), "f (x) (2)");
+    }
+}

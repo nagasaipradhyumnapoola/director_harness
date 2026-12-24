@@ -232,7 +232,9 @@ pub async fn files(a: FilesArgs) -> Result<()> {
                 std::fs::read(&local).with_context(|| format!("{}", local.display()))?
             };
             match &there {
-                Some((h, dir)) => h.write(Some(dir), &path, &b, !new).await?,
+                Some((h, dir)) => {
+                    h.write(Some(dir), &path, &b, !new).await?;
+                }
                 None => files::write(&here()?, &path, &b, !new)?,
             }
             if at.json {
@@ -312,6 +314,7 @@ pub async fn terminal(a: TerminalArgs) -> Result<()> {
                 &a.command,
                 lent.as_deref(),
                 a.memory.map(|mb| mb * 1024 * 1024),
+                host_cmd::terminal_here().as_deref(),
             )?
             .status()
             .await?

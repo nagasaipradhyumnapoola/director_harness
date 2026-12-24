@@ -206,6 +206,7 @@ async fn put_away(s: &AppState, p: &Project, name: &str) {
             let _ = s.0.terminals.close(&t.id);
         }
     }
+    chats::close_in(s, &id, name).await;
     let programs = Programs::on_path();
     let lanes = Lanes {
         programs: &programs,

@@ -121,7 +121,9 @@ const COPY = 1_000_000;
 /** The most of a terminal that goes into a prompt. */
 const QUOTE = 20_000;
 
-/** What a program asks to have copied (OSC 52). Asking for what is on the
+/** What a program asks to have copied (OSC 52), as text only: without what
+ *  steers a terminal, and without the line break at the end that would run a
+ *  pasted command unread. Asking for what is on the
  *  clipboard gets no answer: a program on another machine could read
  *  whatever was copied last, passwords too. */
 export function copied(data: string): string | null {
@@ -130,10 +132,23 @@ export function copied(data: string): string | null {
   if (at < 0 || !coded || coded === "?" || coded.length > COPY * 1.4) return null;
   try {
     const bytes = Uint8Array.from(atob(coded), (c) => c.charCodeAt(0));
-    return new TextDecoder().decode(bytes) || null;
+    const text = new TextDecoder().decode(bytes);
+    return text.replace(/[\0-\x08\x0b-\x1f\x7f-\x9f]/g, "").replace(/\n+$/, "") || null;
   } catch {
     return null;
   }
+}
+
+/** The files in what is dropped or pasted. Text that is there as well is
+ *  what was meant: a spreadsheet copies its cells as a picture too. */
+export function filesIn(d: DataTransfer | null): File[] {
+  if (!d || d.getData("text/plain")) return [];
+  // A folder has no content to send.
+  return [...d.items].flatMap((i) => {
+    if (i.kind !== "file" || i.webkitGetAsEntry?.()?.isDirectory) return [];
+    const f = i.getAsFile();
+    return f ? [f] : [];
+  });
 }
 
 /** Part of a terminal as it goes into a prompt. */

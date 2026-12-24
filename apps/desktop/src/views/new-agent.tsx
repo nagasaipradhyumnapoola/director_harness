@@ -1,18 +1,28 @@
-import { ChevronRight, FolderPlus, Plus, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { ChevronRight, FolderPlus, Folders, Plus, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import { Field, Lines, Segments, Shell, linesOf, useRequest } from "@/components/form";
+import { HowFields, rememberModel } from "@/components/how";
+import { lowOn } from "@/lib/usage";
 import { Button } from "@/components/ui/button";
-import { Textarea } from "@/components/ui/input";
+import { Input, Textarea } from "@/components/ui/input";
 import { IconButton } from "@/components/ui/tip";
 import { TARGET_KEY, WhoField, remember, selectLook, useKnown } from "@/components/who";
-import type { Client, HostRow, Launchers, Project, QuickCommand, WorkspaceFile } from "@/lib/api";
+import type { AccountLimits, AgentHow, Client, Group, HostRow, Launcher, Launchers, Project, QuickCommand, WorkspaceFile } from "@/lib/api";
+import { SHELL_KEY } from "@/lib/floating";
+import { IN_WSL, agentsThere, modeNow, modes, toKeep } from "@/lib/how";
 import { memoryLimit } from "@/lib/terminal";
+import { MicButton } from "@/views/dictation";
 import type { Asked } from "@/views/tile";
 
 /** The choice that adds a quick command instead of opening a saved one. */
 const NEW = "\u0000new";
 /** The size a program starts with; its tile sends its own at once. */
-const START = { cols: 80, rows: 24 };
+export const START = { cols: 80, rows: 24 };
+/** Whether an agent was last talked to in the app or in its terminal. */
+const TALK_KEY = "director.agent.talk";
+type Side = "terminal" | "app";
+/** The Linux of WSL a project's agents were last started in. */
+const WHERE_KEY = "director.agent.where";
 /** How many the same task may be given to at once. */
 const MOST = 6;
 /** How many projects one task may be over. */
@@ -37,41 +47,58 @@ export function NewAgent({
   /** The tiles that are new. */
   onStarted: (keys: string[]) => void;
 }) {
-  const known = useKnown(client);
-  const [kind, setKind] = useState<"agent" | "shell" | "saved">("agent");
+  const here = useKnown(client);
+  const [kind, setKind] = useState<"agent" | "shell" | "saved">(asked.command ? "saved" : "agent");
   const [target, setTarget] = useState(() => localStorage.getItem(TARGET_KEY) ?? "");
+  const say = useRef<HTMLTextAreaElement>(null);
   const [task, setTask] = useState(asked.task ?? "");
+  /** How it starts, once that was changed here. */
+  const [how, setHow] = useState<{ who: string; how: AgentHow } | null>(null);
   /** Who else gets the same task. */
-  const [others, setOthers] = useState<string[]>([]);
+  const [others, setOthers] = useState<{ who: string; how?: AgentHow }[]>([]);
+  const [sides, setSides] = useState<Record<string, Side>>({});
   const [race, setRace] = useState(true);
   const [projects, setProjects] = useState<Project[]>([]);
   /** The other projects this one task is over. */
   const [also, setAlso] = useState<string[]>([]);
+  const [groups, setGroups] = useState<Group[]>([]);
+  /** The name to save them under, while it is asked for. */
+  const [naming, setNaming] = useState<string | null>(null);
   const { after } = asked;
   const [along, setAlong] = useState(true);
   // It goes on where the other one was.
   const [own, setOwn] = useState(!after);
   const [directed, setDirected] = useState(false);
+  const [mates, setMates] = useState(false);
   const [checks, setChecks] = useState("");
   const [found, setFound] = useState<Launchers | null>(null);
-  const [shell, setShell] = useState("");
+  const [shell, setShell] = useState(() => localStorage.getItem(SHELL_KEY) ?? "");
+  const [admin, setAdmin] = useState(false);
   const [hosts, setHosts] = useState<HostRow[]>([]);
-  const [host, setHost] = useState("");
+  const [host, setHost] = useState(() => localStorage.getItem(`${WHERE_KEY}.${project.id}`) ?? "");
+  /** The agents in each Linux of WSL that was looked into. */
+  const [inWsl, setInWsl] = useState<Record<string, string[] | Error>>({});
   const [saved, setSaved] = useState<QuickCommand[]>([]);
-  const [pick, setPick] = useState("");
-  const [name, setName] = useState("");
-  const [command, setCommand] = useState("");
+  const [pick, setPick] = useState(asked.command ? NEW : "");
+  const [name, setName] = useState(asked.command?.name ?? "");
+  const [command, setCommand] = useState(asked.command?.line ?? "");
   const [limit, setLimit] = useState("");
-  const [more, setMore] = useState(false);
+  const [more, setMore] = useState(host !== "");
   const [file, setFile] = useState<WorkspaceFile | null>(null);
+  const [limits, setLimits] = useState<AccountLimits[]>([]);
   const { busy, error, run } = useRequest();
 
   useEffect(() => {
     void client.launchers().then(setFound, () => {});
+    void client.usage(7).then(
+      (u) => setLimits(u.limits),
+      () => {},
+    );
     void client.projects().then(
       (all) => setProjects(all.filter((p) => p.id !== project.id)),
       () => {},
     );
+    void client.groups().then(setGroups, () => {});
     void client.workspaceFile(project.id).then(setFile, () => {});
     void client.quickCommands(project.id).then(setSaved, () => {});
     void client.hosts().then(
@@ -80,29 +107,83 @@ export function NewAgent({
     );
   }, [client, project.id]);
 
+  const isModel = (who: string) => who.includes("/");
+  // A Linux of this computer: the same folders, with agents of its own.
+  const linux =
+    kind === "agent" && !isModel(target) && found?.shells.some((s) => s.id === host) ? host.slice(IN_WSL.length) : null;
+  const there = linux === null ? undefined : inWsl[linux];
+  useEffect(() => {
+    if (linux === null) return;
+    let gone = false;
+    const put = (v: string[] | Error) => !gone && setInWsl((all) => ({ ...all, [linux]: v }));
+    void client.agentsInside(linux).then(put, put);
+    return () => {
+      gone = true;
+    };
+  }, [client, linux]);
+  const known =
+    linux === null
+      ? here
+      : { ...here, agents: agentsThere(found?.agents ?? [], Array.isArray(there) ? there : []), seen: Array.isArray(there) };
   // The one used last, if it is still there; the first otherwise.
   const listed = [...known.agents.map((a) => a.id), ...known.models];
-  const chosen = target || (known.seen ? (listed[0] ?? "") : "");
-  const isModel = (who: string) => who.includes("/");
-  const isWatched = (who: string) => isModel(who) || directed;
+  const last = linux !== null && !known.agents.some((a) => a.id === target) ? "" : target;
+  const chosen = last || (known.seen ? ((linux === null ? listed[0] : known.agents[0]?.id) ?? "") : "");
+  const isWatched = (who: string) => isModel(who) || (directed && linux === null);
   const watched = kind === "agent" && isWatched(chosen);
-  const away = host !== "" && !watched;
+  const away = host !== "" && !host.startsWith(IN_WSL) && !watched;
   const canOwn = !asked.workspace && !after && !noWorkspaces && !away;
   const makes = canOwn && own;
-  const all = kind === "agent" && makes ? [chosen, ...others] : [chosen];
+  // Another agent starts the way that is kept for it.
+  const first = { who: chosen, how: how?.who === chosen ? how.how : undefined };
+  /** Where it is talked to; nothing for one that only has a terminal. */
+  const sideOf = (who: string): Side | null =>
+    kind !== "agent" || isWatched(who) || away || !launcherOf(who)?.chat
+      ? null
+      : (sides[who] ?? (localStorage.getItem(`${TALK_KEY}.${who}`) === "app" ? "app" : "terminal"));
+  const team = kind === "agent" && makes ? [first, ...others] : [first];
+  const all = team.map((t) => t.who);
+  const launcherOf = (who: string) => known.agents.find((a) => a.id === who);
+  const howOf = (t: { who: string; how?: AgentHow }): AgentHow => t.how ?? launcherOf(t.who)?.can.now ?? {};
+  const low = linux !== null ? [] : [...new Set(team.flatMap((t) => (t.who ? (lowOn(limits, t.who, howOf(t).account) ?? []) : [])))];
   const many = all.length;
   const anyWatched = kind === "agent" && all.some(isWatched);
   // One agent that is talked to: only that is started in a folder of several.
   const canSpan = kind === "agent" && makes && many === 1 && !isWatched(chosen);
   const spans = canSpan ? also : [];
   const free = projects.filter((p) => !also.includes(p.id));
-  const anyOpen = kind !== "agent" || !all.every(isWatched);
-  const savedName = saved.some((q) => q.name === pick) ? pick : (saved[0]?.name ?? NEW);
+  /** Saved groups this project is in, by the others of each. */
+  const saveds = groups.flatMap((g) => {
+    const beside = g.projects.filter((p) => p.id !== project.id && projects.some((o) => o.id === p.id));
+    return beside.length && beside.length < g.projects.length ? [{ name: g.name, beside }] : [];
+  });
+  const group = saveds.find((g) => g.beside.length === also.length && g.beside.every((p) => also.includes(p.id)));
+  const saveGroup = async () => {
+    if (!naming?.trim()) return;
+    await client.saveGroup(naming.trim(), [project.id, ...spans]);
+    setGroups(await client.groups());
+    setNaming(null);
+  };
+  /** Claude Code can start others; only there and only when talked to. */
+  const canTeam =
+    kind === "agent" && chosen === "claude" && many === 1 && !watched && !away && linux === null && sideOf(chosen) !== "app";
+  const shares = kind === "agent" && !watched && !away && !!launcherOf(chosen)?.can.shared;
+  const anyOpen = kind !== "agent" || !all.every((who) => isWatched(who) || sideOf(who) === "app");
+  const lacking = all.find((who) => sideOf(who) === "app" && !launcherOf(who)?.chat?.ready);
+  const savedName = pick === NEW || saved.some((q) => q.name === pick) ? pick : (saved[0]?.name ?? NEW);
   const adding = kind === "saved" && savedName === NEW;
   const capped = memoryLimit(limit);
+  /** An agent can be started in one; for a shell, that is a kind of shell. */
+  const wsls = kind === "agent" ? (found?.shells.filter((s) => s.id.startsWith(IN_WSL)) ?? []) : [];
+  // A workspace is on this computer.
+  const machines = asked.workspace || after ? [] : hosts;
+  // One that is gone since leaves the usual one.
+  const shellId = found?.shells.some((s) => s.id === shell) ? shell : found?.shells[0]?.id;
+  const canAdmin = kind === "shell" && host === "" && found?.admin === "ready" && !shellId?.startsWith("wsl:");
   const ready =
     kind === "agent"
-      ? all.every(Boolean) && ((!anyWatched && many === 1) || !!task.trim() || (!!after && along))
+      ? all.every(Boolean) &&
+        !lacking && (found !== null || !host.startsWith(IN_WSL)) && ((!anyWatched && many === 1) || !!task.trim() || (!!after && along))
       : kind === "shell" || !adding || (!!name.trim() && !!command.trim());
 
   const start = () =>
@@ -110,31 +191,69 @@ export function NewAgent({
       const said = after && along ? after.text + (task.trim() || "Go on from there.") : task.trim();
       const where = asked.workspace ? { workspace: asked.workspace } : makes ? { new_workspace: true } : {};
       if (adding) await client.saveQuickCommand(project.id, { name: name.trim(), command: command.trim() });
-      const one = async (who: string): Promise<{ key: string; place?: string | null }> => {
+      // What was chosen last is how each starts from now on.
+      if (kind === "agent")
+        for (const t of [...team].reverse()) {
+          const a = launcherOf(t.who);
+          // In the app it may do what it cannot be told on its command line.
+          const fits = a && modes(a.can, isWatched(t.who)).some(([m]) => m === t.how?.permissions);
+          const keep = a && t.how && toKeep(a.can, fits ? t.how : { ...t.how, permissions: a.can.now.permissions });
+          const side = sideOf(t.who);
+          if (side) localStorage.setItem(`${TALK_KEY}.${t.who}`, side);
+          if (keep) await client.setAgent(t.who, keep);
+          if (a) rememberModel(t.who, howOf(t).model);
+        }
+      const one = async (m: { who: string; how?: AgentHow }): Promise<{ key: string; place?: string | null }> => {
+        const { who } = m;
+        const a = kind === "agent" ? launcherOf(who) : undefined;
+        const told = a && {
+          model: a.can.model ? (howOf(m).model ?? "") : undefined,
+          permissions: a.can.edits || a.can.full ? modeNow(a.can, howOf(m), isWatched(who)) : undefined,
+        };
         if (kind === "agent" && isWatched(who)) {
           const r = await client.startRun(project.id, {
             task: said,
-            ...(isModel(who) ? { model: who } : { agent: who }),
+            ...(isModel(who)
+              ? { model: who }
+              : { agent: who, agent_model: told?.model, permissions: told?.permissions }),
             checks: linesOf(checks),
             ...where,
           });
           return { key: `run:${r.place ?? r.run}`, place: r.place };
         }
+        if (a && sideOf(who) === "app") {
+          const c = await client.openChat(project.id, {
+            agent: who,
+            prompt: said || undefined,
+            permissions: modeNow(inApp(a).can, howOf(m), false),
+            ...where,
+            together: spans.length ? spans : undefined,
+          });
+          return { key: `chat:${c.id}`, place: c.place };
+        }
         const t = await client.openTerminal(project.id, {
           ...(kind === "agent"
-            ? { agent: who, prompt: said || undefined }
+            ? {
+                agent: who,
+                prompt: said || undefined,
+                ...told,
+                team: (canTeam && mates) || undefined,
+                shell: linux === null ? undefined : host,
+              }
             : kind === "saved"
               ? { command: adding ? name.trim() : savedName }
-              : { shell: away ? undefined : shell || undefined }),
+              : away
+                ? {}
+                : { shell: shellId, admin: (admin && canAdmin) || undefined }),
           ...where,
           together: spans.length ? spans : undefined,
           host: away ? host : undefined,
-          memory_mb: capped.mb,
+          memory_mb: linux === null ? capped.mb : undefined,
           ...START,
         });
         return { key: `terminal:${t.id}`, place: t.place };
       };
-      const ends = await Promise.allSettled(all.map(one));
+      const ends = await Promise.allSettled(team.map(one));
       const started = ends.flatMap((e) => (e.status === "fulfilled" ? [e.value] : []));
       const places = started.flatMap((x) => (x.place ? [x.place] : []));
       if (many > 1 && race && places.length > 1) await client.startRace(project.id, task.trim(), places);
@@ -146,17 +265,82 @@ export function NewAgent({
       }
       // Two in one folder would change it under each other.
       if (after?.terminal) await client.closeTerminal(project.id, after.terminal).catch(() => {});
+      if (after?.chat) await client.chatDo(project.id, after.chat, { act: "close" }).catch(() => {});
+      if (kind === "shell" && !away && shellId) localStorage.setItem(SHELL_KEY, shellId);
+      if (kind === "agent") {
+        // Where the project's agents live stays; a machine is chosen anew.
+        if (linux !== null) localStorage.setItem(`${WHERE_KEY}.${project.id}`, host);
+        else localStorage.removeItem(`${WHERE_KEY}.${project.id}`);
+      }
       if (kind === "agent") all.forEach(remember);
       if (kind === "agent") remember(chosen);
       onStarted(started.map((x) => x.key));
     });
+
+  /** An agent's fields, and where it is talked to. */
+  const fields = (t: { who: string; how?: AgentHow }, put: (h: AgentHow) => void) => {
+    const a = launcherOf(t.who);
+    if (!a) return null;
+    const side = sideOf(t.who);
+    return (
+      <>
+        <HowFields
+          client={client}
+          agent={side === "app" ? inApp(a) : a}
+          how={howOf(t)}
+          onChange={put}
+          watched={isWatched(t.who)}
+        />
+        {side && (
+          <Segments
+            label={`Where you talk to ${a.name}`}
+            value={side}
+            onChange={(s) => setSides({ ...sides, [t.who]: s })}
+            options={[
+              ["terminal", "In its terminal"],
+              ["app", "In the app"],
+            ]}
+          />
+        )}
+        {side === "app" && a.chat && !a.chat.ready && (
+          <div className="flex items-center gap-3 rounded-[12px] border border-line px-3 py-2 text-[12px] text-text-2">
+            <span className="min-w-0 flex-1">
+              {a.chat.install ? (
+                <>
+                  {a.name} needs one more program to talk in the app:{" "}
+                  <code className="break-words font-mono text-[11px] text-text-1">{a.chat.install}</code>
+                </>
+              ) : (
+                `This ${a.name} cannot talk in the app. A newer one may.`
+              )}
+            </span>
+            {a.chat.install && (
+              <Button
+                type="button"
+                size="sm"
+                disabled={busy}
+                onClick={() =>
+                  void run(async () => {
+                    const x = await client.installChat(project.id, a.id, START);
+                    onStarted([`terminal:${x.id}`]);
+                  })
+                }
+              >
+                Install in a terminal
+              </Button>
+            )}
+          </div>
+        )}
+      </>
+    );
+  };
 
   return (
     <Shell
       title={after ? `Go on after ${after.from}` : asked.workspace ? `New agent in ${asked.workspace}` : "New agent"}
       text={
         after
-          ? `Another agent takes over in ${asked.workspace ?? "the project's folder"}.${after.terminal ? ` ${after.from} ends once it is there.` : ""}`
+          ? `Another agent takes over in ${asked.workspace ?? "the project's folder"}.${after.terminal || after.chat ? ` ${after.from} ends once it is there.` : ""}`
           : `It works on ${project.name} beside the others and keeps going while you look elsewhere.`
       }
       error={error ?? capped.why}
@@ -180,37 +364,66 @@ export function NewAgent({
       )}
       {kind === "agent" && (
         <>
-          <Textarea
-            autoFocus
-            rows={3}
-            value={task}
-            aria-label="Task"
-            placeholder={after && along ? "Go on from there." : anyWatched || many > 1 ? "What should it do?" : "What should it do? Leave empty to talk to it first."}
-            onChange={(e) => setTask(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && ready && !busy) {
-                e.preventDefault();
-                void start();
-              }
-            }}
-          />
+          <div className="relative">
+            <Textarea
+              ref={say}
+              autoFocus
+              rows={3}
+              value={task}
+              aria-label="Task"
+              placeholder={after && along ? "Go on from there." : anyWatched || many > 1 ? "What should it do?" : "What should it do? Leave empty to talk to it first."}
+              onChange={(e) => setTask(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && ready && !busy) {
+                  e.preventDefault();
+                  void start();
+                }
+              }}
+              className="block pr-10"
+            />
+            <span className="absolute bottom-1.5 right-1.5">
+              <MicButton field={say} />
+            </span>
+          </div>
           <div className="flex flex-col gap-1.5">
-            <WhoField label="Who" known={known} value={chosen} onChange={setTarget} />
+            <WhoField label={linux === null ? "Who" : `Who, in ${linux}`} known={known} value={chosen} onChange={setTarget} />
+            {linux !== null && !known.agents.length && (
+              <p role="status" className="text-[12px] text-text-3">
+                {there === undefined
+                  ? `Looking for agents in ${linux}.`
+                  : there instanceof Error
+                    ? there.message
+                    : `No agent is installed in ${linux}. Install one there and sign in to it first.`}
+              </p>
+            )}
+            {fields(first, (h) => setHow({ who: chosen, how: h }))}
             {makes &&
-              others.map((who, i) => (
-                <div key={i} className="flex items-center gap-1">
-                  <WhoField
-                    bare
-                    className="min-w-0 flex-1"
-                    label={`Who else, ${i + 1}`}
-                    known={known}
-                    value={who}
-                    onChange={(v) => setOthers(others.map((o, k) => (k === i ? v : o)))}
-                  />
-                  <IconButton label="Leave this one out" onClick={() => setOthers(others.filter((_, k) => k !== i))}>
-                    <X />
-                  </IconButton>
-                </div>
+              others.map((o, i) => {
+                const put = (n: { who: string; how?: AgentHow }) => setOthers(others.map((x, k) => (k === i ? n : x)));
+                return (
+                  <div key={i} className="mt-1 flex flex-col gap-1">
+                    <div className="flex items-center gap-1">
+                      <WhoField
+                        bare
+                        className="min-w-0 flex-1"
+                        label={`Who else, ${i + 1}`}
+                        known={known}
+                        value={o.who}
+                        onChange={(who) => put({ who })}
+                      />
+                      <IconButton label="Leave this one out" onClick={() => setOthers(others.filter((_, k) => k !== i))}>
+                        <X />
+                      </IconButton>
+                    </div>
+                    {fields(o, (h) => put({ who: o.who, how: h }))}
+                  </div>
+                );
+              })}
+            {!away &&
+              low.map((l) => (
+                <p key={l} role="status" className="text-[12px] text-warning">
+                  {l}
+                </p>
               ))}
             {makes && many < MOST && !spans.length && (
               <Button
@@ -219,7 +432,7 @@ export function NewAgent({
                 variant="ghost"
                 className="self-start"
                 // The next one that has no part in it yet.
-                onClick={() => setOthers([...others, listed.find((l) => !all.includes(l)) ?? chosen])}
+                onClick={() => setOthers([...others, { who: listed.find((l) => !all.includes(l)) ?? chosen }])}
               >
                 <Plus /> Give it to another one too
               </Button>
@@ -257,10 +470,70 @@ export function NewAgent({
                 <FolderPlus /> Let it change another project too
               </Button>
             )}
+            {canSpan &&
+              !also.length &&
+              saveds.map((g) => (
+                <Button
+                  key={g.name}
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="max-w-full self-start"
+                  onClick={() => setAlso(g.beside.map((p) => p.id))}
+                >
+                  <Folders /> <span className="truncate">All of {g.name}</span>
+                </Button>
+              ))}
             {spans.length > 0 && (
-              <p className="text-[11px] text-text-3">
-                It gets one folder with a copy of each. What it changes lands in all of them, or in none.
-              </p>
+              <>
+                <p className="text-[11px] text-text-3">
+                  It gets one folder with a copy of each. What it changes lands in all of them, or in none.
+                </p>
+                {naming !== null ? (
+                  <div className="flex items-center gap-1">
+                    <Input
+                      autoFocus
+                      aria-label="Name of the group"
+                      placeholder="Name of the group"
+                      value={naming}
+                      onChange={(e) => setNaming(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Escape") {
+                          e.stopPropagation();
+                          setNaming(null);
+                        }
+                        // It is not the dialog that is sent off.
+                        if (e.key !== "Enter") return;
+                        e.preventDefault();
+                        void run(saveGroup);
+                      }}
+                      className="min-w-0 flex-1"
+                    />
+                    <Button type="button" size="sm" disabled={busy || !naming.trim()} onClick={() => void run(saveGroup)}>
+                      Save
+                    </Button>
+                  </div>
+                ) : group ? (
+                  <p className="flex items-center gap-1 text-[12px] text-text-2">
+                    <Folders className="size-3.5 text-text-3" /> The group {group.name}
+                    <IconButton
+                      label="Forget this group"
+                      onClick={() =>
+                        void run(async () => {
+                          await client.removeGroup(group.name);
+                          setGroups(await client.groups());
+                        })
+                      }
+                    >
+                      <X />
+                    </IconButton>
+                  </p>
+                ) : (
+                  <Button type="button" size="sm" variant="ghost" className="self-start" onClick={() => setNaming("")}>
+                    <Folders /> Save these as a group
+                  </Button>
+                )}
+              </>
             )}
           </div>
           {after && (
@@ -306,14 +579,35 @@ export function NewAgent({
       {kind === "shell" && host === "" && (
         <label className="block text-[12px] text-text-2">
           Shell
-          <select value={shell} onChange={(e) => setShell(e.target.value)} className={`mt-1 ${selectLook}`}>
-            {found?.shells.map((s, i) => (
-              <option key={s.id} value={i === 0 ? "" : s.id}>
+          <select value={shellId ?? ""} onChange={(e) => setShell(e.target.value)} className={`mt-1 ${selectLook}`}>
+            {found?.shells.map((s) => (
+              <option key={s.id} value={s.id}>
                 {s.name}
               </option>
             ))}
           </select>
         </label>
+      )}
+      {canAdmin && (
+        <label className="flex items-start gap-2 text-[13px] text-text-1">
+          <input
+            type="checkbox"
+            className="mt-0.5 accent-white"
+            checked={admin}
+            onChange={(e) => setAdmin(e.target.checked)}
+          />
+          <span>
+            As administrator
+            <span className="block text-[11px] text-text-3">
+              Windows asks you first. Every program that can use Director can then type in it: end it when you are done.
+            </span>
+          </span>
+        </label>
+      )}
+      {kind === "shell" && host === "" && found?.admin === "off" && (
+        <p className="text-[11px] text-text-3">
+          To open one as administrator, turn on sudo in the developer settings of Windows, set to inline.
+        </p>
       )}
       {kind === "saved" && (
         <>
@@ -378,7 +672,7 @@ export function NewAgent({
           }
         />
       )}
-      {kind === "agent" && !all.every(isModel) && !spans.length && (
+      {kind === "agent" && linux === null && !all.every(isModel) && !spans.length && (
         <label className="flex items-start gap-2 text-text-1">
           <input type="checkbox" className="mt-0.5" checked={directed} onChange={(e) => setDirected(e.target.checked)} />
           <span>
@@ -410,24 +704,70 @@ export function NewAgent({
           </button>
           {more && (
             <div className="mt-2 flex flex-col gap-3">
-              {hosts.length > 0 && !asked.workspace && !after && (
+              {canTeam && (
+                <label className="flex items-start gap-2 text-text-1">
+                  <input type="checkbox" className="mt-0.5" checked={mates} onChange={(e) => setMates(e.target.checked)} />
+                  <span>
+                    It may start a team
+                    <span className="block text-[11px] text-text-3">
+                      {navigator.userAgent.includes("Windows")
+                        ? "Others that work with it in the same workspace. On Windows, Claude Code keeps them in its own terminal."
+                        : "Others that work with it in the same workspace, each in a tile of its own. They end with it."}
+                    </span>
+                  </span>
+                </label>
+              )}
+              {shares && (
+                <label className="flex items-start gap-2 text-text-1">
+                  <input
+                    type="checkbox"
+                    className="mt-0.5"
+                    checked={!!howOf(first).shared_server}
+                    onChange={(e) =>
+                      setHow({ who: chosen, how: { ...howOf(first), shared_server: e.target.checked || undefined } })
+                    }
+                  />
+                  <span>
+                    Share one server with your other {launcherOf(chosen)?.name} terminals
+                    <span className="block text-[11px] text-text-3">
+                      Takes less memory. One that runs already does not hear of new MCP servers, and cannot say when it is
+                      done.
+                    </span>
+                  </span>
+                </label>
+              )}
+              {(machines.length > 0 || wsls.length > 0) && (
                 <label className="block text-[12px] text-text-2">
                   Where
-                  <select value={host} onChange={(e) => setHost(e.target.value)} className={`mt-1 ${selectLook}`}>
+                  <select
+                    value={wsls.length || !host.startsWith(IN_WSL) ? host : ""}
+                    onChange={(e) => {
+                      setHost(e.target.value);
+                      if (e.target.value.startsWith(IN_WSL) && isModel(target)) setTarget("");
+                    }}
+                    className={`mt-1 ${selectLook}`}
+                  >
                     <option value="">This computer</option>
-                    {hosts.map((h) => (
+                    {wsls.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name}
+                      </option>
+                    ))}
+                    {machines.map((h) => (
                       <option key={h.name}>{h.name}</option>
                     ))}
                   </select>
                 </label>
               )}
-              <Field
-                label="Memory limit"
-                placeholder="No limit"
-                value={limit}
-                onChange={(e) => setLimit(e.target.value)}
-                hint="In MB, or with GB after it. It ends, with all it started, when it uses more."
-              />
+              {linux === null && (
+                <Field
+                  label="Memory limit"
+                  placeholder="No limit"
+                  value={limit}
+                  onChange={(e) => setLimit(e.target.value)}
+                  hint="In MB, or with GB after it. It ends, with all it started, when it uses more."
+                />
+              )}
             </div>
           )}
         </div>
@@ -435,6 +775,10 @@ export function NewAgent({
     </Shell>
   );
 }
+
+/** In the app Director says what it may do, and its model is chosen in the
+ *  chat, among those it names. */
+const inApp = (a: Launcher): Launcher => ({ ...a, can: { ...a.can, model: false, edits: true, full: true } });
 
 /** What the project's own file would do in the new workspace. It came with
  *  the repository, so nothing of it happens before the user has read it. */

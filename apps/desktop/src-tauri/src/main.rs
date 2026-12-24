@@ -7,16 +7,18 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod attention;
+mod update;
+mod windows;
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use tauri::{
     AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, RunEvent, State, WebviewUrl,
     WebviewWindow, WebviewWindowBuilder,
 };
+use windows::Closing;
 
 #[derive(Clone, serde::Serialize)]
 struct Connection {
@@ -120,24 +122,28 @@ fn show_main(app: AppHandle) {
     }
 }
 
-/// Whether the window was asked to close and the UI has not answered yet.
-#[derive(Default)]
-struct Closing(AtomicBool);
-
 /// Ends the app, island included: it is a window too, and without this the
 /// app would live on behind it, invisible.
 #[tauri::command]
 fn quit(app: AppHandle) {
+    app.state::<Closing>().all();
     if let Some(island) = app.get_webview_window("island") {
         let _ = island.destroy();
     }
     app.exit(0);
 }
 
-/// The user chose not to close after all.
-#[tauri::command]
-fn stay(closing: State<'_, Closing>) {
-    closing.0.store(false, Ordering::SeqCst);
+/// Stops the API so it removes its server.json.
+fn stop_api(app: &AppHandle) {
+    let stop = app
+        .state::<Api>()
+        .stop
+        .lock()
+        .ok()
+        .and_then(|mut s| s.take());
+    if let Some(tx) = stop {
+        let _ = tx.send(());
+    }
 }
 
 /// The `director` CLI that runs tasks: `DIRECTOR_BIN`, else next to this
@@ -219,14 +225,22 @@ fn embedded(
 fn main() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
+        .plugin(windows::places())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             connection,
             island_fit,
             show_main,
             quit,
-            stay,
+            windows::stay,
+            windows::open_window,
+            windows::show_window,
+            windows::close_window,
+            windows::name_window,
             attention::notify,
-            attention::badge
+            attention::badge,
+            update::update_check,
+            update::update_install
         ])
         .setup(|app| {
             let (api, service) = start_api()?;
@@ -235,6 +249,7 @@ fn main() {
                 watch_service(app.handle().clone(), home, port);
             }
             app.manage(Closing::default());
+            app.manage(update::Found::default());
             WebviewWindowBuilder::new(app, "island", WebviewUrl::App("island.html".into()))
                 .title("Director status")
                 .inner_size(300.0, 56.0)
@@ -253,33 +268,30 @@ fn main() {
         .expect("starting Director");
     app.run(|handle, event| {
         if let RunEvent::Exit = event {
-            // Stop the API so it removes its server.json.
-            if let Some(tx) = handle
-                .state::<Api>()
-                .stop
-                .lock()
-                .ok()
-                .and_then(|mut s| s.take())
-            {
-                let _ = tx.send(());
-            }
+            stop_api(handle);
         }
-        // Closing the main window quits. The UI is asked first, so it can
-        // remind of work that was not pushed (spec §73); closing again quits
-        // whatever it does, so a UI that hangs cannot keep the app open.
-        if let RunEvent::WindowEvent {
-            label,
-            event: tauri::WindowEvent::CloseRequested { api, .. },
-            ..
-        } = &event
-            && label == "main"
-        {
-            let asked = handle.state::<Closing>().0.swap(true, Ordering::SeqCst);
-            if !asked && handle.emit_to("main", "closing", ()).is_ok() {
-                api.prevent_close();
-            } else {
-                quit(handle.clone());
+        let RunEvent::WindowEvent { label, event, .. } = &event else {
+            return;
+        };
+        match event {
+            // The UI is asked first, so it can remind of files that are not
+            // saved and of work that was not pushed (spec §73). Closing
+            // again closes whatever it does, so a UI that hangs cannot keep
+            // the window open. With the main one, the app ends.
+            tauri::WindowEvent::CloseRequested { api, .. }
+                if label == "main" || windows::is_work(label) =>
+            {
+                let first = handle.state::<Closing>().ask(label);
+                if first && handle.emit_to(label.as_str(), "closing", ()).is_ok() {
+                    api.prevent_close();
+                } else if label == "main" {
+                    quit(handle.clone());
+                }
             }
+            tauri::WindowEvent::Destroyed if windows::is_work(label) => {
+                windows::gone(handle, label);
+            }
+            _ => {}
         }
     });
 }

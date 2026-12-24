@@ -166,6 +166,8 @@ fn shell_command(command: &str) -> Command {
 
 /// Kills a process and all of its descendants. Killing only the shell would
 /// leave grandchildren (test runners, servers) alive and holding the pipes.
+/// On Unix the process must have been started with `process_group(0)`: it is
+/// its group that is killed, and without one nothing is.
 pub async fn kill_tree(pid: u32) {
     #[cfg(windows)]
     let mut killer = {

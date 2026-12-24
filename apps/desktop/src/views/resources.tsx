@@ -7,12 +7,26 @@ import { cn } from "@/lib/utils";
 
 /** How often it looks again. */
 const LOOK_MS = 3000;
+const SLEEP: (readonly [number | null, string])[] = [
+  [null, "Never"],
+  [15, "After 15 minutes"],
+  [30, "After 30 minutes"],
+  [60, "After an hour"],
+  [240, "After 4 hours"],
+];
 
 /** Every terminal of every project, with what its programs use. */
 export function ResourcesDialog({ client, onClose }: { client: Client; onClose: () => void }) {
   const [all, setAll] = useState<TerminalInfo[] | null>(null);
   const [load, setLoad] = useState<Load | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [after, setAfter] = useState<number | null | undefined>(undefined);
+  useEffect(() => {
+    void client.sleepAfter().then(
+      (v) => setAfter(v.after_minutes),
+      () => {},
+    );
+  }, [client]);
   const look = useCallback(
     () =>
       Promise.all([client.allTerminals(), client.terminalLoad()])
@@ -34,7 +48,7 @@ export function ResourcesDialog({ client, onClose }: { client: Client; onClose: 
   return (
     <Shell
       title="Resources"
-      text="What the programs in each terminal use, with all they started. Processor use is of the whole computer."
+      text="What the programs in each terminal use, with all they started. Processor use is of the whole computer it runs on."
       error={error}
       action="Look again"
       leave="Close"
@@ -59,15 +73,17 @@ export function ResourcesDialog({ client, onClose }: { client: Client; onClose: 
           <tbody>
             {running.map((t) => {
               const u = load?.terminals[t.id];
+              const at = load?.machines[t.host ?? t.inside ?? ""];
               const near = u && t.memory_limit && u.memory > t.memory_limit * 0.8;
               return (
                 <tr key={t.id} className="border-t border-line">
                   <td className="py-1.5 pr-2 text-text-1">
                     {t.title}
+                    {t.place && <span className="font-mono text-text-3"> {t.place}</span>}
                     {u && u.processes > 1 && <span className="text-text-3"> · {u.processes} programs</span>}
                   </td>
                   <td className={cn("py-1.5 text-right font-mono", near ? "text-warning" : "text-text-2")}>
-                    {u ? memory(u.memory) : t.here ? "…" : "elsewhere"}
+                    {u ? memory(u.memory) : at ? <span title={"error" in at ? at.error : undefined}>not known</span> : "…"}
                   </td>
                   <td className="py-1.5 text-right font-mono text-text-2">{u ? cpu(u.cpu) : ""}</td>
                   <td className="py-1.5 text-right font-mono text-text-3">
@@ -94,9 +110,49 @@ export function ResourcesDialog({ client, onClose }: { client: Client; onClose: 
           </tbody>
         </table>
       )}
+      {after !== undefined && (
+        <label className="flex items-center gap-3 text-[12px]">
+          <span className="min-w-0 flex-1 text-text-2">
+            Put agents to sleep that wait for you
+            <span className="block text-[11px] text-text-3">
+              That frees their memory. A key wakes one where it was. For agents that say when their turn ends and can go on
+              with a conversation.
+            </span>
+          </span>
+          <select
+            aria-label="When agents are put to sleep"
+            value={after ?? ""}
+            onChange={(e) => {
+              const m = e.target.value ? Number(e.target.value) : null;
+              setAfter(m);
+              void client.setSleepAfter(m).catch((x: Error) => {
+                setAfter(after);
+                setError(x.message);
+              });
+            }}
+            className="h-8 rounded-full border border-line bg-surface-2 px-3 text-[12px] text-text-2 outline-none focus-visible:ring-2 focus-visible:ring-info/60"
+          >
+            {(SLEEP.some(([m]) => m === after) ? SLEEP : [...SLEEP, [after, `After ${after} minutes`] as const]).map(([m, label]) => (
+              <option key={m ?? ""} value={m ?? ""}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
       {c && c.memory_total > 0 && (
         <div className="text-[11px] text-text-3">
           This computer: {memory(c.memory_used)} of {memory(c.memory_total)} memory in use.
+          {Object.entries(load.machines).map(([name, m]) => (
+            <div key={name}>
+              {name}:{" "}
+              {"error" in m
+                ? m.error
+                : m.memory_total > 0
+                  ? `${memory(m.memory_used)} of ${memory(m.memory_total)} memory in use.`
+                  : "does not say how much memory is in use."}
+            </div>
+          ))}
         </div>
       )}
     </Shell>

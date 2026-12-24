@@ -32,18 +32,7 @@ pub(super) enum What {
     Orchestrator,
 }
 
-/// The project a workspace is of, and the workspace's name.
-pub(super) fn owner(home: &Path, repo: &Path) -> Option<(Project, String)> {
-    let base = home.join("worktrees").canonicalize().ok()?;
-    let repo = repo.canonicalize().ok()?;
-    let mut parts = repo.strip_prefix(&base).ok()?.components();
-    let key = parts.next()?.as_os_str().to_owned();
-    let name = parts.next()?.as_os_str().to_string_lossy().into_owned();
-    let of = projects(home).into_iter().find(|p| {
-        worktrees::root(home, &p.repo).is_ok_and(|r| r.file_name() == Some(key.as_os_str()))
-    })?;
-    Some((of, name))
-}
+pub(super) use director_core::worktrees::owner;
 
 /// The user's projects, each with its workspaces that have a state of their
 /// own. A workspace is no project of the user's.
@@ -120,6 +109,9 @@ struct Start {
     /// Make that workspace first; without a name, it gets one.
     #[serde(default)]
     new_workspace: bool,
+    /// For an agent; what the user chose for it, without them.
+    agent_model: Option<String>,
+    permissions: Option<director_agents::settings::Mode>,
 }
 
 async fn start(
@@ -134,6 +126,11 @@ async fn start(
     }
     if b.model.is_some() == b.agent.is_some() {
         return Err(ApiError::bad("give exactly one of `model` or `agent`"));
+    }
+    if let Some(a) = &b.agent {
+        choices::allowed(&s, a, b.agent_model.as_deref(), b.permissions)?;
+    } else if b.agent_model.is_some() || b.permissions.is_some() {
+        return Err(ApiError::bad("only an agent is told that"));
     }
     for t in [&b.model, &b.agent].into_iter().flatten() {
         if !advisor::valid_target(t) {
@@ -175,7 +172,12 @@ async fn start(
         (p.repo.clone(), p.state_dir.clone())
     };
     let (model, agent) = (b.model.as_deref(), b.agent.as_deref());
-    let run = spawn_run(&s, &repo, &state, &b.task, model, agent, &b.checks).await?;
+    let opts = RunOpts {
+        agent_model: b.agent_model.clone().filter(|m| !m.is_empty()),
+        mode: b.permissions,
+        ..RunOpts::default()
+    };
+    let run = spawn_run_with(&s, &repo, &state, &b.task, model, agent, &b.checks, &opts).await?;
     Ok(Json(json!({
         "started": true, "run": run.id, "pid": run.pid, "log": run.log, "place": run.place,
     })))

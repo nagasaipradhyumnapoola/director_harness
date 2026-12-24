@@ -25,6 +25,75 @@ pub struct Git<'a> {
     pub repo: &'a Path,
 }
 
+/// Lines of a file that one commit wrote.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Blamed {
+    /// The first of them, counted from 1.
+    pub line: u32,
+    pub lines: u32,
+    /// Nothing for lines that are not committed yet.
+    pub commit: Option<String>,
+    pub by: String,
+    pub at: Option<DateTime<Utc>>,
+    pub summary: String,
+}
+
+/// Reads `git blame --porcelain`: each line comes as its commit and place,
+/// then what is known of the commit the first time it is named, then its
+/// text after a tab.
+fn blamed(out: &str) -> Vec<Blamed> {
+    #[derive(Clone, Default)]
+    struct About {
+        by: String,
+        at: Option<DateTime<Utc>>,
+        summary: String,
+    }
+    let mut known = std::collections::HashMap::<&str, About>::new();
+    let mut all = Vec::<Blamed>::new();
+    let mut now = ("", 0u32);
+    for l in out.lines() {
+        let (word, rest) = l.split_once(' ').unwrap_or((l, ""));
+        if l.starts_with('\t') {
+            let (id, line) = now;
+            let commit = id.bytes().any(|b| b != b'0').then(|| id.to_owned());
+            if let Some(last) = all.last_mut()
+                && last.commit == commit
+                && last.line + last.lines == line
+            {
+                last.lines += 1;
+                continue;
+            }
+            let a = known.get(id).cloned().unwrap_or_default();
+            let new = commit.is_none();
+            all.push(Blamed {
+                line,
+                lines: 1,
+                commit,
+                by: a.by,
+                at: a.at.filter(|_| !new),
+                summary: if new { String::new() } else { a.summary },
+            });
+        } else if word.len() >= 40 && word.bytes().all(|b| b.is_ascii_hexdigit()) {
+            let line = rest.split(' ').nth(1).and_then(|n| n.parse().ok());
+            now = (word, line.unwrap_or(0));
+            known.entry(word).or_default();
+        } else if let Some(a) = known.get_mut(now.0) {
+            match word {
+                "author" => a.by = rest.to_owned(),
+                "author-time" => {
+                    a.at = rest
+                        .parse()
+                        .ok()
+                        .and_then(|t| DateTime::from_timestamp(t, 0));
+                }
+                "summary" => a.summary = rest.to_owned(),
+                _ => {}
+            }
+        }
+    }
+    all
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Change {
     pub path: String,
@@ -190,6 +259,7 @@ impl Side {
 /// filter program the repository's configuration names.
 const TOUCHES_FILES: &[&str] = &[
     "status",
+    "blame",
     "diff",
     "add",
     "reset",
@@ -447,6 +517,13 @@ impl Git<'_> {
         }
         let r = self.raw(&["cat-file", "blob", &name], None, LOCAL).await?;
         Ok(r.ok.then_some(r.stdout))
+    }
+
+    /// Who wrote the lines of a file as it is on disk, by git's history.
+    /// Lines of the same commit that follow each other are one entry.
+    pub async fn blame(&self, path: &str) -> Result<Vec<Blamed>, Trouble> {
+        let args = ["blame", "--porcelain", "--no-textconv", "--", path];
+        Ok(blamed(&self.ask(&args, LOCAL).await?))
     }
 
     /// Runs a command on `paths`, which go in through its input: a few

@@ -47,6 +47,9 @@ it("goes back to what was before, on each screen", () => {
 it("reads what a program copies, and never answers what is on the clipboard", () => {
   expect(copied(`c;${btoa("two\nlines")}`)).toBe("two\nlines");
   expect(copied(`;${btoa(String.fromCharCode(...new TextEncoder().encode("é")))}`)).toBe("é");
+  expect(copied(`c;${btoa("rm x\r\n\x1b[201~\n")}`)).toBe("rm x\n[201~");
+  expect(copied(`c;${btoa("echo a\n")}`)).toBe("echo a");
+  expect(copied(`c;${btoa("\n")}`)).toBeNull();
   expect(copied("c;?")).toBeNull();
   expect(copied("c;%%%")).toBeNull();
   expect(copied("c;")).toBeNull();

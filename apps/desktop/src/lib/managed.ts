@@ -1,7 +1,7 @@
 import type { Managed } from "@/lib/api";
 
 /** Where in the app the policy is said. */
-export type Part = "cloud" | "bots" | "providers";
+export type Part = "cloud" | "bots" | "providers" | "plugins";
 
 /** What the administrator does not allow in `part`, or nothing. */
 export function limits(m: Managed, part: Part): string | null {
@@ -13,6 +13,7 @@ export function limits(m: Managed, part: Part): string | null {
     if (p.hosts === false) off.push("working on other machines");
   }
   if (part === "bots" && p.chat_services === false) off.push("bots on Telegram, Slack and Discord");
+  if (part === "plugins" && p.plugins === false) off.push("plugins");
   if (part === "providers") {
     if (p.providers) off.push(p.providers.length ? `providers other than ${p.providers.join(", ")}` : "any provider");
     if (p.agents) off.push(p.agents.length ? `agents other than ${p.agents.join(", ")}` : "any agent program");

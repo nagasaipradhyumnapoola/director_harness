@@ -61,9 +61,16 @@ static KEYS: LazyLock<Option<Regex>> = LazyLock::new(|| {
     )
     .ok()
 });
-/// `token=…`, `"password": "…"`, `api key is …`: the name stays.
+/// `token=…`, `"client_secret": "…"`, `DB_PASSWORD: …`, `api key is …`: the
+/// name stays, whatever comes before and after the word in it.
 static NAMED: LazyLock<Option<Regex>> = LazyLock::new(|| {
-    Regex::new(r#"(?i)\b((?:api[_ -]?key|token|secret|passw(?:or)?d|credential)s?["']?\s*(?:=|:|\bis\b)\s*["']?)[^\s"',;&]{6,}"#).ok()
+    Regex::new(
+        r#"(?ix)
+        ([\w.-]*(?:api[_\ -]?key|token|secret|passw(?:or)?d|passphrase|credential)[\w.-]*["']?\s*)
+        (?: ([=:]\s*) (?: (")[^"\n]*"? | (')[^'\n]*'? | [^\s"',;&]+ )
+          | (is\s+["']?)[^\s"',;&]{6,} )"#,
+    )
+    .ok()
 });
 static MAIL: LazyLock<Option<Regex>> =
     LazyLock::new(|| Regex::new(r"[\w.+-]+@[\w-]+(\.[\w-]+)+").ok());
@@ -130,7 +137,7 @@ pub fn scrub(home: &Path, text: &str) -> String {
             .into_owned();
     }
     for (r, with) in [
-        (&NAMED, "${1}[hidden]"),
+        (&NAMED, "${1}${2}${3}${4}${5}[hidden]${3}${4}"),
         (&KEYS, "[hidden]"),
         (&MAIL, "[email]"),
     ] {
@@ -226,6 +233,20 @@ mod tests {
             ),
             ("api_key=abcdef123 refused", "api_key=[hidden] refused"),
             (r#"{"token": "abcdef123"}"#, r#"{"token": "[hidden]"}"#),
+            ("access_token=ab1 refused", "access_token=[hidden] refused"),
+            (
+                r#""client_secret": "two words, one", "x": 1"#,
+                r#""client_secret": "[hidden]", "x": 1"#,
+            ),
+            ("DB_PASSWORD='a b' sh", "DB_PASSWORD='[hidden]' sh"),
+            ("GITHUB_TOKEN: abc", "GITHUB_TOKEN: [hidden]"),
+            (
+                "aws_secret_access_key=ab/c+d",
+                "aws_secret_access_key=[hidden]",
+            ),
+            ("password=\"cut off", "password=\"[hidden]\""),
+            ("the api key is abcdef123.", "the api key is [hidden]"),
+            ("the token is bad", "the token is bad"),
             ("used sk-test-abcdefghijklmnop", "used [hidden]"),
             (
                 "Authorization: Bearer abc.def.ghi",

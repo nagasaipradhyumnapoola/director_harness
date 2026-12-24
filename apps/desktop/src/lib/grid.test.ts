@@ -1,13 +1,20 @@
 import { describe, expect, it } from "vitest";
 import type { Lane, RunInfo, TerminalInfo } from "./api";
+import type { ChatHead } from "./chat";
 import {
+  EMPTY,
+  type Layout,
+  asTab,
+  dropped,
+  filesOf,
+  inFront,
+  slotsOf,
   alongside,
   LEAST,
   type Tile,
   arrange,
   drag,
   goesAlong,
-  move,
   parts,
   place,
   readLayout,
@@ -53,9 +60,46 @@ const lane = (name: string, files: string[] = []): Lane => ({
   clash: [],
   meets: [],
 });
+const chat = (id: string, more: Partial<ChatHead> = {}): ChatHead => ({
+  id,
+  agent: "claude",
+  name: "Claude Code",
+  owner: "p",
+  place: null,
+  folder: "/work",
+  permissions: "ask",
+  title: null,
+  status: "idle",
+  stopping: false,
+  problem: null,
+  logins: [],
+  settings: [],
+  commands: [],
+  plan: [],
+  paused: false,
+  used: null,
+  size: null,
+  cost: null,
+  can: { images: false, resume: true, fork: false },
+  asks: [],
+  session: null,
+  at: 1,
+  done_at: null,
+  ...more,
+});
 const keys = (t: Tile[]) => t.map((x) => x.key);
 
 describe("tiles", () => {
+  it("has chats for the workspaces they are in", () => {
+    const old = run("1", { place: "claude-1" });
+    const all = tilesOf([], [old], [lane("claude-1", ["a"])], [], [chat("a", { place: "claude-1" }), chat("b", { title: "Fix it" })]);
+    expect(keys(all)).toEqual(["orchestrator", "rsi", "chat:a", "chat:b"]);
+    expect(all.slice(2).map(tileTitle)).toEqual(["Claude Code", "Fix it"]);
+    const landing = { landings: { "claude-1": { phase: "asked" as const, detail: "", at: "" } }, lanes: [] };
+    expect(tileLook(all[2]!, landing).verb).toBe("Settling a collision");
+    expect(tileLook(all[3]!, landing).verb).toBe("Ready");
+  });
+
   it("has the Orchestrator and RSI beside every agent", () => {
     const all = tilesOf(
       [terminal("a", { place: "claude-1" })],
@@ -66,6 +110,16 @@ describe("tiles", () => {
     expect(keys(all)).toEqual(["orchestrator", "rsi", "terminal:a", "run:task-1"]);
   });
   it("shows the terminals that came with a workspace until they and it are gone", () => {
+    const team = [
+      terminal("l", { kind: "agent", title: "Claude Code", place: "claude-1", team: true }),
+      terminal("m", { kind: "agent", title: "tester", place: "claude-1", lead: "l" }),
+    ];
+    const its = tilesOf(team, [], [lane("claude-1")], []).slice(2);
+    // One tile has the workspace, so its work lands from one place.
+    expect(its.map((t) => [t.key, t.place])).toEqual([
+      ["terminal:l", "claude-1"],
+      ["terminal:m", undefined],
+    ]);
     const beside = (running: boolean) => [
       terminal("s", { kind: "beside", title: "Server", place: "claude-1", running }),
     ];
@@ -116,6 +170,11 @@ describe("tiles", () => {
     const none = { lanes: [], landings: {} };
     const t = terminal("a", { attention: { at: "", text: "Allow?" }, place: "w" });
     expect(tileLook({ key: "t", kind: "terminal", terminal: t, place: "w" }, none).verb).toBe("Needs you");
+    const said = (stage: "working" | "done") =>
+      tileLook({ key: "t", kind: "terminal", terminal: terminal("a", { kind: "agent", stage }) }, none).verb;
+    expect([said("working"), said("done")]).toEqual(["Working", "Your turn"]);
+    const asleep = terminal("a", { kind: "agent", asleep: true, running: false, exit_code: 1 });
+    expect(tileLook({ key: "t", kind: "terminal", terminal: asleep }, none)).toEqual({ tone: "idle", verb: "Asleep" });
     const step = { phase: "asked" as const, detail: "", at: "" };
     expect(tileLook({ key: "t", kind: "terminal", terminal: t, place: "w" }, { lanes: [], landings: { w: step } }).tone).toBe(
       "shipping",
@@ -173,8 +232,6 @@ describe("layout", () => {
       "rsi",
       "terminal:a",
     ]);
-    expect(move(["a", "b", "c"], "a", "c")).toEqual(["b", "c", "a"]);
-    expect(move(["a", "b", "c"], "c", "a")).toEqual(["c", "a", "b"]);
   });
   it("starts over from a layout it cannot read", () => {
     expect(readLayout("{")).toEqual(readLayout(null));
@@ -201,4 +258,46 @@ it("a task over several projects knows who leads it", () => {
   expect(alongside(lane, "a")).toEqual({ leads: true, others: [{ id: "b", name: "api" }], lead: { id: "a", name: "App" } });
   expect(alongside(lane, "b").leads).toBe(false);
   expect(alongside(undefined, "a")).toEqual({ leads: true, others: [], lead: undefined });
+});
+
+describe("tiles that share a place", () => {
+  const tiles = filesOf(["a", "b", "c", "d"]);
+  const k = (...names: string[]) => names.map((n) => `file:${n}`);
+  const look = (l: Layout) => slotsOf(tiles, l).map((s) => `${s.tiles.map((t) => t.key.slice(5)).join("")}:${s.key.slice(5)}`);
+  const drop = (l: Layout, key: string, whole: boolean, to: string, tab: boolean) =>
+    dropped(l, slotsOf(tiles, l), { key: `file:${key}`, whole }, { key: `file:${to}`, tab });
+
+  it("has one in front", () => {
+    const l = { ...EMPTY, tabs: [k("a", "c")] };
+    expect(look(l)).toEqual(["ac:a", "b:b", "d:d"]);
+    expect(look(inFront(l, "file:c"))).toEqual(["ac:c", "b:b", "d:d"]);
+    expect(inFront(l, "file:a")).toBe(l);
+    expect(inFront(l, "file:b")).toBe(l);
+    // One that is gone leaves the others.
+    expect(slotsOf(tiles.slice(1), inFront(l, "file:a")).map((s) => s.key)).toEqual(k("b", "c", "d"));
+  });
+
+  it("takes in what is let go on its top", () => {
+    const l = drop(EMPTY, "d", true, "b", true);
+    expect(look(l)).toEqual(["a:a", "bd:d", "c:c"]);
+    expect(look(drop(l, "b", true, "a", true))).toEqual(["abd:b", "c:c"]);
+    expect(look(asTab(l, "file:b", "file:c"))).toEqual(["a:a", "bdc:c"]);
+  });
+
+  it("moves whole, and gives one tab away", () => {
+    const l = { ...EMPTY, order: k("a", "b", "c", "d"), tabs: [k("a", "b")] };
+    const now = (x: Layout) => slotsOf(x.order.flatMap((o) => tiles.find((t) => t.key === o) ?? []), x);
+    const names = (x: Layout) => now(x).map((s) => s.tiles.map((t) => t.key.slice(5)).join(""));
+    expect(names(drop(l, "a", true, "d", false))).toEqual(["c", "d", "ab"]);
+    expect(names(drop(l, "b", false, "d", false))).toEqual(["a", "c", "b", "d"]);
+    expect(names(drop(l, "a", false, "a", false))).toEqual(["b", "a", "c", "d"]);
+    expect(drop(l, "a", true, "b", false)).toBe(l);
+    expect(drop(l, "c", true, "c", true)).toBe(l);
+  });
+
+  it("is read as it was kept", () => {
+    const l = drop({ ...EMPTY, files: ["a"] }, "a", true, "b", true);
+    expect(readLayout(JSON.stringify(l))).toEqual({ ...l, floating: undefined });
+    expect(readLayout('{"tabs":[["a"],3,["a","b"]],"front":"x"}')).toMatchObject({ tabs: [["a", "b"]], front: [] });
+  });
 });

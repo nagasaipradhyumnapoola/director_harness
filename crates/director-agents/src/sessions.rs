@@ -23,23 +23,25 @@ use crate::detect::locate;
 use crate::registry::find as find_agent;
 
 /// Longest tool input or output kept per call.
-const MAX_TOOL_TEXT: usize = 2000;
+pub(crate) const MAX_TOOL_TEXT: usize = 2000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Harness {
     ClaudeCode,
     Codex,
+    Gemini,
 }
 
 impl Harness {
-    pub const ALL: [Self; 2] = [Self::ClaudeCode, Self::Codex];
+    pub const ALL: [Self; 3] = [Self::ClaudeCode, Self::Codex, Self::Gemini];
 
     /// The prefix in a session ref, `claude:<id>`.
     pub const fn prefix(self) -> &'static str {
         match self {
             Self::ClaudeCode => "claude",
             Self::Codex => "codex",
+            Self::Gemini => "gemini",
         }
     }
 
@@ -47,6 +49,7 @@ impl Harness {
         match self {
             Self::ClaudeCode => "Claude Code",
             Self::Codex => "Codex",
+            Self::Gemini => "Gemini CLI",
         }
     }
 
@@ -59,6 +62,7 @@ impl Harness {
         match s.to_ascii_lowercase().as_str() {
             "claude" | "claude-code" | "claude_code" => Some(Self::ClaudeCode),
             "codex" => Some(Self::Codex),
+            "gemini" => Some(Self::Gemini),
             _ => None,
         }
     }
@@ -69,9 +73,17 @@ impl Harness {
             .or_else(|| std::env::var_os("USERPROFILE"))
             .filter(|h| !h.is_empty())
             .map(PathBuf::from);
+        if self == Self::Gemini {
+            // Its variable names the folder that `.gemini` is in.
+            return std::env::var_os("GEMINI_CLI_HOME")
+                .filter(|h| !h.is_empty())
+                .map(PathBuf::from)
+                .or(home)
+                .map(|d| self.root_in(&d.join(".gemini")));
+        }
         let (var, usual) = match self {
             Self::ClaudeCode => ("CLAUDE_CONFIG_DIR", ".claude"),
-            Self::Codex => ("CODEX_HOME", ".codex"),
+            _ => ("CODEX_HOME", ".codex"),
         };
         std::env::var_os(var)
             .filter(|h| !h.is_empty())
@@ -85,6 +97,7 @@ impl Harness {
         dir.join(match self {
             Self::ClaudeCode => "projects",
             Self::Codex => "sessions",
+            Self::Gemini => "tmp",
         })
     }
 }
@@ -134,18 +147,24 @@ pub struct Summary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<String>,
     pub messages: usize,
+    /// The session whose agent started this one, for a part of its work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    /// What that agent called it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
     /// The native session file.
     pub path: PathBuf,
 }
 
 impl Summary {
-    /// `claude:<id>` / `codex:<id>`.
+    /// `claude:<id>`, and `claude:<id of its parent>/<id>` for a subagent.
     pub fn reference(&self) -> String {
-        format!(
-            "{}:{}",
-            self.harness.map_or("?", Harness::prefix),
-            self.native_id
-        )
+        let h = self.harness.map_or("?", Harness::prefix);
+        match &self.parent {
+            Some(p) => format!("{h}:{p}/{}", self.native_id),
+            None => format!("{h}:{}", self.native_id),
+        }
     }
 }
 
@@ -168,7 +187,7 @@ pub fn valid_id(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
-fn clip(s: &str, max: usize) -> String {
+pub(crate) fn clip(s: &str, max: usize) -> String {
     if s.len() <= max {
         return s.to_owned();
     }
@@ -192,7 +211,7 @@ fn text_of(v: &Value) -> String {
     }
 }
 
-fn note_files(input: &Value, files: &mut BTreeSet<String>) {
+pub(crate) fn note_files(input: &Value, files: &mut BTreeSet<String>) {
     for k in ["file_path", "path", "notebook_path"] {
         if let Some(p) = input[k].as_str() {
             files.insert(p.to_owned());
@@ -212,7 +231,13 @@ fn note_files(input: &Value, files: &mut BTreeSet<String>) {
     }
 }
 
-fn title_from(turns: &[Turn]) -> Option<String> {
+/// The messages among `turns`.
+pub(crate) fn count(turns: &[Turn]) -> usize {
+    let said = |t: &&Turn| matches!(t.role, Role::User | Role::Assistant);
+    turns.iter().filter(said).count()
+}
+
+pub(crate) fn title_from(turns: &[Turn]) -> Option<String> {
     turns
         .iter()
         .find(|t| t.role == Role::User && !t.text.trim().is_empty())
@@ -224,6 +249,11 @@ fn title_from(turns: &[Turn]) -> Option<String> {
 
 /// Reads a Claude Code session file.
 pub fn parse_claude(path: &Path, lines: impl Iterator<Item = String>) -> Session {
+    claude_lines(path, lines, false)
+}
+
+/// `sub`: a subagent's own file, where every line is beside the main one.
+fn claude_lines(path: &Path, lines: impl Iterator<Item = String>, sub: bool) -> Session {
     let mut s = Summary {
         harness: Some(Harness::ClaudeCode),
         path: path.to_owned(),
@@ -246,7 +276,11 @@ pub fn parse_claude(path: &Path, lines: impl Iterator<Item = String>) -> Session
             s.updated_at = Some(t.clone());
         }
         if let Some(id) = v["sessionId"].as_str().filter(|i| valid_id(i)) {
-            s.native_id = id.to_owned();
+            if sub {
+                s.parent = Some(id.to_owned());
+            } else {
+                s.native_id = id.to_owned();
+            }
         }
         match v["type"].as_str() {
             Some("custom-title") => custom_title = v["customTitle"].as_str().map(str::to_owned),
@@ -258,7 +292,9 @@ pub fn parse_claude(path: &Path, lines: impl Iterator<Item = String>) -> Session
             Some(kind @ ("user" | "assistant")) => {
                 // Subagent turns and the harness's own notes are not the
                 // conversation.
-                if v["isSidechain"].as_bool() == Some(true) || v["isMeta"].as_bool() == Some(true) {
+                if (!sub && v["isSidechain"].as_bool() == Some(true))
+                    || v["isMeta"].as_bool() == Some(true)
+                {
                     continue;
                 }
                 if let Some(c) = v["cwd"].as_str() {
@@ -326,10 +362,7 @@ pub fn parse_claude(path: &Path, lines: impl Iterator<Item = String>) -> Session
             _ => {}
         }
     }
-    s.messages = turns
-        .iter()
-        .filter(|t| matches!(t.role, Role::User | Role::Assistant))
-        .count();
+    s.messages = count(&turns);
     s.title = custom_title.or_else(|| title_from(&turns));
     Session {
         summary: s,
@@ -378,6 +411,12 @@ pub fn parse_codex(path: &Path, lines: impl Iterator<Item = String>) -> Session 
                 s.cwd = p["cwd"].as_str().map(PathBuf::from).or(s.cwd.take());
                 s.harness_version = p["cli_version"].as_str().map(str::to_owned);
                 s.provider = p["model_provider"].as_str().map(str::to_owned);
+                let by = &p["source"]["subagent"]["thread_spawn"];
+                s.parent = by["parent_thread_id"].as_str().map(str::to_owned);
+                s.agent = by["agent_nickname"]
+                    .as_str()
+                    .or(by["agent_role"].as_str())
+                    .map(str::to_owned);
             }
             Some("turn_context") => {
                 if let Some(m) = p["model"].as_str() {
@@ -448,10 +487,7 @@ pub fn parse_codex(path: &Path, lines: impl Iterator<Item = String>) -> Session 
             s.native_id = parts[parts.len() - 5..].join("-");
         }
     }
-    s.messages = turns
-        .iter()
-        .filter(|t| matches!(t.role, Role::User | Role::Assistant))
-        .count();
+    s.messages = count(&turns);
     s.title = title_from(&turns);
     Session {
         summary: s,
@@ -461,12 +497,114 @@ pub fn parse_codex(path: &Path, lines: impl Iterator<Item = String>) -> Session 
 }
 
 pub fn read_session(harness: Harness, path: &Path) -> std::io::Result<Session> {
+    if harness == Harness::Gemini {
+        return Ok(crate::gemini::parse(path, &std::fs::read_to_string(path)?));
+    }
     let f = std::fs::File::open(path)?;
     let lines = std::io::BufReader::new(f).lines().map_while(Result::ok);
     Ok(match harness {
         Harness::ClaudeCode => parse_claude(path, lines),
-        Harness::Codex => parse_codex(path, lines),
+        _ => parse_codex(path, lines),
     })
+}
+
+/// The files of the agents that the session in `file` started. Codex keeps
+/// them among all others, so only [`subagents`] finds those.
+pub(crate) fn subagent_files(harness: Harness, file: &Path) -> Vec<PathBuf> {
+    let dir = match harness {
+        Harness::ClaudeCode => file.with_extension("").join("subagents"),
+        Harness::Gemini => {
+            // Named by the whole id, of which the file has the beginning.
+            let short = file
+                .file_stem()
+                .and_then(|n| n.to_str()?.rsplit('-').next().map(str::to_owned));
+            let (Some(short), Some(up)) = (short.filter(|s| s.len() >= 8), file.parent()) else {
+                return Vec::new();
+            };
+            let its = std::fs::read_dir(up)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .find(|e| e.file_name().to_string_lossy().starts_with(&short) && e.path().is_dir());
+            match its {
+                Some(d) => d.path(),
+                None => return Vec::new(),
+            }
+        }
+        Harness::Codex => return Vec::new(),
+    };
+    let mut v: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "jsonl"))
+        .collect();
+    v.sort();
+    v
+}
+
+/// The agents that the agent of `s` started, oldest first.
+pub fn subagents(s: &Session) -> Vec<Session> {
+    let m = &s.summary;
+    let mut out: Vec<Session> = match m.harness {
+        Some(h @ Harness::ClaudeCode) => subagent_files(h, &m.path)
+            .into_iter()
+            .filter_map(|p| {
+                let f = std::fs::File::open(&p).ok()?;
+                let lines = std::io::BufReader::new(f).lines().map_while(Result::ok);
+                let mut x = claude_lines(&p, lines, true);
+                x.summary.parent = Some(m.native_id.clone());
+                // Beside it, where this version of Claude Code writes one.
+                let about = std::fs::read(p.with_extension("meta.json")).unwrap_or_default();
+                let about: Value = serde_json::from_slice(&about).unwrap_or_default();
+                x.summary.agent = about["agentType"].as_str().map(str::to_owned);
+                if let Some(d) = about["description"].as_str() {
+                    x.summary.title = Some(d.to_owned());
+                }
+                Some(x)
+            })
+            .collect(),
+        Some(h @ Harness::Gemini) => subagent_files(h, &m.path)
+            .into_iter()
+            .filter_map(|p| read_session(h, &p).ok())
+            .map(|mut x| {
+                x.summary.parent = Some(m.native_id.clone());
+                x
+            })
+            .collect(),
+        Some(h @ Harness::Codex) => {
+            // In the folders of the days since, `sessions/yyyy/mm/dd`.
+            let Some(day) = m.path.parent() else {
+                return Vec::new();
+            };
+            let Some(root) = day.ancestors().nth(3) else {
+                return Vec::new();
+            };
+            session_files(h, root)
+                .into_iter()
+                .filter(|p| {
+                    p.parent() >= Some(day) && p != &m.path && codex_parent(p, &m.native_id)
+                })
+                .filter_map(|p| read_session(h, &p).ok())
+                .collect()
+        }
+        None => Vec::new(),
+    };
+    out.retain(|x| x.summary.messages > 0 && valid_id(&x.summary.native_id));
+    out.sort_by(|a, b| a.summary.started_at.cmp(&b.summary.started_at));
+    out
+}
+
+/// Whether the first line of `file` says that `id` started it.
+fn codex_parent(file: &Path, id: &str) -> bool {
+    let mut line = String::new();
+    std::fs::File::open(file)
+        .and_then(|f| std::io::BufReader::new(f).read_line(&mut line))
+        .is_ok()
+        && serde_json::from_str::<Value>(&line).is_ok_and(|v| {
+            v["payload"]["source"]["subagent"]["thread_spawn"]["parent_thread_id"] == id
+        })
 }
 
 /// Session files under a harness's root, newest first.
@@ -480,7 +618,7 @@ pub fn session_files(harness: Harness, root: &Path) -> Vec<PathBuf> {
             let p = e.path();
             if ft.is_dir() && depth > 0 {
                 walk(&p, depth - 1, out);
-            } else if ft.is_file() && p.extension().is_some_and(|x| x == "jsonl") {
+            } else if ft.is_file() && p.extension().is_some_and(|x| x == "jsonl" || x == "json") {
                 let mtime = e
                     .metadata()
                     .and_then(|m| m.modified())
@@ -492,11 +630,22 @@ pub fn session_files(harness: Harness, root: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     // Claude: projects/<slug>/<id>.jsonl (subagent files sit deeper).
     // Codex: sessions/<yyyy>/<mm>/<dd>/rollout-*.jsonl.
+    // Gemini: tmp/<project>/chats/session-*.jsonl, once .json.
     let depth = match harness {
         Harness::ClaudeCode => 1,
         Harness::Codex => 3,
+        Harness::Gemini => 2,
     };
     walk(root, depth, &mut out);
+    if harness == Harness::Gemini {
+        out.retain(|(_, p)| {
+            p.parent().is_some_and(|d| d.ends_with("chats"))
+                && p.file_name()
+                    .is_some_and(|n| n.to_string_lossy().starts_with("session-"))
+        });
+    } else {
+        out.retain(|(_, p)| p.extension().is_some_and(|x| x == "jsonl"));
+    }
     if harness == Harness::ClaudeCode {
         // Only the top level of each project folder holds sessions.
         out.retain(|(_, p)| p.parent().and_then(Path::parent) == Some(root));
@@ -513,6 +662,8 @@ pub fn discover(harnesses: &[Harness], limit: usize) -> Vec<Session> {
         for p in session_files(h, &root).into_iter().take(limit) {
             if let Ok(s) = read_session(h, &p)
                 && s.summary.messages > 0
+                // Shown with the session that started it.
+                && s.summary.parent.is_none()
                 && valid_id(&s.summary.native_id)
             {
                 all.push(s);
@@ -589,12 +740,18 @@ pub fn find(reference: &str, home: Option<&Path>) -> Result<Session, String> {
     if id.is_empty() {
         return Err("give a session id".into());
     }
-    let hs: &[Harness] = match h {
-        Some(Harness::ClaudeCode) => &[Harness::ClaudeCode],
-        Some(Harness::Codex) => &[Harness::Codex],
-        None => &Harness::ALL,
+    if let (Some(h), Some((parent, sub))) = (h, id.split_once('/')) {
+        let parent = find(&format!("{}:{parent}", h.prefix()), home)?;
+        return subagents(&parent)
+            .into_iter()
+            .find(|s| s.summary.native_id == sub)
+            .ok_or_else(|| format!("no subagent `{reference}`"));
+    }
+    let hs = match h {
+        Some(h) => vec![h],
+        None => Harness::ALL.to_vec(),
     };
-    let mut hits: Vec<Session> = all_sessions(hs, 2000, home)
+    let mut hits: Vec<Session> = all_sessions(&hs, 2000, home)
         .into_iter()
         .map(|(s, _)| s)
         .filter(|s| s.summary.native_id.starts_with(id))
@@ -674,12 +831,34 @@ pub enum Continuation {
 
 /// Plans a continuation. `exe` is where the harness's CLI is, if installed;
 /// `prompt` makes it a one-shot headless turn instead of an interactive one.
+/// What `agent`'s own interface is started with to go on with its
+/// conversation `id`; `None` when it has no such thing.
+pub fn resume_args(agent: &str, id: &str) -> Option<Vec<String>> {
+    if !valid_id(id) || id.starts_with('-') {
+        return None;
+    }
+    let word = match agent {
+        "claude" | "gemini" | "qwen" | "droid" => "--resume",
+        "codex" => "resume",
+        "opencode" | "pi" => "--session",
+        // Its value is optional, so it has to be in the same word.
+        "copilot" => return Some(vec![format!("--resume={id}")]),
+        _ => return None,
+    };
+    Some(vec![word.to_owned(), id.to_owned()])
+}
+
 pub fn plan(s: &Summary, exe: Option<PathBuf>, prompt: Option<&str>) -> Continuation {
     let Some(h) = s.harness else {
         return Continuation::Reconstructed {
             reason: "the session's harness is unknown".into(),
         };
     };
+    if s.parent.is_some() {
+        return Continuation::Reconstructed {
+            reason: "a subagent goes on only in the session that started it".into(),
+        };
+    }
     let Some(exe) = exe else {
         return Continuation::Reconstructed {
             reason: format!(
@@ -728,6 +907,17 @@ pub fn plan(s: &Summary, exe: Option<PathBuf>, prompt: Option<&str>) -> Continua
             a.extend(["--resume".into(), id]);
             if let Some(m) = &model {
                 a.extend(["--model".into(), m.clone()]);
+            }
+            a
+        }
+        Harness::Gemini => {
+            let mut a = Vec::new();
+            if let Some(m) = &model {
+                a.extend(["-m".into(), m.clone()]);
+            }
+            a.extend(["--resume".into(), id]);
+            if let Some(p) = prompt {
+                a.extend(["-p".into(), p.to_owned()]);
             }
             a
         }

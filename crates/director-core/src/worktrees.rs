@@ -183,6 +183,19 @@ pub fn root(home: &Path, repo: &Path) -> Result<PathBuf, String> {
     Ok(home.join("worktrees").join(project_key(repo)?))
 }
 
+/// The project a workspace is of, and the workspace's name.
+pub fn owner(home: &Path, repo: &Path) -> Option<(crate::home::Project, String)> {
+    let base = home.join("worktrees").canonicalize().ok()?;
+    let repo = repo.canonicalize().ok()?;
+    let mut parts = repo.strip_prefix(&base).ok()?.components();
+    let key = parts.next()?.as_os_str().to_owned();
+    let name = parts.next()?.as_os_str().to_string_lossy().into_owned();
+    let of = crate::home::projects(home)
+        .into_iter()
+        .find(|p| root(home, &p.repo).is_ok_and(|r| r.file_name() == Some(key.as_os_str())))?;
+    Some((of, name))
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct Info {
     pub name: String,

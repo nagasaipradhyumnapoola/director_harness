@@ -764,6 +764,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
+ "base64 0.22.1",
  "chrono",
  "clap",
  "director-agents",
@@ -778,8 +779,10 @@ dependencies = [
  "director-tools",
  "director-vcs",
  "futures-util",
+ "minisign-verify",
  "reqwest",
  "rpassword",
+ "semver",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -822,6 +825,7 @@ name = "director-connect"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "base64 0.22.1",
  "chrono",
  "director-agents",
  "director-contracts",
@@ -833,6 +837,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "tokio",
  "url",
@@ -963,6 +968,7 @@ dependencies = [
  "tokio-util",
  "tower-http",
  "url",
+ "windows-registry",
 ]
 
 [[package]]
@@ -1954,6 +1960,12 @@ name = "mime"
 version = "0.3.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d5848f5a9e8117cf94f2f90faac24a87ff81600ff8628c1e3deaab572e76bfa1"
+
+[[package]]
+name = "minisign-verify"
+version = "0.2.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "22f9645cb765ea72b8111f36c522475d2daa0d22c957a9826437e97534bc4e9e"
 
 [[package]]
 name = "mio"

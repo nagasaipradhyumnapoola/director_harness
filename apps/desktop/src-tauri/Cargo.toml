@@ -17,8 +17,11 @@ tauri-build = { version = "2", features = [] }
 director-core = { path = "../../../crates/director-core" }
 director-server = { path = "../../../crates/director-server", features = ["keychain"] }
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 tauri = { version = "2", features = [] }
 tauri-plugin-notification = "2"
+tauri-plugin-updater = "2"
+tauri-plugin-window-state = "2"
 tokio = { version = "1", features = ["sync", "time"] }
 
 [profile.release]

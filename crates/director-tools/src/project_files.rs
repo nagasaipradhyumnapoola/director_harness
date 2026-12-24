@@ -18,6 +18,9 @@ pub enum FileError {
     Refused(String),
     #[error("{0}")]
     Missing(String),
+    /// Something else wrote it since it was read.
+    #[error("{0} was changed by something else since it was opened")]
+    Changed(String),
 }
 
 impl FileError {
@@ -261,6 +264,16 @@ impl Upload {
     /// The path in the project, for messages.
     pub fn shown(&self) -> &str {
         &self.shown
+    }
+
+    /// Only if the file still has the content with this hash; one that is
+    /// gone does not.
+    pub fn finish_over(self, sha256: &str) -> Result<(), FileError> {
+        let now = std::fs::read(&self.dest).ok();
+        if now.is_none_or(|b| crate::sha256_bytes(&b) != sha256) {
+            return Err(FileError::Changed(self.shown.clone()));
+        }
+        self.finish()
     }
 
     pub fn finish(mut self) -> Result<(), FileError> {

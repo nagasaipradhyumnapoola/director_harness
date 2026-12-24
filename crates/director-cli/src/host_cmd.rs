@@ -167,6 +167,14 @@ pub enum HostCommand {
         #[arg(last = true)]
         command: Vec<String>,
     },
+    /// What the terminals opened there from here use, and the machine's
+    /// memory.
+    Load {
+        name: String,
+        /// The name is a WSL distribution of this computer instead.
+        #[arg(long)]
+        wsl: bool,
+    },
     /// Open a port of the machine on this one until Ctrl-C, to preview what
     /// runs there.
     Forward {
@@ -517,11 +525,11 @@ pub async fn run(args: HostArgs) -> Result<()> {
             } else {
                 std::fs::read(&local).with_context(|| format!("{}", local.display()))?
             };
-            find(&name)?
+            let path = find(&name)?
                 .write(inside.as_deref(), &remote, &b, !new)
                 .await?;
             if json {
-                return print_json(&json!({ "bytes": b.len(), "to": remote }));
+                return print_json(&json!({ "bytes": b.len(), "to": remote, "path": path }));
             }
             say!("{} bytes to {name}:{remote}", b.len());
             Ok(())
@@ -593,6 +601,7 @@ pub async fn run(args: HostArgs) -> Result<()> {
                     &command,
                     lent.as_deref(),
                     memory.map(|mb| mb * 1024 * 1024),
+                    terminal_here().as_deref(),
                 )?
                 .status()
                 .await?;
@@ -603,8 +612,39 @@ pub async fn run(args: HostArgs) -> Result<()> {
             }
             Ok(())
         }
+        HostCommand::Load { name, wsl } => {
+            let h = if wsl {
+                Host::new("wsl", Reach::Wsl { distro: name })?
+            } else {
+                find(&name)?
+            };
+            let l = h.load().await?;
+            if json {
+                println!("{}", serde_json::to_string(&l)?);
+                return Ok(());
+            }
+            let mb = |b: u64| format!("{} MB", b / (1024 * 1024));
+            for (id, u) in &l.terminals {
+                println!(
+                    "{id}: {}, {:.0}% of the processor, {} programs",
+                    mb(u.memory),
+                    u.cpu,
+                    u.processes
+                );
+            }
+            let c = l.computer;
+            println!("{} of {} in use", mb(c.memory_used), mb(c.memory_total));
+            Ok(())
+        }
         HostCommand::Forward { name, port, local } => forward(&name, port, local).await,
     }
+}
+
+/// The terminal of Director's this runs in, by its id.
+pub fn terminal_here() -> Option<String> {
+    let id = std::env::var("DIRECTOR_TERMINAL").ok()?;
+    let ok = id.len() <= 32 && !id.is_empty() && id.bytes().all(|b| b.is_ascii_hexdigit());
+    ok.then_some(id)
 }
 
 /// Files copied whole through memory.

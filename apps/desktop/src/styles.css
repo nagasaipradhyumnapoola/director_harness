@@ -99,3 +99,358 @@ html.island body {
     transition: none !important;
   }
 }
+
+/* A Markdown page (views/markdown.tsx). */
+.md-page {
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 20px 28px 96px;
+  color: var(--color-text-1);
+  font-size: 14px;
+  line-height: 1.65;
+  outline: none;
+  white-space: pre-wrap;
+  white-space: break-spaces;
+  overflow-wrap: break-word;
+  font-variant-ligatures: none;
+}
+.md-page > * + * {
+  margin-top: 0.75em;
+}
+.md-page :is(h1, h2, h3, h4, h5, h6) {
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+}
+.md-page > :is(h1, h2, h3, h4, h5, h6):not(:first-child) {
+  margin-top: 1.5em;
+}
+.md-page h1 {
+  font-size: 24px;
+}
+.md-page h2 {
+  font-size: 19px;
+}
+.md-page h3 {
+  font-size: 16px;
+}
+.md-page :is(ul, ol) {
+  padding-left: 1.6em;
+}
+.md-page ul {
+  list-style: disc;
+}
+.md-page ol {
+  list-style: decimal;
+}
+.md-page li::marker {
+  color: var(--color-text-3);
+}
+.md-page li + li,
+.md-page li > :is(ul, ol) {
+  margin-top: 0.25em;
+}
+.md-page li.md-task {
+  display: flex;
+  gap: 8px;
+  margin-left: -1.6em;
+}
+.md-task > input {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin-top: 5px;
+  accent-color: var(--color-info);
+}
+.md-task > div {
+  min-width: 0;
+  flex: 1;
+}
+.md-task[data-checked="true"] > div > p {
+  color: var(--color-text-3);
+}
+.md-page blockquote {
+  border-left: 2px solid var(--color-line-strong);
+  padding-left: 14px;
+  color: var(--color-text-2);
+}
+.md-page :is(blockquote, .md-callout-body, li) > * + p {
+  margin-top: 0.5em;
+}
+.md-page aside {
+  --look: var(--color-info);
+  border-radius: var(--radius-card);
+  background: color-mix(in srgb, var(--look) 9%, transparent);
+  padding: 10px 14px;
+}
+.md-page aside[data-look="tip"] {
+  --look: var(--color-success);
+}
+.md-page aside[data-look="important"] {
+  --look: var(--color-thinking);
+}
+.md-page aside[data-look="warning"] {
+  --look: var(--color-warning);
+}
+.md-page aside[data-look="caution"] {
+  --look: var(--color-danger);
+}
+.md-callout-name {
+  color: var(--look);
+  font-size: 12px;
+  font-weight: 600;
+}
+.md-page a[data-href],
+.md-page span[data-wiki] {
+  color: #7db0ff;
+  text-decoration: underline;
+  text-decoration-color: rgb(125 176 255 / 0.35);
+  text-underline-offset: 3px;
+}
+.md-page code {
+  font-family: var(--font-mono);
+  font-size: 0.88em;
+}
+.md-page :not(pre) > code {
+  border-radius: 5px;
+  background: var(--color-surface-3);
+  padding: 1px 5px;
+}
+.md-page code[data-inline] {
+  color: var(--color-text-3);
+}
+.md-code {
+  overflow: hidden;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-card);
+  background: var(--color-surface-1);
+}
+.md-code-info {
+  display: block;
+  width: 100%;
+  background: none;
+  padding: 7px 14px 0;
+  color: var(--color-text-3);
+  font-size: 11px;
+  outline: none;
+}
+.md-code-info:focus {
+  color: var(--color-text-1);
+}
+.md-code pre {
+  overflow-x: auto;
+  padding: 6px 14px 12px;
+  line-height: 1.6;
+  white-space: pre;
+}
+.md-source pre {
+  color: var(--color-text-2);
+}
+.md-page hr {
+  border: 0;
+  border-top: 1px solid var(--color-line-strong);
+  margin: 1.5em 0;
+}
+.md-page table {
+  display: block;
+  width: max-content;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+}
+.md-page :is(th, td) {
+  position: relative;
+  min-width: 72px;
+  border: 1px solid var(--color-line-strong);
+  padding: 5px 10px;
+  text-align: left;
+  vertical-align: top;
+}
+.md-page th {
+  background: var(--color-surface-2);
+  font-weight: 600;
+}
+.md-page .selectedCell::after {
+  position: absolute;
+  inset: 0;
+  background: rgb(59 130 246 / 0.22);
+  content: "";
+  pointer-events: none;
+}
+.md-image img {
+  display: inline-block;
+  max-width: 100%;
+  border-radius: 8px;
+}
+.md-no-image {
+  border-radius: 6px;
+  background: var(--color-surface-2);
+  padding: 2px 8px;
+  color: var(--color-text-3);
+  font-size: 12px;
+}
+.md-page .ProseMirror-selectednode {
+  outline: 2px solid var(--color-info);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+.md-hint::before {
+  float: left;
+  height: 0;
+  color: var(--color-text-3);
+  content: attr(data-hint);
+  pointer-events: none;
+}
+.md-commented {
+  box-shadow: -14px 0 0 -12px var(--color-info);
+}
+.md-comments {
+  display: grid;
+  gap: 4px;
+  margin-top: 6px;
+  font-size: 12px;
+}
+.md-comment {
+  display: flex;
+  gap: 12px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--color-info) 10%, transparent);
+  padding: 6px 10px;
+  white-space: pre-wrap;
+}
+.md-comment > span {
+  min-width: 0;
+  flex: 1;
+}
+.md-comment > button {
+  color: var(--color-text-3);
+}
+.md-comment > button:hover {
+  color: var(--color-text-1);
+}
+.md-page img.ProseMirror-separator {
+  display: inline;
+  margin: 0;
+}
+.md-chosen {
+  background: rgb(59 130 246 / 0.35);
+}
+.md-diagram {
+  max-width: 100%;
+  margin: 0 auto;
+  padding: 4px 14px 14px;
+}
+.md-diagram[hidden] {
+  display: none;
+}
+/* Markdown inside something else: that gives the space around it. */
+.md-read {
+  max-width: none;
+  margin: 0;
+  padding: 0;
+}
+
+/* Under a picture that can be seen through. */
+.checkered {
+  background: repeating-conic-gradient(#2b2b2e 0% 25%, #1d1d20 0% 50%) 0 0 / 16px 16px;
+}
+
+/* The words of a PDF page, over its picture, to choose and copy. The names
+   and rules are those that pdf.js works with. */
+.pdf-words {
+  position: absolute;
+  inset: 0;
+  overflow: clip;
+  line-height: 1;
+  transform-origin: 0 0;
+  --min-font-size: 1;
+  --text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size));
+  --min-font-size-inv: calc(1 / var(--min-font-size));
+}
+.pdf-words :is(span, br) {
+  position: absolute;
+  color: transparent;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0% 0%;
+}
+.pdf-words > :not(.markedContent),
+.pdf-words .markedContent span:not(.markedContent) {
+  --font-height: 0;
+  --scale-x: 1;
+  --rotate: 0deg;
+  font-size: calc(var(--text-scale-factor) * var(--font-height));
+  transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv));
+}
+.pdf-words .markedContent {
+  display: contents;
+}
+
+/* What an agent says in a chat: as dense as the rest of its tile. */
+.md-page.md-chat {
+  max-width: none;
+  margin: 0;
+  padding: 0;
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.md-page.md-chat > * + * {
+  margin-top: 0.6em;
+}
+.md-page.md-chat :is(h1, h2, h3, h4, h5, h6) {
+  font-size: 14px;
+}
+.md-page.md-chat pre {
+  overflow-x: auto;
+  border: 1px solid var(--color-line);
+  border-radius: 8px;
+  background: var(--color-bg);
+  padding: 8px 10px;
+  font-size: 12px;
+  line-height: 1.55;
+}
+.md-page.md-chat a[role="link"] {
+  cursor: pointer;
+  border-radius: 3px;
+}
+.md-page.md-chat a[role="link"]:focus-visible {
+  outline: 2px solid var(--color-info);
+}
+/* What an agent drew, and the button to its text. */
+.md-visual {
+  position: relative;
+}
+.md-visual > [hidden] {
+  display: none;
+}
+.md-visual > img {
+  max-width: 100%;
+  max-height: 520px;
+  object-fit: contain;
+  border: 1px solid var(--color-line);
+  border-radius: 8px;
+  background: var(--color-bg);
+  padding: 10px;
+}
+.md-visual > iframe {
+  display: block;
+  width: 100%;
+  height: 320px;
+  resize: vertical;
+  border: 1px solid var(--color-line);
+  border-radius: 8px;
+  background: #fff;
+}
+.md-visual > button {
+  margin-top: 4px;
+  border-radius: 6px;
+  color: var(--color-text-3);
+  font-size: 11px;
+}
+.md-visual > button:hover {
+  color: var(--color-text-1);
+}
+.md-visual > button:focus-visible {
+  outline: 2px solid var(--color-info);
+}

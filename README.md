@@ -14,7 +14,7 @@ Build from source (Rust stable):
 cargo build --release
 ```
 
-Or take a release: each one has the CLI for Linux, Windows and macOS, the desktop app's installers (not yet signed) and `SHA256SUMS`. An installed release updates itself, checking the download against `SHA256SUMS` first:
+Or take a release: each one has the CLI for Linux, Windows and macOS, the desktop app's installers and `SHA256SUMS`. An installed release updates itself: it checks the download against `SHA256SUMS`, and the signature on that when the build knows the project's key. The app does the same under Settings, Updates. `--rc` takes release candidates too. How a release is made is in [docs/RELEASING.md](docs/RELEASING.md):
 
 ```sh
 director update --check
@@ -132,10 +132,18 @@ How much of Director's scaffolding a run uses is a versioned profile, not a fixe
 - **Several accounts per provider**, each with a default model, a base URL, an order and a paused flag. They are kept in the Director home with no secrets in the file. Keys go to the OS keychain, and environment variables still win.
 - `director providers list|add|key set|test|models|local`. Key checks and model discovery use each provider's own model list. Local servers are probed, and their models are checked against this machine's RAM and GPU memory before you pick one.
 - **Subscriptions.** Agent CLIs you are already signed in to (Claude Code, Codex, Gemini CLI and others) run with `director run --agent <id>`. Director shows their login status by running the CLI's own status command and never reads their tokens.
+- **Usage.** `director usage`, and the Usage page of the app, count what Claude Code, Codex and Gemini CLI used, by day, model and account, and show what is left of a subscription's limits and when they begin anew. Amounts of money are estimates from prices you give.
+- **Talk to an agent in the app.** Under New agent, choose "In the app" for one that can: it answers in a tile beside the others, with what it changes, what it asks and its plan. Messages wait in a queue while it works, `/` has its commands and `@` your files, and a conversation goes on in its terminal, or back, whenever you like.
+- **Arrange the page as you like.** Drag a tile by its top; let it go on the top of another and both share the place as tabs. "Show it beside the agents" in Files puts a file among them, to edit while they work.
+- **Projects that go together.** In New agent, let a task change another project too and save them as a group for the next time. Review then shows what changed in all of them, commits with one message, and sends your comments to the agent that did it. `director workspace group save shop --with ../api` does it in a terminal.
+- **Boards.** Review, Issues, Board shows GitHub Projects, or your Linear and Jira issues by state. Drag a card, or press Alt and an arrow key. `director pr board <number> --move <card> --to <column>` does it in a terminal.
+- **Agents inside WSL.** In New agent, choose a Linux of WSL under Where. The agent works in the same workspace as one of Windows would, commits as you, says when its turn ends, and can sleep and be started again.
+- **Agents that wait can sleep.** Under Resources, choose after how long. Their programs end, their tiles stay, and a key wakes one in the same conversation, also after Director was closed.
 
 ### Sessions from other harnesses
 
-- `director sessions list|search|show|import|export` reads Claude Code and Codex history from disk. It covers titles, folders, branches, models, messages, tool calls and the files touched. Hidden reasoning and credentials are skipped.
+- In the app, **Sessions** shows past conversations by project, folder or agent. Other agents that can list theirs are asked when you choose them, and one goes on in the app.
+- `director sessions list|search|show|import|export` reads the history of Claude Code, Codex and Gemini CLI from disk, or with `--host <name>` on one of your machines. It covers titles, folders, branches, models, messages, tool calls and the files touched. Hidden reasoning and credentials are skipped.
 - **`director sessions resume <ref>`** continues a session exactly, through its own CLI and with its original model. When that cannot happen (the CLI is missing, the file is gone, the folder was moved), it says why and stops.
 - **`director sessions continue <ref> --model ...`** starts a new task from a reconstructed transcript. The task is labelled `[RECONSTRUCTED CONTINUATION]` and says what is missing. Director never swaps the model silently.
 
@@ -255,6 +263,15 @@ RSI's tile in the desktop app shows the objective, the baseline, every candidate
   - session history;
   - providers: connect a model, the key goes to the keychain;
   - the Time Machine: the project's versions, saved and restored over the API.
+- **Settings** (Ctrl+,) finds every setting by what you call it. One that is made where you use it is a click away; how terminals look, dictation and the shortcuts are on the page itself. Every shortcut can be changed.
+- **Plugins** add views, commands and terminal themes that others wrote. Add one in Settings from a folder or a Git address. Director shows what it adds and what it may read, and installs exactly the files you were shown. A plugin's page runs apart from the app and may load nothing but its own files. [Writing one](docs/PLUGINS.md) takes a folder and a web page.
+- **Dictation** (Ctrl+Shift+D, tap or hold) writes what you say where your cursor is: in a task, a chat, a terminal, a page or the editor. It is heard by [whisper.cpp](https://github.com/ggml-org/whisper.cpp) on this computer, so no sound leaves it, and nothing is sent off by itself. The app offers the download the first time, 60 MB with the usual model. The same from a terminal:
+
+  ```sh
+  director dictation get small        # tiny, base, small or large
+  director dictation set --language en --words "Tauri, Dagre"
+  director dictation hear note.wav
+  ```
 - **The status island** is a separate always-on-top window, pinned to the top of the screen. It shows what needs you first, then problems, finished tasks and work in progress. It can be on, limited to "when needed", or off.
 
 ```powershell
@@ -273,9 +290,10 @@ Six or seven agents can work on one project at once, and you never get a merge c
 - **One task over several projects**: the agent gets a folder with a worktree of each, and its work lands in all of them or in none.
 - **Hand over** lets another agent go on where one stopped, with what was said so far.
 - **Running** lists the agents of all projects, here and on your other machines: who needs you, who works, who is done.
+- **Windows**: put one agent, or the whole project, in a window of its own, for a second screen. An agent is in one window at a time, closing the window brings it back, and the windows open again where they were.
 - An agent can say where it is with `director note "tests pass, now the docs"`.
 
-On a company's computer, an administrator can limit providers, agents, the cloud and chat services with a policy (ADR-057). When something goes wrong, `director report` prints versions and Director's own errors, without your tasks, files or keys, to send to whoever helps.
+On a company's computer, an administrator can limit providers, agents, the cloud, chat services and plugins with a policy (ADR-057). When something goes wrong, `director report` prints versions and Director's own errors, without your tasks, files or keys, to send to whoever helps.
 
 ### Bots, schedules and webhooks
 
@@ -341,7 +359,7 @@ Provider support is tested against stand-in APIs, not yet against a real account
 
 A push is refused while any version it would upload holds files that look like secrets. `--without-history` uploads the project as it is now and leaves earlier versions on this device. The desktop app has all of this in its Cloud view.
 
-The app's Terminal view runs shells and agent CLIs in the project, on this computer or on a connected machine. A terminal keeps running while you are in another view, and ends when you quit Director. Resources shows the memory and processor each terminal's programs use, and a terminal can have a memory limit: on this computer Director ends it when its programs go over; on a machine, systemd holds it to the limit (`director host shell --memory`).
+The app's Terminal view runs shells and agent CLIs in the project, on this computer or on a connected machine. A terminal keeps running while you are in another view, and ends when you quit Director. Resources shows the memory and processor each terminal's programs use, also on a machine or in WSL, and a terminal can have a memory limit: on this computer Director ends it when its programs go over; on a machine, systemd holds it to the limit (`director host shell --memory`).
 
 The Files view shows the project's files here and on the machines it is on, copies files both ways, searches them by name or text, renames and deletes them, and colours what git says has changed.
 
@@ -373,13 +391,13 @@ director secrets allow DATABASE_URL --agents             # agents you start in a
 
 Each call replaces the earlier choice. `--checks` is also for runs nobody watches. The model and its own commands never get the value, and it is hidden in what the checks print. The checks do run code the model wrote, so use a test account. Deploy again after a change: a machine keeps what it was given. Where there is no keychain, set `DIRECTOR_SECRET_DATABASE_URL` instead.
 
-`director relay serve` runs a small relay for devices without shared storage; `director agents login claude --account work` signs in to a second account in its own folder; `director agents set claude --account work --permissions full` makes it, and that mode, what the next launch uses.
+`director relay serve` runs a small relay for devices without shared storage; `director agents login claude --account work` signs in to a second account in its own folder; `director agents set claude --account work --permissions full --model opus` makes it, that mode and that model what the next launch uses.
 
 `director commands add test -- cargo test` saves a quick command for the project; the app's New terminal opens it under Saved.
 
 `director automations add deps --schedule "0 2 * * *" --agent claude --task "update dependencies"` runs a task every night while Director's service runs; `--precheck CMD` runs it only when that command succeeds.
 
-`director mcp add github --env GITHUB_TOKEN -- npx -y @modelcontextprotocol/server-github` adds an MCP server once for every agent; the token's value stays in your environment.
+`director mcp add github --env GITHUB_TOKEN -- npx -y @modelcontextprotocol/server-github` adds an MCP server once for every agent; the token's value stays in your environment. With `--private NAME` it is kept in the OS keychain instead, and with `--sign-in` you sign in once in the browser (`director mcp sign-in NAME`): agents use the server through Director and never see the key. `director mcp paste` takes what a server's documentation shows, `director mcp find` lists the servers your agents already have, and `director mcp check NAME` says what is wrong with one. In the app all of this is on the MCP servers page.
 
 `director workspace new NAME` makes a git worktree on its own branch for a parallel task, with the ignored files and shared folders `.director/workspace.toml` names; its setup commands run once you have trusted that file (`director workspace trust --yes`).
 

@@ -4,63 +4,94 @@ import { Segments, useRequest } from "@/components/form";
 import { PixelGlyph } from "@/components/glyph";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/input";
-import type { BlameLine, Client, GitChange, GitView, LineComment } from "@/lib/api";
+import type { BlameLine, Client, GitChange, LineComment } from "@/lib/api";
 import { ago } from "@/lib/format";
 import { type FileDiff, fileTree, parseDiff, preview } from "@/lib/review";
 import { cn } from "@/lib/utils";
-import { type Repo, useTarget } from "@/views/review";
+import { type Part, type Repo, useTarget } from "@/views/review";
 
 type Picked = { path: string; staged: boolean };
-type Run = (action: Parameters<Client["gitDo"]>[2], o?: Parameters<Client["gitDo"]>[3]) => Promise<void>;
+type Run = (action: Parameters<Client["gitDo"]>[2], where: Part[], o?: Parameters<Client["gitDo"]>[3]) => Promise<void>;
 
-export function Changes(p: { repo: Repo; git: GitView; busy: boolean; run: Run; reload: () => Promise<void> }) {
-  const { client, project, workspace } = p.repo;
-  const changes = p.git.status.changes;
-  const conflicts = changes.filter((c) => c.conflict);
-  const staged = changes.filter((c) => c.staged);
-  const unstaged = changes.filter((c) => c.unstaged && !c.conflict);
-  // An empty path is every file of that list.
-  const [picked, setPicked] = useState<Picked>({ path: "", staged: false });
+const isStaged = (c: GitChange) => !!c.staged;
+
+/** What changed in each repository of the work, committed with one message
+ *  and spoken of in one go. */
+export function Changes(p: { parts: Part[]; busy: boolean; run: Run; reload: () => Promise<void> }) {
+  const first = p.parts[0] as Part;
+  const { client, workspace } = first.repo;
+  const many = p.parts.length > 1;
+  const conflicts = p.parts.some((x) => x.git.status.changes.some((c) => c.conflict));
+  const staged = p.parts.filter((x) => x.git.status.changes.some(isStaged));
+  const stagedFiles = p.parts.reduce((n, x) => n + x.git.status.changes.filter(isStaged).length, 0);
+  // An empty path is every file of that list. The first that has something
+  // to look at is shown.
+  const [picked, setPicked] = useState<Picked & { of: string }>(() => ({
+    path: "",
+    staged: false,
+    of: (p.parts.find((x) => x.git.status.changes.length) ?? first).repo.project,
+  }));
+  const seen = p.parts.find((x) => x.repo.project === picked.of) ?? first;
   const [message, setMessage] = useState("");
-  const [comments, setComments] = useState<LineComment[]>([]);
+  const [said, setSaid] = useState<Record<string, LineComment[]>>({});
+  const comments = p.parts.flatMap((x) => said[x.repo.project] ?? []);
+  /** Who did the work, and hears what is said of it. */
+  const agent = first.git.agent;
   const [note, setNote] = useState<string | null>(null);
   const target = useTarget(client);
   const ask = useRequest();
 
+  const ids = p.parts.map((x) => x.repo.project).join(" ");
   const loadComments = useCallback(
-    () => client.comments(project, workspace).then(setComments, () => {}),
-    [client, project, workspace],
+    () =>
+      Promise.all(ids.split(" ").map(async (id) => [id, await client.comments(id, workspace)] as const)).then(
+        (all) => setSaid(Object.fromEntries(all)),
+        () => {},
+      ),
+    [client, ids, workspace],
   );
   useEffect(() => void loadComments(), [loadComments]);
 
-  const list = (title: string, items: GitChange[], isStaged: boolean) =>
-    items.length > 0 && (
-      <FileList
-        title={title}
-        items={items}
-        staged={isStaged}
-        busy={p.busy}
-        picked={picked}
-        onPick={(path) => setPicked({ path, staged: isStaged })}
-        onMove={(paths) => {
-          // The file being read is followed to the other list.
-          if (picked.staged === isStaged && paths.includes(picked.path)) {
-            setPicked({ path: picked.path, staged: !isStaged });
-          }
-          void p.run(isStaged ? "unstage" : "stage", { paths });
-        }}
-      />
+  const list = (x: Part, title: string, items: GitChange[], isStaged: boolean) => {
+    const of = x.repo.project;
+    return (
+      items.length > 0 && (
+        <FileList
+          title={title}
+          items={items}
+          staged={isStaged}
+          busy={p.busy}
+          picked={picked.of === of ? picked : null}
+          onPick={(path) => setPicked({ of, path, staged: isStaged })}
+          onMove={(paths) => {
+            // What is being read is followed to the other list.
+            const moved = picked.path ? paths.includes(picked.path) : paths.length === items.length;
+            if (picked.of === of && picked.staged === isStaged && moved) {
+              setPicked({ of, path: picked.path, staged: !isStaged });
+            }
+            void p.run(isStaged ? "unstage" : "stage", [x], { paths });
+          }}
+        />
+      )
     );
-  const now = changes.find((c) => c.path === picked.path);
+  };
+  const now = seen.git.status.changes.find((c) => c.path === picked.path);
 
   return (
     <div className="flex h-full min-h-0">
       <div className="flex w-72 shrink-0 flex-col border-r border-line">
         <div className="min-h-0 flex-1 overflow-y-auto p-3">
-          {changes.length === 0 && <div className="p-2 text-text-3">Nothing changed since the last commit.</div>}
-          {conflicts.map((c) => (
+          {p.parts.map((x) => {
+            const changes = x.git.status.changes;
+            return (
+              <Fragment key={x.repo.project}>
+                {many && <h3 className="px-1 pb-1 pt-0.5 text-[12px] font-semibold text-text-1">{x.name}</h3>}
+                {changes.length === 0 && (
+                  <div className="p-2 text-text-3">Nothing changed since the last commit.</div>
+                )}
+                {changes.filter((c) => c.conflict).map((c) => (
             <div key={c.path} className="mb-2 rounded-[12px] border border-danger/30 p-2">
-              <button className="w-full truncate text-left text-danger" onClick={() => setPicked({ path: c.path, staged: false })}>
+              <button className="w-full truncate text-left text-danger" onClick={() => setPicked({ of: x.repo.project, path: c.path, staged: false })}>
                 {c.path}
               </button>
               <div className="mt-1.5 flex gap-1">
@@ -75,7 +106,7 @@ export function Changes(p: { repo: Repo; git: GitView; busy: boolean; run: Run; 
                     key={keep}
                     size="sm"
                     disabled={p.busy}
-                    onClick={() => void p.run("resolve", { paths: [c.path], keep })}
+                    onClick={() => void p.run("resolve", [x], { paths: [c.path], keep })}
                   >
                     {label}
                   </Button>
@@ -83,8 +114,11 @@ export function Changes(p: { repo: Repo; git: GitView; busy: boolean; run: Run; 
               </div>
             </div>
           ))}
-          {list("Staged", staged, true)}
-          {list("Not staged", unstaged, false)}
+                {list(x, "Staged", changes.filter(isStaged), true)}
+                {list(x, "Not staged", changes.filter((c) => c.unstaged && !c.conflict), false)}
+              </Fragment>
+            );
+          })}
         </div>
         <div className="border-t border-line p-3">
           <Textarea
@@ -102,7 +136,11 @@ export function Changes(p: { repo: Repo; git: GitView; busy: boolean; run: Run; 
               disabled={ask.busy || !staged.length || !target.who}
               onClick={() =>
                 void ask.run(async () => {
-                  if (target.who) setMessage((await client.draftCommit(project, workspace, target.who)).message);
+                  const texts: string[] = [];
+                  for (const x of staged) {
+                    if (target.who) texts.push((await client.draftCommit(x.repo.project, workspace, target.who)).message);
+                  }
+                  setMessage(texts.join("\n\n"));
                 })
               }
             >
@@ -112,16 +150,26 @@ export function Changes(p: { repo: Repo; git: GitView; busy: boolean; run: Run; 
           <Button
             variant="default"
             className="mt-2 w-full"
-            disabled={p.busy || !staged.length || conflicts.length > 0 || !message.trim()}
+            disabled={p.busy || !staged.length || conflicts || !message.trim()}
             onClick={() =>
               void ask.run(async () => {
-                await client.gitDo(project, workspace, "commit", { message });
-                setMessage("");
-                await p.reload();
+                try {
+                  for (const x of staged) {
+                    await client.gitDo(x.repo.project, workspace, "commit", { message }).catch((e: Error) => {
+                      // What is committed is no longer staged: the next
+                      // press is about the rest.
+                      throw many ? new Error(`${x.name}: ${e.message}`) : e;
+                    });
+                  }
+                  setMessage("");
+                } finally {
+                  await p.reload();
+                }
               })
             }
           >
-            Commit {staged.length || ""}
+            Commit {stagedFiles || ""}
+            {staged.length > 1 && ` in ${staged.length} repositories`}
           </Button>
           {ask.error && (
             <div role="alert" className="mt-2 max-h-32 overflow-auto whitespace-pre-wrap text-[12px] text-danger">
@@ -133,42 +181,50 @@ export function Changes(p: { repo: Repo; git: GitView; busy: boolean; run: Run; 
 
       <div className="flex min-w-0 flex-1 flex-col">
         <DiffPane
-          key={`${picked.path}:${picked.staged}`}
-          repo={p.repo}
+          key={`${picked.of}:${picked.path}:${picked.staged}`}
+          repo={seen.repo}
+          name={many ? seen.name : undefined}
           picked={picked}
           change={now}
           // The list says when a file moved; its text may change without it.
-          tick={p.git}
-          comments={comments}
+          tick={seen.git}
+          comments={said[seen.repo.project] ?? []}
           onComment={async (c) => {
-            await client.addComment(project, workspace, c);
+            await client.addComment(seen.repo.project, workspace, c);
             await loadComments();
           }}
-          onRemove={(id) => void client.removeComments(project, workspace, [id]).then(loadComments)}
+          onRemove={(id) => void client.removeComments(seen.repo.project, workspace, [id]).then(loadComments)}
         />
         {(comments.length > 0 || note) && (
           <div className="flex items-center gap-3 border-t border-line px-4 py-2.5">
             <span className="min-w-0 flex-1 truncate text-text-2">
-              {comments.length
-                ? `${comments.length} comment${comments.length > 1 ? "s" : ""}, sent together as one task`
-                : note}
+              {!comments.length
+                ? note
+                : many && !agent
+                  ? `${comments.length} comment${comments.length > 1 ? "s" : ""}. Start an agent in ${workspace} to send them to.`
+                  : `${comments.length} comment${comments.length > 1 ? "s" : ""}, sent together as one task`}
             </span>
             {comments.length > 0 && (
               <>
-                {target.field}
+                {!agent && !many && target.field}
                 <Button
                   variant="default"
-                  disabled={ask.busy || !target.who}
+                  disabled={ask.busy || (!agent && (many || !target.who))}
                   onClick={() =>
                     void ask.run(async () => {
-                      if (!target.who) return;
-                      const r = await client.sendComments(project, workspace, target.who);
-                      setNote(`Sent. Run ${r.run.id} works on them.`);
+                      const { project } = first.repo;
+                      if (agent) {
+                        const r = await client.tellAgent(project, workspace);
+                        setNote(`Sent. ${r.to} works on them.`);
+                      } else if (target.who) {
+                        const r = await client.sendComments(project, workspace, target.who);
+                        setNote(`Sent. Run ${r.run.id} works on them.`);
+                      }
                       await loadComments();
                     })
                   }
                 >
-                  <Send /> Send
+                  <Send /> {agent ? `Send to ${agent}` : "Send"}
                 </Button>
               </>
             )}
@@ -194,13 +250,14 @@ function FileList(p: {
   items: GitChange[];
   staged: boolean;
   busy: boolean;
-  picked: Picked;
+  /** What is shown, when it is of this repository. */
+  picked: Picked | null;
   onPick: (path: string) => void;
   onMove: (paths: string[]) => void;
 }) {
   const [closed, setClosed] = useState<ReadonlySet<string>>(new Set());
   const rows = useMemo(() => fileTree(p.items, closed), [p.items, closed]);
-  const on = (path: string) => p.picked.staged === p.staged && p.picked.path === path;
+  const on = (path: string) => p.picked?.staged === p.staged && p.picked.path === path;
   const Move = p.staged ? Minus : Plus;
   const verb = p.staged ? "Unstage" : "Stage";
   const row = "group flex h-7 w-full items-center gap-1.5 rounded-[8px] pr-1 hover:bg-surface-3";
@@ -274,6 +331,8 @@ type Mode = "lines" | "look" | "authors";
 
 function DiffPane(p: {
   repo: Repo;
+  /** Of which repository, when there are several. */
+  name?: string;
   picked: Picked;
   change: GitChange | undefined;
   tick: unknown;
@@ -316,6 +375,7 @@ function DiffPane(p: {
     <>
       <div className="flex h-11 shrink-0 items-center gap-3 border-b border-line px-4">
         <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-text-1">
+          {p.name && <span className="text-text-3">{p.name} · </span>}
           {path || (staged ? "Everything staged" : "Everything not staged")}
         </span>
         {options.length > 1 && <Segments label="Show the file as" value={mode} onChange={setMode} options={options} />}

@@ -597,6 +597,11 @@ async fn a_terminal_goes_on_without_its_client() {
         json!({"agent": "no-such-agent"}),
         json!({"host": "--help"}),
         json!({"shell": sh, "memory_mb": 8}),
+        json!({"shell": "wsl:no-such"}),
+        // Only what the user types gets those rights.
+        json!({"agent": "claude", "admin": true}),
+        json!({"command": "deploy", "admin": true}),
+        json!({"host": "box", "admin": true}),
     ] {
         let (code, v) = s.post(&path, size(bad)).await;
         assert_eq!(code, 400, "{v}");
@@ -636,6 +641,32 @@ async fn a_terminal_goes_on_without_its_client() {
         .await
         .expect("type");
     drop(ws);
+
+    // A file dropped on it is kept outside the project; its path is typed.
+    let drop_on = |project: &str, name: &str| {
+        let url = format!(
+            "{}/projects/{project}/terminals/{term}/dropped?name={name}",
+            s.base
+        );
+        let c = reqwest::Client::new().post(url).bearer_auth(&s.token);
+        async move {
+            let r = c.body("pixels").send().await.expect("send");
+            let code = r.status().as_u16();
+            (code, r.json::<Value>().await.unwrap_or(Value::Null))
+        }
+    };
+    let (code, d) = drop_on(&id, "..%2Fmy%20shot.png").await;
+    assert_eq!(code, 200, "{d}");
+    let at = std::path::PathBuf::from(d["path"].as_str().expect("path"));
+    assert_eq!(std::fs::read(&at).expect("kept"), b"pixels");
+    assert!(
+        d["path"]
+            .as_str()
+            .is_some_and(|p| p.ends_with("-my-shot.png"))
+    );
+    assert!(d["text"].as_str().is_some_and(|t| !t.contains('\n')), "{d}");
+    assert_eq!(std::fs::read_dir(repo.path()).expect("repo").count(), 1);
+    assert_eq!(drop_on(&elsewhere, "a.png").await.0, 404);
 
     // Another project does not see it, and coming back shows what was missed.
     assert_eq!(
@@ -1307,4 +1338,76 @@ async fn the_inbox_tells_what_wants_the_user_and_a_muted_project_stays_silent() 
         .filter(|e| e["source"] == "terminal")
         .collect();
     assert!(from.is_empty(), "{v}");
+}
+
+#[tokio::test]
+async fn a_save_over_somebody_else_s_change_is_refused() {
+    let s = start().await;
+    let tmp = tempfile::tempdir().expect("tmp");
+    let repo = tmp.path().join("app");
+    std::fs::create_dir_all(&repo).expect("mkdir");
+    std::fs::write(repo.join("a.rs"), "fn  a( ) {}\n").expect("write");
+    let id = s.add_project(&repo).await;
+    let version = format!("/projects/{id}/files/version?path=a.rs");
+    let (code, v) = s.get(&version).await;
+    assert_eq!((code, &v["size"]), (200, &json!(12)), "{v}");
+    let opened = v["sha256"].as_str().expect("sha256").to_owned();
+    let save = async |over: &str, text: &str| {
+        let r = reqwest::Client::new()
+            .post(format!("{}/projects/{id}/files/content", s.base))
+            .query(&[("path", "a.rs"), ("replace", "true"), ("over", over)])
+            .bearer_auth(&s.token)
+            .body(text.to_owned())
+            .send()
+            .await
+            .expect("post");
+        r.status().as_u16()
+    };
+    assert_eq!(save(&opened, "mine").await, 200);
+    // An agent wrote it meanwhile: nothing of that is lost.
+    std::fs::write(repo.join("a.rs"), "theirs").expect("write");
+    assert_eq!(save(&opened, "mine again").await, 409);
+    assert_eq!(
+        std::fs::read_to_string(repo.join("a.rs")).expect("read"),
+        "theirs"
+    );
+    assert_ne!(s.get(&version).await.1["sha256"], opened.as_str());
+    std::fs::remove_file(repo.join("a.rs")).expect("remove");
+    assert_eq!(save(&opened, "mine again").await, 409);
+    assert!(!repo.join("a.rs").exists());
+    assert_eq!(s.get(&version).await.0, 404);
+    assert_eq!(
+        std::fs::read_dir(&repo).expect("dir").count(),
+        0,
+        "nothing left over"
+    );
+
+    // Its formatter, where there is one; nothing is written.
+    let format = format!("/projects/{id}/files/format");
+    let (code, v) = s
+        .post(&format, json!({"path": "a.txt", "text": "a  b"}))
+        .await;
+    assert_eq!((code, &v["text"]), (200, &Value::Null), "{v}");
+    let (code, _) = s
+        .post(&format, json!({"path": "../a.rs", "text": ""}))
+        .await;
+    assert_eq!(code, 400);
+    let (code, v) = s
+        .post(&format, json!({"path": "a.rs", "text": "fn  a( ) {}\n"}))
+        .await;
+    assert_eq!(code, 200, "{v}");
+    if !v["text"].is_null() {
+        assert_eq!(v["text"], "fn a() {}\n");
+        let (code, v) = s
+            .post(&format, json!({"path": "a.rs", "text": "fn a( {"}))
+            .await;
+        assert_eq!(code, 400, "{v}");
+        assert!(
+            v["error"]
+                .as_str()
+                .is_some_and(|e| e.starts_with("rustfmt:")),
+            "{v}"
+        );
+    }
+    assert!(!repo.join("a.rs").exists());
 }

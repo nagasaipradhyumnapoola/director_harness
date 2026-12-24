@@ -1,11 +1,18 @@
-import { Download, File as FileIcon, Folder, Link2, Pencil, RotateCw, Search, Trash2, Upload, X } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Columns2, Download, File as FileIcon, FilePlus, Folder, Link2, Pencil, RotateCw, Search, Trash2, Upload, X } from "lucide-react";
+import { Suspense, lazy, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Field, Segments, Shell, useRequest } from "@/components/form";
 import { PixelGlyph } from "@/components/glyph";
 import { Button } from "@/components/ui/button";
+import { IconButton } from "@/components/ui/tip";
 import type { Client, FileEntry, Found, Project } from "@/lib/api";
-import { asText, badName, crumbs, gitLook, join, size, split } from "@/lib/files";
+import { badName, crumbs, gitLook, join, size, split } from "@/lib/files";
+import { forget, onUnsaved, unsaved, unsavedAt } from "@/lib/doc";
+import { fileLook, most } from "@/lib/looks";
 import { cn } from "@/lib/utils";
+
+// Large, and only here.
+const Viewer = lazy(() => import("@/views/viewer"));
+const Editor = lazy(() => import("@/views/editor"));
 
 /** How often a folder on this computer is read again. Others are asked only
  *  when the user does, since each time is a connection. */
@@ -13,7 +20,6 @@ const EVERY_MS = 3000;
 /** Searching waits until the user stops typing for this long. */
 const QUIET_MS = 350;
 /** A larger file is not read to be shown, only when it is downloaded. */
-const SHOWN_MAX = 8 * 1024 * 1024;
 
 /** A file to upload, and its path from the folder it goes to. */
 type Item = { file: File; path: string };
@@ -50,11 +56,19 @@ export function FilesView({
   client,
   project,
   start = "",
+  startLine,
+  onReview,
+  onBeside,
 }: {
   client: Client;
   project: Project;
+  onReview: () => void;
+  /** Shows a file among the agents. */
+  onBeside: (path: string) => void;
   /** The file to open first. */
   start?: string;
+  /** The line of it to begin at. */
+  startLine?: number;
 }) {
   const [hosts, setHosts] = useState<string[]>([]);
   const [host, setHost] = useState("");
@@ -71,6 +85,9 @@ export function FilesView({
   const [searchError, setSearchError] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<FileEntry | null>(null);
   const [removing, setRemoving] = useState<FileEntry | null>(null);
+  const [line, setLine] = useState(startLine);
+  const [making, setMaking] = useState(false);
+  const waiting = useSyncExternalStore(onUnsaved, unsaved);
   const picker = useRef<HTMLInputElement>(null);
   const searchedFor = useRef("");
   const { busy, error: failed, run } = useRequest();
@@ -138,8 +155,6 @@ export function FilesView({
         }
       } finally {
         setSending(null);
-        // What is shown of it is old now.
-        if (items.some((i) => topName(i) === open)) setOpen(null);
         await load();
       }
     });
@@ -204,6 +219,16 @@ export function FilesView({
         <Button variant="ghost" className="h-8" aria-label="Refresh" title="Refresh" onClick={() => void load()}>
           <RotateCw />
         </Button>
+        <Button
+          variant="ghost"
+          className="h-8"
+          aria-label="New file"
+          title="New file"
+          disabled={busy || !entries || !!error}
+          onClick={() => setMaking(true)}
+        >
+          <FilePlus />
+        </Button>
         <Button className="h-8" disabled={busy || !entries || !!error} onClick={() => picker.current?.click()}>
           <Upload /> Upload
         </Button>
@@ -251,6 +276,7 @@ export function FilesView({
                 setQuery("");
                 setDir(at.dir);
                 setOpen(at.name);
+                setLine(f.line);
               }}
             />
           ) : !entries ? (
@@ -265,7 +291,7 @@ export function FilesView({
                 <li key={e.name} className="group flex items-center rounded-[8px] hover:bg-surface-2">
                   <button
                     disabled={e.kind === "link" || e.kind === "other"}
-                    onClick={() => (e.kind === "dir" ? go(join(dir, e.name)) : setOpen(e.name))}
+                    onClick={() => (e.kind === "dir" ? go(join(dir, e.name)) : (setLine(undefined), setOpen(e.name)))}
                     className={cn(
                       "flex h-8 min-w-0 flex-1 items-center gap-2.5 rounded-[8px] px-3 text-left text-[13px] text-text-1 outline-none focus-visible:ring-2 focus-visible:ring-info/60 disabled:text-text-3",
                       e.name === open && "bg-surface-3",
@@ -279,6 +305,9 @@ export function FilesView({
                       <FileIcon className="size-4 shrink-0 text-text-3" />
                     )}
                     <span className={cn("min-w-0 flex-1 truncate", gitLook(e.git)?.tone)}>{e.name}</span>
+                    {unsavedAt(waiting, project.id, host, join(dir, e.name)).length > 0 && (
+                      <span className="shrink-0 text-[11px] text-info">not saved</span>
+                    )}
                     {gitLook(e.git) && e.git !== "ignored" && (
                       <span className={cn("shrink-0 text-[11px]", gitLook(e.git)?.tone)}>{gitLook(e.git)?.word}</span>
                     )}
@@ -312,7 +341,7 @@ export function FilesView({
           )}
         </div>
         {open !== null && (
-          <Preview
+          <Opened
             key={`${host}:${dir}/${open}`}
             client={client}
             project={project.id}
@@ -320,15 +349,40 @@ export function FilesView({
             path={join(dir, open)}
             name={open}
             size={entries?.find((e) => e.name === open)?.size ?? 0}
+            line={line}
+            onSaved={() => void load()}
+            onOpen={(path) => {
+              const to = split(path);
+              setDir(to.dir);
+              setOpen(to.name);
+              setLine(undefined);
+            }}
+            onReview={onReview}
+            onBeside={host ? undefined : onBeside}
           />
         )}
       </div>
+      {making && (
+        <NewFileDialog
+          where={host}
+          onClose={() => setMaking(false)}
+          onMake={async (name) => {
+            await client.writeFile(project.id, join(dir, name), host, new Blob([]), false);
+            setMaking(false);
+            await load();
+            setLine(undefined);
+            setOpen(name);
+          }}
+        />
+      )}
       {renaming && (
         <RenameDialog
           entry={renaming}
           where={host}
           onClose={() => setRenaming(null)}
           onRename={async (name) => {
+            if (unsavedAt(waiting, project.id, host, join(dir, renaming.name)).length)
+              throw new Error("It has changes that are not saved. Save or drop them first.");
             await client.renameFile(project.id, join(dir, renaming.name), join(dir, name), host);
             if (open === renaming.name) setOpen(renaming.kind === "file" ? name : null);
             setRenaming(null);
@@ -345,7 +399,11 @@ export function FilesView({
               : removing.kind === "link"
                 ? "Only the link goes, not what it leads to"
                 : "This file goes"
-          }${host ? ` on ${host}` : ""}. It cannot be brought back here unless a version has it.`}
+          }${host ? ` on ${host}` : ""}. It cannot be brought back here unless a version has it.${
+            unsavedAt(waiting, project.id, host, join(dir, removing.name)).length
+              ? " It also has changes that are not saved."
+              : ""
+          }`}
           action="Delete"
           danger
           error={failed}
@@ -354,6 +412,7 @@ export function FilesView({
           onAction={() =>
             void run(async () => {
               await client.removeFile(project.id, join(dir, removing.name), removing.kind === "dir", host);
+              unsavedAt(waiting, project.id, host, join(dir, removing.name)).forEach(forget);
               if (open === removing.name) setOpen(null);
               setRemoving(null);
               await load();
@@ -381,66 +440,91 @@ export function FilesView({
   );
 }
 
-function Preview(p: { client: Client; project: string; host: string; path: string; name: string; size: number }) {
+type OpenedProps = {
+  client: Client;
+  project: string;
+  host: string;
+  path: string;
+  name: string;
+  size: number;
+  line?: number;
+  onSaved?: () => void;
+  onOpen: (path: string) => void;
+  onReview: () => void;
+};
+
+/** What is in a file: its text to edit, or why it is not shown. */
+export function FileShown({ size: bytes, ...p }: OpenedProps) {
+  const look = fileLook(p.name);
+  if (bytes > most(look))
+    return <div className="p-4 text-text-2">{size(bytes)}: too large to show here. Download it to open it.</div>;
+  return (
+    <Suspense
+      fallback={
+        <div className="p-4">
+          <PixelGlyph tone="analyzing" size={14} />
+        </div>
+      }
+    >
+      {look ? (
+        <Viewer
+          key={p.path}
+          client={p.client}
+          project={p.project}
+          host={p.host}
+          path={p.path}
+          name={p.name}
+          look={look}
+        />
+      ) : (
+        <Editor {...p} />
+      )}
+    </Suspense>
+  );
+}
+
+/** The file that is open, and what can be done with it. */
+function Opened({ onBeside, ...p }: OpenedProps & { onBeside?: (path: string) => void }) {
   const { client, project, path, host } = p;
-  const large = p.size > SHOWN_MAX;
-  const [bytes, setBytes] = useState<Uint8Array<ArrayBuffer> | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [fetching, setFetching] = useState(false);
-  useEffect(() => {
-    if (large) return;
-    let gone = false;
-    client
-      .readFile(project, path, host)
-      .then((b) => !gone && setBytes(b))
-      .catch((e: Error) => !gone && setError(e.message));
-    return () => {
-      gone = true;
-    };
-  }, [client, project, path, host, large]);
-
-  const shown = large ? { why: `${size(p.size)}: too large to show here. Download it to open it.` } : bytes && asText(bytes);
-  const save = async () => {
-    let b = bytes;
-    if (!b) {
-      setFetching(true);
-      try {
-        b = await client.readFile(project, path, host);
-      } catch (e) {
-        setError((e as Error).message);
-        return;
-      } finally {
-        setFetching(false);
-      }
+  const download = async () => {
+    setFetching(true);
+    setError(null);
+    try {
+      const url = URL.createObjectURL(new Blob([await client.readFile(project, path, host)]));
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = p.name;
+      a.click();
+      // The download reads it after this returns.
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setFetching(false);
     }
-    const url = URL.createObjectURL(new Blob([b]));
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = p.name;
-    a.click();
-    // The download reads it after this returns.
-    setTimeout(() => URL.revokeObjectURL(url), 60_000);
   };
   return (
     <section aria-label={p.name} className="flex w-3/5 min-w-0 flex-col border-l border-line">
-      <div className="flex h-11 shrink-0 items-center gap-2 border-b border-line px-4">
+      <div className="flex h-11 shrink-0 items-center gap-2 border-b border-line pl-4 pr-2">
         <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-text-1">{p.name}</span>
-        <Button variant="ghost" className="h-8" disabled={(!bytes && !large) || fetching} onClick={() => void save()}>
+        {onBeside && (
+          <IconButton label="Show it beside the agents" onClick={() => onBeside(path)}>
+            <Columns2 />
+          </IconButton>
+        )}
+        <Button variant="ghost" className="h-8" disabled={fetching} onClick={() => void download()}>
           {fetching ? <PixelGlyph tone="shipping" size={12} /> : <Download />} Download
         </Button>
       </div>
-      <div className="min-h-0 flex-1 overflow-auto p-4">
-        {error ? (
-          <div role="alert" className="text-danger">
-            {error}
-          </div>
-        ) : !shown ? (
-          <PixelGlyph tone="analyzing" size={14} />
-        ) : "text" in shown ? (
-          <pre className="font-mono text-[12px] leading-5 text-text-1">{shown.text}</pre>
-        ) : (
-          <div className="text-text-2">{shown.why}</div>
-        )}
+      {error && (
+        <div role="alert" className="border-b border-line px-4 py-2 text-danger">
+          {error}
+        </div>
+      )}
+      <div className="min-h-0 flex-1">
+        <FileShown {...p} />
       </div>
     </section>
   );
@@ -513,6 +597,26 @@ function Results(p: {
         <div className="px-2 text-[11px] text-text-3">Only the first 200 are shown. Search for something longer.</div>
       )}
     </div>
+  );
+}
+
+function NewFileDialog(p: { where: string; onClose: () => void; onMake: (name: string) => Promise<void> }) {
+  const [name, setName] = useState("");
+  const { busy, error, run } = useRequest();
+  const why = name ? badName(name) : null;
+  return (
+    <Shell
+      title="New file"
+      text={`An empty file in this folder${p.where ? ` on ${p.where}` : ""}.`}
+      action="Create"
+      error={error ?? why}
+      busy={busy}
+      disabled={!name || why !== null}
+      onClose={p.onClose}
+      onAction={() => void run(() => p.onMake(name))}
+    >
+      <Field label="Name" value={name} autoFocus onChange={(e) => setName(e.target.value)} />
+    </Shell>
   );
 }
 

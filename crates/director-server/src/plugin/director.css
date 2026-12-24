@@ -1,0 +1,83 @@
+/* The look of Director, for a plugin's page:
+   <link rel="stylesheet" href="director.css"> */
+:root {
+  color-scheme: dark;
+  --bg: #0a0a0b;
+  --surface-1: #111113;
+  --surface-2: #18181b;
+  --surface-3: #1f1f23;
+  --line: rgb(255 255 255 / 0.07);
+  --line-strong: rgb(255 255 255 / 0.12);
+  --text-1: #f4f4f5;
+  --text-2: #a1a1aa;
+  --text-3: #71717a;
+  --info: #3b82f6;
+  --success: #34d399;
+  --warning: #fbbf24;
+  --danger: #f87171;
+  --font-sans: "Geist Variable", Geist, system-ui, sans-serif;
+  --font-mono: "Geist Mono Variable", "Geist Mono", ui-monospace, Consolas, monospace;
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  padding: 16px;
+  background: var(--bg);
+  color: var(--text-1);
+  font: 13px/1.5 var(--font-sans);
+}
+h1,
+h2 {
+  margin: 0 0 8px;
+  font-size: 14px;
+  font-weight: 600;
+}
+a {
+  color: inherit;
+}
+code,
+pre {
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+button {
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface-3);
+  color: var(--text-1);
+  font: 500 12px var(--font-sans);
+}
+button:hover {
+  border-color: var(--line-strong);
+}
+button.quiet {
+  border-color: transparent;
+  background: none;
+  color: var(--text-2);
+}
+input,
+select,
+textarea {
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-3);
+  color: var(--text-1);
+  font: 13px var(--font-sans);
+}
+textarea {
+  height: auto;
+  padding: 8px 10px;
+}
+:focus-visible {
+  outline: 2px solid rgb(59 130 246 / 0.6);
+  outline-offset: 1px;
+}
+.quiet {
+  color: var(--text-3);
+}

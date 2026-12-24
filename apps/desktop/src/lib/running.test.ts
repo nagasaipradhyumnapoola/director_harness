@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AgentNow } from "./api";
-import { narrowed, tileOf } from "./running";
+import { NARROW as ANY, type Pulls, narrowed, pullOf, tileOf } from "./running";
 
 const agent = (id: string, more: Partial<AgentNow> = {}): AgentNow => ({
   id,
@@ -13,7 +13,10 @@ const agent = (id: string, more: Partial<AgentNow> = {}): AgentNow => ({
   at: "2026-12-23T10:00:00Z",
   ...more,
 });
-const ANY = { text: "", project: "", host: "", name: "" };
+
+it("shows a chat on its project's grid", () => {
+  expect(tileOf(agent("7", { kind: "chat" }))).toBe("chat:7");
+});
 
 describe("every running agent", () => {
   const all = [
@@ -30,6 +33,17 @@ describe("every running agent", () => {
     expect(ids({ project: "q" })).toEqual(["3"]);
     expect(ids({ name: "Codex", project: "p" })).toEqual([]);
     expect(ids({ text: "LOGIN shop" })).toEqual(["2"]);
+  });
+
+  it("is narrowed by the pull request of its branch", () => {
+    const pull = (state: "open" | "merged") => ({ number: 1, title: "t", url: "u", state });
+    const pulls: Pulls = { p: { "": pull("merged") }, q: { "codex-1": pull("open") } };
+    const by = (state: string) => narrowed(all, { ...ANY, pull: state }, pulls).map((a) => a.id);
+    expect(by("open")).toEqual(["3"]);
+    expect(by("merged")).toEqual(["1"]);
+    // On another machine it works in a copy.
+    expect(by("none")).toEqual(["2"]);
+    expect(pullOf(agent("4", { project: "none" }), pulls)).toBeUndefined();
   });
 
   it("leads to its tile", () => {

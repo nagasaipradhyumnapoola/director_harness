@@ -20,6 +20,7 @@ pub(super) fn routes() -> Router<AppState> {
 struct Of {
     terminal: Option<String>,
     run: Option<String>,
+    chat: Option<String>,
 }
 
 /// Who worked, where and since when.
@@ -38,6 +39,19 @@ async fn show(
     Query(q): Query<Of>,
 ) -> ApiResult {
     let p = project(&s, &id)?;
+    if let Some(c) = &q.chat {
+        let t = chats::one(&s, &id, c)?.talk();
+        let name = &t.head.about.name;
+        return Ok(Json(json!({
+            "from": name,
+            "messages": t.messages(),
+            "text": format!(
+                "{name} worked in this folder before you. What was said, the newest last; `git log` \
+                 and `git diff` show what it changed.\n\n{}\n--- Next request\n",
+                t.told(BUDGET)
+            ),
+        })));
+    }
     let folder = async |place: Option<&str>| match place {
         Some(n) => review::folder(&s, &p, Some(n)).await,
         None => Ok(p.repo.clone()),

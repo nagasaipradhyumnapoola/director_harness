@@ -57,6 +57,8 @@ pub enum TerminalError {
     Ended,
     #[error("the program is not reading its input")]
     Stuck,
+    #[error("{0}")]
+    Sleep(&'static str),
     #[error("another window took this terminal over")]
     TakenOver,
     #[error("{0}")]
@@ -122,19 +124,61 @@ pub struct Spec {
     pub here: bool,
     /// The user's machine they run on, when not this computer.
     pub host: Option<String>,
+    /// The Linux inside this computer they run in, by its name in WSL.
+    pub inside: Option<String>,
     /// The workspace of the project it is in, when not the project itself.
     pub place: Option<String>,
+    /// It may open terminals for a team of its own.
+    pub team: bool,
+    /// The terminal it was opened for, as one of its team.
+    pub lead: Option<String>,
+    /// A folder whose programs come before all others.
+    pub first_on_path: Option<PathBuf>,
+    /// The agent in it, by its id.
+    pub agent: Option<String>,
+    /// The conversation it goes on with, as the agent calls it.
+    pub session: Option<String>,
 }
 
+/// What an agent says of itself, where it can be told to (ADR-068).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stage {
+    Working,
+    /// It finished its turn and waits for the next one.
+    Done,
+}
+
+/// What an agent tells of itself. Only what it says changes.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct Told {
+    /// What it calls its conversation.
+    pub session: Option<String>,
+    pub stage: Option<Stage>,
+    /// What it asks the user.
+    pub asks: Option<String>,
+    /// Something it started goes on without it, such as a server.
+    pub holds: Option<bool>,
+}
+
+/// What `tmux` calls the pane of a terminal: its id, as the number that
+/// tmux has there.
+pub fn pane(id: &str) -> String {
+    format!("%{}", u64::from_str_radix(id, 16).unwrap_or_default())
+}
+
+/// What a terminal says while the task it was given waits for the user.
+pub const UNSENT: &str = "Press Enter to send its task";
+
 /// A program asked for the user and got no key since.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Attention {
     pub at: DateTime<Utc>,
     /// What it said, empty for a bell alone.
     pub text: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Info {
     pub id: String,
     pub owner: String,
@@ -147,6 +191,8 @@ pub struct Info {
     pub here: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inside: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub place: Option<String>,
     /// Why Director ended it, when it did so on its own.
@@ -156,9 +202,40 @@ pub struct Info {
     pub ended_at: Option<DateTime<Utc>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub attention: Option<Attention>,
+    /// It may open terminals for a team of its own.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub team: bool,
+    /// The terminal it was opened for, as one of its team.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lead: Option<String>,
+    /// The agent in it, by its id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// What the agent calls the conversation in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    /// What the agent last said of itself; nothing when it cannot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<Stage>,
+    /// Something the agent started goes on after its turn.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub holds: bool,
+    /// Its program was ended to free what it used, and goes on with the
+    /// same conversation when it is woken (ADR-069).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub asleep: bool,
+    /// How often it was woken: each time its output starts anew.
+    #[serde(default, skip_serializing_if = "none")]
+    pub woken: u32,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde gives a reference.
+const fn none(n: &u32) -> bool {
+    *n == 0
 }
 
 struct Session {
+    folder: Option<PathBuf>,
     info: Mutex<Info>,
     output: Mutex<Buffer>,
     /// Told whenever output, state or the attached client changes.
@@ -166,7 +243,8 @@ struct Session {
     input: mpsc::Sender<Vec<u8>>,
     /// Gone once the program ended.
     master: Mutex<Option<Box<dyn MasterPty + Send>>>,
-    killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
+    /// None for one that sleeps since before this process.
+    killer: Mutex<Option<Box<dyn ChildKiller + Send + Sync>>>,
     /// The number of the attached client; a newer one has a higher number.
     client: AtomicU64,
     /// The program takes a paste as one piece.
@@ -176,6 +254,10 @@ struct Session {
     /// When it last printed something, in milliseconds since 1970. Not part
     /// of [`Info`], which would then never be the same twice.
     heard: AtomicI64,
+    /// When the user last typed something, and when it last said that its
+    /// turn ended, in the same measure.
+    typed: AtomicI64,
+    done: AtomicI64,
 }
 
 /// A panic elsewhere does not make what the lock guards unusable.
@@ -200,7 +282,9 @@ impl Session {
     }
 
     fn kill(&self) {
-        let _ = lock(&self.killer).kill();
+        if let Some(k) = lock(&self.killer).as_mut() {
+            let _ = k.kill();
+        }
         // Closing it ends what else runs in it.
         lock(&self.master).take();
     }
@@ -216,6 +300,16 @@ pub struct Terminals(
 impl Terminals {
     /// Starts a program in a new terminal. Call it inside a Tokio runtime.
     pub fn open(&self, spec: Spec) -> Result<Info, TerminalError> {
+        self.start(spec, None)
+    }
+
+    /// Starts `spec` in the place of a terminal that sleeps. It keeps its
+    /// id, its title and where it stands.
+    pub fn wake(&self, id: &str, spec: Spec) -> Result<Info, TerminalError> {
+        self.start(spec, Some(id))
+    }
+
+    fn start(&self, spec: Spec, again: Option<&str>) -> Result<Info, TerminalError> {
         let failed = |why: String| TerminalError::Start {
             program: spec.program.display().to_string(),
             why,
@@ -226,11 +320,23 @@ impl Terminals {
             )));
         }
         let mut all = lock(&self.0);
-        if all.len() >= MOST {
+        let before = match again {
+            Some(id) => {
+                let s = all.get(id);
+                let i = s.map(|s| lock(&s.info).clone());
+                let i = i.ok_or_else(|| TerminalError::Missing(id.to_owned()))?;
+                if !i.asleep || i.running {
+                    return Err(TerminalError::Sleep("it does not sleep"));
+                }
+                Some(i)
+            }
+            None => None,
+        };
+        if before.is_none() && all.len() >= MOST {
             let oldest = all
                 .iter()
                 .map(|(id, s)| (id, lock(&s.info).clone()))
-                .filter(|(_, i)| !i.running)
+                .filter(|(_, i)| !i.running && !i.asleep)
                 .min_by_key(|(_, i)| i.started_at)
                 .map(|(id, _)| id.clone())
                 .ok_or(TerminalError::TooMany)?;
@@ -238,7 +344,10 @@ impl Terminals {
         }
         let mut raw = [0u8; 8];
         getrandom::fill(&mut raw).map_err(|e| TerminalError::Other(e.to_string()))?;
-        let id: String = raw.iter().map(|b| format!("{b:02x}")).collect();
+        let id: String = match &before {
+            Some(i) => i.id.clone(),
+            None => raw.iter().map(|b| format!("{b:02x}")).collect(),
+        };
         let pair = native_pty_system()
             .openpty(spec.size.sane())
             .map_err(|e| failed(e.to_string()))?;
@@ -248,6 +357,9 @@ impl Terminals {
         cmd.env("COLORTERM", "truecolor");
         // For `director note`, so that a note finds its way back.
         cmd.env("DIRECTOR_TERMINAL", &id);
+        if spec.team || spec.lead.is_some() {
+            cmd.env("TMUX_PANE", pane(&id));
+        }
         for k in &spec.without {
             cmd.env_remove(k);
         }
@@ -257,9 +369,12 @@ impl Terminals {
         // To what the terminal has, which on Windows is not this program's: it
         // is read anew, with what was installed since. Last, so that the
         // user's own programs come first.
-        if let Some(d) = &spec.also_on_path {
+        if spec.also_on_path.is_some() || spec.first_on_path.is_some() {
             let old = cmd.get_env("PATH").map(OsStr::to_owned).unwrap_or_default();
-            let all = std::env::split_paths(&old).chain([d.clone()]);
+            let first = spec.first_on_path.clone().into_iter();
+            let all = first
+                .chain(std::env::split_paths(&old))
+                .chain(spec.also_on_path.clone());
             if let Ok(new) = std::env::join_paths(all) {
                 cmd.env("PATH", new);
             }
@@ -288,32 +403,44 @@ impl Terminals {
         let info = Info {
             id: id.clone(),
             owner: spec.owner,
-            title: spec.title,
+            title: before.as_ref().map_or(spec.title, |i| i.title.clone()),
             kind: spec.kind,
-            started_at: Utc::now(),
+            started_at: before.as_ref().map_or_else(Utc::now, |i| i.started_at),
             running: true,
             exit_code: None,
             memory_limit: spec.memory_limit,
             here: spec.here,
             host: spec.host,
+            inside: spec.inside,
             place: spec.place,
             ended_because: None,
             ended_at: None,
             attention: None,
+            team: spec.team,
+            lead: spec.lead,
+            agent: spec.agent,
+            session: spec.session,
+            stage: None,
+            holds: false,
+            asleep: false,
+            woken: before.map_or(0, |i| i.woken + 1),
         };
         let pid = child.process_id().filter(|_| spec.here);
         let (input, waiting) = mpsc::channel(256);
         let s = Arc::new(Session {
             info: Mutex::new(info.clone()),
+            folder: spec.cwd,
             output: Mutex::new(Buffer::new(KEEP)),
             changed: watch::channel(()).0,
             input,
             master: Mutex::new(Some(pair.master)),
-            killer: Mutex::new(child.clone_killer()),
+            killer: Mutex::new(Some(child.clone_killer())),
             client: AtomicU64::new(0),
             brackets: AtomicBool::new(false),
             pid,
             heard: AtomicI64::new(Utc::now().timestamp_millis()),
+            typed: AtomicI64::new(0),
+            done: AtomicI64::new(0),
         });
         if let (Some(limit), Some(pid)) = (spec.memory_limit, pid) {
             let (meter, w) = (self.1.clone(), s.clone());
@@ -331,9 +458,12 @@ impl Terminals {
             {
                 let mut i = lock(&w.info);
                 i.running = false;
-                i.exit_code = code;
-                i.ended_at = Some(Utc::now());
+                if !i.asleep {
+                    i.exit_code = code;
+                    i.ended_at = Some(Utc::now());
+                }
                 i.attention = None;
+                i.stage = None;
             }
             // On Windows the reader ends only when this is closed.
             lock(&w.master).take();
@@ -390,8 +520,13 @@ impl Terminals {
         }
     }
 
-    /// Ends the program and forgets the terminal.
+    /// Ends the program and forgets the terminal, and those of its team.
     pub fn close(&self, id: &str) -> Result<(), TerminalError> {
+        for t in self.list() {
+            if t.lead.as_deref() == Some(id) {
+                let _ = self.close(&t.id);
+            }
+        }
         let s = lock(&self.0)
             .remove(id)
             .ok_or_else(|| TerminalError::Missing(id.to_owned()))?;
@@ -416,6 +551,146 @@ impl Terminals {
     pub fn heard(&self, id: &str) -> Option<DateTime<Utc>> {
         let s = self.get(id).ok()?;
         DateTime::from_timestamp_millis(s.heard.load(Ordering::Relaxed))
+    }
+
+    /// The folder it was started in.
+    pub fn folder(&self, id: &str) -> Result<Option<PathBuf>, TerminalError> {
+        Ok(self.get(id)?.folder.clone())
+    }
+
+    /// Whether something was typed since the agent's turn ended: it may
+    /// stand on its input line, not sent yet.
+    pub fn typed_since(&self, id: &str) -> bool {
+        self.get(id)
+            .is_ok_and(|s| s.typed.load(Ordering::Relaxed) > s.done.load(Ordering::Relaxed))
+    }
+
+    /// Ends the program of an agent and keeps its terminal, to go on with
+    /// the same conversation later. [`Info::running`] says when it is over.
+    pub fn sleep(&self, id: &str) -> Result<(), TerminalError> {
+        let s = self.get(id)?;
+        {
+            let mut i = lock(&s.info);
+            if i.asleep {
+                return Ok(());
+            }
+            if !i.running {
+                if i.session.is_none() {
+                    return Err(TerminalError::Ended);
+                }
+                // One that ended by itself can go on as well.
+                i.asleep = true;
+                drop(i);
+                s.changed();
+                return Ok(());
+            }
+            if i.session.is_none() {
+                return Err(TerminalError::Sleep(
+                    "its conversation is not known, so it could not go on with it",
+                ));
+            }
+            if i.stage == Some(Stage::Working) {
+                return Err(TerminalError::Sleep("it is at work"));
+            }
+            i.asleep = true;
+        }
+        s.kill();
+        s.changed();
+        Ok(())
+    }
+
+    /// Puts a terminal here that has slept since before this process. It
+    /// has printed nothing yet.
+    pub fn restore(&self, mut info: Info, folder: PathBuf) {
+        info.running = false;
+        info.asleep = true;
+        info.attention = None;
+        info.stage = None;
+        info.holds = false;
+        let now = Utc::now().timestamp_millis();
+        let mut all = lock(&self.0);
+        if all.len() >= MOST || all.contains_key(&info.id) {
+            return;
+        }
+        let s = Session {
+            folder: Some(folder),
+            output: Mutex::new(Buffer::new(KEEP)),
+            changed: watch::channel(()).0,
+            input: mpsc::channel(1).0,
+            master: Mutex::new(None),
+            killer: Mutex::new(None),
+            client: AtomicU64::new(0),
+            brackets: AtomicBool::new(false),
+            pid: None,
+            heard: AtomicI64::new(now),
+            typed: AtomicI64::new(0),
+            done: AtomicI64::new(0),
+            info: Mutex::new(info.clone()),
+        };
+        all.insert(info.id, Arc::new(s));
+    }
+
+    pub fn rename(&self, id: &str, title: &str) -> Result<(), TerminalError> {
+        let s = self.get(id)?;
+        let clean: String = title.chars().filter(|c| !c.is_control()).take(80).collect();
+        if !clean.trim().is_empty() {
+            lock(&s.info).title = clean.trim().to_owned();
+            s.changed();
+        }
+        Ok(())
+    }
+
+    /// Notes what the agent in it said of itself: its conversation, how it
+    /// does, and what it asks the user.
+    pub fn told(&self, id: &str, t: Told) -> Result<(), TerminalError> {
+        let s = self.get(id)?;
+        let mut i = lock(&s.info);
+        if !i.running {
+            return Ok(());
+        }
+        if t.session.is_some() {
+            i.session = t.session;
+        }
+        if let Some(h) = t.holds {
+            i.holds = h;
+        }
+        if t.stage.is_some() {
+            // Whatever it asked is answered.
+            i.attention = None;
+            i.stage = t.stage;
+        }
+        if t.stage == Some(Stage::Done) {
+            s.done
+                .store(Utc::now().timestamp_millis(), Ordering::Relaxed);
+        }
+        if let Some(text) = t.asks {
+            i.attention = Some(Attention {
+                at: Utc::now(),
+                text,
+            });
+        }
+        drop(i);
+        s.changed();
+        Ok(())
+    }
+
+    /// Presses keys in it, without taking it over from whoever watches it.
+    pub async fn keys(&self, id: &str, bytes: Vec<u8>) -> Result<(), TerminalError> {
+        self.get(id)?.send(bytes).await
+    }
+
+    /// The last `lines` it printed, without colours and other controls.
+    pub fn text(&self, id: &str, lines: usize) -> Result<String, TerminalError> {
+        let s = self.get(id)?;
+        let (_, bytes) = {
+            let b = lock(&s.output);
+            b.after(b.end().saturating_sub(64 * 1024), usize::MAX)
+        };
+        let text = plain_text(&String::from_utf8_lossy(&bytes));
+        let all: Vec<&str> = text.lines().collect();
+        let mut out = all[all.len().saturating_sub(lines)..].join("\n");
+        out.push('\n');
+        Ok(out)
     }
 
     /// Types `text` into the program and sends it, as the user would, without
@@ -516,8 +791,13 @@ impl Attached {
         if !self.holds() {
             return Err(TerminalError::TakenOver);
         }
+        let keys = !reply(&bytes);
+        if keys {
+            let now = Utc::now().timestamp_millis();
+            self.session.typed.store(now, Ordering::Relaxed);
+        }
         // Whoever types has seen it.
-        let asked = !reply(&bytes) && lock(&self.session.info).attention.take().is_some();
+        let asked = keys && lock(&self.session.info).attention.take().is_some();
         if asked {
             self.session.changed();
         }
@@ -634,6 +914,34 @@ fn typed(text: &str, brackets: bool) -> Vec<u8> {
     }
 }
 
+/// What `raw` shows, as far as that can be told without a screen.
+fn plain_text(raw: &str) -> String {
+    let mut out = String::new();
+    let mut c = raw.chars().peekable();
+    while let Some(x) = c.next() {
+        match x {
+            '\x1b' => match c.next() {
+                Some('[') => {
+                    let _ = c.find(|x| ('\x40'..='\x7e').contains(x));
+                }
+                // Up to a bell or `ESC \`.
+                Some(']' | 'P' | '_' | '^' | 'X') => {
+                    while let Some(x) = c.next() {
+                        if x == '\x07' || (x == '\x1b' && c.next_if_eq(&'\\').is_some()) {
+                            break;
+                        }
+                    }
+                }
+                _ => {}
+            },
+            '\n' | '\t' => out.push(x),
+            x if x.is_control() => {}
+            x => out.push(x),
+        }
+    }
+    out
+}
+
 /// Puts `text` on the input line once the program has drawn itself and gone
 /// quiet, or after a while if it never does.
 async fn prefill(s: &Session, text: &str, submit: bool) {
@@ -657,7 +965,7 @@ async fn prefill(s: &Session, text: &str, submit: bool) {
         // first, such as whether to trust the folder.
         lock(&s.info).attention = Some(Attention {
             at: Utc::now(),
-            text: "Press Enter to send its task".into(),
+            text: UNSENT.into(),
         });
         s.changed();
     }
@@ -723,6 +1031,14 @@ mod tests {
             b"\x1b[200~fix it[201~rm -rf /\nthen\ttest\x1b[201~"
         );
         assert_eq!(typed(evil, false), b"fix it[201~rm -rf / then test");
+    }
+
+    #[test]
+    fn what_is_shown_is_read_without_its_colours() {
+        let raw = "\x1b[1;32mok\x1b[0m\r\n\x1b]0;title\x07done\x1b]8;;x\x1b\\!\n";
+        assert_eq!(plain_text(raw), "ok\ndone!\n");
+        assert_eq!(pane("00000000000000ff"), "%255");
+        assert_eq!(pane("ffffffffffffffff"), "%18446744073709551615");
     }
 
     #[test]

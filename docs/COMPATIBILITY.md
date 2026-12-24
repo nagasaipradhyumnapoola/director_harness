@@ -6,13 +6,13 @@ What Director runs on and works with, and how each was checked. "Tested" means a
 
 | Platform | CLI and server | Desktop app | How it is checked |
 |---|---|---|---|
-| Windows 11 x86_64 | Tested | Built and checked by hand in its web view; installers built by the release workflow | Full suite on every push (`windows-latest`); the developer machine |
+| Windows 11 x86_64 | Tested | Installed, used and updated by the `desktop-e2e` workflow; also checked by hand | Full suite on every push (`windows-latest`); the developer machine |
 | Linux x86_64 (glibc) | Tested | Installers (deb, AppImage) built by the release workflow; not run by hand | Full suite on every push (`ubuntu-latest`); WSL on the developer machine |
 | Linux x86_64 (static, musl) | Built, without the OS keychain (keys come from the environment) | No | `linux-static` job runs `director --version`; used by the SWE-bench adapter |
-| macOS arm64 | Tested from 2026-12-23 | Installer (dmg) built by the release workflow, unsigned; not run by hand | Full suite on every push (`macos-latest`) |
-| macOS x86_64 | Cross-built by the release workflow | Not built | Build only |
+| macOS arm64 | Tested from 2026-12-23 | Installer (dmg) for both kinds of Mac built by the release workflow; not run by hand | Full suite on every push (`macos-latest`) |
+| macOS x86_64 | Cross-built by the release workflow | In the same dmg; not run by hand | Build only |
 
-Installers are not signed yet: Windows SmartScreen and macOS Gatekeeper warn on first launch. Signing needs the project's own certificates (backlog B-12).
+No release has been made with signing keys yet: Windows SmartScreen and macOS Gatekeeper warn on first launch. Signing needs the project's own certificates (backlog B-12).
 
 ## Toolchains
 

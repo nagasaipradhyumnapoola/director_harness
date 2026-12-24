@@ -604,7 +604,7 @@ Format: context → decision → consequences. Status `accepted` unless noted. D
   - **A race** is two to six agents at the same task, each in a workspace of its own. Their changes are compared side by side; the one the user picks lands like any other work, and the others are put away once it did. Their work stays on their branches.
   - **Handing over** gives another agent what was said and done so far, at most 12,000 characters, because it may have to fit on a command line. The user sees it and chooses who gets it. Director reads the last conversation of that agent in that folder, leaves out what looks like a secret and what the agent hides, and labels it as reconstructed.
   - **An agent can leave one line on its tile** with `director note`. It is plain text of at most 160 characters, the newest takes the place of the one before, and it asks for nothing.
-  - **A program in a terminal may write to the clipboard but never read it** (OSC 52): what the user copied elsewhere is none of its business. In a tile that is not in front, the copy is offered instead of made.
+  - **A program in a terminal may write to the clipboard but never read it** (OSC 52): what the user copied elsewhere is none of its business. In a tile that is not in front, the copy is offered instead of made. In front it is made, and the tile says what was copied; control characters and the line break at the end are left out, so that a pasted command does not run unread.
   - **Links** open only on a click with the modifier key, and only `http` and `https`. **Pictures** are shown, within a memory limit. The **kitty keyboard protocol** is spoken at its first level, which tells Shift+Enter from Enter; that is what agent CLIs ask for.
   - **What a terminal shows can be given to another agent** as a quote that its content cannot end early.
   - **`.director/workspace.toml`** can also name terminals to open beside an agent, and the text a task made from an issue starts with. As with its other commands, nothing of it is used until the user has read and allowed the file, and again after it changes.
@@ -644,3 +644,220 @@ Format: context → decision → consequences. Status `accepted` unless noted. D
   - **The state is worked out from what is there**, not reported by the agent: a question or a bell, how it ended, and when it last said something. An agent that ended with an error counts as needing the user, not as done.
   - Idle agents are hidden until asked for. Plain shells are not agents and are not listed.
 - **Consequences:** an agent CLI that waits without a bell or a notice looks idle. There is no filter by the state of a pull request.
+
+## ADR-061 Files dropped on a terminal
+
+- **Date:** 2026-12-24. **Context:** agent CLIs take a picture or a document by its path (row O-C04). A web view gets the content of a dropped file, not where it is, and the agent may run on another machine.
+- **Decision:**
+  - **What is dropped or pasted is copied** to a folder of its own in Director's home, or in the user's home on the machine the terminal runs on. It never goes into the project, where it could be committed by mistake.
+  - **Its path is typed, and Enter stays with the user.** The name is reduced to plain characters and the path is quoted for that shell, so that a file name cannot become a command. In WSL it is the path as Linux sees it.
+  - Copies are removed after seven days once their terminal is gone.
+- **Consequences:** the agent reads a copy: later changes to the original do not reach it.
+
+## ADR-062 Which shell, how it looks, and where it floats
+
+- **Date:** 2026-12-24. **Context:** rows O-C05 and O-C06 of the parity matrix.
+- **Decision:**
+  - **WSL distributions are shells like the others**, found in the registry without starting them. The shell used last is offered first.
+  - **An administrator shell uses the `sudo` of Windows**, and only where the user has switched it on in the inline mode. Windows asks each time. Director offers it for plain shells that a person opens; never for agents, saved commands, other machines or WSL, and it does not remember the choice.
+  - **One look for all terminals** of the app: a theme, the size of the text, and on request a minimum contrast. Themes of Ghostty and Warp are read from a file the user picks. Only colours are taken from it.
+  - **One terminal can float** over whatever is shown, and it leaves the grid while it does. A terminal has one place, because the program in it can only have one size.
+  - **The keys that edit a line** do what they do elsewhere on that system. Only keys without a meaning of their own in a terminal are translated.
+- **Consequences:** while an administrator shell is open, whatever can reach Director's API can type into it. The API needs its token and answers this computer only, but the user should close such a shell when done.
+
+## ADR-063 The editor asks what is on the disk before it writes
+
+- **Date:** 2026-12-24. **Context:** row O-D02 of the parity matrix. Agents write the same files the user has open.
+- **Decision:**
+  - **Monaco is the editor**, bundled with the app and loaded when a file is opened. Nothing comes from a server.
+  - **A save names what it replaces.** The app sends the SHA-256 of the content it opened; the runtime compares it with the file at the moment of writing and refuses if it differs. The app then offers to compare, to take the other version, or to keep its own. It never decides this itself.
+  - **An open file is looked at every few seconds.** Where the user changed nothing, the new content is taken over. Where the user did, the change is flagged at once, not at the next save.
+  - **Formatters are the ones already installed** (rustfmt, ruff or black, gofmt, and others), run on the text and not on the file. They start in Director's own folder and are told only where the file lies or which style file to use, because a program started inside a repository can be told by it what else to run. Prettier is left out: its settings can themselves be a program.
+  - **Byte order marks and line endings stay as they are** unless the user changes them.
+- **Consequences:** two writers in the same instant can still race between the comparison and the write; that window is a few milliseconds on one computer. Files over 1 MB are shown for download only.
+
+## ADR-064 A Markdown page that keeps the file as it was written
+
+- **Date:** 2026-12-24. **Context:** row O-D03. Visual editors usually write the whole file anew in their own style, which turns one changed word into a diff of every line, and that is a merge conflict with every agent that has the file.
+- **Decision:**
+  - **ProseMirror with a schema and a writer of our own.** Each block remembers the source it was read from. Saving writes unchanged blocks letter for letter, and only changed ones anew. A block is written, read again and compared before it is used.
+  - **What the page does not know stays visible as source**: HTML, front matter, footnotes and the like can be edited as text, and are never rendered.
+  - **Page and text are two views of one buffer.** Autosave, conflicts, formatting and the comparison are those of ADR-063. A change from outside replaces only the blocks that differ, so the cursor stays.
+  - **One menu makes blocks**: `/` offers every block, and inside a table its rows and columns. `[[` offers pages. The bar over chosen words holds what only applies to words.
+  - **Comments on a page are the comments of the Review page**, kept with the line they are about. Sending them to an agent stays there, in one place.
+  - **Pictures of the web are named, not loaded**, so that whoever wrote a page does not learn that it was opened. Links open with Ctrl and a click: files of the project here, web pages in the browser.
+- **Consequences:** formatting that Markdown has no word for (colours, columns) is not offered. A comment needs the page to be saved, because it is anchored to a line of the file.
+
+## ADR-065 A file is shown as what it is, and never runs
+
+- **Date:** 2026-12-24. **Context:** row O-D04. People and agents make tables, diagrams, reports and pictures, and want to see them where the work is. Such a file is also a place where somebody else's code or tracking picture can hide.
+- **Decision:**
+  - **A file of text has one more view of the same buffer**: a page (Markdown, HTML), a diagram (Mermaid), a table (CSV, TSV), a notebook (Jupyter) or a picture (SVG). Saving, conflicts and undo are those of ADR-063 in each of them. Files that are not text get a viewer instead of the editor.
+  - **A table is changed by replacing the cell in the text.** The rest of the file stays letter for letter: quotes, spaces, rows of other lengths. One field has the focus over the current cell all the time, so input methods and dictation work as in any text field.
+  - **HTML is shown in a frame that allows nothing.** Scripts, frames and links are taken out first. Styles and pictures of the project are written into the page. What comes from the web is left out, and the page says so.
+  - **Diagrams and SVG are shown as images**, where a browser runs nothing. The output of a notebook is read for its tables and words; its HTML is not used. PDF is drawn by pdf.js, without its scripts and forms.
+  - **Mermaid and pdf.js are part of the app** (MIT and Apache-2.0), loaded when the first such file is opened.
+- **Consequences:** a page that is built by its scripts looks empty here; the dev server's page belongs in a browser. A notebook is not run. Media up to 256 MB and pictures and PDFs up to 64 MB are shown; larger ones are downloaded.
+
+## ADR-066 An agent starts the way the user chose, by flags its maker documents
+
+- **Date:** 2026-12-24. **Context:** rows O-A03 and O-A08. Every agent CLI has its own words for the model and for what it may do without asking.
+- **Decision:**
+  - **Three modes:** asks first, edits files, asks nothing. Director turns them into the flags the CLI's maker documents. Where a CLI has none for a mode, the mode is not offered; one asked for by name is refused, not ignored.
+  - **What is chosen for a start goes before what is saved**, and is then saved for the next one. "Its usual model" passes no flag at all.
+  - **The names of models come from the CLI** where it can list them, else from a short list, and any other name can be typed. A name may hold letters, digits and a few signs, and cannot begin with a dash, so it is never read as another flag.
+  - **The company's policy is applied where the process is started**, for terminals and runs alike, so that no client can step around it.
+- **Consequences:** a flag that a maker renames has to be changed here. CLIs whose pages name no flags (OpenCode) start with their own settings.
+
+## ADR-067 Teammates of an agent are tiles, through a stand-in for tmux
+
+- **Date:** 2026-12-24. **Context:** row O-A02. Claude Code can start other agents and shows each in a pane of tmux. There is no public interface for another program to show them.
+- **Decision:**
+  - **A lead finds a `tmux` in front of its PATH that is Director.** It is put there only for an agent that the user allowed to start a team. The commands that open, name, type in, read, list and end a pane act on terminals of the grid; those that lay panes out succeed and do nothing.
+  - **Teammates work in the workspace of the lead** and get what the lead got: the same secrets, limit of memory and no more. The lead's tile alone has the workspace, so the work lands once and from one place.
+  - **A lead reaches its own team only.** Panes of other terminals do not exist for it. A team has at most twelve running teammates, and ends with its lead.
+- **Consequences:** Claude Code opens no panes on Windows, so teammates stay in the lead's terminal there. The stand-in follows what tmux documents; a command that it does not know is refused with tmux's own words, and Claude Code then shows teammates in its own terminal or reports the error.
+
+## ADR-068 Agents say themselves how they do, and what is left of their limits
+
+- **Date:** 2026-12-24. **Context:** rows O-A04, O-A12, O-A15 and O-A16. Director guessed from an agent's output whether it works. Limits of subscriptions were not known at all.
+- **Decision:**
+  - **What the vendor documents is used, for that one start.** Claude Code gets one more settings file (`--settings`), whose hooks are added to the user's own. Codex gets a `notify` program, unless the user has one. No file of the user's is changed, and an agent that cannot be told this safely starts without it.
+  - **The hooks call `director agent-said`.** It finds the server anew each time, so a restart loses nothing, and it never fails: the exit code of a hook could stop an agent's turn. It passes on the name of the conversation, whether the agent works, what it asks, and whether something it started goes on. The text of prompts and answers is not passed on.
+  - **Limits are read from what the agent says.** Claude Code gives them to a status line, which Director adds only where neither the user nor the project has one. Codex notes them in its session files. No vendor's private interface is called, and no sign-in is read. A window that has begun anew since is shown as new, not as full.
+  - **Use is counted from the session files** of Claude Code, Codex and Gemini CLI, by day, model and account. Money is an estimate from prices the user gave; without one, no amount is shown.
+  - **History** covers those three and the agents each one started. On another machine, the `director` there searches and answers over SSH; the files stay where they are.
+- **Consequences:** Gemini CLI, Cursor and others still show what their output suggests. Cursor shows its plan with `/usage` in its own terminal and documents no way for another program to ask. On Windows, Codex installed as a `.cmd` file is not given a `notify` program, because `cmd.exe` would read the value.
+
+## ADR-069 Idle agents sleep and wake with the same conversation
+
+- **Date:** 2026-12-24. **Context:** row O-A11. An agent CLI keeps hundreds of megabytes while it waits for the user.
+- **Decision:**
+  - **To sleep is to end the program and keep the terminal.** A frozen process would keep its memory. With the first key, the agent is started in the same tile with its own way to resume that conversation, in the same folder, as the same account, with the model and permissions it had.
+  - **Only one nobody would miss sleeps by itself:** it said that its turn ended, asks nothing, has left nothing running, has no team, and nothing was typed since. How long it waits is the user's choice; without one, none sleeps. The user can put one to sleep from its tile.
+  - **Work that needs it wakes it.** When landing its work collides with others', it is woken and asked, like one that is awake.
+  - **The agents are there after a restart.** The server writes down which conversations are open, without any text or secret, and shows them asleep when it starts again.
+- **Consequences:** Only Claude Code and Codex can sleep, as only of them the conversation is known. What the screen showed is kept until Director ends, not after. An unsent line that was typed before the turn ended is lost.
+
+## ADR-070 MCP servers: one sign-in for every agent, and no agent holds it
+
+- **Date:** 2026-12-24. **Context:** the rest of row O-A13, on top of ADR-045: sign-ins, private values, agent terminals, and the servers that agents have in settings of their own.
+- **Decision:**
+  - **A bridge instead of the secret.** A server that is signed in to, or has private values, is not given to agents as it is. They start `director mcp bridge NAME` in its place, which takes the token or the values from the OS keychain and passes the messages on. The model, the agent's log and its files never have them. It needs no running server, so it also works for `director run`.
+  - **Sign-in as the MCP specification says:** metadata of the server and of the one that signs users in, registration of Director as an app, PKCE with S256, `state`, the answer on a loopback address or pasted from another device. Every address must be HTTPS, or on this computer when the server is. What the server says of itself must be about its own origin, and a sign-in is sent to no other.
+  - **One renewal at a time.** Each agent has a bridge of its own, and some servers take back everything when a refresh token is used twice. A bridge takes a turn, and looks first whether another one renewed it.
+  - **Given with the start, in the way each vendor documents:** a file for Claude Code, Copilot CLI and Auggie, settings on the command line for Codex, a variable for OpenCode, and the system defaults of Gemini CLI and Qwen Code unless an administrator has some. The files name variables and hold no values.
+  - **An agent's own file is written only when the user says so.** Cursor and Droid read nothing else. What the user wrote there stays, the file as it was first is kept beside it, and a file that cannot be understood is left alone. As these files hold for every project, servers that some project does not get are left out.
+  - **Read, not taken over.** The servers in the settings of Claude Code, Codex, Gemini CLI, Cursor and Droid are listed without their values. One is copied when the user asks; its values go to the keychain.
+- **Consequences:** An agent can still use everything the server lets the user do; the bridge keeps the key from it, not the tools. On Windows, Codex installed as a `.cmd` file gets no servers in terminals, because `cmd.exe` would read the quotes. Agents on other machines and in WSL do not get this computer's servers. Aider, Goose, Amp and Crush are set up in the agent itself.
+
+## ADR-071 Chats with agents in the app, over the Agent Client Protocol
+
+- **Date:** 2026-12-24. **Context:** rows O-A14 and O-A10. A terminal is the agent's own interface; some want to read, answer and queue in the app instead, beside the other agents.
+- **Decision:**
+  - **ACP, not the output of a terminal.** The agent says in its own words what it does, asks and offers. Director shows only what it is told, and invents no buttons: models, modes, effort and commands are the ones the agent names. Which program speaks it for which agent is a table made from the public registry and the vendors' documentation; where a program of its own is needed, the app shows the line that installs it and puts it in a terminal, and Enter is the user's.
+  - **A chat is a tile like any other.** It has a workspace, lands, sleeps, is handed over, raced and found in the inbox as a terminal is. It belongs to the server: closing the window ends nothing, and what was said is in `<home>/server/chats` and there again after a restart, with the agent's own record behind it.
+  - **One at a time in a folder.** Two chats of one folder take turns, so that no two change its files at once.
+  - **A queue the user sees.** What is said while it works waits as a card that can be changed, moved, taken out or sent now, which stops what it does. After a turn that failed the rest waits for the user.
+  - **Director decides about permissions, the agent asks.** "Asks first" answers nothing for the user; "Edits files" lets it change files in its folder, by every path that it names, and asks when a call says something else than it said before; "Asks nothing" can be forbidden by an administrator. Leaving a plan mode is always the user's to say. An answer given for the user is only ever for this once.
+  - **What it writes is data.** Markdown is made of nodes; no picture is fetched; a link shows where it goes before it opens, and only pages of the web open. Mermaid and SVG are shown as images, and HTML when asked for, in a frame without scripts and without the web.
+  - **Both ways between terminal and chat,** by the agent's own session, when it waits. The two never run at the same time.
+- **Consequences:** What a chat can do depends on the agent: branching off, pictures and going on after a sleep are offered only where it says that it can. An agent whose file name on Windows ends in `.cmd` works, as nothing of the user's is on its command line. A sign-in that only its own interface has is opened in a terminal. Hermes starts a gateway that stays for a while after a chat; it is Hermes' own to end. All of this is tested with stand-ins that speak the protocol, not with the vendors' agents.
+
+## ADR-072 More agents that sleep, and past conversations asked of the agent itself
+
+- **Date:** 2026-12-24. **Context:** the rests of rows O-A11, O-A15 and O-A17, on top of ADR-068, ADR-069 and ADR-071.
+- **Decision:**
+  - **An agent tells its state in the way its vendor documents.** Gemini CLI and Qwen Code get hooks in the system defaults that Director already gives them with the start, Droid a settings file, Copilot CLI a plugin folder, Pi an extension. Nothing is written in the user's own settings. An agent that told the name of its conversation, and has a documented way back to it, can sleep.
+  - **No guessing for the others.** OpenCode changed the key its plugins are named by between versions, and a wrong key can stop it from starting; Antigravity, Grok and Devin document no way for a program to learn the conversation of a terminal. They do not sleep in terminals. As chats, they do.
+  - **Past conversations are asked for, not dug out.** An agent that speaks ACP lists them itself (`session/list`). Director starts it, asks page by page, and ends it; it does not read that agent's files. What the agent says is data: a conversation goes on only in a project that its folder belongs to, and one that is open already is shown instead of opened twice.
+  - **The state of a pull request belongs to a branch.** The dashboard asks the service once a minute and for each project at once, not for each agent.
+- **Consequences:** Listing an agent's conversations takes as long as the agent takes to start. An agent that does not offer the list says so. The formats of the vendors' hooks are tested with stand-ins that behave as documented.
+
+## ADR-073 Boards, and tiles that share a place
+
+- **Date:** 2026-12-24. **Context:** rows O-F05, O-F07 and O-B08.
+- **Decision:**
+  - **One board for every tracker.** GitHub's boards are its Projects, with the columns of their Status field; Linear and Jira have a board of the issues the list shows, by state, in the order work goes through them. A state the board has no column for gets one in front, so that no card is lost.
+  - **A card moves at once and goes back when it is refused,** with the reason. It is dragged, or moved with Alt and an arrow key. What a workflow does not allow is Jira's to say.
+  - **Moved by ids, asked by name.** `gh` learned to move a card by names only lately, so Director looks the ids up.
+  - **The address of a remote does not go to the app.** It can hold a token; the app is told only whose the repository is.
+  - **Tabs are places, not another kind of window.** A tile let go on the top of another becomes a tab there; let go on its body, it takes its place as before. The tile's menu does the same without a mouse. Tabs behind stay in the page, so nobody's terminal starts over, and one that needs somebody shows it on its tab.
+  - **A file is a tile.** It is opened from Files, uses the same editor and the same rules against writing over somebody else's changes (ADR-063), and links in it open as tabs beside it.
+- **Consequences:** Orca splits a pane in any direction; Director's grid has rows with their own widths, which covers side by side and one above the other, not splits inside a split. Files are those of the project, not of an agent's workspace, whose changes are looked at in Review.
+
+## ADR-074 One review of work over several repositories
+
+- **Date:** 2026-12-24. **Context:** the rest of row O-B04.
+- **Decision:**
+  - **Groups are only names.** A group is a saved list of repositories, kept in `groups.json` in Director's own folder. It changes nothing about the projects in it; it saves choosing them again. One whose project was taken off the list says so and offers the others.
+  - **Review shows the whole task.** For a workspace over several repositories, Changes lists the files of each under its name, and one message commits in each that has something staged. Fetch, Pull and Push act on those they apply to; one that fails is named, and the others go on. Only replacing a remote branch is asked for one repository at a time.
+  - **Comments go to the agent that did the work.** With an agent in the workspace, in a terminal, in the app or asleep, "Send" gives it the comments of every repository as one task, instead of starting another agent on the same files. They stay when they could not be given.
+- **Consequences:** Orca's panel shows one repository of a task at a time; Director's shows all. A commit over two repositories is still two commits, so one can succeed when the other's hook refuses; the refused one stays staged with the message kept.
+
+## ADR-075 Agents inside WSL, a server of its own for each Codex, and load on machines
+
+- **Date:** 2026-12-24. **Context:** the rest of rows O-A07 and O-C07.
+- **Decision:**
+  - **An agent in WSL works on the same folders.** It starts in `/mnt/...`, so its workspace is one that Director made and can land. Four things stand in the way, and small scripts in Director's own folder take care of them: a command line changes on its way through `wsl.exe`, so what the agent is started with goes in a variable; an agent of Windows is on the PATH there and is not taken for one of Linux; Git there cannot read where Git of Windows says a workspace belongs, so it is told; and `git worktree prune` is refused there, because from inside every other workspace looks as if it were gone.
+  - **It reports like any other.** Director is called from inside through a script that also works where WSL's registration for programs of Windows got lost, which a service that clears that list is enough for. So the turn's end, sleep, waking, starting again and the MCP servers work there too.
+  - **Each Codex has a server of its own.** Codex shares one background server between its terminals by default; one that runs already does not hear of new MCP servers and cannot say which terminal's turn ended. Director starts it with `--no-daemon` where its help names that, and the user can choose to share.
+  - **Start again with what you changed.** A terminal whose agent was given other settings since it started says so in its menu, and goes on with the same conversation. It is never done unasked.
+  - **Machines are asked what they use.** `director host load` reads `/proc`, or `ps` on a Mac, and finds each terminal by a variable it was started with. The answer of a moment ago is shown at once; a machine that does not answer holds nothing up.
+- **Consequences:** Installing an agent in WSL and signing in to it is done there, by the user. An agent in WSL cannot be moved into the app's own chat, have a memory limit, or be seen through by Director. Files under `/mnt` are slower for Linux than its own; a project kept inside WSL's own file system is not reached this way. The part for a Mac was tested on its output only, not on a Mac.
+
+## ADR-076 Settings by task, shortcuts of one's own, and dictation on this computer
+
+- **Date:** 2026-12-24. **Context:** rows O-J03 and O-J04.
+- **Decision:**
+  - **One page leads to every setting, and makes only a few.** A setting stays where it is used: who an agent is in New agent, what is told in the Inbox, how files are saved in the menu of a file. The page lists all of them by task with a search over what people call them, and each such row leads to its place. Only what belongs to the app as a whole is made on the page: the status island, how terminals look, dictation and the shortcuts. So no setting has two controls. A test fails when a setting has neither a place nor a control.
+  - **Shortcuts can be chosen.** One table names each action and its keys; the menus, tips and the search show what is set now. Keys that text fields need and keys that are taken are refused with the reason, and in a terminal Ctrl with a letter always stays with its program.
+  - **Speech is heard by whisper.cpp on this computer.** `director dictation` fetches one pinned build and one of four models when the user asks, from the project's own release and model pages, and keeps a file only when its SHA-256 is the one written in the source. A `whisper-cli` that is installed already is used instead. There is no cloud service to choose, so there is nothing to leak.
+  - **What is said goes where the cursor was, and is never sent off.** It works in every field, on a page, in the editor and in a terminal, where it arrives as a paste. A tap on the shortcut begins and ends it, holding the keys does the same, Escape drops it, and half a minute of silence or five minutes end it.
+- **Consequences:** On a Mac whisper.cpp comes from Homebrew, because its project publishes no command for it. The app's window on Linux may not hand out the microphone; the app then says so, and `director dictation hear FILE` still works. The text comes when one stops speaking, not while one speaks.
+
+## ADR-077 Plugins are web pages in a frame, and what is installed is what was shown
+
+- **Date:** 2026-12-24. **Context:** row O-J05.
+- **Decision:**
+  - **A plugin brings no program.** It is a folder with a manifest, web pages, commands and terminal themes. A command is a task or a command line that is put into the New agent dialog, where the user reads it and starts it. So nothing of a plugin runs by itself, when it is installed or later.
+  - **Its page has an origin of its own.** The server gives a plugin's files at an address with a random key for as long as it runs, without the API token. The page comes with a policy that shuts it in twice: a sandbox without the app's origin, and no address but its own files for scripts, pictures, requests and forms. The app allows frames only from this computer, so a page cannot leave with what it read by going to another address either.
+  - **It asks, and the app answers.** The page sends messages, and the app answers only the window of that frame, only the calls it knows, and only what is in `may`. Files are read for the project that is open and never written.
+  - **Look, then add.** Looking fetches the plugin into a folder of its own and gives a digest of all its files. Adding takes that digest, checks it again and moves those very files in. A folder that changes or a tag that moves between the two changes nothing.
+  - **Git fetches, with nothing that acts.** Only https and ssh, one commit, no hooks, no submodules, no prompt; links in a plugin are refused. The commit is kept and shown. An update says which permissions are new, and the version before is kept to go back to.
+  - **An administrator can turn plugins off** with `"plugins": false`.
+- **Consequences:** A plugin cannot run a service of its own or change the app's own pages. There is no catalogue: an address is given by hand, and nothing is updated without being asked. A page that needs the network does not work, which is meant. One gap is known: browsers have no policy for WebRTC that they all follow, so it is taken away from a page before the page runs, and a page written to get it back through a frame of its own might. So a plugin that may read files is still one whose author the user has to trust, and the address and commit are shown for that.
+
+## ADR-078 A window of its own shows the same app, and an agent is in one window at a time
+
+- **Date:** 2026-12-24. **Context:** row O-J06.
+- **Decision:**
+  - **Every window is the whole app.** A second window loads the same pages with its name in the address. It has the project's tabs and the page of agents, without the list of projects. So nothing has to be written twice, and what works in one works in the other.
+  - **A tile is in one window.** A terminal has one size, and two windows of different sizes would fight over it. What is where is kept in one place that all windows read. An agent that is started in a window stays there; another agent in the same workspace goes along with the first.
+  - **Closing gives back.** What a window had is in the main window again, and nothing is stopped. A window whose last agent went back closes itself. Closing the main window ends the app, and says first which files are not saved in any window.
+  - **They come back.** The windows open again at the next start, each where it was and as large as it was.
+  - **One voice.** Notifications, the badge and the status island come from the main window alone, and lead to the window that has the agent.
+  - **Nine at most**, with names the app knows, and only those names get the app's rights.
+- **Consequences:** Moving is done from the menu of a tile, not by dragging it out of the window, which the system's web views do not report alike. In a browser, during development, windows are not opened again by themselves.
+
+## ADR-079 Updates are signed by the project's key, and `director` finds them for the app too
+
+- **Date:** 2026-12-24. **Context:** row O-J07.
+- **Decision:**
+  - **One place knows about releases.** The app asks the `director` that came with it, with `director update --check --json`. So the command line and the app agree on what is new and on what a release candidate is. Candidates are offered only to those who asked for them.
+  - **The key is built in.** A release build carries the public half of the project's key, and nothing outside the program changes it. The app then takes only an installer that this key signed. `director update` takes only checksums that it signed, and the version is among what is signed, so an old release cannot pass for a new one.
+  - **Without a key it says so.** A build that has none does not install an update of the app by itself; it opens the release's page. `director update` then checks the checksum alone, and says that this is all it checked.
+  - **Nobody is interrupted.** The app looks at most every six hours. It installs when the user says so, after the same questions as quitting: files that are not saved, work that is only here, agents that are open.
+  - **Homebrew keeps what Homebrew installed.** `director update` does not replace a program that Homebrew or the desktop app looks after, and says who does.
+- **Consequences:** Whoever loses the key cannot update installed apps, which `docs/RELEASING.md` says first. The key, Apple's and Microsoft's certificates and a Homebrew tap belong to the project's owner and are not here, so no release has been signed yet. The release workflow has been checked in parts, and has not made a release.
+
+## ADR-080 The English text is the key, and the build looks it up
+
+- **Date:** 2026-12-24. **Context:** row O-J13.
+- **Decision:**
+  - **The source stays readable.** Views are written in English, as before. While the app is built, a plugin reads each file with TypeScript's own parser, finds the texts that people see, and puts a lookup in place of those that a language has. There are no names for texts to invent and no call to forget.
+  - **A text is whole.** `Go to <b>{name}</b> now.` is one text with a place in it, so a language can put its words in another order. A word with two meanings says which one is meant in a comment beside it.
+  - **What the program goes by is left alone.** Values that are compared, class names, addresses, commands and prompts for agents are not texts. The built source is checked by TypeScript once more, which finds a value that was taken for a text.
+  - **A gap fails the tests.** Each language must have every text and no other, with the same places in it. What is the same everywhere, such as names and code, is in a list of its own.
+  - **It follows the computer**, or is chosen in the settings; every window starts again with it. That is refused while files are not saved.
+- **Consequences:** There is English and Spanish. The Spanish was written by the model that wrote the app, and nobody who speaks it has read it yet. What Director's server, the command line, agents and other programs say stays in English, and so does the page for phones. Another language is one file.

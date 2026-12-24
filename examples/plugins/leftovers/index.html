@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Leftovers</title>
+    <link rel="stylesheet" href="director.css" />
+    <style>
+      header { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
+      header h1 { flex: 1; margin: 0; }
+      li { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-top: 1px solid var(--line); }
+      ul { margin: 0; padding: 0; list-style: none; }
+      li div { flex: 1; min-width: 0; }
+      li code { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1 id="title">Leftovers</h1>
+      <select id="which" aria-label="Which notes">
+        <option value="TODO">TODO</option>
+        <option value="FIXME">FIXME</option>
+      </select>
+      <button id="again">Look again</button>
+    </header>
+    <ul id="notes"></ul>
+    <p id="said" class="quiet" role="status"></p>
+    <script src="director.js"></script>
+    <script type="module" src="main.js"></script>
+  </body>
+</html>

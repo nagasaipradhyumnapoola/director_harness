@@ -4,14 +4,19 @@
 //! Completion Gate. The agent's own "done" is never trusted.
 
 pub mod acp;
+pub mod chat;
+pub mod choices;
 pub mod detect;
+mod gemini;
 pub mod headless;
 pub mod login;
 pub mod mcp;
+pub mod mcp_from;
 pub mod registry;
 pub mod sessions;
 pub mod settings;
 pub mod shim;
+pub mod usage;
 
 pub use acp::run_acp;
 pub use detect::{Detected, detect_all, locate, which};

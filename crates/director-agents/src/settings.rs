@@ -31,6 +31,8 @@ pub fn account_var(agent: &str) -> Option<&'static str> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Mode {
+    /// As the CLI does it by itself. Where nobody can be asked, `Edits`.
+    Ask,
     /// Edit files in the workspace; anything else as the CLI asks.
     Edits,
     /// Skip the CLI's approval prompts.
@@ -40,7 +42,7 @@ pub enum Mode {
 impl From<Mode> for AgentPermissions {
     fn from(m: Mode) -> Self {
         match m {
-            Mode::Edits => Self::Edits,
+            Mode::Ask | Mode::Edits => Self::Edits,
             Mode::Full => Self::Full,
         }
     }
@@ -53,6 +55,13 @@ pub struct AgentSettings {
     pub permissions: Option<Mode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
+    /// Passed to the CLI's own model flag.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Those in terminals use one background server together, where the CLI
+    /// has such. Without it each has its own.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shared_server: bool,
 }
 
 pub type Settings = BTreeMap<String, AgentSettings>;
@@ -143,6 +152,40 @@ pub fn launch_env(home: &Path, agent: &str) -> Result<Vec<(String, OsString)>, S
     Ok(vec![(var.to_owned(), d.into_os_string())])
 }
 
+/// The user's own folder.
+#[must_use]
+pub fn user_folder() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .filter(|h| !h.is_empty())
+        .map(PathBuf::from)
+}
+
+/// The folder `agent` will keep its configuration in when that is not the
+/// usual one: of its account, or as its own variable says.
+#[must_use]
+pub fn own_folder(home: &Path, agent: &str) -> Option<PathBuf> {
+    let set = |v: &str| {
+        std::env::var_os(v)
+            .filter(|d| !d.is_empty())
+            .map(PathBuf::from)
+    };
+    if agent == "gemini" {
+        // Its variable names the folder that `.gemini` is in.
+        return set("GEMINI_CLI_HOME").map(|d| d.join(".gemini"));
+    }
+    let chosen = launch_env(home, agent).ok()?.into_iter().next();
+    chosen
+        .map(|(_, d)| d.into())
+        .or_else(|| set(account_var(agent)?))
+}
+
+/// The model the user chose for `agent`, if any.
+pub fn model(home: &Path, agent: &str) -> Result<Option<String>, String> {
+    Ok(load(home)?.remove(agent).and_then(|a| a.model))
+}
+
 /// The permission mode the user chose for `agent`, if any.
 pub fn permissions(home: &Path, agent: &str) -> Result<Option<AgentPermissions>, String> {
     Ok(load(home)?
@@ -166,6 +209,7 @@ mod tests {
             AgentSettings {
                 permissions: Some(Mode::Full),
                 account: Some("work".into()),
+                ..Default::default()
             },
         );
         save(home, &s).expect("save");

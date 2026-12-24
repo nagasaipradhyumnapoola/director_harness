@@ -13,7 +13,7 @@ use axum::response::Response;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use director_agents::registry::{AGENTS, AgentSpec, find};
-use director_agents::{detect, shim};
+use director_agents::{detect, settings, shim};
 use director_core::home::Project;
 use director_core::quick_commands::{self, QuickCommand};
 use director_core::secrets::{self, For, Place, Who};
@@ -23,14 +23,18 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
-use super::{ApiError, ApiResult, AppState, PROTOCOL, lanes, project, project_id};
+use super::{
+    ApiError, ApiResult, AppState, PROTOCOL, asleep, choices, find_session, lanes, load, project,
+    project_id, runs, said, wsl,
+};
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route("/terminals", get(all))
         .route("/terminals/launchers", get(launchers))
-        .route("/terminals/load", get(load))
+        .route("/terminals/load", get(load::load))
         .route("/projects/{id}/terminals", get(list).post(open))
+        .route("/sessions/{reference}/open", post(open_session))
         .route("/projects/{id}/terminals/{terminal}/close", post(close))
         .route("/projects/{id}/terminals/{terminal}/attach", get(attach))
         .route(
@@ -55,23 +59,107 @@ impl From<TerminalError> for ApiError {
     }
 }
 
-struct Shell {
-    id: &'static str,
-    name: &'static str,
-    program: PathBuf,
-    args: &'static [&'static str],
+pub(super) struct Shell {
+    id: String,
+    name: String,
+    pub(super) program: PathBuf,
+    pub(super) args: Vec<String>,
+    /// One of a WSL distribution, which has paths and variables of its own.
+    wsl: bool,
+}
+
+/// The kind of a terminal whose shell is in a WSL distribution.
+pub(super) const WSL: &str = "wsl";
+/// What the ids of those shells start with.
+const IN_WSL: &str = "wsl:";
+
+/// Whether a terminal can be opened as administrator: with the `sudo` of
+/// Windows, set to keep the program in the terminal it is started from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Admin {
+    Ready,
+    /// Windows has it, and its settings do not allow that.
+    Off,
+    /// Another system, where the user types `sudo` in any shell.
+    None,
+}
+
+#[cfg(windows)]
+fn admin() -> Admin {
+    const INLINE: u32 = 3;
+    if detect::which("sudo").is_none() {
+        return Admin::None;
+    }
+    let mode = windows_registry::LOCAL_MACHINE
+        .open(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Sudo")
+        .and_then(|k| k.get_u32("Enabled"));
+    if mode == Ok(INLINE) {
+        Admin::Ready
+    } else {
+        Admin::Off
+    }
+}
+#[cfg(not(windows))]
+fn admin() -> Admin {
+    Admin::None
+}
+
+/// The WSL distributions, as their installer noted them. Asking `wsl.exe`
+/// would start it each time the list is shown.
+#[cfg(windows)]
+fn distributions() -> Vec<String> {
+    let Ok(all) =
+        windows_registry::CURRENT_USER.open(r"Software\Microsoft\Windows\CurrentVersion\Lxss")
+    else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = all
+        .keys()
+        .into_iter()
+        .flatten()
+        .filter_map(|k| all.open(k).ok()?.get_string("DistributionName").ok())
+        // Docker's own has no shell worth using.
+        .filter(|n| !n.is_empty() && !n.starts_with('-') && !n.starts_with("docker-desktop"))
+        .collect();
+    names.sort();
+    names
+}
+#[cfg(not(windows))]
+fn distributions() -> Vec<String> {
+    Vec::new()
+}
+
+/// A Windows path as WSL has it, when it is on a drive.
+pub(super) fn in_wsl(path: &str) -> Option<String> {
+    let (drive, rest) = path.split_once(":\\")?;
+    let d = drive.chars().next().filter(char::is_ascii_alphabetic)?;
+    (drive.len() == 1).then(|| {
+        format!(
+            "/mnt/{}/{}",
+            d.to_ascii_lowercase(),
+            rest.replace('\\', "/")
+        )
+    })
+}
+
+/// Runs a shell as administrator, in the same terminal.
+fn as_admin(spec: &mut Spec, sudo: PathBuf) {
+    let shell = std::mem::replace(&mut spec.program, sudo);
+    spec.args.splice(0..0, ["--inline".into(), shell.into()]);
+    spec.title.push_str(" (administrator)");
 }
 
 /// The shells this computer has, the usual one first.
 fn shells() -> Vec<Shell> {
     let mut out: Vec<Shell> = Vec::new();
-    let mut add = |id, name, program: Option<PathBuf>, args| {
+    let mut add = |id: &str, name: &str, program: Option<PathBuf>, args: &[&str]| {
         if let Some(program) = program {
             out.push(Shell {
-                id,
-                name,
+                id: id.into(),
+                name: name.into(),
                 program,
-                args,
+                args: args.iter().map(|a| (*a).to_owned()).collect(),
+                wsl: id.starts_with(IN_WSL),
             });
         }
     };
@@ -84,7 +172,7 @@ fn shells() -> Vec<Shell> {
             &["-NoLogo"],
         );
         add("cmd", "Command Prompt", detect::which("cmd"), &[]);
-        // `bash` on PATH is usually the WSL one, which is a machine here.
+        // `bash` on PATH is usually the one of WSL, which is below by name.
         let git = ["ProgramFiles", "LOCALAPPDATA"]
             .iter()
             .filter_map(std::env::var_os)
@@ -95,6 +183,12 @@ fn shells() -> Vec<Shell> {
             .map(|d| d.join("bin").join("bash.exe"))
             .find(|p| p.is_file());
         add("git-bash", "Git Bash", git, &["--login", "-i"]);
+        // It starts in the folder it is started in, as WSL has it.
+        let wsl = detect::which("wsl");
+        for d in distributions() {
+            let (id, name) = (format!("{IN_WSL}{d}"), format!("{d} (WSL)"));
+            add(&id, &name, wsl.clone(), &["--distribution", &d]);
+        }
     } else {
         add("zsh", "Zsh", detect::which("zsh"), &["-l"]);
         add("bash", "Bash", detect::which("bash"), &["-l"]);
@@ -109,8 +203,9 @@ fn shells() -> Vec<Shell> {
     out
 }
 
-async fn launchers() -> ApiResult {
+async fn launchers(State(s): State<AppState>) -> ApiResult {
     let allowed = Managed::now().map_err(ApiError::refused)?;
+    let set = settings::load(&s.0.home).map_err(ApiError::bad)?;
     let v = tokio::task::spawn_blocking(move || {
         let shells: Vec<Value> = shells()
             .iter()
@@ -119,53 +214,87 @@ async fn launchers() -> ApiResult {
         let agents: Vec<Value> = AGENTS
             .iter()
             .filter(|a| a.tui.is_some() && allowed.allows_agent(a.id))
-            .map(|a| json!({"id": a.id, "name": a.name, "installed": interface(a).is_some()}))
+            .map(|a| {
+                // Whether it talks in the app, and what it needs for that.
+                let chat = director_agents::chat::speaks(a.id).map(|how| {
+                    json!({"ready": director_agents::chat::program(a).is_some(),
+                           "install": how.install})
+                });
+                json!({"id": a.id, "name": a.name, "installed": interface(a).is_some(),
+                       "can": director_agents::choices::offer(&s.0.home, &set, a),
+                       "chat": chat})
+            })
             .collect();
-        json!({"shells": shells, "agents": agents})
+        let admin = match admin() {
+            Admin::Ready => "ready",
+            Admin::Off => "off",
+            Admin::None => "none",
+        };
+        // Asked now, so that the first start does not wait for the answer.
+        std::thread::spawn(|| {
+            for a in AGENTS {
+                let flag = director_agents::choices::choices(a.id).alone;
+                if let (Some(f), Some(exe)) = (flag, interface(a)) {
+                    director_agents::choices::knows(&exe, f);
+                }
+            }
+        });
+        json!({"shells": shells, "agents": agents, "admin": admin})
     })
     .await
     .map_err(ApiError::internal)?;
     Ok(Json(v))
 }
 
+/// What starts programs in a Linux of WSL.
+pub(super) fn distribution(name: &str) -> Result<Shell, ApiError> {
+    let id = format!("{IN_WSL}{name}");
+    let sh = shells().into_iter().find(|x| x.id == id);
+    sh.ok_or_else(|| ApiError::missing(format!("there is no {name} in WSL here")))
+}
+
 /// The executable of an agent's interactive interface.
-fn interface(a: &AgentSpec) -> Option<PathBuf> {
+pub(super) fn interface(a: &AgentSpec) -> Option<PathBuf> {
     match a.tui?.binary {
         Some(b) => detect::which(b),
         None => detect::locate(a),
     }
 }
 
-/// What each terminal here uses, and this computer's memory.
-async fn load(State(s): State<AppState>) -> ApiResult {
-    let t = s.0.terminals.clone();
-    let l = tokio::task::spawn_blocking(move || t.load())
-        .await
-        .map_err(ApiError::internal)?;
-    Ok(Json(serde_json::to_value(l).map_err(ApiError::internal)?))
-}
-
 async fn all(State(s): State<AppState>) -> Json<Vec<Info>> {
     Json(s.0.terminals.list())
 }
 
-async fn list(
-    State(s): State<AppState>,
-    UrlPath(id): UrlPath<String>,
-) -> Result<Json<Vec<Info>>, ApiError> {
+async fn list(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> ApiResult {
     project(&s, &id)?;
     let mut v = s.0.terminals.list();
     v.retain(|t| t.owner == id);
-    Ok(Json(v))
+    let news = asleep::with_news(&s, &v);
+    let mut all = Vec::new();
+    for t in v {
+        let mut j = json!(t);
+        if news.contains(&t.id) {
+            j["news"] = json!(true);
+        }
+        all.push(j);
+    }
+    Ok(Json(all.into()))
 }
 
 #[derive(Deserialize, Default)]
-struct Open {
+pub(super) struct Open {
     /// A shell's id; the usual one when neither this nor `agent` is given.
     shell: Option<String>,
     agent: Option<String>,
     /// The agent's first prompt.
     prompt: Option<String>,
+    /// The agent's model and what it may do without asking; what the user
+    /// chose for the agent, without them. An empty model is its usual one.
+    model: Option<String>,
+    permissions: Option<settings::Mode>,
+    /// The agent may start others, each with a terminal of its own.
+    #[serde(default)]
+    team: bool,
     /// A quick command of the project's, by name (ADR-047).
     command: Option<String>,
     /// One of the user's machines, instead of this computer.
@@ -182,6 +311,13 @@ struct Open {
     setup: Option<Setup>,
     /// The most memory its programs may use together, in MB.
     memory_mb: Option<u64>,
+    /// A shell of this computer with the rights of an administrator.
+    /// Windows asks the user each time.
+    #[serde(default)]
+    admin: bool,
+    /// A conversation the agent goes on with, as it calls it.
+    #[serde(skip)]
+    resume: Option<String>,
     #[serde(flatten)]
     size: Size,
 }
@@ -210,6 +346,35 @@ struct Setup {
 }
 
 impl Open {
+    pub(super) fn in_shell(id: String) -> Self {
+        Self {
+            shell: Some(id),
+            ..Self::default()
+        }
+    }
+
+    /// The Linux inside this computer that an agent is to run in.
+    fn inside(&self) -> Option<&str> {
+        self.agent.as_ref()?;
+        self.shell.as_deref()?.strip_prefix(IN_WSL)
+    }
+
+    /// An agent as it was started before, with its conversation.
+    pub(super) fn again(how: &asleep::How, session: Option<String>, size: Size) -> Self {
+        Self {
+            agent: Some(how.agent.clone()),
+            shell: how.inside.as_ref().map(|d| format!("{IN_WSL}{d}")),
+            // Empty is its usual one, which may be another one by now.
+            model: Some(how.model.clone().unwrap_or_default()),
+            permissions: how.permissions,
+            team: how.team,
+            memory_mb: how.memory_mb,
+            resume: session,
+            size,
+            ..Self::default()
+        }
+    }
+
     const fn gets(&self) -> For {
         if self.agent.is_some() {
             For::Agent
@@ -219,12 +384,127 @@ impl Open {
     }
 }
 
+/// A shell in the project's folder with `line` written in it. Enter is the
+/// user's to press.
+pub(super) fn with_line(
+    s: &AppState,
+    p: &Project,
+    line: &str,
+    size: Size,
+) -> Result<Spec, ApiError> {
+    let b = Open {
+        size,
+        ..Open::default()
+    };
+    let mut spec = here(s, p, &b)?;
+    spec.prefill = Some(line.to_owned());
+    spec.submit = false;
+    Ok(spec)
+}
+
+/// Where an agent or a shell is to work.
+pub(super) struct Where {
+    /// One of the project's workspaces; without it, the project's folder.
+    pub named: Option<String>,
+    /// Make that workspace first; without a name, it gets one like `like`.
+    pub new: bool,
+    /// Other projects the task is over as well, by id.
+    pub together: Vec<String>,
+    pub like: String,
+    pub prompt: Option<String>,
+}
+
+pub(super) struct Placed {
+    pub all: Vec<Project>,
+    /// The workspaces that were made, in the order of `all`.
+    pub made: Vec<worktrees::Created>,
+    /// The workspace and its folder.
+    pub place: Option<(String, PathBuf)>,
+    /// With what an agent there is to know.
+    pub prompt: Option<String>,
+}
+
+/// Finds or makes the place `w` names. `ready` fails for what could not
+/// start there, before a folder is made for it.
+pub(super) async fn place(
+    s: &AppState,
+    p: &Project,
+    w: Where,
+    ready: impl FnOnce() -> Result<(), ApiError>,
+) -> Result<Placed, ApiError> {
+    let mut all = vec![p.clone()];
+    for id in &w.together {
+        all.push(project(s, id)?);
+    }
+    if all.len() > 1 && !w.new {
+        return Err(ApiError::bad(
+            "a task over several projects is in a new workspace",
+        ));
+    }
+    let named = w.named.filter(|n| !n.is_empty());
+    let mut placed = Placed {
+        all,
+        made: Vec::new(),
+        place: None,
+        prompt: w.prompt,
+    };
+    let (name, _taken) = match named {
+        Some(n) => (n, None),
+        None if w.new => {
+            let n = lanes::free_in(s, &placed.all, &w.like).await?;
+            (n.as_str().to_owned(), Some(n))
+        }
+        None => return Ok(placed),
+    };
+    if w.new {
+        ready()?;
+        placed.made = if placed.all.len() > 1 {
+            let repos: Vec<PathBuf> = placed.all.iter().map(|p| p.repo.clone()).collect();
+            together::create(&s.0.home, &name, &repos)
+                .await
+                .map_err(ApiError::bad)?
+                .1
+        } else {
+            vec![
+                worktrees::create(&s.0.home, &p.repo, &name, None)
+                    .await
+                    .map_err(ApiError::bad)?,
+            ]
+        };
+    }
+    let path = lanes::work_folder(s, p, &name).await?;
+    if let Some(asked) = placed.prompt.as_mut().filter(|t| !t.trim().is_empty()) {
+        if let Some(t) = together::find(&s.0.home, &p.repo, &name).map_err(ApiError::bad)? {
+            *asked = format!("{}\n\n{asked}", t.brief());
+        }
+        if let Some(note) = lanes::neighbours(s, p, &name).await {
+            asked.push_str("\n\n");
+            asked.push_str(&note);
+        }
+    }
+    placed.place = Some((name, path));
+    Ok(placed)
+}
+
 async fn open(
     State(s): State<AppState>,
     UrlPath(id): UrlPath<String>,
     Json(mut b): Json<Open>,
 ) -> ApiResult {
     let p = project(&s, &id)?;
+    // Nothing gets those rights that the user does not type.
+    if b.admin
+        && (b.agent.is_some() || b.command.is_some() || b.setup.is_some() || b.host.is_some())
+    {
+        return Err(ApiError::bad(
+            "only a shell of this computer is opened as administrator",
+        ));
+    }
+    if b.team && (b.agent.as_deref() != Some(TEAMS) || b.host.is_some()) {
+        return Err(ApiError::bad(
+            "only Claude Code on this computer starts a team",
+        ));
+    }
     // A saved command is a shell that runs it; a saved launch, its agent.
     let mut saved: Option<(String, String)> = None;
     if let Some(name) = b.command.take() {
@@ -244,69 +524,26 @@ async fn open(
             }
         }
     }
-    let named = b.workspace.take().filter(|w| !w.is_empty());
-    let mut all = vec![p.clone()];
-    for id in &b.together {
-        all.push(project(&s, id)?);
-    }
-    if all.len() > 1 && !b.new_workspace {
-        return Err(ApiError::bad(
-            "a task over several projects is in a new workspace",
-        ));
-    }
-    let mut made = Vec::new();
-    let place = if b.new_workspace || named.is_some() {
-        if b.host.is_some() || b.setup.is_some() {
-            return Err(ApiError::bad("a workspace is on this computer"));
-        }
-        let (name, _taken) = match named {
-            Some(n) => (n, None),
-            None => {
-                let like = b.agent.as_deref().unwrap_or("work");
-                let n = lanes::free_in(&s, &all, like).await?;
-                (n.as_str().to_owned(), Some(n))
-            }
-        };
-        if b.new_workspace {
-            // Before the folder is there: an agent that is not installed
-            // would leave it behind.
-            here(&p, &b)?;
-            if all.len() > 1 {
-                let repos: Vec<PathBuf> = all.iter().map(|p| p.repo.clone()).collect();
-                made = together::create(&s.0.home, &name, &repos)
-                    .await
-                    .map_err(ApiError::bad)?
-                    .1;
-            } else {
-                made = vec![
-                    worktrees::create(&s.0.home, &p.repo, &name, None)
-                        .await
-                        .map_err(ApiError::bad)?,
-                ];
-            }
-        }
-        let path = lanes::work_folder(&s, &p, &name).await?;
-        if let Some(asked) = b.prompt.as_mut().filter(|t| !t.trim().is_empty())
-            && let Some(t) = together::find(&s.0.home, &p.repo, &name).map_err(ApiError::bad)?
-        {
-            *asked = format!("{}\n\n{asked}", t.brief());
-        }
-        if let Some(asked) = b.prompt.as_mut().filter(|t| !t.trim().is_empty())
-            && let Some(note) = lanes::neighbours(&s, &p, &name).await
-        {
-            asked.push_str("\n\n");
-            asked.push_str(&note);
-        }
-        Some((name, path))
-    } else {
-        None
+    let w = Where {
+        named: b.workspace.take(),
+        new: b.new_workspace,
+        together: std::mem::take(&mut b.together),
+        like: b.agent.clone().unwrap_or_else(|| "work".into()),
+        prompt: b.prompt.take(),
     };
+    if (w.new || w.named.as_ref().is_some_and(|n| !n.is_empty()))
+        && (b.host.is_some() || b.setup.is_some())
+    {
+        return Err(ApiError::bad("a workspace is on this computer"));
+    }
+    let placed = place(&s, &p, w, || here(&s, &p, &b).map(|_| ())).await?;
+    b.prompt = placed.prompt;
     let mut spec = match (&b.setup, &b.host) {
         (Some(set), _) => setup(&s, &p, set, b.size)?,
         (None, Some(h)) => on_host(&s, &p, h, &b)?,
-        (None, None) => with_env(&s, &p, &b)?,
+        (None, None) => with_env(&s, &p, &b, b.gets())?,
     };
-    if let Some((name, path)) = place {
+    if let Some((name, path)) = placed.place {
         spec.cwd = Some(plain(&path));
         spec.place = Some(name);
     }
@@ -315,31 +552,219 @@ async fn open(
         spec.prefill = Some(c);
         spec.submit = true;
     }
-    let mut v = json!(s.0.terminals.open(spec)?);
-    for (p, c) in all.iter().zip(&made) {
+    let how = again(&s, &b, &spec)?;
+    let t = s.0.terminals.open(spec)?;
+    if let Some(how) = how {
+        asleep::remember(&s, &t.id, how);
+    }
+    let mut v = json!(t);
+    for (p, c) in placed.all.iter().zip(&placed.made) {
         beside(&s, p, c);
     }
-    if let Some(c) = made.first() {
+    if let Some(c) = placed.made.first() {
         v["created"] = json!(c);
     }
     Ok(Json(v))
 }
 
+/// The project a folder belongs to, and the workspace of it.
+pub(super) fn whose(s: &AppState, folder: &Path) -> Option<(Project, Option<String>)> {
+    let f = folder.canonicalize().ok()?;
+    let all = runs::families(&s.0.home).into_iter().map(|(p, _)| p);
+    all.filter_map(|p| {
+        let root = worktrees::root(&s.0.home, &p.repo).ok();
+        if let Some(r) = root.and_then(|r| r.canonicalize().ok())
+            && let Ok(rest) = f.strip_prefix(&r)
+            && let Some(name) = rest.components().next()
+        {
+            let name = name.as_os_str().to_string_lossy().into_owned();
+            return Some((usize::MAX, p, Some(name)));
+        }
+        let r = p.repo.canonicalize().ok()?;
+        f.starts_with(&r).then(|| (r.components().count(), p, None))
+    })
+    .max_by_key(|(deep, ..)| *deep)
+    .map(|(_, p, place)| (p, place))
+}
+
+/// The projects that folders are of, as `{id, name}`, or null.
+pub(super) fn projects_of<'a>(
+    s: &AppState,
+    folders: impl Iterator<Item = Option<&'a Path>>,
+) -> Vec<Value> {
+    let mut known = std::collections::HashMap::<PathBuf, Value>::new();
+    let mut of = |f: &Path| {
+        if let Some(v) = known.get(f) {
+            return v.clone();
+        }
+        let p = whose(s, f).map(|(p, _)| json!({"id": project_id(&p), "name": p.name}));
+        let v = p.unwrap_or_default();
+        known.insert(f.to_owned(), v.clone());
+        v
+    };
+    folders
+        .map(|f| f.map(&mut of).unwrap_or_default())
+        .collect()
+}
+
+/// Goes on with a past conversation in a terminal, with its own agent and
+/// model, in the folder it was in.
+async fn open_session(
+    State(s): State<AppState>,
+    UrlPath(reference): UrlPath<String>,
+    Json(size): Json<Size>,
+) -> ApiResult {
+    use director_agents::sessions::{Continuation, plan_installed};
+    let m = find_session(&s, reference).await?.summary;
+    if let Continuation::Reconstructed { reason } = plan_installed(&m, None) {
+        return Err(ApiError::bad(reason));
+    }
+    let (Some(h), Some(folder)) = (m.harness, m.cwd) else {
+        return Err(ApiError::bad("the session does not say where it was"));
+    };
+    let (p, place) = whose(&s, &folder).ok_or_else(|| {
+        ApiError::bad(format!(
+            "{} is in none of your projects: add it as one first",
+            folder.display()
+        ))
+    })?;
+    let b = Open {
+        agent: Some(h.agent_id().to_owned()),
+        model: m
+            .model
+            .filter(|m| director_agents::choices::check_model(m).is_ok()),
+        resume: Some(m.native_id),
+        size,
+        ..Open::default()
+    };
+    let mut spec = with_env(&s, &p, &b, b.gets())?;
+    spec.cwd = Some(plain(&folder));
+    spec.place = place;
+    let how = again(&s, &b, &spec)?;
+    let t = s.0.terminals.open(spec)?;
+    if let Some(how) = how {
+        asleep::remember(&s, &t.id, how);
+    }
+    Ok(Json(json!(t)))
+}
+
+/// How to start an agent of this computer again after it slept. Its choices
+/// are kept as they are now, not as they will be then.
+fn again(s: &AppState, b: &Open, spec: &Spec) -> Result<Option<asleep::How>, ApiError> {
+    let (Some(agent), true, Some(folder)) = (&b.agent, spec.here, &spec.cwd) else {
+        return Ok(None);
+    };
+    let now = settings::load(&s.0.home).map_err(ApiError::bad)?;
+    let now = now.get(agent).cloned().unwrap_or_default();
+    let usual = now.clone();
+    let account = settings::account_var(agent).and_then(|v| {
+        let own = spec.env.iter().rev().find(|(k, _)| k == v);
+        own.map(|(k, d)| (k.clone(), PathBuf::from(d)))
+    });
+    Ok(Some(asleep::How {
+        agent: agent.clone(),
+        model: b.model.clone().or(now.model),
+        permissions: b.permissions.or(now.permissions),
+        team: b.team,
+        memory_mb: b.memory_mb,
+        folder: folder.clone(),
+        account,
+        inside: spec.inside.clone(),
+        usual,
+    }))
+}
+
 /// A program on this computer with what the user gives it.
-fn with_env(s: &AppState, p: &Project, b: &Open) -> Result<Spec, ApiError> {
-    let mut spec = here(p, b)?;
-    spec.env = secrets::env(&p.state_dir, s.0.keys.as_ref(), b.gets(), Place::Here)
-        .map_err(ApiError::bad)?
-        .into_iter()
-        .map(|(k, v)| (k, v.into()))
-        .collect();
+pub(super) fn with_env(s: &AppState, p: &Project, b: &Open, gets: For) -> Result<Spec, ApiError> {
+    let mut spec = here(s, p, b)?;
+    let given =
+        secrets::env(&p.state_dir, s.0.keys.as_ref(), gets, Place::Here).map_err(ApiError::bad)?;
+    spec.env
+        .extend(given.into_iter().map(|(k, v)| (k, v.into())));
     spec.also_on_path = with_director(&s.0.exe);
     // An agent runs as the account the user chose for it (ADR-044).
     if let Some(a) = &b.agent {
+        // Inside WSL it is whoever signed in there.
+        if spec.inside.is_none() {
+            spec.env
+                .extend(settings::launch_env(&s.0.home, a).map_err(ApiError::bad)?);
+        }
+        // What it calls to say how it does finds its way back with this.
         spec.env
-            .extend(director_agents::settings::launch_env(&s.0.home, a).map_err(ApiError::bad)?);
+            .push(("DIRECTOR_HOME".into(), s.0.home.clone().into()));
+    }
+    if b.team {
+        as_team(s, &mut spec)?;
+        spec.team = true;
+    }
+    if spec.kind == WSL || spec.inside.is_some() {
+        // Only the variables this names go from Windows into WSL, and back
+        // to what is called there.
+        let mut names = vec!["DIRECTOR_TERMINAL".to_owned()];
+        names.extend(spec.env.iter().map(|(k, _)| k.clone()));
+        names.extend(std::env::var("WSLENV").ok().filter(|v| !v.is_empty()));
+        spec.env.push(("WSLENV".into(), names.join(":").into()));
     }
     Ok(spec)
+}
+
+/// The one agent that starts others as panes.
+const TEAMS: &str = "claude";
+
+/// A shell that reads the commands an agent writes for one.
+pub(super) fn for_commands() -> Option<String> {
+    let ids = ["bash", "git-bash", "zsh", "sh"];
+    let there = shells();
+    ids.iter()
+        .find(|id| there.iter().any(|s| s.id == **id))
+        .map(|id| (*id).to_owned())
+}
+
+/// What the lead of a team and each of it have: a `tmux` that is Director.
+pub(super) fn as_team(s: &AppState, spec: &mut Spec) -> Result<(), ApiError> {
+    let dir = plain(&s.0.home.join("team-bin"));
+    let exe = plain(&s.0.exe).display().to_string();
+    // Shells of Windows read these too, and take only this kind of slash.
+    let quoted = if cfg!(windows) {
+        exe.replace('\\', "/")
+    } else {
+        exe.replace('\'', r"'\''")
+    };
+    put(
+        &dir.join("tmux"),
+        &format!("#!/bin/sh\nexec '{quoted}' tmux \"$@\"\n"),
+    )?;
+    if cfg!(windows) {
+        put(&dir.join("tmux.cmd"), &format!("@\"{exe}\" tmux %*\r\n"))?;
+    }
+    let mut set = |k: &str, v: OsString| spec.env.push((k.to_owned(), v));
+    set("CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS", "1".into());
+    set("TMUX", format!("director,{},0", std::process::id()).into());
+    if !spec.env.iter().any(|(k, _)| k == "DIRECTOR_HOME") {
+        spec.env
+            .push(("DIRECTOR_HOME".into(), s.0.home.clone().into()));
+    }
+    said::put_program(s, &dir)?;
+    spec.first_on_path = Some(dir);
+    Ok(())
+}
+
+/// Writes a program the user can run, unless it is there: it may be running.
+pub(super) fn put(file: &Path, text: &str) -> Result<(), ApiError> {
+    if std::fs::read_to_string(file).is_ok_and(|t| t == text) {
+        return Ok(());
+    }
+    if let Some(d) = file.parent() {
+        std::fs::create_dir_all(d).map_err(ApiError::internal)?;
+    }
+    std::fs::write(file, text).map_err(ApiError::internal)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o700))
+            .map_err(ApiError::internal)?;
+    }
+    Ok(())
 }
 
 /// Terminals that belong to their workspace and end with it.
@@ -351,7 +776,7 @@ pub(super) fn beside(s: &AppState, p: &Project, made: &worktrees::Created) {
     let name = &made.workspace.name;
     for t in &made.terminals {
         let title = t.title.clone().unwrap_or_else(|| t.command.clone());
-        let opened = with_env(s, p, &Open::default()).and_then(|mut spec| {
+        let opened = with_env(s, p, &Open::default(), For::User).and_then(|mut spec| {
             spec.kind = BESIDE.into();
             spec.title = title.clone();
             spec.prefill = Some(t.command.clone());
@@ -465,7 +890,7 @@ async fn remove_secret(
 
 /// Where `director` is, for terminals: it can be run in each, also where
 /// only the app is installed.
-fn with_director(exe: &Path) -> Option<PathBuf> {
+pub(super) fn with_director(exe: &Path) -> Option<PathBuf> {
     let named = exe.file_stem().is_some_and(|n| n == "director");
     named.then(|| exe.parent().map(plain)).flatten()
 }
@@ -479,7 +904,11 @@ fn agent(id: &str) -> Result<&'static AgentSpec, ApiError> {
 
 /// The arguments that start an agent's interface, and the text to put on
 /// its input line.
-fn start(a: &AgentSpec, prompt: Option<&str>, on_line: bool) -> (Vec<String>, Option<String>) {
+pub(super) fn start(
+    a: &AgentSpec,
+    prompt: Option<&str>,
+    on_line: bool,
+) -> (Vec<String>, Option<String>) {
     let Some(tui) = a.tui else {
         return (Vec::new(), None);
     };
@@ -492,7 +921,7 @@ fn start(a: &AgentSpec, prompt: Option<&str>, on_line: bool) -> (Vec<String>, Op
     }
 }
 
-fn here(p: &Project, b: &Open) -> Result<Spec, ApiError> {
+fn here(s: &AppState, p: &Project, b: &Open) -> Result<Spec, ApiError> {
     let mut spec = Spec {
         owner: project_id(p),
         title: String::new(),
@@ -509,15 +938,55 @@ fn here(p: &Project, b: &Open) -> Result<Spec, ApiError> {
         memory_limit: b.memory()?,
         here: true,
         host: None,
+        inside: None,
         place: None,
+        team: false,
+        lead: None,
+        first_on_path: None,
+        agent: None,
+        session: None,
     };
+    if let (Some(id), Some(d)) = (&b.agent, b.inside()) {
+        let sh = distribution(d)?;
+        if b.team || spec.memory_limit.is_some() {
+            return Err(ApiError::bad(
+                "an agent in WSL can neither be limited nor start a team",
+            ));
+        }
+        let (model, mode) = (b.model.as_deref(), b.permissions);
+        let how = choices::allowed(s, id, model, mode)?;
+        let given = wsl::Given {
+            how: how.args,
+            resume: b.resume.as_deref(),
+            prompt: b.prompt.as_deref(),
+        };
+        wsl::agent(s, p, agent(id)?, &sh, given, &mut spec)?;
+        spec.title = format!("{} in {d}", spec.title);
+        spec.inside = Some(d.to_owned());
+        return Ok(spec);
+    }
     if let Some(id) = &b.agent {
         let a = agent(id)?;
         let exe = interface(a)
             .ok_or_else(|| ApiError::bad(format!("{} is not installed here", a.name)))?;
         let l = shim::launch(&exe);
+        let how = choices::allowed(s, id, b.model.as_deref(), b.permissions)?;
         // cmd.exe would read a prompt on its command line as more commands.
         let (args, prefill) = start(a, b.prompt.as_deref(), !l.batch);
+        let tells = said::tells(s, p, a.id, l.batch);
+        let servers = super::mcp::given(s, &project_id(p), a.id, &tells.settings, l.batch)?;
+        if tells != said::Tells::default() {
+            spec.first_on_path = Some(said::folder(s));
+        }
+        let goes_on = match &b.resume {
+            Some(id) => director_agents::sessions::resume_args(a.id, id)
+                .ok_or_else(|| ApiError::bad(format!("{} cannot go on with it", a.name)))?,
+            None => Vec::new(),
+        };
+        // Else it keeps its teammates to itself. On Windows it always does.
+        let split = (b.team && !cfg!(windows)).then_some(["--teammate-mode", "auto"]);
+        let alone = director_agents::choices::alone(&s.0.home, a)
+            .filter(|f| director_agents::choices::knows(&exe, f));
         if l.batch {
             spec.program = "cmd.exe".into();
             spec.args = vec!["/d".into(), "/c".into(), l.program.into()];
@@ -528,26 +997,60 @@ fn here(p: &Project, b: &Open) -> Result<Spec, ApiError> {
                 None => l.program,
             };
         }
-        spec.args
-            .extend(l.prefix.into_iter().chain(args).map(OsString::from));
+        spec.args.extend(
+            l.prefix
+                .into_iter()
+                .chain(servers.args)
+                .chain(tells.args)
+                .chain(split.into_iter().flatten().map(str::to_owned))
+                .chain(how.args)
+                .chain(goes_on)
+                .chain(alone.map(str::to_owned))
+                .chain(args)
+                .map(OsString::from),
+        );
+        spec.env = servers
+            .env
+            .into_iter()
+            .map(|(k, v)| (k, v.into()))
+            .collect();
         spec.prefill = prefill;
         spec.title = a.name.to_owned();
         spec.kind = "agent".into();
+        spec.agent = Some(a.id.to_owned());
+        spec.session = b.resume.clone();
         return Ok(spec);
     }
     let sh = shells()
         .into_iter()
         .find(|x| b.shell.as_deref().is_none_or(|id| id == x.id))
         .ok_or_else(|| ApiError::bad("that shell is not on this computer"))?;
+    if sh.wsl && (b.admin || spec.memory_limit.is_some()) {
+        return Err(ApiError::bad(
+            "what runs in WSL can be neither limited nor made administrator from here",
+        ));
+    }
     spec.program = sh.program;
-    spec.args = sh.args.iter().map(OsString::from).collect();
-    spec.title = sh.name.to_owned();
-    spec.kind = "shell".into();
+    spec.args = sh.args.into_iter().map(OsString::from).collect();
+    spec.title = sh.name;
+    spec.inside = sh.id.strip_prefix(IN_WSL).map(str::to_owned);
+    spec.kind = if sh.wsl { WSL } else { "shell" }.into();
+    if b.admin {
+        if spec.memory_limit.is_some() {
+            return Err(ApiError::bad(
+                "an administrator's programs cannot be limited",
+            ));
+        }
+        let sudo = detect::which("sudo")
+            .filter(|_| admin() == Admin::Ready)
+            .ok_or_else(|| {
+                ApiError::bad("turn on `sudo` in the developer settings of Windows, set to inline")
+            })?;
+        as_admin(&mut spec, sudo);
+    }
     Ok(spec)
 }
 
-/// The same, on a machine: in the project's folder there, when the project
-/// is on it.
 /// `host` when it is a machine's name, and not something else on a
 /// command line.
 pub(super) fn machine(host: &str) -> Result<&str, ApiError> {
@@ -605,10 +1108,18 @@ fn setup(s: &AppState, p: &Project, b: &Setup, size: Size) -> Result<Spec, ApiEr
         // The setup itself runs on the machine.
         here: b.host.is_none(),
         host: b.host.clone(),
+        inside: None,
         place: None,
+        team: false,
+        lead: None,
+        first_on_path: None,
+        agent: None,
+        session: None,
     })
 }
 
+/// A shell or agent on a machine: in the project's folder there, when the
+/// project is on it.
 fn on_host(s: &AppState, p: &Project, host: &str, b: &Open) -> Result<Spec, ApiError> {
     machine(host)?;
     let mut args = vec!["host".to_owned(), "shell".into(), host.to_owned()];
@@ -632,9 +1143,11 @@ fn on_host(s: &AppState, p: &Project, host: &str, b: &Open) -> Result<Spec, ApiE
         let a = agent(id)?;
         let name = a.tui.and_then(|t| t.binary).or(a.binaries.first().copied());
         let name = name.ok_or_else(|| ApiError::bad("that agent has no program"))?;
+        let how = choices::allowed(s, id, b.model.as_deref(), b.permissions)?;
         let (rest, text) = start(a, b.prompt.as_deref(), true);
         // A login shell, since that is where most are put on the PATH.
         args.extend(["--", "sh", "-lc", "exec \"$@\"", "sh", name].map(str::to_owned));
+        args.extend(how.args);
         args.extend(rest);
         prefill = text;
         title = format!("{} on {host}", a.name);
@@ -656,20 +1169,26 @@ fn on_host(s: &AppState, p: &Project, host: &str, b: &Open) -> Result<Spec, ApiE
         memory_limit: limit,
         here: false,
         host: Some(host.to_owned()),
+        inside: None,
         place: None,
+        team: false,
+        lead: None,
+        first_on_path: None,
+        agent: b.agent.clone(),
+        session: None,
     })
 }
 
 /// A folder as programs expect it: several, cmd.exe among them, cannot
 /// start in one written with Windows' long-path prefix.
-fn plain(p: &Path) -> PathBuf {
+pub(super) fn plain(p: &Path) -> PathBuf {
     match p.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
         Some(rest) if !rest.starts_with("UNC\\") => rest.into(),
         _ => p.to_owned(),
     }
 }
 
-fn owned(s: &AppState, id: &str, terminal: &str) -> Result<(), ApiError> {
+pub(super) fn owned(s: &AppState, id: &str, terminal: &str) -> Result<(), ApiError> {
     project(s, id)?;
     if s.0.terminals.info(terminal)?.owner == id {
         Ok(())
@@ -807,7 +1326,57 @@ mod tests {
     }
 
     #[test]
-    fn this_computer_has_a_shell() {
-        assert!(!shells().is_empty());
+    fn a_windows_path_is_found_in_wsl() {
+        assert_eq!(
+            in_wsl(r"C:\Users\m e\a.png").as_deref(),
+            Some("/mnt/c/Users/m e/a.png")
+        );
+        for other in [r"\\server\share\a", "/home/a", "ab:\\x", ""] {
+            assert_eq!(in_wsl(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn each_shell_has_an_id_of_its_own_and_a_program() {
+        let all = shells();
+        assert!(!all.is_empty());
+        for (i, s) in all.iter().enumerate() {
+            assert!(s.program.is_file(), "{}", s.id);
+            assert!(all[..i].iter().all(|o| o.id != s.id), "{}", s.id);
+            assert_eq!(s.wsl, s.id.starts_with("wsl:"));
+        }
+        assert!(cfg!(windows) || admin() == Admin::None);
+    }
+
+    #[test]
+    fn an_administrator_shell_goes_through_sudo() {
+        let mut spec = Spec {
+            owner: "p".into(),
+            title: "Command Prompt".into(),
+            kind: "shell".into(),
+            program: "cmd.exe".into(),
+            args: vec!["/k".into()],
+            cwd: None,
+            env: Vec::new(),
+            without: Vec::new(),
+            size: Size { cols: 80, rows: 24 },
+            prefill: None,
+            submit: false,
+            also_on_path: None,
+            memory_limit: None,
+            here: true,
+            host: None,
+            inside: None,
+            place: None,
+            team: false,
+            lead: None,
+            first_on_path: None,
+            agent: None,
+            session: None,
+        };
+        as_admin(&mut spec, "sudo.exe".into());
+        assert_eq!(spec.program, Path::new("sudo.exe"));
+        assert_eq!(spec.args, ["--inline", "cmd.exe", "/k"]);
+        assert_eq!(spec.title, "Command Prompt (administrator)");
     }
 }

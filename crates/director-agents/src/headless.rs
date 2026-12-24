@@ -133,12 +133,12 @@ pub fn build_args(spec: &AgentSpec, inv: &AgentInvocation<'_>) -> Result<Vec<Str
     Ok(args)
 }
 
-/// A file removed when the run ends, however it ends.
+/// A folder removed when the run ends, however it ends.
 struct RemoveOnDrop(std::path::PathBuf);
 
 impl Drop for RemoveOnDrop {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
@@ -154,30 +154,37 @@ pub async fn run(
     managed::check_agent(spec.id, inv.permissions == AgentPermissions::Full)
         .map_err(AgentError::Managed)?;
     let mut args = build_args(spec, inv)?;
-    // Claude Code reads the servers from a file; it names variables, holds
-    // no values, and is removed when the run ends.
-    // Kept until the run ends: the guard removes the file then.
-    let _mcp_file = match (spec.id, inv.servers()) {
-        ("claude", Some(s)) => {
-            let f = std::env::temp_dir().join(format!(
-                "director-mcp-{}-{}.json",
+    // Some read the servers from a file. It names variables, holds no
+    // values, and the guard removes it when the run ends.
+    let mut given = crate::mcp::Handed::default();
+    let _mcp_files = match inv.servers() {
+        Some(s) => {
+            let dir = std::env::temp_dir().join(format!(
+                "director-mcp-{}-{}",
                 std::process::id(),
                 std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0, |d| d.as_nanos())
             ));
-            std::fs::write(&f, crate::mcp::claude_config(s).to_string())
-                .map_err(|e| AgentError::Spawn(spec.id, e.to_string()))?;
-            args.extend(["--mcp-config".to_owned(), f.to_string_lossy().into_owned()]);
-            Some(RemoveOnDrop(f))
+            let batch = crate::shim::launch(exe).batch;
+            given = crate::mcp::hand(spec.id, s, &serde_json::Value::Null, &dir, batch)
+                .map_err(|e| AgentError::Spawn(spec.id, e))?
+                .unwrap_or_default();
+            Some(RemoveOnDrop(dir))
         }
-        _ => None,
+        None => None,
     };
+    if !given.args.is_empty() {
+        // Codex takes settings in front of its command as well as behind.
+        let at = if spec.id == "codex" { 0 } else { args.len() };
+        args.splice(at..at, given.args);
+    }
     let output = spec.headless.map_or(OutputDialect::Text, |h| h.output);
     let via_stdin = spec.headless.is_some_and(|h| h.stdin_prompt.is_some());
     // npm installs agents on Windows as .cmd wrappers; start what they wrap.
     let mut cmd = crate::shim::command(exe, &args);
     cmd.envs(inv.env.iter().map(|(k, v)| (k, v)));
+    cmd.envs(given.env);
     // Agents keep their own logins and API keys: env is passed through as-is.
     cmd.current_dir(cwd)
         .stdin(if via_stdin {

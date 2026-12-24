@@ -333,6 +333,11 @@ enum PrCommand {
         number: Option<u64>,
         #[arg(long, default_value = "@me")]
         owner: String,
+        /// Moves the card with this id, from `--json`, to the column `--to`.
+        #[arg(long = "move", requires_all = ["number", "to"], value_name = "CARD")]
+        card: Option<String>,
+        #[arg(long, requires = "card", value_name = "COLUMN")]
+        to: Option<String>,
     },
 }
 
@@ -463,8 +468,18 @@ pub async fn pr(args: PrArgs) -> Result<()> {
                 println!("{:<8} {} of {} left{at}", a.name, a.remaining, a.limit);
             }
         }
-        PrCommand::Board { number, owner } => match number {
+        PrCommand::Board {
+            number,
+            owner,
+            card,
+            to,
+        } => match number {
             Some(n) => {
+                if let (Some(card), Some(to)) = (card, to) {
+                    forge.move_card(&owner, n, &card, &to).await?;
+                    say!("Moved to {to}.");
+                    return Ok(());
+                }
                 let cards = forge.cards(&owner, n).await?;
                 if c.json {
                     return c.print(&cards);

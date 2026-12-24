@@ -3,7 +3,7 @@
 use std::ffi::OsString;
 use std::time::Duration;
 
-use director_terminal::{Attached, Event, Size, Spec, TerminalError, Terminals};
+use director_terminal::{Attached, Event, Size, Spec, Stage, TerminalError, Terminals, Told};
 
 const SIZE: Size = Size {
     cols: 100,
@@ -27,7 +27,13 @@ fn spec(program: &str, args: &[&str]) -> Spec {
         memory_limit: None,
         here: true,
         host: None,
+        inside: None,
         place: None,
+        team: false,
+        lead: None,
+        first_on_path: None,
+        agent: None,
+        session: None,
     }
 }
 
@@ -282,6 +288,64 @@ async fn a_terminal_over_its_memory_limit_is_ended() {
         .clone()
         .unwrap_or_else(|| panic!("{info:?}: {}", String::from_utf8_lossy(&shown)));
     assert!(why.contains("more than its limit of 256 MB"), "{why}");
+    t.close_all();
+}
+
+/// One that sleeps keeps its terminal, and goes on in it with a new program.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_terminal_sleeps_and_is_woken_in_its_place() {
+    let t = Terminals::default();
+    let first = t.open(shell()).expect("open");
+    let other = t.open(shell()).expect("open").id;
+    let id = first.id.clone();
+    assert!(t.sleep(&id).is_err(), "what it goes on with is not known");
+    let told = |stage| Told {
+        session: Some("s-1".into()),
+        stage: Some(stage),
+        ..Told::default()
+    };
+    t.told(&id, told(Stage::Working)).expect("told");
+    assert!(t.sleep(&id).is_err(), "it is at work");
+    let mut a = t.attach(&id, 0).expect("attach");
+    a.input(b"x".to_vec()).await.expect("type");
+    assert!(t.typed_since(&id));
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    t.told(&id, told(Stage::Done)).expect("told");
+    assert!(!t.typed_since(&id), "that was before its turn ended");
+
+    t.sleep(&id).expect("sleep");
+    ended(&mut a).await;
+    for _ in 0..100 {
+        if !t.info(&id).expect("info").running {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let i = t.info(&id).expect("info");
+    assert!(i.asleep && !i.running && i.ended_at.is_none(), "{i:?}");
+    assert!(t.wake(&other, shell()).is_err(), "it does not sleep");
+
+    let i = t.wake(&id, shell()).expect("wake");
+    assert!(i.running && !i.asleep && i.woken == 1, "{i:?}");
+    assert_eq!(i.started_at, first.started_at);
+    assert_eq!(t.list()[0].id, id, "it stands where it stood");
+    let mut a = t.attach(&id, 0).expect("attach");
+    let word: &[u8] = if cfg!(windows) {
+        b"echo a-%DIRECTOR_TEST_WORD%-b\r"
+    } else {
+        b"echo a-$DIRECTOR_TEST_WORD-b\r"
+    };
+    a.input(word.to_vec()).await.expect("type");
+    until(&mut a, "a-pear-b").await;
+    t.close_all();
+
+    // After a restart there is only what was written down.
+    let t = Terminals::default();
+    t.restore(first, std::env::temp_dir());
+    let i = t.info(&id).expect("info");
+    assert!(i.asleep && !i.running, "{i:?}");
+    ended(&mut t.attach(&id, 0).expect("attach")).await;
+    assert!(t.wake(&id, shell()).expect("wake").running);
     t.close_all();
 }
 

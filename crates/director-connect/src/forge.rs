@@ -56,6 +56,20 @@ impl Host {
         })
     }
 
+    /// Whose the repository at a remote's address is. The address itself can
+    /// hold a token.
+    pub fn owner_of(url: &str) -> Option<String> {
+        // What comes before the server's name can be a password.
+        let path = match url.split_once("://") {
+            Some((_, rest)) => rest.split_once('/')?.1,
+            None => url.split_once(':')?.1,
+        };
+        let (owner, _) = path.trim_start_matches('/').split_once('/')?;
+        let ok = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.');
+        (!owner.is_empty() && !owner.starts_with('-') && owner.bytes().all(ok))
+            .then(|| owner.to_owned())
+    }
+
     /// The service a remote's address is on, by the name of its server.
     pub fn of_remote(url: &str) -> Option<Self> {
         let rest = url.split_once("://").map_or(url, |(_, r)| r);
@@ -157,10 +171,18 @@ pub struct Board {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Card {
+    pub id: String,
     pub title: String,
     pub status: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+}
+
+/// One value of a board's status field: a column.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Column {
+    pub id: String,
+    pub name: String,
 }
 
 pub struct Forge<'a> {
@@ -476,17 +498,28 @@ impl<'a> Forge<'a> {
         }
     }
 
+    /// The open ones.
     pub async fn pulls(&self) -> Result<Vec<Pull>, Trouble> {
-        let v = match self.host {
-            Host::GitHub => {
-                self.json(&["pr", "list", "--limit", "100", "--json", LIST_FIELDS])
-                    .await?
-            }
-            Host::GitLab => {
-                self.json(&["mr", "list", "--per-page", "100", "--output", "json"])
-                    .await?
-            }
+        self.list(false).await
+    }
+
+    /// The newest ones, also those that are merged or closed.
+    pub async fn latest(&self) -> Result<Vec<Pull>, Trouble> {
+        self.list(true).await
+    }
+
+    async fn list(&self, all: bool) -> Result<Vec<Pull>, Trouble> {
+        let mut args = match self.host {
+            Host::GitHub => vec!["pr", "list", "--limit", "100", "--json", LIST_FIELDS],
+            Host::GitLab => vec!["mr", "list", "--per-page", "100", "--output", "json"],
         };
+        if all {
+            args.push(match self.host {
+                Host::GitHub => "--state=all",
+                Host::GitLab => "--all",
+            });
+        }
+        let v = self.json(&args).await?;
         let read = match self.host {
             Host::GitHub => github_pull,
             Host::GitLab => gitlab_pull,
@@ -745,6 +778,7 @@ impl<'a> Forge<'a> {
             .into_iter()
             .flatten()
             .map(|i| Card {
+                id: text(i, "id"),
                 title: i["title"]
                     .as_str()
                     .or_else(|| i["content"]["title"].as_str())
@@ -754,6 +788,78 @@ impl<'a> Forge<'a> {
                 url: i["content"]["url"].as_str().map(str::to_owned),
             })
             .collect())
+    }
+
+    /// The board's status field, and its values in the board's order.
+    pub async fn columns(&self, owner: &str, board: u64) -> Result<(String, Vec<Column>), Trouble> {
+        self.only_github("Projects")?;
+        let owner = plain("an owner", owner)?;
+        let n = board.to_string();
+        let v = self
+            .json(&[
+                "project",
+                "field-list",
+                &n,
+                "--owner",
+                owner,
+                "--format",
+                "json",
+                "--limit",
+                "100",
+            ])
+            .await?;
+        let mut all = v["fields"].as_array().into_iter().flatten();
+        let status = all
+            .find(|f| {
+                f["name"]
+                    .as_str()
+                    .is_some_and(|n| n.eq_ignore_ascii_case("status"))
+            })
+            .ok_or_else(|| Trouble::other("gh", "that project has no field named Status"))?;
+        let columns = status["options"].as_array().into_iter().flatten();
+        let columns = columns.map(|o| Column {
+            id: text(o, "id"),
+            name: text(o, "name"),
+        });
+        Ok((text(status, "id"), columns.collect()))
+    }
+
+    /// Puts a card of a board into the column of that name.
+    pub async fn move_card(
+        &self,
+        owner: &str,
+        board: u64,
+        card: &str,
+        to: &str,
+    ) -> Result<(), Trouble> {
+        let card = plain("a card", card)?;
+        let (field, columns) = self.columns(owner, board).await?;
+        let column = columns
+            .iter()
+            .find(|c| c.name.eq_ignore_ascii_case(to))
+            .ok_or_else(|| {
+                let names: Vec<&str> = columns.iter().map(|c| c.name.as_str()).collect();
+                let m = format!("{to:?} is not a column here: {}", names.join(", "));
+                Trouble::other("gh", m)
+            })?;
+        let n = board.to_string();
+        let v = self
+            .json(&["project", "view", &n, "--owner", owner, "--format", "json"])
+            .await?;
+        // By their ids: older versions of `gh` know no names here.
+        let args = [
+            "project",
+            "item-edit",
+            "--id",
+            card,
+            "--project-id",
+            &text(&v, "id"),
+            "--field-id",
+            &field,
+            "--single-select-option-id",
+            &column.id,
+        ];
+        self.ask(&args, None).await.map(drop)
     }
 
     fn only_github(&self, what: &str) -> Result<(), Trouble> {
@@ -783,6 +889,21 @@ fn number(key: &str) -> Result<String, Trouble> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn whose_a_repository_is() {
+        let of = |u| Host::owner_of(u);
+        assert_eq!(
+            of("https://github.com/ann/shop.git").as_deref(),
+            Some("ann")
+        );
+        assert_eq!(of("git@github.com:ann-co/shop").as_deref(), Some("ann-co"));
+        let port = "ssh://git@ssh.github.com:443/ann/shop.git";
+        assert_eq!(of(port).as_deref(), Some("ann"));
+        let with = "https://user:word@github.com/ann/shop";
+        assert_eq!(of(with).as_deref(), Some("ann"));
+        assert_eq!(of("shop"), None);
+    }
 
     fn pull(number: u64, head: &str, base: &str) -> Pull {
         Pull {

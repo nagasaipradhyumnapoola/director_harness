@@ -1,12 +1,58 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { LiveDot, PixelGlyph } from "@/components/glyph";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import type { Client, CloudView, Project, TerminalInfo } from "@/lib/api";
 import { inApp, tell } from "@/lib/app";
 import { relationLook, unsynced } from "@/lib/cloud";
+import { unsaved } from "@/lib/doc";
+import { closeHere, unsavedElsewhere } from "@/lib/windows";
 
 type Row = { project: Project; view: Extract<CloudView, { connected: true }> };
+
+const pathOf = (key: string) => key.split("\n")[2] ?? key;
+
+/** Asked when a window beside the main one is closed with files that are not
+ *  saved. What works in it goes on in the main window. */
+export function CloseReminder() {
+  const [files, setFiles] = useState<string[]>([]);
+  useEffect(() => {
+    if (!inApp) return;
+    let off: (() => void) | undefined;
+    let gone = false;
+    const ask = () => {
+      const open = unsaved().map(pathOf);
+      if (open.length) setFiles(open);
+      else closeHere();
+    };
+    void import("@tauri-apps/api/webviewWindow")
+      .then((w) => w.getCurrentWebviewWindow().listen("closing", ask))
+      .then((f) => (gone ? f() : (off = f)));
+    return () => {
+      gone = true;
+      off?.();
+    };
+  }, []);
+  const stay = () => {
+    setFiles([]);
+    void tell("stay");
+  };
+  if (!files.length) return null;
+  return (
+    <Dialog open onOpenChange={(o) => !o && stay()}>
+      <DialogContent>
+        <DialogTitle>Some files are not saved</DialogTitle>
+        <DialogDescription>Closing this window loses what you changed in {files.join(", ")}.</DialogDescription>
+        <div className="flex justify-end gap-2">
+          <Button variant="ghost" onClick={stay}>
+            Cancel
+          </Button>
+          <Button onClick={closeHere}>Close it</Button>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
 
 /** How long closing may wait for storage that does not answer. */
 const PATIENCE = 4000;
@@ -24,35 +70,65 @@ async function waiting(client: Client): Promise<Row[]> {
   return rows.filter((r) => r !== null);
 }
 
+const quit = (): void => void tell("quit");
+let asks: ((then: () => void) => void) | null = null;
+/** Asks the same before something else that ends the app, such as an update,
+ *  and then does that. */
+export const askLeave = (then: () => void) => (asks ? asks(then) : then());
+
 /** Asked when the window is closed (spec §73): work the cloud does not have
  *  can be pushed first. It is never pushed without this click, and closing
  *  the window again quits whatever this shows. */
 export function LeaveReminder({ client }: { client: Client }) {
   const [rows, setRows] = useState<Row[] | null>(null);
   const [agents, setAgents] = useState<TerminalInfo[]>([]);
+  const [chats, setChats] = useState<string[]>([]);
+  const [files, setFiles] = useState<string[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [updating, setUpdating] = useState(false);
+  const then = useRef(quit);
 
   useEffect(() => {
+    const go = () => {
+      setRows(null);
+      then.current();
+    };
     const ask = () => {
       setError(null);
-      Promise.all([waiting(client), client.allTerminals()])
-        .then(([r, all]) => {
+      const open = [...unsaved().map(pathOf), ...unsavedElsewhere()];
+      setFiles(open);
+      Promise.all([waiting(client), client.allTerminals(), client.agentsNow()])
+        .then(([r, all, now]) => {
+          // Those at rest are there again as they are.
+          const talks = now.filter((a) => a.kind === "chat" && a.state === "working").map((a) => a.name);
+          setChats(talks);
           const busy = all.filter((t) => t.running && t.kind === "agent");
           setAgents(busy);
-          return r.length || busy.length ? setRows(r) : tell("quit");
+          return r.length || busy.length || talks.length || open.length ? setRows(r) : go();
         })
-        .catch(() => tell("quit"));
+        .catch(() => (open.length ? setRows([]) : go()));
+    };
+    const closing = () => {
+      then.current = quit;
+      setUpdating(false);
+      ask();
+    };
+    asks = (f) => {
+      then.current = f;
+      setUpdating(true);
+      ask();
     };
     if (!inApp) {
       // For looking at it during development; nothing else sends this.
-      window.addEventListener("director:closing", ask);
-      return () => window.removeEventListener("director:closing", ask);
+      window.addEventListener("director:closing", closing);
+      return () => window.removeEventListener("director:closing", closing);
     }
     let off: (() => void) | undefined;
     let gone = false;
-    void import("@tauri-apps/api/event")
-      .then((e) => e.listen("closing", ask))
+    // Only its own: the other windows are asked by the same name.
+    void import("@tauri-apps/api/webviewWindow")
+      .then((w) => w.getCurrentWebviewWindow().listen("closing", closing))
       .then((f) => (gone ? f() : (off = f)));
     return () => {
       gone = true;
@@ -61,9 +137,16 @@ export function LeaveReminder({ client }: { client: Client }) {
   }, [client]);
 
   if (!rows) return null;
+  const goesOn = (a: TerminalInfo) => a.here && !!a.session && !a.lead;
+  const ends = agents.filter((a) => !goesOn(a)).map((a) => a.title);
+  const sleeps = [...agents.filter(goesOn).map((a) => a.title), ...chats];
   const stay = () => {
     setRows(null);
-    void tell("stay");
+    if (!updating) void tell("stay");
+  };
+  const leave = () => {
+    setRows(null);
+    then.current();
   };
   const push = async () => {
     for (const { project } of rows) {
@@ -77,16 +160,18 @@ export function LeaveReminder({ client }: { client: Client }) {
       }
     }
     setBusy(null);
-    void tell("quit");
+    leave();
   };
   return (
     <Dialog open onOpenChange={(o) => !o && !busy && stay()}>
       <DialogContent>
-        <DialogTitle>{rows.length ? "Some work is only on this computer" : "Agents are still open"}</DialogTitle>
+        <DialogTitle>{files.length ? "Some files are not saved" : rows.length ? "Some work is only on this computer" : "Agents are still open"}</DialogTitle>
         <DialogDescription>
+          {files.length > 0 && (updating ? `Updating loses what you changed in ${files.join(", ")}. ` : `Quitting loses what you changed in ${files.join(", ")}. `)}
           {rows.length > 0 &&
             "Your other machines and your phone cannot continue it until it is pushed. It stays on this computer either way. "}
-          {agents.length > 0 && `Quitting ends ${agents.map((a) => a.title).join(", ")}.`}
+          {ends.length > 0 && (updating ? `Updating ends ${ends.join(", ")}. ` : `Quitting ends ${ends.join(", ")}. `)}
+          {sleeps.length > 0 && `${sleeps.join(", ")} can go on with the same conversation when Director is back.`}
         </DialogDescription>
         <div className="flex max-h-60 flex-col gap-2 overflow-y-auto">
           {rows.map(({ project, view }) => {
@@ -119,10 +204,10 @@ export function LeaveReminder({ client }: { client: Client }) {
           <Button variant="ghost" onClick={stay} disabled={!!busy}>
             Cancel
           </Button>
-          <Button onClick={() => void tell("quit")}>{rows.length ? "Quit, keep it here" : "Quit"}</Button>
+          <Button onClick={leave}>{updating ? (rows.length ? "Update, keep it here" : "Update") : rows.length ? "Quit, keep it here" : "Quit"}</Button>
           {rows.length > 0 && (
             <Button variant="default" onClick={() => void push()} disabled={!!busy}>
-              Push and quit
+              {updating ? "Push and update" : "Push and quit"}
             </Button>
           )}
         </div>

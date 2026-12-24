@@ -54,19 +54,11 @@ Sources: the Orca parity matrix (`docs/ORCA_PARITY_MATRIX.md`, generated from it
 |---|---|---|
 | O-I08 | Store distribution of mobile apps | Web client meanwhile |
 
-### Missing (21)
+### Missing (8)
 
 | ID | Orca feature | Gap and plan |
 |---|---|---|
-| O-A02 | Claude Agent Teams launch with native panes | Launch Claude Code team mode in split terminal panes once the terminal exists |
 | O-A06 | Antigravity accounts, per-account usage | Accounts once Antigravity documents a way to choose its folder |
-| O-A11 | Hibernation of idle agent terminals with auto-resume | Idle window per workspace; pause the process tree, resume the same session on return |
-| O-C04 | Drop files and screenshots into the terminal | Paste path or upload to remote host |
-| O-C05 | Themes, Ghostty and Warp theme import, contrast | Theme import into the dark style |
-| O-C06 | Shell choice, Windows admin mode, native key bindings, floating terminal | Shell settings; floating terminal window |
-| O-D02 | Monaco editor: autosave, conflict detection, format on save, line endings, blame, changes view | Monaco in the app with conflict detection against on-disk changes |
-| O-D03 | Markdown WYSIWYG with slash menu, callouts, wiki links, review annotations | Markdown editor |
-| O-D04 | Viewers: HTML, Mermaid, PDF, images, audio, video, CSV/TSV editing, Jupyter | Viewer per file type |
 | O-E01 | Built-in Chromium per workspace: scoped tabs, devtools, downloads, viewport emulation, link routing | Tauri webview tabs per workspace; previews of remote ports through the runtime |
 | O-E02 | Browser automation for agents | Browser tool through the runtime (CDP) |
 | O-E03 | Profiles, cookie import, identity, passkeys, password manager, extensions | Isolated profiles; cookie import from installed browsers with consent |
@@ -74,37 +66,20 @@ Sources: the Orca parity matrix (`docs/ORCA_PARITY_MATRIX.md`, generated from it
 | O-E05 | Memory Saver, share page as artifact | Tab sleep; export snapshot |
 | O-G04 | Desktop computer use via accessibility trees and screenshots | Computer-use tool on Windows (UI Automation), macOS (AX), Linux (AT-SPI) |
 | O-G05 | Mobile emulator control | Android emulator via `adb`; iOS simulator via `simctl` on macOS |
-| O-J04 | Voice dictation | Local Whisper-class dictation into the composer |
-| O-J05 | Plugins | Plugin API for views and commands |
-| O-J06 | Floating workspace | Detachable workspace window |
-| O-J07 | Install, auto-update, RC channel, Homebrew | Installers and signed updates |
-| O-J13 | Localization | UI strings catalogue |
 
-### Partial (24)
+### Partial (12)
 
 | ID | Orca feature | Gap and plan |
 |---|---|---|
 | O-A01 | Preconfigured catalogue of agent CLIs with auto-setup: 46 launch commands in Orca's catalogue | Each agent tried for real: the launch is tested with stand-ins |
-| O-A03 | Permissions default per agent, autonomous launch defaults | full`; runs started with `--agent` use it unless told otherwise (ADR-044) |
-| O-A04 | Claude Code: auto `~/.claude` setup, usage, subagent transcript navigation | Usage panel and subagent navigation in the app |
-| O-A07 | Codex: per-tab server, nested Task subagents, restart chip, WSL | Per-terminal server and restart chip arrive with the terminal; WSL with O-I05 |
-| O-A08 | Cursor CLI model selection and plan usage | Model picker and usage |
-| O-A10 | Hermes agent, gateway, permission modes | ACP chat and gateway |
-| O-A12 | Per-repo hooks, worktree setup hooks, CLAUDE.md / AGENTS.md, restart-safe status hooks | Status hooks for external agents |
-| O-A13 | MCP servers: one list per host, sign in once, shared by every agent | list |
-| O-A14 | Structured Chat UI for agents: inline visuals, slash skills, queued follow-ups, fork, plan mode, questions, chat/terminal handoff | ACP-backed chat for external agents with queue, fork, plan mode and terminal handoff |
-| O-A15 | Session history across agents and computers, search, resume | Other agents' transcripts; search across paired hosts |
-| O-A16 | Usage tracking: rate limits, reset timers, credits, multi-account, estimated cost | Rate-limit and reset polling for external agents where the vendor exposes it |
-| O-A17 | Agent status indicators and dashboard with filters | Filter by the state of a pull request |
-| O-B04 | Multi-repo projects and task folders with aligned worktrees, unified source control | Saved groups of repositories; the Review page over all of them at once |
-| O-B08 | Tabs, panes, splits, pinned boundaries, tab groups | Tabs in a tile, and an editor beside a terminal |
-| O-C07 | Resource Manager terminals, memory limits | Memory and processor use of terminals on other machines |
-| O-F05 | GitHub and GitLab PRs, stacked PRs, CI checks, issues, Projects, auto-merge | GitHub Projects in the app, and moving their cards |
-| O-F07 | Linear issues, boards, agent CLI | A board of the issues by state |
+| O-A02 | Claude Agent Teams launch with native panes | Windows, where Claude Code keeps teammates in its own terminal; a run with the real Claude Code |
+| O-A08 | Cursor CLI model selection and plan usage | Plan usage: the CLI shows it with `/usage` in its own terminal and documents no interface for other programs |
+| O-A11 | Hibernation of idle agent terminals with auto-resume | OpenCode, Antigravity, Grok and Devin in terminals: they document no dependable way to learn which conversation a terminal is in |
 | O-H02 | Connectors: Slack, GitHub, Linear, Google, webhooks | Google mail and calendar; replies inside a Slack thread |
 | O-I01 | Four ways to run: local, SSH, Remote Server, per-workspace Cloud VM | A machine per workspace; a run on a real account |
 | O-I02 | SSH targets: host-key check, passphrases, MFA, Kerberos, FIDO2, port forwarding, managed server, Windows hosts | Windows as an SSH host; MFA and hardware keys are left to `ssh` and untested |
 | O-I03 | Sessions survive app close; reconnect and restart | Reconnecting a terminal to a phone |
 | O-I04 | Remote Orca Server, `orca serve`, as a service, GPU, machine images | GPU; machine images |
 | O-I07 | iOS and Android apps: chat, files, diffs, source control, terminal, browser view, account switcher | Terminal in the web client (needs a live connection); store apps |
-| O-J03 | Settings panes: general, appearance, chat, git, terminal, agents, MCP, accounts, browser, voice, SSH, servers, shortcuts, plugins, experimental | Settings arranged by task, per the UI brief |
+| O-J07 | Install, auto-update, RC channel, Homebrew | A release: it needs the owner's keys, certificates and Homebrew tap |
+| O-J13 | Localization | Orca's other nine languages; texts of the server and of the page for phones; a reader who speaks Spanish |

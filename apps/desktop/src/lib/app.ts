@@ -10,6 +10,12 @@ export function openPage(client: Pick<Client, "openLink">, url: string): Promise
   return Promise.resolve();
 }
 
+/** Asks the desktop app for something it knows. Only in the app. */
+export async function askApp<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<T>(command, args);
+}
+
 /** Asks the desktop app for something only it can do. A page in a browser
  *  has nobody to ask, and nothing happens. */
 export async function tell(command: string, args?: Record<string, unknown>): Promise<void> {

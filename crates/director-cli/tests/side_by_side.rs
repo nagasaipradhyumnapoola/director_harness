@@ -337,6 +337,29 @@ async fn one_agent_changes_two_repositories_in_one_task() {
     assert_eq!(l["together"]["members"][1]["project"], ids[1].as_str());
     let v = api.get(&lanes(1)).await;
     assert_eq!(v["lanes"][0]["files"], json!(["list.txt"]), "{v}");
+    // Review has both, and who to tell.
+    let v = api
+        .get(&format!("/projects/{}/git?workspace=aider-1", ids[1]))
+        .await;
+    assert_eq!(v["together"][0]["project"], ids[0].as_str(), "{v}");
+    assert_eq!(v["together"][1]["folder"], "api", "{v}");
+    assert!(v["agent"].is_string(), "{v}");
+    let v = api.get(&format!("/projects/{}/git", ids[1])).await;
+    assert_eq!(v["together"], json!([]), "{v}");
+    assert_eq!(v["agent"], Value::Null, "{v}");
+    // Saved as a group, it is there for each.
+    let v = api
+        .post("/groups", json!({ "name": "Both", "projects": ids }))
+        .await;
+    assert_eq!(v["projects"][1]["id"], ids[1].as_str(), "{v}");
+    let (code, _) = api
+        .send(
+            "/groups",
+            Some(json!({ "name": "One", "projects": [ids[0]] })),
+        )
+        .await;
+    assert_eq!(code, 400);
+    assert_eq!(api.get("/groups").await.as_array().map(Vec::len), Some(1));
     // Nor does it get the name of one that is there.
     api.post(&lanes(1), json!({ "name": "aider-2" })).await;
     let run = json!({ "task": "x", "agent": "claude", "workspace": "aider-1" });
@@ -377,6 +400,78 @@ async fn one_agent_changes_two_repositories_in_one_task() {
     assert_eq!(last.0, 200, "{}", last.1);
     assert_eq!(api.get(&lanes(0)).await["lanes"], json!([]));
     assert!(!shared.exists());
+}
+
+/// A group is used from a terminal, and what is said of the work in any of
+/// its repositories is one task for the agent that did it.
+#[tokio::test(flavor = "multi_thread")]
+async fn comments_on_two_repositories_go_to_the_agent_there() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let at = |n: &str| tmp.path().join(n);
+    let (home, bin) = (at("home"), at("bin"));
+    for d in [&home, &bin] {
+        std::fs::create_dir_all(d).expect("mkdir");
+    }
+    install_far(&bin);
+    let far = if cfg!(windows) { "far.cmd" } else { "far" };
+    std::fs::rename(bin.join(far), bin.join(far.replace("far", "aider"))).expect("name");
+    new_repo(&at("app"));
+    new_repo(&at("api"));
+    let director = |args: &[&str]| {
+        let exe = std::env::var_os("DIRECTOR_TEST_BIN")
+            .unwrap_or_else(|| env!("CARGO_BIN_EXE_director").into());
+        let o = std::process::Command::new(exe)
+            .args(["workspace", "--repo"])
+            .arg(at("app"))
+            .args(args)
+            .env("DIRECTOR_HOME", &home)
+            .output()
+            .expect("director");
+        (
+            o.status.success(),
+            String::from_utf8_lossy(&o.stdout).into_owned(),
+        )
+    };
+    let other = at("api").display().to_string();
+    assert!(director(&["group", "save", "Shop", "--with", &other]).0);
+    assert!(director(&["group", "list"]).1.contains("Shop"));
+    assert!(!director(&["new", "both", "--group", "Other"]).0);
+    let (ok, said) = director(&["new", "both", "--group", "Shop"]);
+    assert!(ok && said.contains("api"), "{said}");
+
+    let (_serve, api) = start(&home, bin, &at("none")).await;
+    let mut ids = Vec::new();
+    for n in ["app", "api"] {
+        let p = api.post("/projects", json!({ "repo": at(n) })).await;
+        ids.push(p["id"].as_str().expect("id").to_owned());
+    }
+    assert_eq!(api.get("/groups").await[0]["gone"], 0);
+    let send = format!("/projects/{}/lanes/both/comments", ids[1]);
+    let (code, _) = api.send(&send, Some(json!({}))).await;
+    assert_eq!(code, 400, "nothing was said");
+    for (id, body) in ids.iter().zip(["say it plainly", "and here"]) {
+        let c = json!({ "workspace": "both", "path": "list.txt", "line": 2, "body": body });
+        api.post(&format!("/projects/{id}/comments"), c).await;
+    }
+    let (code, v) = api.send(&send, Some(json!({}))).await;
+    assert_eq!(code, 400, "nobody is there: {v}");
+    let open = json!({ "agent": "aider", "workspace": "both", "cols": 200, "rows": 40 });
+    let terminals = format!("/projects/{}/terminals", ids[0]);
+    let t = api.post(&terminals, open).await;
+    let path = format!(
+        "{terminals}/{}/attach?after=0",
+        t["id"].as_str().expect("id")
+    );
+    shows(&api, &path, "far-away").await;
+    let v = api.post(&send, json!({})).await;
+    assert_eq!(v["comments"], 2, "{v}");
+    shows(&api, &path, "Address these 2 review comments").await;
+    for id in &ids {
+        let left = api
+            .get(&format!("/projects/{id}/comments?workspace=both"))
+            .await;
+        assert_eq!(left, json!([]));
+    }
 }
 
 /// ADR-060: the dashboard has every agent of every project, here and on two

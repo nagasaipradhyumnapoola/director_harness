@@ -123,20 +123,33 @@ fn now_at(c: &Comment, text: &str) -> Option<usize> {
 
 /// One task from all of `comments`, by file and line.
 pub fn task(repo: &Path, comments: &[Comment]) -> Result<String, String> {
-    if comments.is_empty() {
+    task_over(&[("", repo, comments)])
+}
+
+/// The same over several repositories, each with the folder it is in for
+/// whoever does the task.
+pub fn task_over(all: &[(&str, &Path, &[Comment])]) -> Result<String, String> {
+    let mut placed: Vec<(String, &Comment, Option<usize>)> = Vec::new();
+    for (folder, repo, comments) in all {
+        placed.extend(comments.iter().map(|c| {
+            let path = match *folder {
+                "" => c.path.clone(),
+                f => format!("{f}/{}", c.path),
+            };
+            let at = text_of(repo, &c.path).ok().and_then(|t| now_at(c, &t));
+            (path, c, at)
+        }));
+    }
+    if placed.is_empty() {
         return Err("there are no comments to send".into());
     }
-    let mut placed: Vec<(&Comment, Option<usize>)> = comments
-        .iter()
-        .map(|c| (c, text_of(repo, &c.path).ok().and_then(|t| now_at(c, &t))))
-        .collect();
-    placed.sort_by_key(|(c, l)| (c.path.clone(), l.unwrap_or(c.line), c.id));
+    placed.sort_by_key(|(path, c, l)| (path.clone(), l.unwrap_or(c.line), c.id));
     let mut out = format!(
         "Address these {} review comments. Each names the lines it is about. Make the changes they \
          ask for and nothing else; where a comment asks a question, answer it in your summary.\n",
         placed.len()
     );
-    for (i, (c, at)) in placed.iter().enumerate() {
+    for (i, (path, c, at)) in placed.iter().enumerate() {
         let place = match at {
             Some(l) if c.end > c.line => format!("lines {l}-{}", l + c.end - c.line),
             Some(l) => format!("line {l}"),
@@ -145,7 +158,7 @@ pub fn task(repo: &Path, comments: &[Comment]) -> Result<String, String> {
                 c.line
             ),
         };
-        out.push_str(&format!("\n{}. {} ({place})\n", i + 1, c.path));
+        out.push_str(&format!("\n{}. {path} ({place})\n", i + 1));
         for l in c.quote.lines() {
             out.push_str(&format!("   | {l}\n"));
         }
@@ -170,6 +183,14 @@ mod tests {
         add(&state, &repo, "src/a.rs", 3, None, "rename this").expect("add");
         add(&state, &repo, "b.txt", 1, Some(2), "why two lines?").expect("add");
         add(&state, &repo, "b.txt", 2, None, "gone soon").expect("add");
+        let all = load(&state).expect("load");
+        let over = [
+            ("one", repo.as_path(), &all[..1]),
+            ("two", &repo, &all[1..2]),
+        ];
+        let both = task_over(&over).expect("over two");
+        assert!(both.contains("1. one/src/a.rs (line 3)"), "{both}");
+        assert!(both.contains("2. two/b.txt (lines 1-2)"), "{both}");
         assert!(add(&state, &repo, "b.txt", 3, None, "past the end").is_err());
         assert!(add(&state, &repo, "../x", 1, None, "outside").is_err());
         assert!(add(&state, &repo, "b.txt", 1, None, "  ").is_err());

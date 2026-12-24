@@ -19,6 +19,7 @@ import { Input } from "@/components/ui/input";
 import type { CloudJob, CloudView as View, Client, Costs, HostList, HostProbe, MachineRow, Project, PushPlan } from "@/lib/api";
 import { ending, heading, jobLook, known, money, relationLook, setupSteps, shownPath, size, spentOn, split, type StepId, syncChoice, syncValue } from "@/lib/cloud";
 import { ago } from "@/lib/format";
+import { locale } from "@/lib/language";
 import { cn } from "@/lib/utils";
 import {
   CatalogDialog,
@@ -397,7 +398,7 @@ export function CloudView({ client, project }: { client: Client; project: Projec
             setOpen(null);
             void act("Setting the time", async () => {
               await client.scheduleMachine(name, at, anyway);
-              return at ? `${name} will be deleted ${at.toLocaleString()}.` : `${name} stays until you delete it.`;
+              return at ? `${name} will be deleted ${at.toLocaleString(locale())}.` : `${name} stays until you delete it.`;
             });
           }}
         />

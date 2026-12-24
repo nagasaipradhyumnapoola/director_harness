@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand, ValueEnum};
 use director_agents::sessions::{self, Continuation, Harness, Role, Session};
 use serde_json::json;
@@ -17,6 +17,10 @@ pub struct SessionsArgs {
     pub command: SessionsCommand,
     #[arg(long, global = true)]
     pub json: bool,
+    /// Those on this machine (`director host list`), to list, search and
+    /// show.
+    #[arg(long, global = true)]
+    pub host: Option<String>,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -24,6 +28,7 @@ pub enum HarnessArg {
     All,
     Claude,
     Codex,
+    Gemini,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -34,7 +39,7 @@ pub enum Format {
 
 #[derive(Subcommand)]
 pub enum SessionsCommand {
-    /// Recent sessions from Claude Code and Codex, and imported ones.
+    /// Recent sessions of Claude Code, Codex and Gemini CLI, and imported ones.
     List {
         #[arg(long, value_enum, default_value = "all")]
         harness: HarnessArg,
@@ -54,7 +59,7 @@ pub enum SessionsCommand {
     },
     /// One session: model, folder, files, and its last turns.
     Show {
-        /// `claude:<id>` or `codex:<id>`; a unique id prefix is enough.
+        /// `claude:<id>`, `codex:<id>` or `gemini:<id>`; a unique id prefix is enough.
         session: String,
         #[arg(long, default_value_t = 12)]
         turns: usize,
@@ -104,7 +109,51 @@ const fn harnesses(h: HarnessArg) -> &'static [Harness] {
         HarnessArg::All => &Harness::ALL,
         HarnessArg::Claude => &[Harness::ClaudeCode],
         HarnessArg::Codex => &[Harness::Codex],
+        HarnessArg::Gemini => &[Harness::Gemini],
     }
+}
+
+/// The same question for the `director` on another machine.
+fn there(c: &SessionsCommand, json: bool) -> Result<Vec<String>> {
+    let mut a = vec!["sessions".to_owned()];
+    if json {
+        a.push("--json".into());
+    }
+    let only = |h: HarnessArg| match h {
+        // An older one there may know fewer.
+        HarnessArg::All => None,
+        h => h
+            .to_possible_value()
+            .map(|v| format!("--harness={}", v.get_name())),
+    };
+    match c {
+        SessionsCommand::List {
+            harness,
+            project,
+            limit,
+        } => {
+            a.extend(["list".into(), format!("--limit={limit}")]);
+            a.extend(only(*harness));
+            a.extend(project.as_ref().map(|p| format!("--project={p}")));
+        }
+        SessionsCommand::Search {
+            query,
+            harness,
+            scan,
+        } => {
+            a.extend(["search".into(), format!("--scan={scan}")]);
+            a.extend(only(*harness));
+            a.extend(["--".into(), query.clone()]);
+        }
+        SessionsCommand::Show { session, turns } => a.extend([
+            "show".into(),
+            format!("--turns={turns}"),
+            "--".into(),
+            session.clone(),
+        ]),
+        _ => bail!("--host is for list, search and show: the rest is done on the machine itself"),
+    }
+    Ok(a)
 }
 
 fn home() -> Option<PathBuf> {
@@ -159,6 +208,15 @@ fn print_list(rows: &[(Session, bool)], json_out: bool) -> Result<()> {
 
 pub async fn run(args: SessionsArgs) -> Result<ExitCode> {
     let json_out = args.json;
+    if let Some(name) = &args.host {
+        let host = crate::host_cmd::find(name)?;
+        let ask = there(&args.command, json_out)?;
+        let ask: Vec<&str> = ask.iter().map(String::as_str).collect();
+        let out = host.ask(&ask, std::time::Duration::from_secs(90)).await?;
+        let text = String::from_utf8_lossy(&out);
+        print!("{}", director_core::skill_assist::printable(&text, true));
+        return Ok(ExitCode::SUCCESS);
+    }
     match args.command {
         SessionsCommand::List {
             harness,
@@ -191,8 +249,14 @@ pub async fn run(args: SessionsArgs) -> Result<ExitCode> {
         }
         SessionsCommand::Show { session, turns } => {
             let s = find(&session)?;
+            let below = sessions::subagents(&s);
             if json_out {
-                println!("{}", serde_json::to_string_pretty(&s)?);
+                let mut v = json!(s);
+                v["subagents"] = below
+                    .iter()
+                    .map(|b| json!({"reference": b.summary.reference(), "summary": b.summary}))
+                    .collect();
+                println!("{}", serde_json::to_string_pretty(&v)?);
                 return Ok(ExitCode::SUCCESS);
             }
             let m = &s.summary;
@@ -223,6 +287,14 @@ pub async fn run(args: SessionsArgs) -> Result<ExitCode> {
             println!("  messages: {}", m.messages);
             if !s.files.is_empty() {
                 println!("  files:    {}", s.files.join(", "));
+            }
+            for (n, b) in below.iter().enumerate() {
+                println!(
+                    "  {}  {}  {}",
+                    if n == 0 { "agents: " } else { "        " },
+                    b.summary.reference(),
+                    b.summary.title.as_deref().unwrap_or("")
+                );
             }
             println!();
             let skip = s.turns.len().saturating_sub(turns);

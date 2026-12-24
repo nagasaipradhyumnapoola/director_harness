@@ -4,8 +4,8 @@ import { SearchAddon } from "@xterm/addon-search";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
-import { Bot, ClipboardPaste, Copy, MessageSquare, RotateCcw, Search } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { Bot, ClipboardPaste, Copy, MessageSquare, Palette, RotateCcw, Search } from "lucide-react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { LiveDot } from "@/components/glyph";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -18,34 +18,12 @@ import {
 } from "@/components/ui/menu";
 import type { Client, TerminalInfo } from "@/lib/api";
 import { openPage } from "@/lib/app";
-import { Keyboard } from "@/lib/keyboard";
+import { Keyboard, keysOf, lineKey } from "@/lib/keyboard";
 import { appKey } from "@/lib/keys";
-import { type LinkState, TerminalLink, copied, quoted } from "@/lib/terminal";
+import { type LinkState, TerminalLink, copied, filesIn, quoted } from "@/lib/terminal";
+import { CONTRAST, colours, current, onLook } from "@/lib/theme";
 import { cn } from "@/lib/utils";
-
-const THEME = {
-  background: "#111113",
-  foreground: "#f4f4f5",
-  cursor: "#f4f4f5",
-  cursorAccent: "#111113",
-  selectionBackground: "rgba(59,130,246,0.35)",
-  black: "#1f1f23",
-  red: "#f87171",
-  green: "#34d399",
-  yellow: "#fbbf24",
-  blue: "#60a5fa",
-  magenta: "#f472b6",
-  cyan: "#22d3ee",
-  white: "#d4d4d8",
-  brightBlack: "#71717a",
-  brightRed: "#fca5a5",
-  brightGreen: "#6ee7b7",
-  brightYellow: "#fde68a",
-  brightBlue: "#93c5fd",
-  brightMagenta: "#f9a8d4",
-  brightCyan: "#67e8f9",
-  brightWhite: "#fafafa",
-};
+import { LookDialog } from "@/views/look";
 
 /** A terminal of the server on screen. The keyboard is only its own while
  *  it is the active one. */
@@ -55,6 +33,8 @@ export default function Screen({
   terminal,
   active,
   onEnded,
+  onWake,
+  onRestart,
   onAsk,
   onGive,
   onFail,
@@ -64,12 +44,17 @@ export default function Screen({
   terminal: TerminalInfo;
   active: boolean;
   onEnded: () => void;
+  /** Has an agent that sleeps go on, on a screen of this size. */
+  onWake?: (size: { cols: number; rows: number }) => Promise<unknown>;
+  /** The same for one that ended by itself. */
+  onRestart?: (size: { cols: number; rows: number }) => Promise<unknown>;
   /** Takes a part of it to the Advisor. */
   onAsk: (text: string) => void;
   /** Takes a part of it to a new agent. */
   onGive: (text: string) => void;
   onFail: (e: Error) => void;
 }) {
+  const { host, kind } = terminal;
   const box = useRef<HTMLDivElement>(null);
   const search = useRef<SearchAddon | null>(null);
   const term = useRef<Terminal | null>(null);
@@ -81,13 +66,57 @@ export default function Screen({
   const [over, setOver] = useState<{ url: string; low: boolean } | null>(null);
   /** What a program wants copied while the user is elsewhere. */
   const [offer, setOffer] = useState<string | null>(null);
+  /** What a program copied just now: never without a word. */
+  const [done, setCopied] = useState<string | null>(null);
+  useEffect(() => {
+    if (done === null) return;
+    const t = setTimeout(() => setCopied(null), 5000);
+    return () => clearTimeout(t);
+  }, [done]);
   const [menu, setMenu] = useState<{ x: number; y: number; text: string } | null>(null);
   const [shown, setShown] = useState(false);
+  /** Files are held over it. */
+  const [held, setHeld] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [looking, setLooking] = useState(false);
+  const look = useSyncExternalStore(onLook, current);
   const keyboard = useRef<Keyboard | null>(null);
-  const now = useRef({ active, onEnded, onFail });
+  const [waking, setWaking] = useState(false);
+  const wake = () => {
+    const t = term.current;
+    const again = terminal.asleep ? onWake : onRestart;
+    if (!again || !t || waking) return;
+    setWaking(true);
+    void again({ cols: t.cols, rows: t.rows })
+      .catch(onFail)
+      .finally(() => setWaking(false));
+  };
+  const now = useRef({ active, onEnded, onFail, wake });
+  const asleep = useRef(false);
   useEffect(() => {
-    now.current = { active, onEnded, onFail };
-  }, [active, onEnded, onFail]);
+    now.current = { active, onEnded, onFail, wake };
+    asleep.current = !!terminal.asleep;
+  });
+
+  /** Keeps the files where the program can read them and types their paths.
+   *  Enter stays with the user. */
+  const take = useRef(async (_: File[]) => {});
+  useEffect(() => {
+    take.current = async (files) => {
+      setSending(true);
+      try {
+        for (const f of files) {
+          const text = await client.dropOn(project, terminal.id, f, f.name || "picture.png");
+          term.current?.paste(`${text} `);
+        }
+        term.current?.focus();
+      } catch (e) {
+        onFail(e as Error);
+      } finally {
+        setSending(false);
+      }
+    };
+  }, [client, project, terminal.id, onFail]);
 
   useEffect(() => {
     const el = box.current;
@@ -110,10 +139,11 @@ export default function Screen({
       };
       const t = new Terminal({
         fontFamily: font,
-        fontSize: 12,
+        fontSize: current().size,
+        minimumContrastRatio: current().contrast ? CONTRAST : 1,
         lineHeight: 1.2,
         scrollback: 10_000,
-        theme: THEME,
+        theme: colours(current()),
         linkHandler: { activate: follow, ...hover },
       });
       const fit = new FitAddon();
@@ -141,6 +171,7 @@ export default function Screen({
       });
       const keys = new Keyboard(() => t.buffer.active.type === "alternate");
       keyboard.current = keys;
+      const on = keysOf({ host, kind });
       const first = (p: (number | number[])[], or: number) => (typeof p[0] === "number" && p[0] > 0 ? p[0] : or);
       const csi = (prefix: string, run: (p: (number | number[])[]) => void) =>
         t.parser.registerCsiHandler({ prefix, final: "u" }, (p) => {
@@ -157,11 +188,17 @@ export default function Screen({
         if (!text || !link.live) return true;
         // Whoever works elsewhere must not find something else to paste.
         if (now.current.active && document.hasFocus())
-          navigator.clipboard.writeText(text).catch(() => setOffer(text));
+          navigator.clipboard.writeText(text).then(
+            () => setCopied(text),
+            () => setOffer(text),
+          );
         else setOffer(text);
         return true;
       });
-      t.onData((d) => link.type(d));
+      t.onData((d) => {
+        link.type(d);
+        if (asleep.current) now.current.wake();
+      });
       t.onResize(({ cols, rows }) => link.resize(cols, rows));
       t.attachCustomKeyEventHandler((e) => {
         // The app's own shortcuts are not the program's.
@@ -175,7 +212,9 @@ export default function Screen({
             return false;
           }
         }
-        const send = keys.key(e);
+        // A program that draws the whole screen has its own use for them.
+        const edits = t.buffer.active.type === "normal" && !keys.flags;
+        const send = (edits ? lineKey(e, on) : null) ?? keys.key(e);
         if (send === null) return true;
         e.preventDefault();
         link.type(send);
@@ -199,6 +238,13 @@ export default function Screen({
         waiting = setTimeout(size, 60);
       });
       watch.observe(el);
+      const unlook = onLook(() => {
+        const l = current();
+        t.options.theme = colours(l);
+        t.options.fontSize = l.size;
+        t.options.minimumContrastRatio = l.contrast ? CONTRAST : 1;
+        size();
+      });
       size();
       if (now.current.active) t.focus();
       const right = (e: MouseEvent) => {
@@ -210,10 +256,20 @@ export default function Screen({
         setShown(true);
       };
       el.addEventListener("contextmenu", right, true);
+      const paste = (e: ClipboardEvent) => {
+        const files = filesIn(e.clipboardData);
+        if (!files.length) return;
+        e.preventDefault();
+        e.stopPropagation();
+        void take.current(files);
+      };
+      el.addEventListener("paste", paste, true);
       stop = () => {
         clearTimeout(waiting);
         watch.disconnect();
+        unlook();
         el.removeEventListener("contextmenu", right, true);
+        el.removeEventListener("paste", paste, true);
         link.close();
         t.dispose();
       };
@@ -226,7 +282,7 @@ export default function Screen({
       keyboard.current = null;
       setOver(null);
     };
-  }, [client, project, terminal.id, round]);
+  }, [client, project, terminal.id, terminal.woken, host, kind, round]);
 
   useEffect(() => {
     if (active && !box.current?.parentElement?.contains(document.activeElement)) term.current?.focus();
@@ -235,7 +291,25 @@ export default function Screen({
   const copy = (text: string) => navigator.clipboard.writeText(text).catch(onFail);
   const picked = menu?.text.trim() ? menu.text : null;
   return (
-    <div className="relative flex h-full flex-col">
+    <div
+      className="relative flex h-full flex-col"
+      onDragOver={(e) => {
+        if (state !== "open" || !e.dataTransfer.types.includes("Files")) return;
+        e.preventDefault();
+        setHeld(true);
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setHeld(false);
+      }}
+      onDrop={(e) => {
+        setHeld(false);
+        if (state !== "open" || !e.dataTransfer.types.includes("Files")) return;
+        e.preventDefault();
+        const files = filesIn(e.dataTransfer);
+        if (files.length) void take.current(files);
+        else onFail(new Error("A folder cannot be dropped here. Drop files."));
+      }}
+    >
       <DropdownMenu open={shown} onOpenChange={setShown}>
         <DropdownMenuTrigger asChild>
           <span
@@ -285,6 +359,9 @@ export default function Screen({
           >
             <RotateCcw /> Reset what it shows
           </DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => setLooking(true)}>
+            <Palette /> How terminals look
+          </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
       {finding && (
@@ -307,7 +384,18 @@ export default function Screen({
           />
         </div>
       )}
-      <div ref={box} className="mx-2.5 my-2 min-h-0 flex-1 overflow-hidden" />
+      {looking && <LookDialog onClose={() => setLooking(false)} />}
+      <div className="flex min-h-0 flex-1 flex-col" style={{ background: colours(look).background }}>
+        <div ref={box} className="mx-2.5 my-2 min-h-0 flex-1 overflow-hidden" />
+      </div>
+      {(held || sending) && (
+        <div
+          role="status"
+          className="pointer-events-none absolute inset-2 z-10 grid place-items-center rounded-[10px] border border-dashed border-line-strong bg-surface-1/85 text-[12px] text-text-1"
+        >
+          {sending ? "Copying" : "Drop to give it the file's path"}
+        </div>
+      )}
       {over && (
         <div
           className={cn(
@@ -319,10 +407,17 @@ export default function Screen({
           Ctrl click opens <span className="font-mono text-text-1">{over.url}</span>
         </div>
       )}
+      {done && !offer && (
+        <div role="status" className="flex h-8 shrink-0 items-center gap-2 border-t border-line px-3 text-[12px]">
+          <span className="min-w-0 flex-1 truncate text-text-2" title={done.slice(0, 500)}>
+            It copied: <span className="font-mono text-text-1">{done.slice(0, 200)}</span>
+          </span>
+        </div>
+      )}
       {offer && (
         <div role="status" className="flex h-8 shrink-0 items-center gap-2 border-t border-line px-3 text-[12px]">
           <span className="min-w-0 flex-1 truncate text-text-2" title={offer.slice(0, 500)}>
-            It wants to copy {offer.length === 1 ? "1 character" : `${offer.length} characters`}.
+            It wants to copy: <span className="font-mono text-text-1">{offer.slice(0, 200)}</span>
           </span>
           <Button variant="ghost" size="sm" onClick={() => setOffer(null)}>
             Dismiss
@@ -335,8 +430,25 @@ export default function Screen({
       {(state === "lost" || state === "ended" || state === "taken_over") && (
         <div role="status" className="flex h-8 shrink-0 items-center gap-2 border-t border-line px-3 text-[12px]">
           <LiveDot tone={state === "lost" ? "analyzing" : "idle"} />
+          {terminal.asleep && (
+            <>
+              {waking ? "Waking up." : "Asleep. Any key wakes it where it was."}
+              <Button variant="ghost" size="sm" className="ml-auto" disabled={waking} onClick={wake}>
+                Wake
+              </Button>
+            </>
+          )}
           {state === "lost" && "Connection lost. Trying again."}
-          {state === "ended" && `Ended${code === null ? "" : ` with exit code ${code}`}.`}
+          {state === "ended" && !terminal.asleep && (
+            <>
+              {waking ? "Starting again." : `Ended${code === null ? "" : ` with exit code ${code}`}.`}
+              {onRestart && (
+                <Button variant="ghost" size="sm" className="ml-auto" disabled={waking} onClick={wake}>
+                  Start it again
+                </Button>
+              )}
+            </>
+          )}
           {state === "taken_over" && (
             <>
               Open in another window.

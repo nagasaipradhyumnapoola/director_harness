@@ -160,6 +160,15 @@ impl Issues<'_> {
         }
     }
 
+    /// The columns of a board of all issues, in the order work takes.
+    pub async fn columns(&self, t: Tracker) -> Result<Vec<String>, Trouble> {
+        match t {
+            Tracker::GitHub | Tracker::GitLab => Ok(vec!["open".into(), "closed".into()]),
+            Tracker::Linear => linear::columns(&self.trackers.linear()?).await,
+            Tracker::Jira => jira::columns(&self.trackers.jira()?).await,
+        }
+    }
+
     pub async fn move_to(&self, t: Tracker, key: &str, state: &str) -> Result<(), Trouble> {
         match t {
             Tracker::GitHub | Tracker::GitLab => self.forge(t).await?.move_issue(key, state).await,
@@ -167,6 +176,17 @@ impl Issues<'_> {
             Tracker::Jira => jira::move_to(&self.trackers.jira()?, key, state).await,
         }
     }
+}
+
+/// Each name once, where it comes first: teams have states of the same name.
+pub(crate) fn once(names: impl Iterator<Item = String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for n in names {
+        if !out.contains(&n) {
+            out.push(n);
+        }
+    }
+    out
 }
 
 /// An issue key as Linear and Jira write it (`ENG-42`), which goes into an

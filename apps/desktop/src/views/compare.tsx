@@ -6,6 +6,7 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/compone
 import type { Race } from "@/lib/api";
 import { type Tile, landingUnderWay, tileLook, tileTitle } from "@/lib/grid";
 import { usePoll } from "@/lib/hooks";
+import { isBusy } from "@/lib/chat";
 import { countLines, parseDiff } from "@/lib/review";
 import { cn } from "@/lib/utils";
 import { useGrid } from "@/views/tile";
@@ -82,8 +83,8 @@ function Column({ place, tile, busy, onPick }: { place: string; tile?: Tile; bus
   const files = useMemo(() => (diff === null ? null : parseDiff(diff)), [diff]);
   const count = useMemo(() => countLines(files ?? []), [files]);
   const state = tile && tileLook(tile, lanes);
-  const working = tile?.kind === "run" && tile.run.status === "running";
-  const who = tile?.kind === "run" ? (tile.run.model ?? tile.run.agent) : tile?.kind === "terminal" ? tileTitle(tile) : null;
+  const working = (tile?.kind === "run" && tile.run.status === "running") || (tile?.kind === "chat" && isBusy(tile.chat));
+  const who = tile?.kind === "run" ? (tile.run.model ?? tile.run.agent) : tile?.kind === "terminal" || tile?.kind === "chat" ? tileTitle(tile) : null;
   let left = LINES;
   return (
     <section

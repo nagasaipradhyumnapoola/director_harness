@@ -1,0 +1,14 @@
+{
+  "id": "leftovers",
+  "name": "Leftovers",
+  "version": "1.0.0",
+  "description": "Lists the TODO and FIXME notes in a project and gives one to an agent.",
+  "publisher": "Director",
+  "views": [{ "id": "notes", "name": "Leftovers", "page": "index.html" }],
+  "commands": [
+    { "name": "Clean up leftovers", "task": "Go through the TODO and FIXME notes in this project. Do the ones that are small and clear, each with a test, and leave the others as they are." },
+    { "name": "Count leftovers", "run": "git grep -c -E \"TODO|FIXME\"" }
+  ],
+  "themes": ["ink.conf"],
+  "may": ["files"]
+}

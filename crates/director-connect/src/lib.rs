@@ -22,6 +22,7 @@ mod jira;
 pub mod landing;
 mod linear;
 pub mod links;
+pub mod mcp;
 mod program;
 pub mod trouble;
 

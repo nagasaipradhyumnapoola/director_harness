@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Client, Lanes, RunInfo, TerminalInfo } from "./api";
+import type { ChatHead } from "./chat";
 
 /** Looks now, and again `ms` after each look ended. Not while the window
  *  cannot be seen. */
@@ -26,10 +27,11 @@ export function same<T>(old: T, now: T): T {
   return JSON.stringify(old) === JSON.stringify(now) ? old : now;
 }
 
-const NONE: Lanes = { lanes: [], landings: {} };
+export const NONE: Lanes = { lanes: [], landings: {} };
 
 export type Work = {
   terminals: TerminalInfo[];
+  chats: ChatHead[];
   runs: RunInfo[];
   lanes: Lanes;
   /** The first look is over. */
@@ -44,6 +46,7 @@ export function useWork(client: Client, project: string | null): Work {
   const [w, setW] = useState<Omit<Work, "refresh" | "lanes"> & { of: string | null }>({
     of: null,
     terminals: [],
+    chats: [],
     runs: [],
     seen: false,
     error: null,
@@ -55,9 +58,13 @@ export function useWork(client: Client, project: string | null): Work {
   const who = useCallback(async () => {
     if (!project) return;
     try {
-      const [terminals, runs] = await Promise.all([client.terminals(project), client.runs(project)]);
+      const [terminals, chats, runs] = await Promise.all([
+        client.terminals(project),
+        client.chats(project),
+        client.runs(project),
+      ]);
       if (now.current !== project) return;
-      setW((old) => same(old, { of: project, terminals, runs, seen: true, error: null }));
+      setW((old) => same(old, { of: project, terminals, chats, runs, seen: true, error: null }));
     } catch (e) {
       const error = (e as Error).message;
       if (now.current === project) setW((old) => (old.of === project ? { ...old, error } : { ...old, error, seen: true }));
@@ -76,7 +83,7 @@ export function useWork(client: Client, project: string | null): Work {
   usePoll(where, 3000, !!project);
   // What another project had is not this one's.
   const lanes = places.of === project ? places.lanes : NONE;
-  if (w.of !== project) return { terminals: [], runs: [], lanes, seen: false, error: w.error, refresh };
+  if (w.of !== project) return { terminals: [], chats: [], runs: [], lanes, seen: false, error: w.error, refresh };
   return { ...w, lanes, refresh };
 }
 

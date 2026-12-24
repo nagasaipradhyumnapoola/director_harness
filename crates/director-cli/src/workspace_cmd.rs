@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use anyhow::{Context, Result, anyhow};
 use clap::{Args, Subcommand};
 use director_connect::landing::{Landing, Lanes};
-use director_core::{together, worktrees};
+use director_core::{groups, together, worktrees};
 use serde_json::json;
 
 #[derive(Debug, Args)]
@@ -34,6 +34,15 @@ enum WorkspaceCommand {
         /// all.
         #[arg(long, value_name = "FOLDER", conflicts_with = "from")]
         with: Vec<PathBuf>,
+        /// The others of a saved group this repository is in, as with
+        /// --with.
+        #[arg(long, value_name = "NAME", conflicts_with = "from")]
+        group: Option<String>,
+    },
+    /// Repositories that tasks are often over, saved by name.
+    Group {
+        #[command(subcommand)]
+        command: GroupCommand,
     },
     /// The project's workspaces.
     List,
@@ -66,12 +75,86 @@ enum WorkspaceCommand {
     },
 }
 
+#[derive(Debug, Subcommand)]
+enum GroupCommand {
+    /// The saved groups.
+    List,
+    /// Saves this repository and those of --with as a group, in the place
+    /// of one of that name.
+    Save {
+        name: String,
+        #[arg(long, value_name = "FOLDER", required = true)]
+        with: Vec<PathBuf>,
+    },
+    /// Forgets a group. Its repositories stay as they are.
+    Remove { name: String },
+}
+
+fn group(home: &std::path::Path, repo: PathBuf, json: bool, c: GroupCommand) -> Result<()> {
+    let e = |s: String| anyhow!(s);
+    let show = |g: &groups::Group| {
+        println!("{}", g.name);
+        for r in &g.repos {
+            println!("    {}", r.display());
+        }
+    };
+    match c {
+        GroupCommand::List => {
+            let all = groups::load(home).map_err(e)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&all)?);
+            } else if all.is_empty() {
+                println!(
+                    "No groups. `director workspace group save NAME --with FOLDER` makes one."
+                );
+            }
+            if !json {
+                all.iter().for_each(show);
+            }
+        }
+        GroupCommand::Save { name, with } => {
+            let repos: Vec<PathBuf> = std::iter::once(repo).chain(with).collect();
+            let g = groups::put(home, &name, &repos).map_err(e)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&g)?);
+            } else {
+                show(&g);
+            }
+        }
+        GroupCommand::Remove { name } => {
+            if !groups::remove(home, &name).map_err(e)? {
+                return Err(anyhow!("there is no group called {name}"));
+            }
+            println!("{name} was forgotten.");
+        }
+    }
+    Ok(())
+}
+
 pub async fn run(args: WorkspaceArgs) -> Result<()> {
     let home = director_core::home::director_home()
         .context("no home directory for Director's state; set DIRECTOR_HOME")?;
     let repo = args.repo;
     let e = |s: String| anyhow!(s);
-    match args.command {
+    let mut command = args.command;
+    if let WorkspaceCommand::New {
+        with,
+        group: Some(g),
+        ..
+    } = &mut command
+    {
+        let all = groups::load(&home).map_err(e)?;
+        let its = all
+            .iter()
+            .find(|x| x.name == *g)
+            .ok_or_else(|| anyhow!("there is no group called {g}"))?;
+        let others = its
+            .beside(&repo)
+            .ok_or_else(|| anyhow!("this repository is not in the group {g}"))?;
+        with.extend(others);
+    }
+    match command {
+        WorkspaceCommand::Group { command } => group(&home, repo, args.json, command)?,
         WorkspaceCommand::New { name, with, .. } if !with.is_empty() => {
             let repos: Vec<PathBuf> = std::iter::once(repo).chain(with).collect();
             let (task, made) = together::create(&home, &name, &repos).await.map_err(e)?;

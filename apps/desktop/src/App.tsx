@@ -1,7 +1,10 @@
 import {
   Activity,
+  AppWindow,
   Bot as BotIcon,
   Boxes,
+  Blocks,
+  ChartColumn,
   ChevronDown,
   Clock,
   Cloud,
@@ -17,9 +20,12 @@ import {
   LifeBuoy,
   LayoutGrid,
   MessageSquare,
+  PictureInPicture2,
   PlugZap,
   Plus,
+  Puzzle,
   Search,
+  Settings2,
   SquareActivity,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -49,32 +55,69 @@ import {
   saveManualConnection,
 } from "@/lib/api";
 import { tell } from "@/lib/app";
-import { ISLAND_MODE_KEY, type IslandMode, type Tone, bucketLook, readIslandMode } from "@/lib/format";
+import { type Tone, bucketLook } from "@/lib/format";
 import {
+  EMPTY,
   type Layout,
   type Spot,
   type Tile,
   arrange,
+  asTab,
+  fileKey,
+  filesOf,
+  inFront,
   readLayout,
   readSpot,
   tileLook,
   tileTitle,
   tilesOf,
+  withoutFloating,
 } from "@/lib/grid";
-import { type Work, useWork } from "@/lib/hooks";
-import { appKey } from "@/lib/keys";
+import { NONE, type Work, usePoll, useWork } from "@/lib/hooks";
+import { pressed } from "@/lib/dictation";
+import { appKey, shortcut, useKeys } from "@/lib/keys";
+import { keyOf, onUnsaved, unsaved } from "@/lib/doc";
+import {
+  type Ask,
+  MAIN,
+  askWindow,
+  closeHere,
+  freeName,
+  here,
+  keepWindows,
+  nameHere,
+  titleFor,
+  moved,
+  onAsked,
+  openWindow,
+  ownKey,
+  setWindows,
+  shareUnsaved,
+  useWindows,
+  wholeOf,
+  windowOf,
+  windowsNow,
+  without,
+} from "@/lib/windows";
+import { type PluginTab, refreshPlugins, tabOf, usePlugins, viewOf } from "@/lib/plugins";
 import { tileOf } from "@/lib/running";
+import { type Place, SECTIONS } from "@/lib/settings";
 import { cn } from "@/lib/utils";
 import { AgentGrid } from "@/views/agents";
 import { BotsView, type Picked } from "@/views/bots";
 import { ChatView } from "@/views/chat";
 import { CloudView } from "@/views/cloud";
+import { ListeningPill } from "@/views/dictation";
 import { EnvironmentView } from "@/views/environment";
 import { FilesView } from "@/views/files";
 import { InboxView, chime } from "@/views/inbox";
-import { LeaveReminder } from "@/views/leave";
-import { NewAgent } from "@/views/new-agent";
+import { CloseReminder, LeaveReminder } from "@/views/leave";
+import { UpdateDialog, UpdateRow } from "@/views/update";
+import { SHELL_KEY } from "@/lib/floating";
+import { Floating } from "@/views/floating";
+import { NewAgent, START } from "@/views/new-agent";
 import { type Jump, Palette } from "@/views/palette";
+import { PluginPage } from "@/views/plugins";
 import { ProvidersView } from "@/views/providers";
 import { ReportDialog } from "@/views/report";
 import { ResourcesDialog } from "@/views/resources";
@@ -82,6 +125,9 @@ import { ReviewView } from "@/views/review";
 import { RunningView } from "@/views/running";
 import { SecretsDialog } from "@/views/secrets";
 import { SessionsView } from "@/views/sessions";
+import { SettingsView } from "@/views/settings";
+import { McpView } from "@/views/mcp";
+import { UsageView } from "@/views/usage";
 import { ActivityView } from "@/views/tasks";
 import type { Asked } from "@/views/tile";
 import { VersionsView } from "@/views/versions";
@@ -103,9 +149,18 @@ const MORE = [
   { id: "cloud", label: "Cloud", icon: Cloud },
   { id: "activity", label: "Activity", icon: Activity },
 ] as const satisfies { id: string; label: string; icon: Icon }[];
-type Tab = (typeof TABS)[number]["id"] | (typeof MORE)[number]["id"];
+type Tab = (typeof TABS)[number]["id"] | (typeof MORE)[number]["id"] | PluginTab;
 /** What is about this computer, not one project. */
-type Page = "running" | "inbox" | "sessions" | "providers";
+type Page = "running" | "inbox" | "sessions" | "providers" | "mcp" | "usage" | "settings";
+
+/** Those that are in the menu of this computer. */
+const HERE: Partial<Record<Page, string>> = {
+  sessions: "Sessions",
+  providers: "Providers",
+  mcp: "MCP servers",
+  usage: "Usage",
+  settings: "Settings",
+};
 
 export function App() {
   const [conn, setConn] = useState<Connection | null | undefined>(undefined);
@@ -165,15 +220,15 @@ function ConnectForm({ onDone }: { onDone: (c: Connection) => void }) {
   );
 }
 
-const spotKey = (project: string) => `director.spot.${project}`;
+const spotKey = (project: string) => ownKey(`director.spot.${project}`);
 const spotOf = (project: string | null) => {
   const all = [...TABS, ...MORE].map((t) => t.id);
   return readSpot(project && localStorage.getItem(spotKey(project)), all) as Spot & { tab: Tab };
 };
-const layoutKey = (project: string) => `director.grid.${project}`;
+const layoutKey = (project: string) => ownKey(`director.grid.${project}`);
 
 /** The user's arrangement of a project's grid, kept for the next time. */
-function useLayout(project: string | null): [Layout, (l: Layout) => void] {
+function useLayout(project: string | null): [Layout, (l: Layout) => void, (project: string, files: string[]) => void] {
   const [all, setAll] = useState<Record<string, Layout>>({});
   const now = useMemo(
     () => (project ? (all[project] ?? readLayout(localStorage.getItem(layoutKey(project)))) : readLayout(null)),
@@ -187,7 +242,16 @@ function useLayout(project: string | null): [Layout, (l: Layout) => void] {
     },
     [project],
   );
-  return [now, set];
+  /** Takes in the files another window had. */
+  const bring = useCallback((of: string, files: string[]) => {
+    setAll((old) => {
+      const l = old[of] ?? readLayout(localStorage.getItem(layoutKey(of)));
+      const next = { ...l, files: [...new Set([...l.files, ...files])] };
+      localStorage.setItem(layoutKey(of), JSON.stringify(next));
+      return { ...old, [of]: next };
+    });
+  }, []);
+  return [now, set, bring];
 }
 
 /** How an agent reads in the sidebar. The Orchestrator's and RSI's own
@@ -203,7 +267,9 @@ function sideLook(t: Tile, work: Work): { tone: Tone; verb: string } {
 function Workbench({ conn }: { conn: Connection }) {
   const client = useMemo(() => new Client(conn), [conn]);
   const [projects, setProjects] = useState<Project[] | null>(null);
-  const [current, setCurrent] = useState<string | null>(() => localStorage.getItem(PROJECT_KEY));
+  const [current, setCurrent] = useState<string | null>(
+    () => windowsNow()[here]?.project ?? localStorage.getItem(PROJECT_KEY),
+  );
   const [was] = useState(() => spotOf(current));
   const [tab, setTab] = useState<Tab>(was.tab);
   const [page, setPage] = useState<Page | null>(null);
@@ -217,10 +283,14 @@ function Workbench({ conn }: { conn: Connection }) {
   const [asked, setAsked] = useState<Asked | null>(null);
   const [finding, setFinding] = useState<"all" | "files" | null>(null);
   const [dialog, setDialog] = useState<"report" | "resources" | "secrets" | null>(null);
+  const [setting, setSetting] = useState<{ id?: string; n: number }>({ n: 0 });
+  useKeys();
   const [active, setActive] = useState<string | null>(was.active);
   const [big, setBig] = useState<string | null>(was.big);
   const [review, setReview] = useState({ workspace: "", saved: false, n: 0 });
-  const [file, setFile] = useState({ path: "", n: 0 });
+  const [file, setFile] = useState<{ path: string; line?: number; n: number }>({ path: "", n: 0 });
+  const plugins = usePlugins();
+  usePoll(useCallback(() => refreshPlugins(client), [client]), 15_000);
   const [bot, setBot] = useState<{ picked: Picked | null; n: number }>({ picked: null, n: 0 });
 
   const refresh = useCallback(
@@ -241,13 +311,32 @@ function Workbench({ conn }: { conn: Connection }) {
       status: setIsland,
       inbox: setInbox,
       notify: (e, sound) => {
+        // Said once, however many windows there are.
+        if (here !== MAIN) return;
         if (sound) chime(e.kind);
         const body = [e.detail, e.project_name].filter(Boolean).join(" · ");
         void tell("notify", { title: e.title, body, urgent: e.kind === "needs_you" }).catch(() => {});
       },
     });
   }, [client, refresh]);
-  useEffect(() => void tell("badge", { count: inbox.unread }).catch(() => {}), [inbox.unread]);
+  // A file dropped beside what takes files would replace the app with it.
+  useEffect(() => {
+    const keep = (e: DragEvent) => {
+      if (e.dataTransfer?.types.includes("Files") && !e.defaultPrevented) {
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "none";
+      }
+    };
+    window.addEventListener("dragover", keep);
+    window.addEventListener("drop", keep);
+    return () => {
+      window.removeEventListener("dragover", keep);
+      window.removeEventListener("drop", keep);
+    };
+  }, []);
+  useEffect(() => {
+    if (here === MAIN) void tell("badge", { count: inbox.unread }).catch(() => {});
+  }, [inbox.unread]);
 
   const project = useMemo(
     () => projects?.find((p) => p.id === current) ?? projects?.[0] ?? null,
@@ -255,20 +344,64 @@ function Workbench({ conn }: { conn: Connection }) {
   );
   const id = project?.id ?? null;
   useEffect(() => {
-    if (id) localStorage.setItem(PROJECT_KEY, id);
+    if (id && here === MAIN) localStorage.setItem(PROJECT_KEY, id);
   }, [id]);
   useEffect(() => {
     if (id) localStorage.setItem(spotKey(id), JSON.stringify({ tab, active, big } satisfies Spot));
   }, [id, tab, active, big]);
 
   const work = useWork(client, id);
-  const [layout, setLayout] = useLayout(id);
-  const tiles = useMemo(
-    () => arrange(tilesOf(work.terminals, work.runs, work.lanes.lanes, layout.hidden), layout.order),
-    [work.terminals, work.runs, work.lanes.lanes, layout.hidden, layout.order],
+  const [layout, setLayout, bringFiles] = useLayout(id);
+  const windows = useWindows();
+  /** The project's tiles in all windows; the files are this one's. */
+  const every = useMemo(
+    () => [
+      ...tilesOf(work.terminals, work.runs, work.lanes.lanes, layout.hidden, work.chats),
+      ...filesOf(layout.files),
+    ],
+    [work.terminals, work.chats, work.runs, work.lanes.lanes, layout.hidden, layout.files],
   );
+  const ownerOf = useCallback(
+    (t: { key: string; place?: string }) => (id && !t.key.startsWith("file:") ? windowOf(windows, id, t) : here),
+    [windows, id],
+  );
+  const all = useMemo(() => {
+    const over = here === MAIN || !id ? undefined : readLayout(localStorage.getItem(`director.grid.${id}`)).floating;
+    return arrange(
+      every.filter((t) => ownerOf(t) === here && t.key !== over),
+      layout.order,
+    );
+  }, [every, ownerOf, layout.order, id]);
+  /** Those another window has. */
+  const away = useMemo(() => every.filter((t) => ownerOf(t) !== here), [every, ownerOf]);
+  const elsewhere = here === MAIN && id ? wholeOf(windows, id) : null;
+  const tiles = useMemo(() => withoutFloating(all, layout.floating), [all, layout.floating]);
+  const floating = work.terminals.find((t) => `terminal:${t.id}` === layout.floating);
+  const [floats, setFloats] = useState(false);
+  const opening = useRef(false);
+  /** Shows the floating terminal, hides it, or opens the first one. */
+  const float = async () => {
+    if (floating?.running) return setFloats((on) => !on);
+    if (!id || opening.current) return;
+    opening.current = true;
+    try {
+      if (floating) await client.closeTerminal(id, floating.id);
+      const { shells } = await client.launchers();
+      const last = localStorage.getItem(SHELL_KEY);
+      const shell = shells.find((s) => s.id === last)?.id;
+      const t = await client.openTerminal(id, { shell, ...START });
+      setLayout({ ...layout, floating: `terminal:${t.id}` });
+      setFloats(true);
+      await work.refresh();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      opening.current = false;
+    }
+  };
 
   const choose = (p: string) => {
+    if (here !== MAIN && p !== id) return askWindow(MAIN, { project: p });
     setCurrent(p);
     setPage(null);
     if (p !== id) {
@@ -282,8 +415,29 @@ function Workbench({ conn }: { conn: Connection }) {
     setTab(t);
     setPage(null);
   };
-  /** Shows one agent, wherever the user is. */
-  const focus = useCallback((key: string) => {
+  const latest = useRef<{
+    tiles: Tile[];
+    active: string | null;
+    big: string | null;
+    id: string | null;
+    floating?: string;
+    layout: Layout;
+    setLayout: (l: Layout) => void;
+    every: Tile[];
+    focus: (key: string) => void;
+    float: () => Promise<void>;
+    openSettings: (id?: string) => void;
+  }>({ tiles, every, active, big, id, layout, setLayout, focus: () => {}, float, openSettings: () => {} });
+  /** Shows one agent, wherever the user is; `changed` is the grid as it is
+   *  to be then. */
+  const focus = useCallback((key: string, changed?: Layout) => {
+    const now = latest.current;
+    if (key === now.floating) return setFloats(true);
+    const its = now.id && !key.startsWith("file:") && (now.every.find((t) => t.key === key) ?? { key });
+    const at = its && now.id ? windowOf(windowsNow(), now.id, its) : here;
+    if (at !== here) return askWindow(at, { tile: key });
+    const l = inFront(changed ?? now.layout, key);
+    if (l !== now.layout) now.setLayout(l);
     setTab("agents");
     setPage(null);
     setActive(key);
@@ -292,8 +446,56 @@ function Workbench({ conn }: { conn: Connection }) {
       document.querySelector(`[data-tile="${CSS.escape(key)}"]`)?.scrollIntoView({ block: "nearest" });
     });
   }, []);
+  const openSettings = (at?: string) => {
+    if (here !== MAIN) return askWindow(MAIN, { settings: at ?? null });
+    setSetting((s) => ({ id: at, n: s.n + 1 }));
+    setPage("settings");
+  };
+  /** Leads to a setting that is made somewhere else. */
+  const openPlace = (p: Place) => {
+    switch (p) {
+      case "new":
+        go("agents");
+        return id ? setAsked({}) : undefined;
+      case "resources":
+      case "report":
+        return setDialog(p);
+      case "secrets":
+        return id ? setDialog(p) : go("agents");
+      case "inbox":
+      case "providers":
+      case "mcp":
+        return setPage(p);
+      default:
+        return go(p);
+    }
+  };
+  latest.current = {
+    tiles,
+    every,
+    active,
+    big,
+    id,
+    floating: floating && layout.floating,
+    layout,
+    setLayout,
+    focus,
+    float,
+    openSettings,
+  };
+  /** Shows a file as a tile, or as a tab of one. */
+  const besideAgents = useCallback(
+    (path: string, by?: string) => {
+      const { layout: l } = latest.current;
+      const key = fileKey(path);
+      const more = l.files.includes(path) ? l : { ...l, files: [...l.files, path] };
+      focus(key, by && more !== l ? asTab(more, by, key) : more);
+    },
+    [focus],
+  );
   const onNew = useCallback((o?: Asked) => setAsked(o ?? {}), []);
   const onReview = useCallback((workspace: string, saved: boolean, of?: string) => {
+    if (of && here !== MAIN && of !== latest.current.id) return askWindow(MAIN, { project: of });
     if (of) {
       setCurrent(of);
       setActive(null);
@@ -304,6 +506,7 @@ function Workbench({ conn }: { conn: Connection }) {
     setPage(null);
   }, []);
   const onProject = useCallback((p: string) => {
+    if (here !== MAIN && p !== latest.current.id) return askWindow(MAIN, { project: p });
     setCurrent(p);
     setActive(null);
     setBig(null);
@@ -315,8 +518,8 @@ function Workbench({ conn }: { conn: Connection }) {
     setTab("advisor");
     setPage(null);
   }, []);
-  const onFile = (path: string) => {
-    setFile((f) => ({ path, n: f.n + 1 }));
+  const onFile = (path: string, line?: number) => {
+    setFile((f) => ({ path, line, n: f.n + 1 }));
     go("files");
   };
   const openEntry = (e: InboxEntry) => {
@@ -327,14 +530,100 @@ function Workbench({ conn }: { conn: Connection }) {
       return go("bots");
     }
     const key =
-      e.source === "terminal"
-        ? `terminal:${e.of}`
+      e.source === "terminal" || e.source === "chat"
+        ? `${e.source}:${e.of}`
         : e.source === "workspace"
           ? (tiles.find((t) => t.place === e.of)?.key ?? `work:${e.of}`)
           : null;
     if (key) focus(key);
     else go("agents");
   };
+
+  const asks = useRef<(a: Ask) => void>(() => {});
+  asks.current = (a) => {
+    if (a.project) choose(a.project);
+    if (a.tile) focus(a.tile);
+    if (a.file) besideAgents(a.file);
+    if (a.settings !== undefined) openSettings(a.settings ?? undefined);
+  };
+  useEffect(() => onAsked((a) => asks.current(a)), []);
+  // The main window brings the others back when the app starts.
+  const listed = projects !== null;
+  const names = useRef(projects);
+  names.current = projects;
+  useEffect(() => {
+    if (here !== MAIN || !listed) return;
+    const titleOf = (p: string) => names.current?.find((x) => x.id === p)?.name ?? "Director";
+    return keepWindows(
+      (w) => titleOf(w.project),
+      (name, w) => bringFiles(w.project, readLayout(localStorage.getItem(ownKey(`director.grid.${w.project}`, name))).files),
+      (e) => setError(e.message),
+    );
+  }, [listed, bringFiles]);
+  // One whose tiles went back, or ended, has nothing to show.
+  const own = here === MAIN ? null : windows[here];
+  const empty = here !== MAIN && (!own || (!own.whole && work.seen && work.lanes !== NONE && all.length === 0));
+  useEffect(() => {
+    if (!empty) return;
+    // An agent that hands over is gone for a moment.
+    const t = setTimeout(() => {
+      setWindows((w) => without(w, here));
+      closeHere();
+    }, 4000);
+    if (!own) closeHere();
+    return () => clearTimeout(t);
+  }, [empty, own]);
+  useEffect(() => {
+    if (here === MAIN) return;
+    const share = () => shareUnsaved(unsaved().map((k) => k.split("\n")[2] ?? k));
+    share();
+    return onUnsaved(share);
+  }, []);
+  const called = here !== MAIN && project ? titleFor(own?.whole ? [] : all.map(tileTitle), project.name) : null;
+  useEffect(() => {
+    if (called) nameHere(called);
+  }, [called]);
+
+  /** Shows a tile, or all of the project, in a window of its own. */
+  const apart = async (t: Tile | null) => {
+    if (!project) return;
+    const now = windowsNow();
+    const name = freeName(now);
+    if (!name) return setError("There are nine windows already");
+    if (t?.kind === "file" && unsaved().includes(keyOf(project.id, "", t.path)))
+      return setError(`Save ${t.path} first: its changes would not be in the other window`);
+    // It begins the way it is here.
+    const first: Layout = t ? { ...EMPTY, files: t.kind === "file" ? [t.path] : [] } : { ...layout, floating: undefined };
+    localStorage.setItem(ownKey(`director.grid.${project.id}`, name), JSON.stringify(first));
+    localStorage.removeItem(ownKey(`director.spot.${project.id}`, name));
+    setWindows((w) =>
+      t ? moved(w, project.id, t, name) : { ...w, [name]: { project: project.id, whole: true, tiles: [] } },
+    );
+    try {
+      await openWindow(name, titleFor(t ? [tileTitle(t)] : [], project.name));
+    } catch (e) {
+      setWindows((w) => without(w, name));
+      return setError((e as Error).message);
+    }
+    if (t?.kind === "file") setLayout({ ...layout, files: layout.files.filter((p) => p !== t.path) });
+    setBig(null);
+  };
+  /** What the menu of a tile offers. */
+  const windowed = (t: Tile) =>
+    here !== MAIN && own && !own.whole
+      ? {
+          label: "Move back to the main window",
+          run: () => {
+            if (!id) return;
+            if (t.kind === "file") {
+              if (unsaved().includes(keyOf(id, "", t.path))) return setError(`Save ${t.path} first`);
+              setLayout({ ...layout, files: layout.files.filter((p) => p !== t.path) });
+              askWindow(MAIN, { project: id, file: t.path });
+            }
+            setWindows((w) => moved(w, id, t, MAIN));
+          },
+        }
+      : { label: "Move to a new window", run: () => void apart(t) };
 
   const openAgent = (a: AgentNow) => {
     choose(a.project);
@@ -343,12 +632,16 @@ function Workbench({ conn }: { conn: Connection }) {
     else go("bots");
   };
 
-  const latest = useRef({ tiles, active, big, id, focus });
-  latest.current = { tiles, active, big, id, focus };
   useEffect(() => {
     const down = (e: KeyboardEvent) => {
       const k = appKey(e, !!(e.target as HTMLElement | null)?.closest?.(".xterm"));
-      if (!k || document.querySelector('[role="dialog"]')) return;
+      if (!k) return;
+      // Into a field of a dialog as well.
+      if (k.do === "dictate") {
+        e.preventDefault();
+        return e.repeat ? undefined : pressed();
+      }
+      if (document.querySelector('[role="dialog"]')) return;
       e.preventDefault();
       const now = latest.current;
       switch (k.do) {
@@ -359,7 +652,11 @@ function Workbench({ conn }: { conn: Connection }) {
         case "new":
           return now.id ? setAsked({}) : undefined;
         case "inbox":
-          return setPage("inbox");
+          return here === MAIN ? setPage("inbox") : undefined;
+        case "settings":
+          return now.openSettings();
+        case "float":
+          return here === MAIN ? void now.float() : undefined;
         case "big":
           return setBig(now.big ? null : (now.active ?? now.tiles[0]?.key ?? null));
         case "tile": {
@@ -372,6 +669,9 @@ function Workbench({ conn }: { conn: Connection }) {
     return () => window.removeEventListener("keydown", down);
   }, []);
 
+  const views = plugins.flatMap((p) =>
+    (p.on ? (p.manifest?.views ?? []) : []).map((v) => ({ tab: tabOf(p, v.id), name: v.name, by: p.manifest?.name })),
+  );
   const jumps: Jump[] = [
     ...tiles.map((t, i) => ({
       group: "Agents",
@@ -383,22 +683,67 @@ function Workbench({ conn }: { conn: Connection }) {
     })),
     ...(project
       ? [
-          { group: "Do", name: "New agent", icon: <Plus />, keys: "Ctrl Shift N", run: () => setAsked({}) },
+          { group: "Do", name: "New agent", icon: <Plus />, keys: shortcut("new"), run: () => setAsked({}) },
+          ...(here === MAIN
+            ? [
+                { group: "Do", name: "Floating terminal", icon: <PictureInPicture2 />, keys: shortcut("float"), run: () => void float() },
+                ...(elsewhere
+                  ? []
+                  : [{ group: "Do", name: `Move ${project.name} to a new window`, icon: <AppWindow />, run: () => void apart(null) }]),
+              ]
+            : []),
           ...[...TABS, ...MORE].map((v) => ({
             group: "Go to",
             name: v.label,
             icon: <v.icon />,
             run: () => go(v.id),
           })),
+          ...views.map((v) => ({ group: "Go to", name: v.name, hint: v.by, icon: <Puzzle />, run: () => go(v.tab) })),
+          ...plugins.flatMap((p) =>
+            (p.on ? (p.manifest?.commands ?? []) : []).map((c) => ({
+              group: "Do",
+              name: c.name,
+              hint: p.manifest?.name,
+              icon: <Puzzle />,
+              run: () => {
+                go("agents");
+                setAsked(c.run ? { command: { name: c.name, line: c.run } } : { task: c.task });
+              },
+            })),
+          ),
           { group: "Go to", name: "Secrets", icon: <KeyRound />, run: () => setDialog("secrets") },
         ]
       : []),
+    ...away.map((t) => ({
+      group: "Agents",
+      name: tileTitle(t),
+      hint: "in another window",
+      icon: <AppWindow />,
+      run: () => focus(t.key),
+    })),
+  ];
+  if (here === MAIN)
+    jumps.push(
     { group: "Go to", name: "Running agents", icon: <SquareActivity />, run: () => setPage("running") },
-    { group: "Go to", name: "Inbox", icon: <InboxIcon />, keys: "Ctrl Shift I", run: () => setPage("inbox") },
+    { group: "Go to", name: "Inbox", icon: <InboxIcon />, keys: shortcut("inbox"), run: () => setPage("inbox") },
     { group: "Go to", name: "Sessions", icon: <History />, run: () => setPage("sessions") },
     { group: "Go to", name: "Providers", icon: <PlugZap />, run: () => setPage("providers") },
+    { group: "Go to", name: "MCP servers", icon: <Blocks />, run: () => setPage("mcp") },
+    { group: "Go to", name: "Usage", icon: <ChartColumn />, run: () => setPage("usage") },
     { group: "Go to", name: "Resources", icon: <Gauge />, run: () => setDialog("resources") },
+    { group: "Go to", name: "Settings", icon: <Settings2 />, keys: shortcut("settings"), run: () => openSettings() },
     { group: "Go to", name: "Report a problem", icon: <LifeBuoy />, run: () => setDialog("report") },
+    ...SECTIONS.flatMap((s) =>
+      s.settings
+        .filter((x) => !x.at || x.at === "agents" || x.at === "files" || x.at === "new")
+        .map((x) => ({
+          group: "Settings",
+          name: x.name,
+          words: x.words,
+          icon: <Settings2 />,
+          run: () => (x.at ? openPlace(x.at) : openSettings(x.id)),
+        })),
+    ),
     ...(projects ?? [])
       .filter((p) => p.id !== id)
       .map((p) => ({
@@ -408,20 +753,24 @@ function Workbench({ conn }: { conn: Connection }) {
         icon: <FolderOpen />,
         run: () => choose(p.id),
       })),
-  ];
+    );
 
-  const inMore = MORE.find((m) => m.id === tab);
+  const plugged = viewOf(tab, plugins);
+  const inMore = plugged ? { label: plugged.view.name } : MORE.find((m) => m.id === tab);
   const shown = page === null;
   return (
     <div className="flex h-full">
-      <nav aria-label="Projects and agents" className="flex w-56 shrink-0 flex-col border-r border-line bg-surface-1">
+      <nav
+        aria-label="Projects and agents"
+        className={cn("w-56 shrink-0 flex-col border-r border-line bg-surface-1", here === MAIN ? "flex" : "hidden")}
+      >
         <div className="flex h-12 shrink-0 items-center gap-2 px-4">
           <PixelGlyph tone={island?.working ? "thinking" : "idle"} size={14} />
           <span className="text-[14px] font-semibold text-text-1">Director</span>
         </div>
         <div className="flex flex-col gap-0.5 px-2">
           <SideRow icon={Search} label="Search" onClick={() => setFinding("all")}>
-            <kbd className="font-mono text-[11px] text-text-3">Ctrl K</kbd>
+            <kbd className="font-mono text-[11px] text-text-3">{shortcut("palette")}</kbd>
           </SideRow>
           <SideRow icon={SquareActivity} label="Running" on={page === "running"} onClick={() => setPage("running")} />
           <SideRow icon={InboxIcon} label="Inbox" on={page === "inbox"} onClick={() => setPage("inbox")}>
@@ -481,6 +830,19 @@ function Workbench({ conn }: { conn: Connection }) {
                       </button>
                     );
                   })}
+                  {away.map((t) => (
+                    <button
+                      key={t.key}
+                      type="button"
+                      title={`${tileTitle(t)}, in another window`}
+                      onClick={() => focus(t.key)}
+                      className="flex h-7 w-full items-center gap-2 rounded-[8px] px-2 text-left text-[12px] text-text-3 outline-none hover:bg-surface-3 hover:text-text-1 focus-visible:ring-2 focus-visible:ring-info/60"
+                    >
+                      <LiveDot tone={sideLook(t, work).tone} />
+                      <span className="min-w-0 flex-1 truncate">{tileTitle(t)}</span>
+                      <AppWindow className="size-3.5 shrink-0" aria-label="In another window" />
+                    </button>
+                  ))}
                 </div>
               )}
             </div>
@@ -500,7 +862,8 @@ function Workbench({ conn }: { conn: Connection }) {
         </div>
         {error && <div className="px-4 pb-2 text-[11px] text-danger">{error}</div>}
         <div className="border-t border-line p-2">
-          <ComputerMenu page={page} onPage={setPage} onDialog={setDialog} />
+          <UpdateRow />
+          <ComputerMenu page={page} onPage={setPage} onDialog={setDialog} onSettings={() => openSettings()} />
         </div>
       </nav>
 
@@ -543,6 +906,11 @@ function Workbench({ conn }: { conn: Connection }) {
                       <m.icon /> {m.label}
                     </DropdownMenuItem>
                   ))}
+                  {views.map((v) => (
+                    <DropdownMenuItem key={v.tab} onSelect={() => go(v.tab)}>
+                      <Puzzle /> {v.name}
+                    </DropdownMenuItem>
+                  ))}
                   <DropdownMenuSeparator />
                   <DropdownMenuItem onSelect={() => setDialog("secrets")}>
                     <KeyRound /> Secrets
@@ -550,6 +918,17 @@ function Workbench({ conn }: { conn: Connection }) {
                 </DropdownMenuContent>
               </DropdownMenu>
               <span className="flex-1" />
+              {here === MAIN && (
+                <IconButton
+                  label="Floating terminal"
+                  keys={shortcut("float")}
+                  aria-pressed={!!floating && floats}
+                  className={cn("size-8 [&_svg]:size-4", floating && floats && "bg-surface-3 text-text-1")}
+                  onClick={() => void float()}
+                >
+                  <PictureInPicture2 />
+                </IconButton>
+              )}
               {tab === "agents" && (
                 <>
                   <DropdownMenu>
@@ -573,6 +952,14 @@ function Workbench({ conn }: { conn: Connection }) {
                           {n === 0 ? "As the window allows" : n === 1 ? "One" : `Up to ${n}`}
                         </DropdownMenuChoice>
                       ))}
+                      {here === MAIN && !elsewhere && (
+                        <>
+                          <DropdownMenuSeparator />
+                          <DropdownMenuItem onSelect={() => void apart(null)}>
+                            <AppWindow /> Move the project to a new window
+                          </DropdownMenuItem>
+                        </>
+                      )}
                     </DropdownMenuContent>
                   </DropdownMenu>
                   <Button variant="default" onClick={() => setAsked({})}>
@@ -584,6 +971,19 @@ function Workbench({ conn }: { conn: Connection }) {
             <div className="min-h-0 flex-1">
               {/* It stays while another view is open, so nobody's terminal starts over. */}
               <div className={cn("h-full p-1", tab !== "agents" && "hidden")}>
+                {elsewhere && tiles.length === 0 && (
+                  <div className="grid h-full place-items-center">
+                    <div className="text-center">
+                      <div className="text-[15px] font-semibold text-text-1">{project.name} is in a window of its own</div>
+                      <div className="mt-4 flex justify-center gap-2">
+                        <Button variant="ghost" onClick={() => setWindows((w) => without(w, elsewhere))}>
+                          Move it back here
+                        </Button>
+                        <Button onClick={() => askWindow(elsewhere, {})}>Show it</Button>
+                      </div>
+                    </div>
+                  </div>
+                )}
                 <AgentGrid
                   key={project.id}
                   client={client}
@@ -600,6 +1000,13 @@ function Workbench({ conn }: { conn: Connection }) {
                   onReview={onReview}
                   onProject={onProject}
                   onAsk={onAsk}
+                  onShow={focus}
+                  onFile={besideAgents}
+                  windowed={windowed}
+                  onFloat={(key) => {
+                    setLayout({ ...layout, floating: key });
+                    setFloats(true);
+                  }}
                 />
               </div>
               <Guard key={tab} what={[...TABS, ...MORE].find((v) => v.id === tab)?.label ?? "This view"}>
@@ -613,7 +1020,15 @@ function Workbench({ conn }: { conn: Connection }) {
                   />
                 )}
                 {tab === "files" && (
-                  <FilesView key={`${project.id}.${file.n}`} client={client} project={project} start={file.path} />
+                  <FilesView
+                    key={`${project.id}.${file.n}`}
+                    client={client}
+                    project={project}
+                    start={file.path}
+                    startLine={file.line}
+                    onReview={() => onReview("", false)}
+                    onBeside={(path) => besideAgents(path)}
+                  />
                 )}
                 {tab === "advisor" && (
                   <ChatView
@@ -642,6 +1057,19 @@ function Workbench({ conn }: { conn: Connection }) {
                   />
                 )}
                 {tab === "cloud" && <CloudView client={client} project={project} />}
+                {plugged && (
+                  <PluginPage
+                    client={client}
+                    project={project}
+                    plugin={plugged.plugin}
+                    view={plugged.view}
+                    onOpen={onFile}
+                    onTask={(task) => setAsked({ task })}
+                  />
+                )}
+                {tab.startsWith("plugin:") && !plugged && (
+                  <div className="p-6 text-text-2">The plugin of this view is off, or it is gone.</div>
+                )}
                 {tab === "activity" && <ActivityView client={client} project={project} />}
               </Guard>
             </div>
@@ -650,18 +1078,63 @@ function Workbench({ conn }: { conn: Connection }) {
         {page === "running" && <RunningView client={client} onOpen={openAgent} />}
         {page === "inbox" && <InboxView client={client} onOpen={openEntry} />}
         {page === "providers" && <ProvidersView client={client} />}
+        {page === "usage" && <UsageView client={client} />}
+        {page === "mcp" && <McpView client={client} />}
+        {page === "settings" && <SettingsView key={setting.n} client={client} start={setting.id} onPlace={openPlace} />}
         {page === "sessions" && (
           <SessionsView
             client={client}
+            project={id}
+            onChat={(c) => {
+              choose(c.owner);
+              const show = () => focus(`chat:${c.id}`);
+              if (c.owner === id) void work.refresh().then(show);
+              else show();
+            }}
             onSideChat={(ref) => {
               setAttach(ref);
               go("advisor");
+            }}
+            onOpened={(t) => {
+              choose(t.owner);
+              const show = () => focus(`terminal:${t.id}`);
+              // Its tile has to be there to be scrolled to.
+              if (t.owner === id) void work.refresh().then(show);
+              else show();
             }}
           />
         )}
         {shown && projects && !project && <Empty onAdd={() => setAdding(true)} />}
       </main>
 
+      {project && floating && (
+        <Guard key={floating.id} what="The floating terminal">
+          <Floating
+            client={client}
+            project={project.id}
+            terminal={floating}
+            shown={floats}
+            onHide={() => setFloats(false)}
+            onDock={() => {
+              setLayout({ ...layout, floating: undefined });
+              setTab("agents");
+              setPage(null);
+              setActive(`terminal:${floating.id}`);
+            }}
+            onClose={() => {
+              setFloats(false);
+              void client
+                .closeTerminal(project.id, floating.id)
+                .then(work.refresh)
+                .catch((e: Error) => setError(e.message));
+            }}
+            onEnded={() => void work.refresh()}
+            onAsk={(text) => onAsk(`From the terminal ${floating.title}:\n\n${text}\n\n`)}
+            onGive={(text) => onNew({ task: `From the terminal ${floating.title}:\n\n${text}\n\n` })}
+            onFail={(e) => setError(e.message)}
+          />
+        </Guard>
+      )}
       {asked && project && (
         <NewAgent
           client={client}
@@ -675,7 +1148,17 @@ function Workbench({ conn }: { conn: Connection }) {
           }}
           onStarted={(keys) => {
             setAsked(null);
-            void work.refresh().then(() => keys[0] && focus(keys[0]));
+            void work.refresh().then(() => {
+              // Started in this window, so it stays in it.
+              if (own && !own.whole && id)
+                setWindows((w) =>
+                  keys.reduce(
+                    (all, key) => moved(all, id, latest.current.every.find((t) => t.key === key) ?? { key }, here),
+                    w,
+                  ),
+                );
+              if (keys[0]) focus(keys[0]);
+            });
           }}
         />
       )}
@@ -689,6 +1172,7 @@ function Workbench({ conn }: { conn: Connection }) {
           onClose={() => setFinding(null)}
         />
       )}
+      <ListeningPill client={client} onSettings={() => openSettings("dictation")} />
       {dialog === "resources" && (
         <ResourcesDialog
           client={client}
@@ -702,7 +1186,8 @@ function Workbench({ conn }: { conn: Connection }) {
       {dialog === "secrets" && project && (
         <SecretsDialog client={client} project={project} onClose={() => setDialog(null)} />
       )}
-      <LeaveReminder client={client} />
+      {here === MAIN && <UpdateDialog client={client} />}
+      {here === MAIN ? <LeaveReminder client={client} /> : <CloseReminder />}
     </div>
   );
 }
@@ -737,23 +1222,18 @@ function SideRow({
   );
 }
 
-const ISLAND: [IslandMode, string][] = [
-  ["always", "Always"],
-  ["needs", "When something needs me"],
-  ["off", "Never"],
-];
-
 /** What is about this computer rather than one project. */
 function ComputerMenu({
   page,
   onPage,
   onDialog,
+  onSettings,
 }: {
   page: Page | null;
   onPage: (p: Page) => void;
   onDialog: (d: "report" | "resources") => void;
+  onSettings: () => void;
 }) {
-  const [mode, setMode] = useState<IslandMode>(() => readIslandMode(localStorage.getItem(ISLAND_MODE_KEY)));
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -761,12 +1241,12 @@ function ComputerMenu({
           type="button"
           className={cn(
             "flex h-8 w-full items-center gap-2.5 rounded-[8px] px-2 text-text-2 outline-none hover:bg-surface-3 hover:text-text-1 focus-visible:ring-2 focus-visible:ring-info/60",
-            (page === "sessions" || page === "providers") && "bg-surface-3 text-text-1",
+            page && HERE[page] && "bg-surface-3 text-text-1",
           )}
         >
           <Computer className="size-4" />
           <span className="flex-1 text-left">
-            {page === "sessions" ? "Sessions" : page === "providers" ? "Providers" : "This computer"}
+            {(page && HERE[page]) ?? "This computer"}
           </span>
           <ChevronDown className="size-3.5 text-text-3" />
         </button>
@@ -775,8 +1255,14 @@ function ComputerMenu({
         <DropdownMenuItem onSelect={() => onPage("providers")}>
           <PlugZap /> Providers
         </DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => onPage("mcp")}>
+          <Blocks /> MCP servers
+        </DropdownMenuItem>
         <DropdownMenuItem onSelect={() => onPage("sessions")}>
           <History /> Sessions
+        </DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => onPage("usage")}>
+          <ChartColumn /> Usage
         </DropdownMenuItem>
         <DropdownMenuItem onSelect={() => onDialog("resources")}>
           <Gauge /> Resources
@@ -785,19 +1271,10 @@ function ComputerMenu({
           <LifeBuoy /> Report a problem
         </DropdownMenuItem>
         <DropdownMenuSeparator />
-        <DropdownMenuLabel>Status island over other apps</DropdownMenuLabel>
-        {ISLAND.map(([m, label]) => (
-          <DropdownMenuChoice
-            key={m}
-            chosen={mode === m}
-            onSelect={() => {
-              localStorage.setItem(ISLAND_MODE_KEY, m);
-              setMode(m);
-            }}
-          >
-            {label}
-          </DropdownMenuChoice>
-        ))}
+        <DropdownMenuItem onSelect={onSettings}>
+          <Settings2 /> Settings
+          <kbd className="ml-auto font-mono text-[11px] text-text-3">{shortcut("settings")}</kbd>
+        </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   );

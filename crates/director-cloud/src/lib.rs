@@ -13,6 +13,7 @@ pub mod folder;
 pub mod forecast;
 pub mod host;
 pub mod jobs;
+pub mod load;
 pub mod provision;
 pub mod push;
 pub mod relay;

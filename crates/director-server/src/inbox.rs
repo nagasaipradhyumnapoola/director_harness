@@ -26,7 +26,7 @@ fn terminals(s: &AppState, projects: &[Project]) -> Vec<Entry> {
         let Some(p) = projects.iter().find(|p| p.id() == t.owner) else {
             continue;
         };
-        if t.kind != "agent" {
+        if t.kind != "agent" || t.asleep {
             continue;
         }
         let (kind, detail, at) = if let (true, Some(a)) = (t.running, &t.attention) {
@@ -71,6 +71,7 @@ async fn look(s: &AppState) -> Result<(Vec<Entry>, Settings), ApiError> {
     let all: Vec<Project> = families.iter().map(|(p, _)| p.clone()).collect();
     let mut more = terminals(s, &all);
     more.extend(lanes::ended(s, &all));
+    more.extend(chats::news(s, &all));
     let mut rows = Vec::new();
     for (p, own) in families {
         let mut tasks = Vec::new();

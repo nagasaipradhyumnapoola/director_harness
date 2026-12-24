@@ -69,3 +69,29 @@ export class Keyboard {
     return code === null ? null : send(code);
   }
 }
+
+const isMac = typeof navigator !== "undefined" && /^Mac/.test(navigator.platform);
+const isWindows = typeof navigator !== "undefined" && /^Win/.test(navigator.platform);
+
+/** What edits the line in a program, for keys that do so everywhere else on
+ *  this system and that a terminal would pass on as nothing, or as less. */
+export function lineKey(e: Pressed, on: { mac: boolean; posix: boolean }): string | null {
+  if (e.type !== "keydown" || e.isComposing || e.shiftKey) return null;
+  const only = (k: "ctrlKey" | "metaKey" | "altKey") =>
+    e[k] && [e.ctrlKey, e.metaKey, e.altKey].filter(Boolean).length === 1;
+  if (on.mac && only("metaKey")) {
+    const to: Record<string, string> = { ArrowLeft: "\x01", ArrowRight: "\x05", Backspace: "\x15", Delete: "\x0b" };
+    return to[e.key] ?? null;
+  }
+  if (on.mac && only("altKey")) return e.key === "Delete" ? "\x1bd" : null;
+  // The shells of Windows know these keys; others get a plain Backspace.
+  if (!on.mac && on.posix && only("ctrlKey"))
+    return e.key === "Backspace" ? "\x1b\x7f" : e.key === "Delete" ? "\x1bd" : null;
+  return null;
+}
+
+/** Where a terminal's program runs, as far as its keys go. */
+export const keysOf = (t: { host?: string; kind: string }) => ({
+  mac: isMac,
+  posix: !isWindows || !!t.host || t.kind === "wsl",
+});

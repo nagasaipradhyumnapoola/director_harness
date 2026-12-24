@@ -205,8 +205,27 @@ async fn a_machine_does_the_work(laptop: &mut Laptop, m: &Machine, relay: &str, 
     std::fs::write(&odd, &bytes).expect("write");
     let there = format!("{}/with 'odd' name $x.bin", m.dir);
     let here = laptop.home.join("back.bin");
+    let put = laptop
+        .json(&["host", "put", "box", odd.to_str().expect("path"), &there])
+        .await;
+    assert_eq!(put["path"], there.as_str(), "{put}");
+    // From the user's home, in folders that are made: the whole path is said.
+    let kept = laptop
+        .json(&[
+            "host",
+            "put",
+            "box",
+            odd.to_str().expect("path"),
+            ".director/dropped/t1/a.bin",
+        ])
+        .await;
+    let kept = kept["path"].as_str().expect("path").to_owned();
+    assert!(
+        kept.starts_with('/') && kept.ends_with("/.director/dropped/t1/a.bin"),
+        "{kept}"
+    );
     laptop
-        .ok(&["host", "put", "box", odd.to_str().expect("path"), &there])
+        .ok(&["host", "shell", "box", "--", "rm", "--", &kept])
         .await;
     laptop
         .ok(&["host", "get", "box", &there, here.to_str().expect("path")])
@@ -215,6 +234,7 @@ async fn a_machine_does_the_work(laptop: &mut Laptop, m: &Machine, relay: &str, 
     stays_inside(laptop, m).await;
     the_same_commands_here_and_there(laptop).await;
     git_says_what_changed(laptop).await;
+    a_terminal_there_is_measured(laptop).await;
     memory_is_limited_or_refused(laptop).await;
     a_recipe_is_checked_and_set_up(laptop, m).await;
     the_orchestrator_uses_the_machine(laptop, m).await;
@@ -465,6 +485,58 @@ async fn git_says_what_changed(laptop: &Laptop) {
     laptop
         .ok(&["host", "shell", "box", "--", "rm", "-rf", &dir])
         .await;
+}
+
+/// What a terminal's programs use there is known here, by its id.
+async fn a_terminal_there_is_measured(laptop: &Laptop) {
+    let mut c = laptop.command(&[
+        "host",
+        "shell",
+        "box",
+        "--",
+        "sh",
+        "-c",
+        "echo up; while :; do :; done",
+    ]);
+    c.env("DIRECTOR_TERMINAL", "beef02")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    let mut busy = c.spawn().expect("shell");
+    let mut seen = Value::Null;
+    for _ in 0..20 {
+        let (ok, out, err) = laptop.run(&["host", "--json", "load", "box"]).await;
+        assert!(ok, "{out} {err}");
+        seen = serde_json::from_str(&out).expect("json");
+        if seen["terminals"]["beef02"]["cpu"]
+            .as_f64()
+            .is_some_and(|c| c > 0.0)
+        {
+            break;
+        }
+    }
+    let u = &seen["terminals"]["beef02"];
+    assert!(u["memory"].as_u64().is_some_and(|m| m > 0), "{seen}");
+    assert!(u["cpu"].as_f64().is_some_and(|c| c > 0.0), "{seen}");
+    let c = &seen["computer"];
+    assert!(
+        c["memory_total"].as_u64() > c["memory_used"].as_u64(),
+        "{seen}"
+    );
+    let _ = laptop
+        .run(&[
+            "host",
+            "shell",
+            "box",
+            "--",
+            "sh",
+            "-c",
+            "for f in $(grep -l DIRECTOR_TERMINAL=beef02 /proc/[0-9]*/environ 2>/dev/null); do \
+             d=${f%/environ}; kill \"${d#/proc/}\"; done",
+        ])
+        .await;
+    let _ = busy.kill().await;
 }
 
 /// A terminal on the machine with a memory limit: held to it by a systemd
@@ -1208,6 +1280,54 @@ mod linux {
             dir: there.join("work/my app").display().to_string(),
         };
         a_machine_does_the_work(&mut laptop, &m, &relay, &admin).await;
+        its_conversations_are_found(&laptop, &there).await;
+    }
+
+    /// What the agents on a machine talked about is searched from here
+    /// (O-A15).
+    async fn its_conversations_are_found(laptop: &Laptop, there: &Path) {
+        let talks = there.join(".claude").join("projects").join("p");
+        std::fs::create_dir_all(&talks).expect("mkdir");
+        let one = |id: &str, text: &str| {
+            let v = serde_json::json!({"type": "user", "sessionId": id, "cwd": "/w",
+                "timestamp": "2026-12-24T10:00:00Z", "message": {"role": "user", "content": text}});
+            std::fs::write(talks.join(format!("{id}.jsonl")), format!("{v}\n")).expect("write");
+        };
+        one("far-1", "Mend the -- quoted 'parser'");
+        one("far-2", "Something else");
+        let all = laptop
+            .json(&["sessions", "--host", "box", "--json", "list"])
+            .await;
+        assert_eq!(all.as_array().map(Vec::len), Some(2), "{all}");
+        // `json` would put its flag behind what is searched for.
+        let found = laptop
+            .ok(&[
+                "sessions",
+                "--host",
+                "box",
+                "--json",
+                "search",
+                "--",
+                "-- quoted 'parser'",
+            ])
+            .await;
+        let found: Value = serde_json::from_str(found.trim()).expect("json");
+        assert_eq!(found[0]["reference"], "claude:far-1", "{found}");
+        let s = laptop
+            .json(&[
+                "sessions",
+                "--host",
+                "box",
+                "--json",
+                "show",
+                "claude:far-1",
+            ])
+            .await;
+        assert_eq!(s["summary"]["native_id"], "far-1", "{s}");
+        let (ok, _, why) = laptop
+            .run(&["sessions", "--host", "box", "import", "claude:far-1"])
+            .await;
+        assert!(!ok && why.contains("--host is for"), "{why}");
     }
 
     /// Stops sshd when the test ends, however it ends.

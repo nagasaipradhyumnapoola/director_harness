@@ -1,6 +1,6 @@
 import { useEffect, useId, useState } from "react";
 import { Input } from "@/components/ui/input";
-import type { Client } from "@/lib/api";
+import type { Client, Launcher } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
 /** The agent or model chosen last, for the next one. */
@@ -8,7 +8,7 @@ export const TARGET_KEY = "director.run.target";
 const TYPED_KEY = "director.models";
 const OTHER = "\u0000other";
 
-export type Known = { agents: { id: string; name: string }[]; models: string[]; seen: boolean };
+export type Known = { agents: Launcher[]; models: string[]; seen: boolean };
 
 /** Models that were typed in and used. */
 function typed(): string[] {

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { cpu, type LinkState, memory, memoryLimit, TerminalLink } from "./terminal";
+import { filesIn, cpu, type LinkState, memory, memoryLimit, TerminalLink } from "./terminal";
 
 type Fake = {
   after: number;
@@ -66,6 +66,19 @@ describe("a terminal's connection", () => {
     t.say({ type: "gap", at: 500 });
     expect(t.clears()).toBe(1);
     vi.useRealTimers();
+  });
+
+  it("takes files, but not the picture of a text", () => {
+    const item = (name: string, dir = false) => ({
+      kind: "file",
+      webkitGetAsEntry: () => ({ isDirectory: dir }),
+      getAsFile: () => ({ name }),
+    });
+    const given = (text: string, ...items: unknown[]) =>
+      filesIn({ getData: () => text, items } as unknown as DataTransfer).map((f) => f.name);
+    expect(given("", item("a.png"), item("src", true), { kind: "string" })).toEqual(["a.png"]);
+    expect(given("1\t2", item("cells.png"))).toEqual([]);
+    expect(filesIn(null)).toEqual([]);
   });
 
   it("does not fight another window for the terminal", () => {

@@ -131,6 +131,40 @@ async fn team_states(at: &Linear, key: &str) -> Result<(String, Vec<(String, Str
     ))
 }
 
+/// The states of all teams by name, as work goes through them.
+pub(crate) async fn columns(at: &Linear) -> Result<Vec<String>, Trouble> {
+    const WAY: [&str; 6] = [
+        "triage",
+        "backlog",
+        "unstarted",
+        "started",
+        "completed",
+        "canceled",
+    ];
+    let v = ask(
+        at,
+        "query { workflowStates(first: 250) { nodes { name type position } } }",
+        json!({}),
+    )
+    .await?;
+    let all = v["workflowStates"]["nodes"]
+        .as_array()
+        .into_iter()
+        .flatten();
+    let mut all: Vec<(usize, f64, String)> = all
+        .filter_map(|s| {
+            let of = s["type"].as_str().unwrap_or_default();
+            Some((
+                WAY.iter().position(|t| *t == of).unwrap_or(WAY.len()),
+                s["position"].as_f64().unwrap_or(0.0),
+                s["name"].as_str()?.to_owned(),
+            ))
+        })
+        .collect();
+    all.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    Ok(crate::issues::once(all.into_iter().map(|(.., n)| n)))
+}
+
 pub(crate) async fn states(at: &Linear, key: &str) -> Result<Vec<String>, Trouble> {
     Ok(team_states(at, key)
         .await?

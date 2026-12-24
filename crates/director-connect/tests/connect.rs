@@ -410,6 +410,24 @@ async fn a_project_in_a_subfolder_sees_new_files_and_many_at_once() {
         Some(b"one\n".to_vec())
     );
     assert_eq!(git.blob("new.txt", false).await.expect("blob"), None);
+    // Who wrote what: the commit before, and what is not committed yet.
+    sh(&app, &["commit", "-qm", "two | in a row", "--", "x.txt"]);
+    write(&app, "x.txt", "new\ntwo\nlast\n");
+    let b = git.blame("x.txt").await.expect("blame");
+    let who: Vec<_> = b
+        .iter()
+        .map(|b| (b.line, b.lines, b.commit.is_some(), b.summary.as_str()))
+        .collect();
+    assert_eq!(
+        who,
+        [
+            (1, 1, false, ""),
+            (2, 1, true, "two | in a row"),
+            (3, 1, false, "")
+        ]
+    );
+    assert!(b[1].at.is_some() && !b[1].by.is_empty() && b[0].at.is_none());
+    assert!(git.blame("new.txt").await.is_err(), "git does not know it");
 
     // A name that looks like a pattern is still only that file.
     for n in ["a[1].txt", "a1.txt"] {
@@ -547,6 +565,9 @@ async fn a_pull_request_shows_its_checks_and_limits_are_explained() {
         ])
         .to_string(),
     );
+    assert!(!calls(&bin).contains("--state=all"));
+    assert_eq!(f.latest().await.expect("latest").len(), 2);
+    assert!(calls(&bin).contains("--state=all"), "merged ones too");
     let all = f.pulls().await.expect("pulls");
     let order: Vec<u64> = stack(&all, "y").iter().map(|p| p.number).collect();
     assert_eq!(order, [7, 8]);
@@ -569,10 +590,31 @@ async fn a_pull_request_shows_its_checks_and_limits_are_explained() {
     write(
         &bin,
         "project_item-list.json",
-        &json!({"items": [{"title": "Card", "status": "Doing", "content": {"url": "u"}}]})
+        &json!({"items": [{"id": "PVTI_1", "title": "Card", "status": "Doing", "content": {"url": "u"}}]})
             .to_string(),
     );
-    assert_eq!(f.cards("@me", 1).await.expect("cards")[0].status, "Doing");
+    let c = f.cards("@me", 1).await.expect("cards").remove(0);
+    assert_eq!((c.id.as_str(), c.status.as_str()), ("PVTI_1", "Doing"));
+    write(
+        &bin,
+        "project_field-list.json",
+        &json!({"fields": [{"id": "F0", "name": "Title"}, {"id": "F1", "name": "Status",
+            "options": [{"id": "o1", "name": "Doing"}, {"id": "o2", "name": "All done"}]}]})
+        .to_string(),
+    );
+    write(&bin, "project_view.json", r#"{"id": "PVT_1"}"#);
+    let (field, columns) = f.columns("@me", 1).await.expect("columns");
+    assert_eq!(
+        (field.as_str(), columns[1].name.as_str()),
+        ("F1", "All done")
+    );
+    f.move_card("@me", 1, "PVTI_1", "all done")
+        .await
+        .expect("move");
+    let moved = "project item-edit --id PVTI_1 --project-id PVT_1 --field-id F1 --single-select-option-id o2";
+    assert!(calls(&bin).contains(moved));
+    assert!(f.move_card("@me", 1, "PVTI_1", "Nope").await.is_err());
+    assert!(f.move_card("@me", 1, "--web", "Doing").await.is_err());
 
     // Out of allowance: said so, with when it is back.
     write(
@@ -670,6 +712,10 @@ async fn linear(State(seen): State<Seen>, h: HeaderMap, Json(b): Json<Value>) ->
         json!({"issueUpdate": {"success": true}})
     } else if q.contains("commentCreate") {
         json!({"commentCreate": {"success": true}})
+    } else if q.contains("workflowStates") {
+        let s = |name: &str, of: &str, at: f64| json!({"name": name, "type": of, "position": at});
+        json!({"workflowStates": {"nodes": [s("Done", "completed", 0.0), s("Review", "started", 2.0),
+            s("Doing", "started", 1.0), s("Todo", "unstarted", 9.0), s("Done", "completed", 0.0)]}})
     } else if q.contains("states") {
         json!({"issue": {"id": "uuid-1", "team": {"states": {"nodes": [
             {"id": "s2", "name": "Done", "position": 2.0}, {"id": "s1", "name": "Todo", "position": 1.0}]}}}})
@@ -721,6 +767,17 @@ async fn linear_and_jira_issues_are_listed_moved_and_commented() {
             get(jira_moves).post(jira_write),
         )
         .route("/rest/api/2/issue/{key}/comment", post(jira_write))
+        .route(
+            "/rest/api/2/status",
+            get(async || {
+                let s = |n: &str, c: &str| json!({"name": n, "statusCategory": {"key": c}});
+                Json(json!([
+                    s("Done", "done"),
+                    s("Open", "new"),
+                    s("Busy", "indeterminate")
+                ]))
+            }),
+        )
         .with_state(seen.clone());
     let l = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -766,6 +823,10 @@ async fn linear_and_jira_issues_are_listed_moved_and_commented() {
             i.states(Tracker::Linear, "ENG-1").await.expect("states"),
             ["Todo", "Done"]
         );
+        let way = i.columns(Tracker::Linear).await.expect("columns");
+        assert_eq!(way, ["Todo", "Doing", "Review", "Done"]);
+        let way = i.columns(Tracker::Jira).await.expect("columns");
+        assert_eq!(way, ["Open", "Busy", "Done"]);
         i.move_to(Tracker::Linear, "ENG-1", "done")
             .await
             .expect("move");

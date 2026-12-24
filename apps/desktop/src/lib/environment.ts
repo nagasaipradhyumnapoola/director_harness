@@ -7,7 +7,7 @@ export function machineNeeds(r: Recipe): string[] {
   const os: Record<string, string> = { linux: "Linux", macos: "macOS", windows: "Windows" };
   if (r.os.length) out.push(r.os.map((o) => os[o] ?? o).join(" or "));
   if (r.arch.length) out.push(r.arch.join(" or "));
-  if (r.cpus) out.push(`${r.cpus} ${r.cpus === 1 ? "processor" : "processors"}`);
+  if (r.cpus) out.push(r.cpus === 1 ? "1 processor" : `${r.cpus} processors`);
   if (r.memory_mb) out.push(`${size(r.memory_mb)} memory`);
   if (r.disk_mb) out.push(`${size(r.disk_mb)} free disk`);
   if (r.gpu) out.push("an NVIDIA GPU");

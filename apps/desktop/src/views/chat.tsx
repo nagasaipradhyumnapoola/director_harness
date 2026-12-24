@@ -8,6 +8,7 @@ import { WhoField, remember, useKnown } from "@/components/who";
 import type { Client, Handoff, Project, Thread, ThreadSummary } from "@/lib/api";
 import { ago } from "@/lib/format";
 import { cn } from "@/lib/utils";
+import { MicButton } from "@/views/dictation";
 
 const MODEL_KEY = "director.advisor.model";
 
@@ -271,6 +272,7 @@ export function ChatView({
             <Textarea
               ref={box}
               rows={3}
+              className="min-w-0 shrink"
               value={draft}
               placeholder="Ask the Advisor. Ctrl+Enter to send."
               onChange={(e) => setDraft(e.target.value)}
@@ -278,6 +280,7 @@ export function ChatView({
                 if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) void ask();
               }}
             />
+            <MicButton field={box} />
             <Button variant="default" size="icon" onClick={() => void ask()} disabled={busy} aria-label="Send">
               <Send />
             </Button>

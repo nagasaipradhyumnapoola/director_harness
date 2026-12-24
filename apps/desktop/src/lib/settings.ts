@@ -1,0 +1,233 @@
+/** Every setting there is, by what one wants to do (row O-J03). A setting
+ *  that is made where it is used stays there, and the page leads to it. */
+
+/** Where else in the app settings are. */
+export type Place =
+  | "new"
+  | "agents"
+  | "files"
+  | "bots"
+  | "cloud"
+  | "environment"
+  | "inbox"
+  | "providers"
+  | "mcp"
+  | "resources"
+  | "secrets"
+  | "report";
+
+export type Setting = {
+  id: string;
+  name: string;
+  about: string;
+  /** What else somebody may call it. */
+  words?: string;
+  /** Where it is, when not on the page itself. */
+  at?: Place;
+};
+export type Section = { id: string; name: string; settings: Setting[] };
+
+export const SECTIONS: Section[] = [
+  {
+    id: "app",
+    name: "This app",
+    settings: [
+      {
+        id: "language",
+        name: "Language",
+        about: "What agents, programs and Director itself report stays as they say it.",
+        words: "translation interface english español idioma lengua langue sprache lingua língua taal dil язык 语言 語言 言語 언어",
+      },
+      {
+        id: "island",
+        name: "Status island over other apps",
+        about: "The black capsule at the top of the screen that shows how agents do.",
+        words: "overlay always on top capsule notch",
+      },
+      {
+        id: "updates",
+        name: "Updates",
+        about: "Which new versions of Director it tells you of.",
+        words: "upgrade version release candidate beta automatic newest",
+      },
+      {
+        id: "report",
+        name: "Report a problem",
+        about: "Collects what went wrong, without your names and keys.",
+        words: "help support bug logs version",
+        at: "report",
+      },
+    ],
+  },
+  {
+    id: "terminals",
+    name: "Terminals",
+    settings: [
+      {
+        id: "look",
+        name: "How terminals look",
+        about: "For every terminal on this computer, at once.",
+        words: "theme colours colors font text size contrast appearance ghostty warp dark",
+      },
+      {
+        id: "sleep",
+        name: "Put waiting agents to sleep",
+        about: "After how long, to free their memory.",
+        words: "hibernate hibernation idle ram",
+        at: "resources",
+      },
+      {
+        id: "shell",
+        name: "Shell and memory limit",
+        about: "Chosen for each terminal as it is opened. The shell is kept for the next one.",
+        words: "powershell bash cmd wsl administrator sudo ram",
+        at: "new",
+      },
+    ],
+  },
+  {
+    id: "agents",
+    name: "Agents",
+    settings: [
+      {
+        id: "how",
+        name: "Model, account and what an agent may do",
+        about: "Chosen as an agent is started, and kept for the next one of its kind.",
+        words: "permissions yolo sandbox default codex claude gemini server wsl team",
+        at: "new",
+      },
+      {
+        id: "providers",
+        name: "Providers and keys",
+        about: "The models Director itself works with.",
+        words: "api key anthropic openai ollama lm studio local model",
+        at: "providers",
+      },
+      {
+        id: "mcp",
+        name: "MCP servers",
+        about: "Tools that every agent gets.",
+        words: "tools connectors sign in",
+        at: "mcp",
+      },
+      {
+        id: "secrets",
+        name: "Secrets",
+        about: "Values the project's commands get, by name.",
+        words: "environment variables password token",
+        at: "secrets",
+      },
+      {
+        id: "team",
+        name: "Orchestrator and RSI",
+        about: "Their models, checks and limits are in the menu of their tiles.",
+        words: "workers budget goal measure cycle",
+        at: "agents",
+      },
+      {
+        id: "bots",
+        name: "Bots, schedules and chat services",
+        about: "Who answers in Telegram, Slack or Discord, and what runs by the clock.",
+        words: "automation webhook cron",
+        at: "bots",
+      },
+    ],
+  },
+  {
+    id: "telling",
+    name: "Notifications",
+    settings: [
+      {
+        id: "notify",
+        name: "What you are told, and with a sound",
+        about: "In the Inbox, under Notify me. A project can be made silent there too.",
+        words: "notifications alerts mute quiet badge ping",
+        at: "inbox",
+      },
+    ],
+  },
+  {
+    id: "files",
+    name: "Files",
+    settings: [
+      {
+        id: "editor",
+        name: "Saving, formatting and long lines",
+        about: "In the menu of an open file.",
+        words: "editor autosave auto save format wrap markdown prettier",
+        at: "files",
+      },
+    ],
+  },
+  {
+    id: "machines",
+    name: "Machines",
+    settings: [
+      {
+        id: "machines",
+        name: "Machines, storage and your phone",
+        about: "What work can run on, and where versions of a project are kept.",
+        words: "ssh remote host server cloud relay sync mobile hetzner digitalocean",
+        at: "cloud",
+      },
+      {
+        id: "recipe",
+        name: "What the project needs to run",
+        about: "Tools, ports and commands that set up any computer for it.",
+        words: "environment recipe setup docker devcontainer",
+        at: "environment",
+      },
+    ],
+  },
+  {
+    id: "talking",
+    name: "Dictation",
+    settings: [
+      {
+        id: "dictation",
+        name: "Speak instead of typing",
+        about: "Heard by a model on this computer. No sound and no text leaves it, and nothing is sent off by itself.",
+        words: "dictation voice speech microphone whisper language model talk",
+      },
+    ],
+  },
+  {
+    id: "plugins",
+    name: "Plugins",
+    settings: [
+      {
+        id: "plugins",
+        name: "Plugins",
+        about: "Views, commands and terminal themes that others wrote. Their pages get only what you agree to.",
+        words: "extensions addons add-ons install theme panel",
+      },
+    ],
+  },
+  {
+    id: "shortcuts",
+    name: "Shortcuts",
+    settings: [
+      {
+        id: "keys",
+        name: "Keyboard shortcuts",
+        about: "Click one to press others. In a terminal, Ctrl with a letter stays with its program.",
+        words: "keys keybindings hotkeys",
+      },
+    ],
+  },
+];
+
+const plain = (s: string) => s.toLowerCase().normalize("NFD").replace(/\p{M}/gu, "");
+
+/** The settings that have every word of `q` in them, in their sections. */
+export function findSettings(q: string, all: Section[] = SECTIONS): Section[] {
+  const words = plain(q).split(/\s+/).filter(Boolean);
+  if (!words.length) return all;
+  return all.flatMap((s) => {
+    const settings = s.settings.filter((x) => {
+      const text = plain(`${s.name} ${x.name} ${x.about} ${x.words ?? ""}`);
+      return words.every((w) => text.includes(w));
+    });
+    return settings.length ? [{ ...s, settings }] : [];
+  });
+}

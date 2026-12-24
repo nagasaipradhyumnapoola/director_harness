@@ -101,7 +101,7 @@ pub(super) fn ended(s: &AppState, projects: &[Project]) -> Vec<Entry> {
 }
 
 /// The project the user has of `repo`.
-fn of_repo(s: &AppState, repo: &Path) -> Result<Project, ApiError> {
+pub(super) fn of_repo(s: &AppState, repo: &Path) -> Result<Project, ApiError> {
     let dir = director_core::home::project_state_dir(&s.0.home, repo);
     let id = dir.file_name().map(|n| n.to_string_lossy().into_owned());
     project(s, &id.unwrap_or_default())
@@ -116,7 +116,8 @@ pub(super) fn all_of(s: &AppState, p: &Project, name: &str) -> Result<Vec<Projec
     }
 }
 
-fn lead(s: &AppState, p: &Project, name: &str) -> Result<Project, ApiError> {
+/// The project that leads work in `name`.
+pub(super) fn lead(s: &AppState, p: &Project, name: &str) -> Result<Project, ApiError> {
     let all = all_of(s, p, name)?;
     Ok(all.into_iter().next().unwrap_or_else(|| p.clone()))
 }
@@ -364,6 +365,7 @@ async fn remove(
             .filter(|t| t.running && t.kind != terminal::BESIDE)
             .any(|t| t.owner == id && t.place.as_deref() == Some(&name))
             || runs::busy_in(&s, &id, &name)
+            || chats::places(&s, &id).contains(&name)
         {
             return Err(ApiError(
                 StatusCode::CONFLICT,
@@ -373,12 +375,16 @@ async fn remove(
     }
     for p in &all {
         terminal::end_beside(&s, p, &name).await;
+        // While one is in the folder, Windows does not let it go.
+        chats::rest_in(&s, &p.id(), &name).await;
     }
     let r = worktrees::remove(&s.0.home, &p.repo, &name, false, b.force)
         .await
         .map_err(ApiError::bad)?;
     for p in &all {
         forget(&s, p, &name);
+        asleep::forget_in(&s, &p.id(), &name);
+        chats::close_in(&s, &p.id(), &name).await;
     }
     Ok(Json(json!(r)))
 }
@@ -510,7 +516,10 @@ pub(super) async fn bring_in(s: AppState, p: Project, name: String, message: Opt
             ),
         };
         let its = s.0.terminals.list().into_iter().find(|t| {
-            t.running && t.kind == "agent" && t.owner == p.id() && t.place.as_ref() == Some(&name)
+            (t.running || t.asleep)
+                && t.kind == "agent"
+                && t.owner == p.id()
+                && t.place.as_ref() == Some(&name)
         });
         let before = lanes.head(&name).await.ok();
         // What it is asked to merge.
@@ -518,6 +527,26 @@ pub(super) async fn bring_in(s: AppState, p: Project, name: String, message: Opt
             Ok(n) => n,
             Err(t) => return set(&s, &p, &name, "stopped", t.to_string()),
         };
+        // One that talks in the app is asked there, where the user sees it.
+        if its.is_none()
+            && asked < ASKS
+            && let Some(chat) = chats::last_in(&s, &p.id(), &name)
+        {
+            asked += 1;
+            let d = format!("{detail}. Its agent is bringing it up to date");
+            set(&s, &p, &name, "asked", d);
+            let done = chats::ask(&chat, prompt.clone(), ANSWER).await;
+            let settled = matches!(lanes.ready(&name, &newest).await, Ok(Some(_)));
+            if done && (phase == "failed" || settled) {
+                if phase == "clash" {
+                    asked = 0;
+                }
+                set(&s, &p, &name, "landing", "Trying again".into());
+                continue;
+            }
+            let d = format!("{detail}. Its agent did not settle it");
+            return put(&s, &p, &name, phase, d, Some(prompt));
+        }
         // One that works without a terminal is asked in a run of its own.
         if its.is_none()
             && asked < ASKS
@@ -541,6 +570,10 @@ pub(super) async fn bring_in(s: AppState, p: Project, name: String, message: Opt
             return put(&s, &p, &name, phase, d, Some(prompt));
         }
         let told = match &its {
+            Some(t) if asked < ASKS && t.asleep => {
+                let size = director_terminal::Size::default();
+                asleep::wake(&s, &t.id, size, Some(&prompt)).await.is_ok()
+            }
             Some(t) if asked < ASKS => s.0.terminals.say(&t.id, &prompt).await.is_ok(),
             _ => false,
         };
@@ -610,6 +643,7 @@ pub(super) async fn neighbours(s: &AppState, p: &Project, but: &str) -> Option<S
         repo: &p.repo,
     };
     let mut busy = runs::places(s, &p.id());
+    busy.extend(chats::places(s, &p.id()));
     busy.extend(
         s.0.terminals
             .list()

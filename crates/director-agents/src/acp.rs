@@ -410,19 +410,7 @@ impl<'a> Driver<'a> {
         // Check every path either source mentions.
         let mut paths = location_paths(tc);
         paths.extend(known.map(|(_, l)| l.clone()).unwrap_or_default());
-        let allow = match self.permissions {
-            AgentPermissions::Full => true,
-            AgentPermissions::Edits | AgentPermissions::ReadOnly => {
-                let kinds = if self.permissions == AgentPermissions::ReadOnly {
-                    READ_KINDS
-                } else {
-                    EDIT_KINDS
-                };
-                kinds.contains(&kind)
-                    && (PATHLESS_KINDS.contains(&kind) || !paths.is_empty())
-                    && paths.iter().all(|path| self.ws.resolve(path).is_ok())
-            }
-        };
+        let allow = may(self.permissions, self.ws, kind, &paths);
         // `Edits` approves one call at a time, never "always".
         let wanted: &[&str] = match (allow, self.permissions) {
             (true, AgentPermissions::Full) => &["allow_once", "allow_always"],
@@ -494,7 +482,19 @@ impl<'a> Driver<'a> {
     }
 }
 
-fn location_paths(v: &Value) -> Vec<String> {
+/// Whether a tool call of this kind, on these paths, is allowed beforehand.
+pub(crate) fn may(p: AgentPermissions, ws: &Workspace, kind: &str, paths: &[String]) -> bool {
+    let kinds = match p {
+        AgentPermissions::Full => return true,
+        AgentPermissions::Edits => EDIT_KINDS,
+        AgentPermissions::ReadOnly => READ_KINDS,
+    };
+    kinds.contains(&kind)
+        && (PATHLESS_KINDS.contains(&kind) || !paths.is_empty())
+        && paths.iter().all(|path| ws.resolve(path).is_ok())
+}
+
+pub(crate) fn location_paths(v: &Value) -> Vec<String> {
     v["locations"]
         .as_array()
         .map(|a| {

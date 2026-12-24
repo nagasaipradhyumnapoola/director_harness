@@ -7,6 +7,7 @@ mod bots_cmd;
 mod cloud_cmd;
 mod commands_cmd;
 mod costs_cmd;
+mod dictation_cmd;
 mod environment_cmd;
 mod eval_cmd;
 mod files_cmd;
@@ -17,15 +18,19 @@ mod machine_ends;
 mod mcp_cmd;
 mod memory_cmd;
 mod orchestrate_cmd;
+mod plugins_cmd;
 mod profiles_cmd;
 mod providers_cmd;
 mod review_cmd;
 mod rsi_cmd;
+mod said_cmd;
 mod secrets_cmd;
 mod service_cmd;
 mod sessions_cmd;
 mod skills_cmd;
+mod team_cmd;
 mod update_cmd;
+mod usage_cmd;
 mod verified_sync;
 mod versions_cmd;
 mod worker_cmd;
@@ -116,8 +121,9 @@ enum Command {
     /// Project Advisor: a read-only conversation about the project; what it
     /// proposes happens only when you apply it.
     Advisor(advisor_cmd::AdvisorArgs),
-    /// Agent session history: find, search, import and resume Claude Code
-    /// and Codex sessions with their original model.
+    /// Agent session history: find, search, import and resume the sessions
+    /// of Claude Code, Codex and Gemini CLI with their original model, here
+    /// or with --host on one of your machines.
     Sessions(sessions_cmd::SessionsArgs),
     /// Execution profiles: list, show, and results per profile and task kind.
     Profiles(profiles_cmd::ProfilesArgs),
@@ -153,6 +159,9 @@ enum Command {
     Environment(environment_cmd::EnvironmentArgs),
     /// What this month costs so far, and is likely to cost by its end.
     Costs(costs_cmd::CostsArgs),
+    /// What the agent CLIs on this computer used, and how much of their
+    /// accounts' limits is gone.
+    Usage(usage_cmd::UsageArgs),
     /// The project's files, here or with --host on one of your machines.
     Files(files_cmd::FilesArgs),
     /// Leave a line on your own tile in the desktop app: agents say with it
@@ -160,6 +169,19 @@ enum Command {
     Note {
         /// The line; without it, the one that is there goes.
         text: Vec<String>,
+    },
+    /// What the hooks of an agent in a terminal of Director's call
+    /// (ADR-068).
+    #[command(hide = true, disable_help_flag = true)]
+    AgentSaid {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Stands in for tmux where an agent has a team (ADR-067).
+    #[command(hide = true, disable_help_flag = true)]
+    Tmux {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
     },
     /// A command or a shell in the project's folder, here or with --host.
     Terminal(files_cmd::TerminalArgs),
@@ -178,6 +200,10 @@ enum Command {
     Rsi(rsi_cmd::RsiArgs),
     /// Installs a newer release, checked against its published checksums.
     Update(update_cmd::UpdateArgs),
+    /// Speech to text on this computer; nothing that is said leaves it.
+    Dictation(dictation_cmd::DictationArgs),
+    /// Plugins: views, commands and terminal themes that others wrote.
+    Plugins(plugins_cmd::PluginsArgs),
     /// MCP servers added once, for every agent.
     Mcp(mcp_cmd::McpArgs),
     /// The project's Git: status, staging, commits, push, conflicts.
@@ -520,6 +546,12 @@ async fn run_command() -> ExitCode {
         Command::Environment(args) => environment_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
         Command::Costs(args) => costs_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
         Command::Files(args) => files_cmd::files(args).await.map(|()| ExitCode::SUCCESS),
+        Command::Usage(args) => usage_cmd::run(&args).map(|()| ExitCode::SUCCESS),
+        Command::AgentSaid { args } => {
+            said_cmd::run(args).await;
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Tmux { args } => team_cmd::run(args).await,
         Command::Note { text } => note(&text.join(" ")).map(|()| ExitCode::SUCCESS),
         Command::Terminal(args) => files_cmd::terminal(args).await.map(|()| ExitCode::SUCCESS),
         Command::Ports(args) => files_cmd::ports(args).await.map(|()| ExitCode::SUCCESS),
@@ -529,7 +561,9 @@ async fn run_command() -> ExitCode {
         Command::Commands(args) => commands_cmd::run(args).await,
         Command::Rsi(args) => rsi_cmd::run(args).await,
         Command::Update(args) => update_cmd::run(args).await,
-        Command::Mcp(args) => mcp_cmd::run(args).map(|()| ExitCode::SUCCESS),
+        Command::Plugins(args) => plugins_cmd::run(args).map(|()| ExitCode::SUCCESS),
+        Command::Dictation(args) => dictation_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
+        Command::Mcp(args) => mcp_cmd::run(args).await,
         Command::Git(args) => review_cmd::git(args).await.map(|()| ExitCode::SUCCESS),
         Command::Pr(args) => review_cmd::pr(args).await.map(|()| ExitCode::SUCCESS),
         Command::Issues(args) => review_cmd::issues(args).await.map(|()| ExitCode::SUCCESS),
@@ -1010,21 +1044,29 @@ async fn run(mut args: RunArgs) -> Result<ExitCode> {
         (None, Some((spec, exe, transport))) => {
             // What the user chose for this agent, unless this run says.
             let home = director_core::home::director_home();
-            let (chosen, env, mcp) = match &home {
+            let (model, chosen, env, mcp) = match &home {
                 Some(h) => (
+                    director_agents::settings::model(h, spec.id).map_err(anyhow::Error::msg)?,
                     director_agents::settings::permissions(h, spec.id)
                         .map_err(anyhow::Error::msg)?,
                     director_agents::settings::launch_env(h, spec.id)
                         .map_err(anyhow::Error::msg)?,
-                    Some(director_agents::mcp::load(h).map_err(anyhow::Error::msg)?),
+                    Some({
+                        let all = director_agents::mcp::load(h).map_err(anyhow::Error::msg)?;
+                        let to = director_agents::mcp::To {
+                            agent: spec.id,
+                            project: Some(&mcp_cmd::project_of(h, &repo)),
+                        };
+                        all.given(&std::env::current_exe()?, h, to)
+                    }),
                 ),
-                None => (None, Vec::new(), None),
+                None => (None, None, Vec::new(), None),
             };
             Backend::External {
                 spec,
                 exe,
                 transport,
-                model: args.agent_model.clone(),
+                model: args.agent_model.clone().or(model),
                 session: args.agent_session.clone(),
                 permissions: match args.agent_permissions {
                     _ if args.read_only => AgentPermissions::ReadOnly,

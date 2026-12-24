@@ -2,6 +2,8 @@
 // carries the per-install token; the stream passes it as a WebSocket
 // subprotocol because browsers cannot set headers on one.
 
+import type { ChatAct, ChatHead } from "./chat";
+
 export type Bucket = "needs_you" | "problem" | "done" | "working";
 
 export interface Project {
@@ -70,8 +72,14 @@ export interface Handoff {
   text: string;
 }
 /** An agent at work or lately, in any project (ADR-060). */
+export interface PullState {
+  number: number;
+  title: string;
+  url: string;
+  state: "open" | "draft" | "merged" | "closed";
+}
 export interface AgentNow {
-  kind: "terminal" | "task" | "bot" | "orchestrator" | "rsi";
+  kind: "terminal" | "chat" | "task" | "bot" | "orchestrator" | "rsi";
   id: string;
   project: string;
   project_name: string;
@@ -112,8 +120,8 @@ export interface InboxEntry {
   project: string;
   project_name: string;
   kind: "needs_you" | "problem" | "done";
-  source: "task" | "bot" | "automation" | "terminal" | "workspace";
-  /** The task, bot, automation, terminal or workspace it is about. */
+  source: "task" | "bot" | "automation" | "terminal" | "chat" | "workspace";
+  /** The task, bot, automation, terminal, chat or workspace it is about. */
   of: string;
   bot: string | null;
   title: string;
@@ -229,8 +237,12 @@ export interface Agent {
 }
 
 export interface SessionSummary {
-  harness: "claude_code" | "codex" | null;
+  harness: "claude_code" | "codex" | "gemini" | null;
   native_id: string;
+  /** The session that started it, when it is a subagent's. */
+  parent?: string;
+  /** What kind of subagent it is. */
+  agent?: string;
   title?: string;
   cwd?: string;
   git_branch?: string;
@@ -243,13 +255,74 @@ export interface SessionSummary {
   path: string;
 }
 
+/** A conversation as its agent lists it. */
+export interface PastChat {
+  id: string;
+  title: string | null;
+  folder: string;
+  at: string | null;
+  project: { id: string; name: string } | null;
+}
+
 export interface SessionRow {
+  /** Whose folder it was in; machines of the user's do not say. */
+  project?: { id: string; name: string } | null;
   reference: string;
   summary: SessionSummary;
   imported: boolean;
 }
 
+export interface SessionTurn {
+  role: "user" | "assistant" | "tool" | "tool_result";
+  text: string;
+  tool?: string;
+  at?: string;
+}
+
+export interface SessionDetail {
+  session: { summary: SessionSummary; turns: SessionTurn[]; files: string[] };
+  /** The agents it started. */
+  subagents: { reference: string; summary: SessionSummary }[];
+  continuation: Continuation;
+}
+
+/** One limit of an account, and how much of it is gone. */
+export interface LimitWindow {
+  minutes: number;
+  used_percent: number;
+  /** Seconds since 1970. */
+  resets_at?: number;
+}
+export interface AccountLimits {
+  agent: string;
+  account?: string;
+  windows: LimitWindow[];
+  plan?: string;
+  credits?: string;
+  /** When the agent said so. */
+  at: string;
+}
+export interface AgentUse {
+  agent: string;
+  account?: string;
+  day: string;
+  model: string;
+  tokens: { input: number; output: number; cached: number; kept: number };
+  /** The name its price is kept under. */
+  price_of: string | null;
+  price: ModelPrice | null;
+  cost_usd: number | null;
+}
+export interface UsageReport {
+  since: string;
+  now: string;
+  used: AgentUse[];
+  limits: AccountLimits[];
+}
+
 export type Continuation =
+  /** On another machine, with this command there. */
+  | { kind: "there"; command: string | null }
   | { kind: "native"; exe: string; args: string[]; cwd: string | null; model_pinned: boolean; notes: string[] }
   | { kind: "reconstructed"; reason: string };
 
@@ -667,6 +740,7 @@ export type Managed = {
     cloud: boolean | null;
     hosts: boolean | null;
     chat_services: boolean | null;
+    plugins?: boolean | null;
     contact: string | null;
   };
   /** Why the policy cannot be used; nothing works until it can. */
@@ -693,7 +767,9 @@ export type TerminalInfo = {
   owner: string;
   title: string;
   /** One "beside" came with its workspace and ends with it. */
-  kind: "shell" | "agent" | "setup" | "beside";
+  kind: "shell" | "agent" | "setup" | "beside" | "wsl";
+  /** The machine it is on; this computer without one. */
+  host?: string;
   started_at: string;
   running: boolean;
   exit_code: number | null;
@@ -708,16 +784,57 @@ export type TerminalInfo = {
   place?: string;
   /** It rang or asked for the user since they last typed. */
   attention?: { at: string; text: string };
+  /** It may start others, each with a terminal of its own. */
+  team?: boolean;
+  /** The terminal of the agent that started it. */
+  lead?: string;
+  /** The agent in it, by its id. */
+  agent?: string;
+  /** What the agent calls the conversation in it. */
+  session?: string;
+  /** The Linux of this computer's WSL it runs in. */
+  inside?: string;
+  /** The user chose something else for the agent since it was started. */
+  news?: boolean;
+  /** What the agent last said of itself; nothing when it cannot. */
+  stage?: "working" | "done";
+  /** Its program was ended to free memory, and goes on when it is woken. */
+  asleep?: boolean;
+  /** How often it was woken: each time its output starts anew. */
+  woken?: number;
 };
 /** What a terminal's programs use together. */
 export type Usage = { memory: number; cpu: number; processes: number };
 export type Load = {
   terminals: Record<string, Usage>;
   computer: { memory_total: number; memory_used: number };
+  /** The machines and WSLs terminals are on, once they were asked. */
+  machines: Record<string, { memory_total: number; memory_used: number } | { error: string }>;
+};
+/** How an agent starts, as far as it can be told. */
+export type AgentHow = {
+  /** Its usual one, without it. */
+  model?: string;
+  permissions?: "ask" | "edits" | "full";
+  account?: string;
+  /** Its terminals use one background server together. */
+  shared_server?: boolean;
+};
+export type Launcher = {
+  id: string;
+  name: string;
+  installed: boolean;
+  /** What it can be told, the accounts there are, and what is chosen now. */
+  can: { model: boolean; edits: boolean; full: boolean; shared: boolean; accounts: string[]; now: AgentHow };
+  /** It can be talked to in the app; `install` is what that takes first. */
+  chat: { ready: boolean; install: string | null } | null;
 };
 export type Launchers = {
   shells: { id: string; name: string }[];
-  agents: { id: string; name: string; installed: boolean }[];
+  agents: Launcher[];
+  /** Whether a shell can be opened as administrator; "off" when only the
+   *  settings of Windows are in the way. */
+  admin: "ready" | "off" | "none";
 };
 /** A command or agent launch saved by project (ADR-047). */
 export type QuickCommand = {
@@ -733,6 +850,11 @@ export type NewTerminal = {
   command?: string;
   agent?: string;
   prompt?: string;
+  /** The agent's; an empty one is its usual one. */
+  model?: string;
+  permissions?: AgentHow["permissions"];
+  /** It may start others, each with a terminal of its own. */
+  team?: boolean;
   /** A machine's name; this computer without it. */
   host?: string;
   /** The recipe's setup instead of a shell, on a machine or here. */
@@ -745,6 +867,8 @@ export type NewTerminal = {
   together?: string[];
   /** The most memory its programs may use together. */
   memory_mb?: number;
+  /** With the rights of an administrator, which Windows asks about. */
+  admin?: boolean;
   cols: number;
   rows: number;
 };
@@ -818,7 +942,21 @@ export type GitView = {
   };
   issue: { tracker: Tracker; key: string; title: string; url: string } | null;
   host: "github" | "gitlab" | null;
+  /** Whose the repository is there. */
+  owner: string | null;
   workspaces: { name: string; path: string; branch: string | null }[];
+  /** The repositories the workspace is over, the leading one first; none
+   *  when it is over this one alone. */
+  together: { project: string; name: string; folder: string }[];
+  /** Who works in the workspace, to be sent what is said of it. */
+  agent: string | null;
+};
+/** Projects that tasks are often over, saved by name. */
+export type Group = {
+  name: string;
+  projects: { id: string; name: string }[];
+  /** How many of it are no longer among the projects. */
+  gone: number;
 };
 export type GitCommit = {
   id: string;
@@ -997,6 +1135,32 @@ export type Automation = AutomationFields & {
 /** The secret is shown this once. */
 export type NewHook = { secret: string; url: string | null; no_relay: string | null; local: string };
 
+export type McpServer = {
+  command?: string;
+  args?: string[];
+  env?: string[];
+  url?: string;
+  /** Names of the values the keychain holds for it. */
+  private?: string[];
+  sign_in?: boolean;
+  client?: string;
+} & Partial<McpWho>;
+/** Agents and projects that do not get it; or the only projects that do. */
+export type McpWho = { not_for: string[]; not_in: string[]; only_in?: string[] | null };
+export type McpState = "ready" | "needs_sign_in" | "needs_value" | "not_found" | "failed";
+export type McpRow = McpServer & { name: string; state: McpState; why?: string; tools?: number; missing?: string[] };
+export type McpRead = McpServer & { name: string; missing: string[] };
+export type McpFound = McpServer & { agent: string; file: string; project?: string; name: string };
+export type McpAgent = { id: string; name: string; at_start: boolean; own_file: string | null; kept: boolean };
+export type McpList = {
+  servers: McpRow[];
+  agents: McpAgent[];
+  /** Sign-ins that wait for the user: the address of each. */
+  signing: Record<string, string>;
+  projects: { id: string; name: string }[];
+  keychain: string;
+};
+
 export class Client {
   constructor(readonly conn: Connection) {}
 
@@ -1028,6 +1192,49 @@ export class Client {
   writeFile = async (project: string, path: string, host: string, body: Blob, replace: boolean) => {
     await this.content(project, { path, ...(host && { host }), replace: String(replace) }, body);
   };
+  /** Only over the content with that SHA-256; over nothing, only where no
+   *  file is. */
+  saveFile = async (project: string, path: string, host: string, body: Blob, over: string | null) => {
+    const how: Record<string, string> = over === null ? { replace: "false" } : { replace: "true", over };
+    await this.content(project, { path, ...(host && { host }), ...how }, body);
+  };
+  plugins = () => this.call<import("./plugins").Plugin[]>("GET", "/plugins");
+  /** Fetches one and says what it is; nothing is installed. */
+  pluginLook = (from: string) => this.call<import("./plugins").LookedAt>("POST", "/plugins/look", { from });
+  /** Installs what was looked at, by its digest. */
+  pluginAdd = (digest: string) => this.call("POST", "/plugins/add", { digest });
+  pluginOn = (id: string, on: boolean) => this.call("POST", `/plugins/${id}/on`, { on });
+  pluginBack = (id: string) => this.call("POST", `/plugins/${id}/back`, {});
+  pluginRemove = (id: string) => this.call("POST", `/plugins/${id}/remove`, {});
+  dictation = () => this.call<import("./dictation").DictationNow>("GET", "/dictation");
+  dictationSet = (c: { model?: string; language?: string; words?: string }) =>
+    this.call<import("./dictation").DictationNow>("POST", "/dictation/settings", c);
+  /** Begins to fetch a model, and the program with the first one. */
+  dictationGet = (model: string) => this.call("POST", "/dictation/get", { model });
+  dictationRemove = (model: string) =>
+    this.call<import("./dictation").DictationNow>("POST", "/dictation/remove", { model });
+  /** What is said in a WAV file. */
+  hear = async (sound: Blob): Promise<{ text: string }> => {
+    const r = await fetch(`${this.conn.base}/dictation/hear`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${this.conn.token}`, "Content-Type": "audio/wav" },
+      body: sound,
+    });
+    const json = (await r.json().catch(() => ({}))) as { text?: string; error?: string };
+    if (!r.ok) throw new ApiError(r.status, json.error ?? r.statusText);
+    return { text: json.text ?? "" };
+  };
+  /** Which content a file on this computer has now. */
+  fileVersion = async (project: string, path: string) =>
+    (await this.call<{ sha256: string }>("GET", `/projects/${project}/files/version?${new URLSearchParams({ path })}`))
+      .sha256;
+  /** Its text as the formatter of its language writes it, or null where
+   *  none is installed. */
+  formatFile = async (project: string, path: string, text: string) =>
+    (await this.call<{ text: string | null }>("POST", `/projects/${project}/files/format`, { path, text })).text;
+  /** Who wrote its lines, by git. */
+  fileBlame = (project: string, path: string) =>
+    this.call<import("./doc").Blamed[]>("GET", `/projects/${project}/git/blame?${new URLSearchParams({ path })}`);
   /** In the whole project; names, or with `text` the lines of files. */
   searchFiles = (project: string, q: string, text: boolean, host: string) =>
     this.call<{ found: Found[]; more: boolean }>(
@@ -1095,6 +1302,9 @@ export class Client {
     this.call<{ message: string }>("POST", `/projects/${project}/git/draft`, { workspace, ...who });
   pulls = (project: string, workspace: string) =>
     this.call<{ pulls: Pull[]; stack: Pull[] }>("GET", `/projects/${project}/pulls${this.at({ workspace })}`);
+  /** The newest one of each workspace's branch; the project's own folder has no name. */
+  pullsByPlace = (project: string) =>
+    this.call<Record<string, PullState>>("GET", `/projects/${project}/pulls/places`);
   currentPull = (project: string, workspace: string) =>
     this.call<Pull | null>("GET", `/projects/${project}/pulls/current${this.at({ workspace })}`);
   openPull = (
@@ -1112,6 +1322,22 @@ export class Client {
   ) => this.call<Pull>("POST", `/projects/${project}/pulls/${number}/${action}`, b);
   issues = (project: string, tracker: Tracker, search: string) =>
     this.call<Issue[]>("GET", `/projects/${project}/issues${this.at({ tracker, search })}`);
+  /** The columns of a board of these issues, as work goes through them. */
+  issueColumns = (project: string, tracker: Tracker) =>
+    this.call<string[]>("GET", `/projects/${project}/issues/columns${this.at({ tracker })}`);
+  /** GitHub Projects of an owner; `@me` for the user's own. */
+  boards = (project: string, owner: string) =>
+    this.call<{ number: number; title: string; url: string }[]>(
+      "GET",
+      `/projects/${project}/boards${this.at({ owner })}`,
+    );
+  board = (project: string, owner: string, number: number) =>
+    this.call<{ columns: string[]; cards: { id: string; title: string; status: string; url?: string }[] }>(
+      "GET",
+      `/projects/${project}/boards/${number}${this.at({ owner })}`,
+    );
+  moveCard = (project: string, owner: string, number: number, card: string, to: string) =>
+    this.call<unknown>("POST", `/projects/${project}/boards/${number}`, { owner, card, to });
   issue = (project: string, tracker: Tracker, key: string) =>
     this.call<{ issue: Issue; states: string[] }>(
       "GET",
@@ -1133,6 +1359,16 @@ export class Client {
     this.call<unknown>("POST", `/projects/${project}/comments/remove`, { workspace, ids });
   sendComments = (project: string, workspace: string, who: Who) =>
     this.call<{ run: RunInfo; comments: number }>("POST", `/projects/${project}/comments/send`, { workspace, ...who });
+  /** The comments on all of a workspace's repositories, to its agent. */
+  tellAgent = (project: string, workspace: string) =>
+    this.call<{ to: string; comments: number }>(
+      "POST",
+      `/projects/${project}/lanes/${encodeURIComponent(workspace)}/comments`,
+      {},
+    );
+  groups = () => this.call<Group[]>("GET", "/groups");
+  saveGroup = (name: string, projects: string[]) => this.call<Group>("POST", "/groups", { name, projects });
+  removeGroup = (name: string) => this.call<unknown>("POST", "/groups/remove", { name });
   blame = (project: string, path: string) =>
     this.call<BlameLine[]>("GET", `/projects/${project}/blame${this.at({ path })}`);
   connections = () =>
@@ -1155,6 +1391,8 @@ export class Client {
       task: string;
       model?: string;
       agent?: string;
+      agent_model?: string;
+      permissions?: AgentHow["permissions"];
       checks?: string[];
       workspace?: string;
       new_workspace?: boolean;
@@ -1165,7 +1403,7 @@ export class Client {
   lanes = (project: string) => this.call<Lanes>("GET", `/projects/${project}/lanes`);
   landLane = (project: string, name: string) =>
     this.call<unknown>("POST", `/projects/${project}/lanes/${encodeURIComponent(name)}/land`, {});
-  handoff = (project: string, of: { terminal: string } | { run: string }) =>
+  handoff = (project: string, of: { terminal: string } | { run: string } | { chat: string }) =>
     this.call<Handoff>("GET", `/projects/${project}/handoff?${new URLSearchParams(of).toString()}`);
   /** All it changed, committed or not. */
   laneDiff = async (project: string, name: string) =>
@@ -1396,13 +1634,42 @@ export class Client {
     key?: string;
   }) => this.call<{ model_ref: string | null; key: string; keychain: string }>("POST", "/providers/connect", body);
   agents = () => this.call<Agent[]>("GET", "/agents");
-  sessions = (q?: string) =>
-    this.call<SessionRow[]>("GET", `/sessions${q ? `?q=${encodeURIComponent(q)}` : ""}`);
-  session = (ref: string) =>
-    this.call<{ session: { summary: SessionSummary; files: string[] }; continuation: Continuation }>(
+  /** Those that hold `q`, here or on one of the user's machines. */
+  sessions = (o: { q?: string; host?: string; harness?: string } = {}) => {
+    const by = new URLSearchParams(Object.entries(o).filter(([, v]) => v) as [string, string][]).toString();
+    return this.call<SessionRow[]>("GET", `/sessions${by ? `?${by}` : ""}`);
+  };
+  session = (ref: string, host?: string) =>
+    this.call<SessionDetail>(
       "GET",
-      `/sessions/${encodeURIComponent(ref)}`,
+      `/sessions/${encodeURIComponent(ref)}${host ? `?host=${encodeURIComponent(host)}` : ""}`,
     );
+  /** Goes on with it in a terminal of the project its folder is in. */
+  openSession = (ref: string, size: { cols: number; rows: number }) =>
+    this.call<TerminalInfo>("POST", `/sessions/${encodeURIComponent(ref)}/open`, size);
+  /** The MCP servers agents get. Values go in and never come out. */
+  mcp = () => this.call<McpList>("GET", "/mcp");
+  /** What a pasted text would add. */
+  readMcp = (text: string) => this.call<McpRead[]>("POST", "/mcp/read", { text });
+  addMcp = (text: string, replace: boolean) => this.call<{ added: string[] }>("POST", "/mcp", { text, replace });
+  foundMcp = () => this.call<McpFound[]>("GET", "/mcp/found");
+  copyMcp = (f: McpFound) =>
+    this.call<unknown>("POST", "/mcp/found/copy", { agent: f.agent, name: f.name, project: f.project });
+  /** Keeps the servers in the file an agent reads itself, or takes them out. */
+  keepMcp = (agent: string, keep: boolean) => this.call<unknown>("POST", `/mcp/agents/${agent}`, { keep });
+  private mcpOne = <T>(name: string, what: string, body: unknown = {}) =>
+    this.call<T>("POST", `/mcp/servers/${encodeURIComponent(name)}/${what}`, body);
+  removeMcp = (name: string) => this.mcpOne<unknown>(name, "remove");
+  mcpWho = (name: string, who: McpWho) => this.mcpOne<unknown>(name, "who", who);
+  mcpValue = (name: string, of: string, value: string) => this.mcpOne<unknown>(name, "value", { name: of, value });
+  checkMcp = (name: string) => this.mcpOne<{ tools: string[] }>(name, "check");
+  signInMcp = (name: string) => this.mcpOne<{ url: string }>(name, "sign-in");
+  /** The address a browser on another device ended at. */
+  answerMcp = (name: string, url: string) => this.mcpOne<unknown>(name, "sign-in/answer", { url });
+  stopSignInMcp = (name: string) => this.mcpOne<unknown>(name, "sign-in/stop");
+  signOutMcp = (name: string) => this.mcpOne<unknown>(name, "sign-out");
+  /** What the agent CLIs used, and what is left of their limits. */
+  usage = (days: number) => this.call<UsageReport>("GET", `/usage?days=${days}`);
   importSession = (ref: string) => this.call<{ path: string }>("POST", `/sessions/${encodeURIComponent(ref)}/import`);
 
   /** A stream that reconnects and resumes after the last cursor it saw. */
@@ -1416,11 +1683,57 @@ export class Client {
   managed = () => this.call<Managed>("GET", "/managed");
   supportReport = () => this.call<{ text: string }>("GET", "/support");
   launchers = () => this.call<Launchers>("GET", "/terminals/launchers");
+  /** How it starts from now on; what is left out is its usual. */
+  setAgent = (id: string, how: AgentHow) => this.call<Launcher["can"]>("POST", `/agents/${id}/settings`, how);
+  agentModels = (id: string) => this.call<string[]>("GET", `/agents/${id}/models`);
   allTerminals = () => this.call<TerminalInfo[]>("GET", "/terminals");
   terminalLoad = () => this.call<Load>("GET", "/terminals/load");
   terminals = (project: string) => this.call<TerminalInfo[]>("GET", `/projects/${project}/terminals`);
   openTerminal = (project: string, t: NewTerminal) =>
     this.call<TerminalInfo>("POST", `/projects/${project}/terminals`, t);
+  chats = (project: string) => this.call<ChatHead[]>("GET", `/projects/${project}/chats`);
+  /** What an agent had before, in any folder: it is started to tell. */
+  pastChats = (project: string, agent: string) =>
+    this.call<PastChat[]>("GET", `/projects/${project}/chats/past?${new URLSearchParams({ agent })}`);
+  /** Goes on with one of them in the app, in the project its folder is of. */
+  goOnChat = (project: string, agent: string, c: PastChat) =>
+    this.call<ChatHead>("POST", `/projects/${project}/chats/past`, {
+      agent,
+      session: c.id,
+      folder: c.folder,
+      title: c.title,
+    });
+  openChat = (
+    project: string,
+    b: {
+      agent: string;
+      prompt?: string;
+      permissions?: AgentHow["permissions"];
+      workspace?: string;
+      new_workspace?: boolean;
+      together?: string[];
+    },
+  ) => this.call<ChatHead>("POST", `/projects/${project}/chats`, b);
+  chatDo = (project: string, chat: string, b: ChatAct) =>
+    this.call<unknown>("POST", `/projects/${project}/chats/${chat}`, b);
+  /** A second chat that goes on from here. */
+  forkChat = (project: string, chat: string) =>
+    this.call<ChatHead>("POST", `/projects/${project}/chats/${chat}`, { act: "fork" });
+  chatFiles = (project: string, chat: string, q: string) =>
+    this.call<string[]>("GET", `/projects/${project}/chats/${chat}/files?${new URLSearchParams({ q })}`);
+  /** Goes on in the agent's own interface, and back. */
+  chatToTerminal = (project: string, chat: string, size: { cols: number; rows: number }) =>
+    this.call<TerminalInfo>("POST", `/projects/${project}/chats/${chat}/terminal`, size);
+  terminalToChat = (project: string, terminal: string) =>
+    this.call<ChatHead>("POST", `/projects/${project}/terminals/${terminal}/chat`, {});
+  /** A terminal with the command written in it; Enter is the user's. */
+  installChat = (project: string, agent: string, size: { cols: number; rows: number }) =>
+    this.call<TerminalInfo>("POST", `/projects/${project}/chats/install`, { agent, ...size });
+  /** What changed in a chat after revision `since`, as it comes. */
+  chatSocket(project: string, chat: string, since: number): WebSocket {
+    const url = `${this.conn.base.replace(/^http/, "ws")}/projects/${project}/chats/${chat}/attach?since=${since}`;
+    return new WebSocket(url, ["director.v1", `director-token.${this.conn.token}`]);
+  }
   quickCommands = (project: string) => this.call<QuickCommand[]>("GET", `/projects/${project}/commands`);
   saveQuickCommand = (project: string, q: QuickCommand) =>
     this.call<QuickCommand>("POST", `/projects/${project}/commands`, q);
@@ -1433,8 +1746,37 @@ export class Client {
     this.call<{ fits: boolean; lacks: Lack[] }>("POST", `/projects/${project}/environment/check`, host ? { host } : {});
   exportEnvironment = (project: string, format: "dockerfile" | "devcontainer" | "cloud-init") =>
     this.call<RecipeExport>("GET", `/projects/${project}/environment/export/${format}`);
+  /** Ends an agent's program and keeps its terminal and conversation. */
+  sleepTerminal = (project: string, id: string) =>
+    this.call<TerminalInfo>("POST", `/projects/${project}/terminals/${id}/sleep`, {});
+  wakeTerminal = (project: string, id: string, size: { cols: number; rows: number }) =>
+    this.call<TerminalInfo>("POST", `/projects/${project}/terminals/${id}/wake`, size);
+  /** Ends it and has the same conversation go on, with what was changed for
+   *  the agent since. */
+  restartTerminal = (project: string, id: string, size: { cols: number; rows: number }) =>
+    this.call<TerminalInfo>("POST", `/projects/${project}/terminals/${id}/restart`, size);
+  /** The ids of the agents installed in a Linux of WSL. */
+  agentsInside = (name: string) => this.call<string[]>("GET", `/wsl/${encodeURIComponent(name)}/agents`);
+  /** After how many minutes of waiting agents sleep; null is never. */
+  sleepAfter = () => this.call<{ after_minutes: number | null }>("GET", "/agents/sleep");
+  setSleepAfter = (after_minutes: number | null) =>
+    this.call<{ after_minutes: number | null }>("POST", "/agents/sleep", { after_minutes });
   closeTerminal = (project: string, id: string) =>
     this.call<unknown>("POST", `/projects/${project}/terminals/${id}/close`, {});
+  /** Keeps a file for a terminal, and says what to type for it. */
+  dropOn = async (project: string, id: string, file: Blob, name: string) => {
+    const r = await fetch(
+      `${this.conn.base}/projects/${project}/terminals/${id}/dropped?${new URLSearchParams({ name })}`,
+      {
+        method: "POST",
+        headers: { Authorization: `Bearer ${this.conn.token}`, "Content-Type": "application/octet-stream" },
+        body: file,
+      },
+    );
+    const json = (await r.json().catch(() => ({}))) as { text?: string; error?: string };
+    if (!r.ok || !json.text) throw new ApiError(r.status, json.error ?? r.statusText);
+    return json.text;
+  };
   /** Takes the terminal over, from its output after position `after`. */
   terminalSocket(project: string, id: string, after: number): WebSocket {
     const url = `${this.conn.base.replace(/^http/, "ws")}/projects/${project}/terminals/${id}/attach?after=${after}`;

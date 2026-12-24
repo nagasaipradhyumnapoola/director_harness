@@ -1,4 +1,4 @@
-import { Monitor, Search, Server } from "lucide-react";
+import { GitPullRequest, Monitor, Search, Server } from "lucide-react";
 import { useCallback, useState } from "react";
 import { LiveDot, PixelGlyph } from "@/components/glyph";
 import { Button } from "@/components/ui/button";
@@ -6,18 +6,29 @@ import { Input } from "@/components/ui/input";
 import type { AgentNow, Client } from "@/lib/api";
 import { ago } from "@/lib/format";
 import { same, usePoll } from "@/lib/hooks";
-import { COLUMNS, type Narrow, narrowed, stateVerb } from "@/lib/running";
+import { COLUMNS, NARROW, PULLS, type Narrow, type Pulls, narrowed, pullOf, stateVerb } from "@/lib/running";
 import { cn } from "@/lib/utils";
 
 const pickLook =
   "h-8 max-w-44 rounded-full border border-line bg-surface-2 px-3 text-[12px] text-text-2 outline-none focus-visible:ring-2 focus-visible:ring-info/60";
+
+function PullMark({ a, pulls }: { a: AgentNow; pulls: Pulls }) {
+  const p = pullOf(a, pulls);
+  const look = PULLS.find((x) => x.state === p?.state);
+  return p && look ? (
+    <span title={p.title} className={cn("flex shrink-0 items-center gap-1", look.tone)}>
+      <GitPullRequest className="size-3" />#{p.number} {look.label.toLowerCase()}
+    </span>
+  ) : null;
+}
 
 /** Every agent in every project, here and on the user's machines, by who
  *  needs the user (ADR-060). */
 export function RunningView({ client, onOpen }: { client: Client; onOpen: (a: AgentNow) => void }) {
   const [all, setAll] = useState<AgentNow[] | null>(null);
   const [lost, setLost] = useState<string | null>(null);
-  const [by, setBy] = useState<Narrow>({ text: "", project: "", host: "", name: "" });
+  const [by, setBy] = useState<Narrow>(NARROW);
+  const [pulls, setPulls] = useState<Pulls>({});
   const [idle, setIdle] = useState(false);
   const load = useCallback(async () => {
     try {
@@ -29,13 +40,20 @@ export function RunningView({ client, onOpen }: { client: Client; onOpen: (a: Ag
     }
   }, [client]);
   usePoll(load, 3000);
+  const projects = [...new Set((all ?? []).map((a) => a.project))].sort().join(" ");
+  const ask = useCallback(async () => {
+    // One without a service that has them has none.
+    const of = async (p: string) => [p, await client.pullsByPlace(p).catch(() => ({}))] as const;
+    if (projects) setPulls(Object.fromEntries(await Promise.all(projects.split(" ").map(of))));
+  }, [client, projects]);
+  usePoll(ask, 60_000);
 
-  const rows = narrowed(all ?? [], by);
+  const rows = narrowed(all ?? [], by, pulls);
   const quiet = rows.filter((a) => a.state === "idle").length;
-  const narrows = !!(by.text || by.project || by.host || by.name);
+  const narrows = Object.values(by).some(Boolean);
   const choices = (of: (a: AgentNow) => [string, string]) =>
     [...new Map((all ?? []).map(of)).entries()].sort((a, b) => a[1].localeCompare(b[1]));
-  const pick = (key: "project" | "host" | "name", every: string, options: [string, string][]) =>
+  const pick = (key: Exclude<keyof Narrow, "text">, every: string, options: [string, string][]) =>
     // One of a kind leaves nothing to choose.
     (options.length > 1 || by[key]) && (
       <select aria-label={every} value={by[key]} onChange={(e) => setBy({ ...by, [key]: e.target.value })} className={pickLook}>
@@ -64,8 +82,16 @@ export function RunningView({ client, onOpen }: { client: Client; onOpen: (a: Ag
         {pick("project", "Every project", choices((a) => [a.project, a.project_name]))}
         {pick("host", "Everywhere", choices((a) => [a.host ?? "here", a.host ?? "This computer"]))}
         {pick("name", "Every agent", choices((a) => [a.name, a.name]))}
+        {pick(
+          "pull",
+          "Any pull request",
+          PULLS.filter((p) => (all ?? []).some((a) => (pullOf(a, pulls)?.state ?? "none") === p.state)).map((p) => [
+            p.state,
+            p.state === "none" ? "No pull request" : `${p.label} pull request`,
+          ]),
+        )}
         {narrows && (
-          <Button size="sm" variant="ghost" onClick={() => setBy({ text: "", project: "", host: "", name: "" })}>
+          <Button size="sm" variant="ghost" onClick={() => setBy(NARROW)}>
             Clear
           </Button>
         )}
@@ -117,6 +143,7 @@ export function RunningView({ client, onOpen }: { client: Client; onOpen: (a: Ag
                           {a.project_name}
                           {a.place && <span className="font-mono"> {a.place}</span>}
                         </span>
+                        <PullMark a={a} pulls={pulls} />
                         <span className="ml-auto flex shrink-0 items-center gap-1">
                           {a.host ? <Server className="size-3" /> : <Monitor className="size-3" />}
                           {a.host ?? "Here"}

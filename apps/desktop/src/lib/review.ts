@@ -1,4 +1,14 @@
-import type { GitCommit, Who } from "./api";
+import type { GitCommit, GitView, Who } from "./api";
+
+type Status = Pick<GitView["status"], "branch" | "head" | "upstream" | "ahead" | "behind">;
+
+/** Both sides have commits the other does not. */
+export const parted = (s: Status) => s.ahead > 0 && s.behind > 0;
+export const canPull = (s: Status) => s.behind > 0 && !s.ahead;
+export const canPush = (s: Status) => !!s.head && !!s.branch && !parted(s) && (!s.upstream || s.ahead > 0);
+
+/** How a branch stands to its remote one. */
+export const standing = (s: Status) => (s.upstream ? `${s.ahead} to push, ${s.behind} to pull` : "Not pushed yet");
 
 export type DiffLine = {
   kind: "add" | "del" | "same" | "note";

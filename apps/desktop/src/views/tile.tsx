@@ -1,13 +1,20 @@
-import { FileDiff, GitMerge, Maximize2, Minimize2, MoreHorizontal, X } from "lucide-react";
+import { AppWindow, FileDiff, GitMerge, Layers2, Maximize2, Minimize2, MoreHorizontal, SquareSplitHorizontal, X } from "lucide-react";
 import { createContext, useContext, useEffect, useState } from "react";
 import { LiveDot, PixelGlyph } from "@/components/glyph";
 import { Button } from "@/components/ui/button";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "@/components/ui/menu";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/menu";
 import { IconButton, Tip } from "@/components/ui/tip";
 import type { Client, Handoff, Lanes, Project, RunInfo } from "@/lib/api";
 import { type Tone, ago } from "@/lib/format";
 import { alongside, holdsWork, landingUnderWay } from "@/lib/grid";
 import { faultOf } from "@/lib/run";
+import { shortcut } from "@/lib/keys";
 import { cn } from "@/lib/utils";
 
 /** What an agent is started with. */
@@ -15,10 +22,13 @@ export type Asked = {
   /** One that is there already. */
   workspace?: string;
   task?: string;
+  /** A command line for a terminal instead, which is saved with its name. */
+  command?: { name: string; line: string };
   /** Another agent's work it goes on with. */
   after?: Handoff & {
-    /** Its terminal, which ends once the new one is there. */
+    /** Its terminal or chat, which ends once the new one is there. */
     terminal?: string;
+    chat?: string;
   };
 };
 
@@ -41,6 +51,14 @@ export type Grid = {
   onAsk: (text: string) => void;
   /** Shows a race side by side. */
   onCompare: (race: string) => void;
+  /** Shows a tile, also one that is about to be there. */
+  onShow: (key: string) => void;
+  /** The agents that can be talked to in the app. */
+  talks: ReadonlySet<string>;
+  /** Takes a terminal out of the grid, to be over everything. */
+  onFloat: (key: string) => void;
+  /** Shows a file of the project as a tab of the tile `by`. */
+  onFile: (path: string, by: string) => void;
 };
 const GridContext = createContext<Grid | null>(null);
 export const GridProvider = GridContext.Provider;
@@ -80,6 +98,12 @@ export type Frame = {
   big: boolean;
   onBig: () => void;
   onGrab: (e: React.PointerEvent) => void;
+  /** Puts it with the tile before it, as tabs of one place. */
+  join?: { to: string; run: () => void };
+  /** Gives it a place of its own again. */
+  leave?: () => void;
+  /** Shows it in another window. */
+  apart: { label: string; run: () => void };
 };
 
 const MOVING: Tone[] = ["analyzing", "thinking", "creating", "shipping"];
@@ -150,7 +174,7 @@ export function TileFrame({
         </span>
         {place && <LaneChip name={place} busy={busy} />}
         {actions}
-        {menu && (
+        {
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <button
@@ -161,10 +185,26 @@ export function TileFrame({
                 <MoreHorizontal className="size-3.5" />
               </button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">{menu}</DropdownMenuContent>
+            <DropdownMenuContent align="end">
+              {menu}
+              {menu && <DropdownMenuSeparator />}
+              {frame.join && (
+                <DropdownMenuItem onSelect={frame.join.run}>
+                  <Layers2 /> Make it a tab beside {frame.join.to}
+                </DropdownMenuItem>
+              )}
+              {frame.leave && (
+                <DropdownMenuItem onSelect={frame.leave}>
+                  <SquareSplitHorizontal /> Give it a tile of its own
+                </DropdownMenuItem>
+              )}
+              <DropdownMenuItem onSelect={frame.apart.run}>
+                <AppWindow /> {frame.apart.label}
+              </DropdownMenuItem>
+            </DropdownMenuContent>
           </DropdownMenu>
-        )}
-        <IconButton label={frame.big ? "Back to the grid" : "Fill the window"} keys="Ctrl Shift M" onClick={frame.onBig}>
+        }
+        <IconButton label={frame.big ? "Back to the grid" : "Fill the window"} keys={shortcut("big")} onClick={frame.onBig}>
           {frame.big ? <Minimize2 /> : <Maximize2 />}
         </IconButton>
         {close && (

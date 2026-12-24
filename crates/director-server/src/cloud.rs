@@ -638,6 +638,13 @@ async fn open_page(State(s): State<AppState>, UrlPath(entry): UrlPath<String>) -
 }
 
 /// Hands a page to the user's browser. `url` is one the parser wrote.
+/// Opens a page in the user's browser.
+pub fn show_page(url: &str) -> Result<(), String> {
+    browse(web_page(url).map_err(|e| e.1)?.as_str())
+        .map(drop)
+        .map_err(|e| e.1)
+}
+
 fn browse(url: &str) -> ApiResult {
     let (program, first): (&str, &[&str]) = if cfg!(windows) {
         // Not `explorer`, which reads options in what it is given.
@@ -988,7 +995,8 @@ pub(super) async fn auto_sync(s: AppState) {
         seen.retain(|id| now.iter().any(|t| &t.id == id));
         let ended: Vec<(String, String)> = now
             .into_iter()
-            .filter(|t| t.kind == "agent" && !t.running && seen.insert(t.id.clone()))
+            .filter(|t| t.kind == "agent" && !t.running && !t.asleep)
+            .filter(|t| seen.insert(t.id.clone()))
             .map(|t| (t.owner, t.title))
             .collect();
         for p in projects(&s.0.home) {
@@ -1056,7 +1064,7 @@ fn ended_agents(s: &AppState) -> impl Iterator<Item = String> {
     s.0.terminals
         .list()
         .into_iter()
-        .filter(|t| t.kind == "agent" && !t.running)
+        .filter(|t| t.kind == "agent" && !t.running && !t.asleep)
         .map(|t| t.id)
 }
 

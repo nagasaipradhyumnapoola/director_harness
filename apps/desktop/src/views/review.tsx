@@ -1,17 +1,19 @@
 import { ArrowDown, ArrowUp, GitBranch, RefreshCw } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Segments, Shell, useRequest } from "@/components/form";
 import { PixelGlyph } from "@/components/glyph";
 import { Button } from "@/components/ui/button";
 import { TARGET_KEY, WhoField, remember, useKnown } from "@/components/who";
 import type { Client, GitAction, GitView, Project } from "@/lib/api";
 import { ago } from "@/lib/format";
-import { lanes, who } from "@/lib/review";
+import { canPull, canPush, lanes, parted, standing, who } from "@/lib/review";
 import { Changes } from "@/views/review-changes";
 import { Issues } from "@/views/review-issues";
 import { Pulls } from "@/views/review-pulls";
 
 export type Repo = { client: Client; project: string; workspace: string };
+/** One repository of the work that is looked at; most often the only one. */
+export type Part = { repo: Repo; name: string; git: GitView };
 type Tab = "changes" | "commits" | "pulls" | "issues";
 
 /** Review (ADR-051): what changed in the project's Git repository, comments
@@ -30,40 +32,64 @@ export function ReviewView({
   saved?: boolean;
 }) {
   const [workspace, setWorkspace] = useState(start);
-  const [g, setG] = useState<GitView | null>(null);
+  const [parts, setParts] = useState<Part[] | null>(null);
+  /** Whose commits and pull requests are shown, of several. */
+  const [of, setOf] = useState(project.id);
+  const wanted = useRef(workspace);
   const [error, setError] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>(saved ? "commits" : "changes");
-  const [forcing, setForcing] = useState(false);
+  const [forcing, setForcing] = useState<string | null>(null);
   const act = useRequest();
 
-  const load = useCallback(
-    () =>
-      client.git(project.id, workspace).then(
-        (v) => {
-          setG(v);
-          setError(null);
-        },
-        (e: Error) => setError(e.message),
-      ),
-    [client, project.id, workspace],
-  );
+  const load = useCallback(async () => {
+    const look = async (id: string, name: string): Promise<Part> => ({
+      repo: { client, project: id, workspace },
+      name,
+      git: await client.git(id, workspace),
+    });
+    try {
+      const first = await look(project.id, project.name);
+      const all = await Promise.all(
+        first.git.together.map((m) => (m.project === project.id ? first : look(m.project, m.name))),
+      );
+      if (wanted.current !== workspace) return;
+      setParts(all.length ? all : [first]);
+      setError(null);
+    } catch (e) {
+      if (wanted.current === workspace) setError((e as Error).message);
+    }
+  }, [client, project.id, project.name, workspace]);
   useEffect(() => {
-    setG(null);
+    wanted.current = workspace;
+    setParts(null);
     void load();
     const i = setInterval(() => void load(), 5000);
     return () => clearInterval(i);
   }, [load]);
 
-  const run = (action: GitAction, o?: Parameters<Client["gitDo"]>[3]) =>
+  /** In each of `where`: what fails in one is told, and the others go on. */
+  const run = (action: GitAction, where: Part[], o?: Parameters<Client["gitDo"]>[3]) =>
     act.run(async () => {
-      try {
-        await client.gitDo(project.id, workspace, action, o);
-      } finally {
-        await load();
+      const failed: string[] = [];
+      for (const p of where) {
+        await client.gitDo(p.repo.project, workspace, action, o).catch((e: Error) => {
+          failed.push(many ? `${p.name}: ${e.message}` : e.message);
+        });
       }
+      await load();
+      if (failed.length) throw new Error(failed.join("\n"));
     });
   const repo: Repo = { client, project: project.id, workspace };
+  const g = parts?.find((p) => p.repo.project === project.id)?.git;
   const s = g?.status;
+  const all = parts ?? [];
+  const many = all.length > 1;
+  const pulls = all.filter((p) => canPull(p.git.status));
+  const pushes = all.filter((p) => canPush(p.git.status));
+  const apart = all.filter((p) => parted(p.git.status));
+  const shown = all.find((p) => p.repo.project === of) ?? all[0];
+  const forced = all.find((p) => p.repo.project === forcing);
+  const changed = all.reduce((n, p) => n + p.git.status.changes.length, 0);
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -76,9 +102,11 @@ export function ReviewView({
           <div className="truncate text-[12px] text-text-3">
             {!s
               ? "Changes, commits, pull requests and issues"
-              : s.upstream
-                ? `${s.upstream} · ${s.ahead} to push, ${s.behind} to pull`
-                : "Not pushed yet"}
+              : many
+                ? all.map((p) => `${p.name}: ${standing(p.git.status)}`).join(" · ")
+                : s.upstream
+                  ? `${s.upstream} · ${standing(s)}`
+                  : standing(s)}
             {g?.issue && ` · about ${g.issue.key} ${g.issue.title}`}
           </div>
         </div>
@@ -100,21 +128,21 @@ export function ReviewView({
         {s && (
           <div className="flex items-center gap-2">
             {act.busy && <PixelGlyph tone="shipping" size={12} />}
-            <Button variant="ghost" disabled={act.busy} onClick={() => void run("fetch")}>
+            <Button variant="ghost" disabled={act.busy} onClick={() => void run("fetch", all)}>
               <RefreshCw /> Fetch
             </Button>
-            <Button disabled={act.busy || !s.behind || s.ahead > 0} onClick={() => void run("pull")}>
+            <Button disabled={act.busy || !pulls.length} onClick={() => void run("pull", pulls)}>
               <ArrowDown /> Pull
             </Button>
-            {s.ahead > 0 && s.behind > 0 ? (
-              <Button variant="danger" disabled={act.busy} onClick={() => setForcing(true)}>
+            {apart[0] && !pushes.length ? (
+              <Button variant="danger" disabled={act.busy} onClick={() => setForcing(apart[0]?.repo.project ?? null)}>
                 <ArrowUp /> Replace remote
               </Button>
             ) : (
               <Button
                 variant="default"
-                disabled={act.busy || !s.head || !s.branch || (!!s.upstream && !s.ahead)}
-                onClick={() => void run("push")}
+                disabled={act.busy || !pushes.length}
+                onClick={() => void run("push", pushes)}
               >
                 <ArrowUp /> Push
               </Button>
@@ -122,31 +150,39 @@ export function ReviewView({
           </div>
         )}
       </header>
-      {s?.operation && (
-        <div className="flex items-center gap-3 border-b border-line px-5 py-2 text-[12px] text-warning">
+      {all.map((p) => p.git.status.operation && (
+        <div key={p.repo.project} className="flex items-center gap-3 border-b border-line px-5 py-2 text-[12px] text-warning">
           <span className="flex-1">
-            A {s.operation} is under way. Settle the conflicts below, then continue; or give it up and put everything back.
+            A {p.git.status.operation} is under way{many ? ` in ${p.name}` : ""}. Settle the conflicts below, then continue; or give it up and put everything back.
           </span>
-          <Button size="sm" disabled={act.busy} onClick={() => void run("continue")}>
+          <Button size="sm" disabled={act.busy} onClick={() => void run("continue", [p])}>
             Continue
           </Button>
-          <Button size="sm" variant="danger" disabled={act.busy} onClick={() => void run("abort")}>
+          <Button size="sm" variant="danger" disabled={act.busy} onClick={() => void run("abort", [p])}>
             Give up
           </Button>
         </div>
-      )}
+      ))}
       <div className="flex items-center gap-3 px-5 pt-3">
         <Segments
           label="Show"
           value={tab}
           onChange={setTab}
           options={[
-            ["changes", s?.changes.length ? `Changes ${s.changes.length}` : "Changes"],
+            ["changes", changed ? `Changes ${changed}` : "Changes"],
             ["commits", "Commits"],
             ["pulls", "Pull requests"],
             ["issues", "Issues"],
           ]}
         />
+        {many && shown && (tab === "commits" || tab === "pulls") && (
+          <Segments
+            label="Of which repository"
+            value={shown.repo.project}
+            onChange={setOf}
+            options={all.map((p) => [p.repo.project, p.name])}
+          />
+        )}
       </div>
       {(act.error ?? error) && (
         <div role="alert" className="whitespace-pre-wrap px-5 pt-3 text-[12px] text-danger">
@@ -155,31 +191,36 @@ export function ReviewView({
       )}
       <div className="min-h-0 flex-1">
         {tab === "issues" ? (
-          <Issues repo={repo} host={g?.host ?? null} onStarted={load} />
-        ) : !g ? (
+          <Issues
+            repo={repo}
+            host={g?.host ?? null}
+            owner={g?.host === "github" ? g.owner : null}
+            onStarted={load}
+          />
+        ) : !shown ? (
           !error && (
             <div className="flex items-center gap-2 p-5 text-text-3">
               <PixelGlyph tone="analyzing" size={12} /> Reading the repository
             </div>
           )
         ) : tab === "changes" ? (
-          <Changes key={workspace} repo={repo} git={g} busy={act.busy} run={run} reload={load} />
+          <Changes key={workspace} parts={all} busy={act.busy} run={run} reload={load} />
         ) : tab === "commits" ? (
-          <Commits key={workspace} repo={repo} head={g.status.head} />
+          <Commits key={`${workspace}.${shown.repo.project}`} repo={shown.repo} head={shown.git.status.head} />
         ) : (
-          <Pulls key={workspace} repo={repo} git={g} reload={load} />
+          <Pulls key={`${workspace}.${shown.repo.project}`} repo={shown.repo} git={shown.git} reload={load} />
         )}
       </div>
-      {forcing && s && (
+      {forced && (
         <Shell
-          title={`Replace ${s.upstream}?`}
-          text={`The remote branch has ${s.behind} commit(s) this one does not, and they would be taken off it. Git refuses if anybody pushed since you last fetched. The default branch is never replaced.`}
+          title={`Replace ${forced.git.status.upstream}${many ? ` of ${forced.name}` : ""}?`}
+          text={`The remote branch has ${forced.git.status.behind} commit(s) this one does not, and they would be taken off it. Git refuses if anybody pushed since you last fetched. The default branch is never replaced.`}
           action="Replace"
           danger
           busy={act.busy}
           error={act.error}
-          onAction={() => void run("force-push").then(() => setForcing(false))}
-          onClose={() => setForcing(false)}
+          onAction={() => void run("force-push", [forced]).then(() => setForcing(null))}
+          onClose={() => setForcing(null)}
         />
       )}
     </div>

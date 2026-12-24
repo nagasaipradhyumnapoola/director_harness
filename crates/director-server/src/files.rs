@@ -7,7 +7,7 @@ use std::process::Stdio;
 
 use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Path as UrlPath, Query, State};
-use axum::http::header;
+use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -23,7 +23,7 @@ use super::{ApiError, ApiResult, AppState, cloud, hide_window, project};
 /// held whole.
 const MAX: u64 = 16 * 1024 * 1024 * 1024;
 /// The largest on another machine, which `director host` copies whole.
-const MAX_THERE: u64 = 512 * 1024 * 1024;
+pub(super) const MAX_THERE: u64 = 512 * 1024 * 1024;
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
@@ -48,6 +48,8 @@ struct At {
     /// For writing: replace a file that is there.
     #[serde(default)]
     replace: bool,
+    /// For writing: only over the content with this SHA-256.
+    over: Option<String>,
 }
 
 /// What `director host` is told to keep inside, on that machine.
@@ -61,6 +63,7 @@ impl From<FileError> for ApiError {
         match e {
             FileError::Refused(m) => ApiError::bad(m),
             FileError::Missing(m) => ApiError::missing(m),
+            e @ FileError::Changed(_) => ApiError(StatusCode::CONFLICT, e.to_string()),
         }
     }
 }
@@ -208,52 +211,101 @@ async fn write(
     Query(q): Query<At>,
     body: Body,
 ) -> ApiResult {
-    use futures_util::StreamExt;
     let p = project(&s, &id)?;
+    let n = match &q.host {
+        Some(h) => {
+            let inside = there(&p, h)?;
+            if let Some(over) = &q.over {
+                let within = format!("--inside={inside}");
+                let max = format!("--max-bytes={MAX_THERE}");
+                let args = ["host", "get", &within, &max, "--", h, &q.path, "-"];
+                let now = match director(&s, &args, &[]).await {
+                    Ok(b) => Some(director_tools::sha256_bytes(&b)),
+                    Err(e) if e.0 == StatusCode::NOT_FOUND => None,
+                    Err(e) => return Err(e),
+                };
+                if now.as_ref() != Some(over) {
+                    return Err(FileError::Changed(q.path).into());
+                }
+            }
+            store_there(&s, h, Some(&inside), &q.path, q.replace, body)
+                .await?
+                .1
+        }
+        None => store_here(&p.repo, &q.path, q.replace, q.over, body, MAX).await?,
+    };
+    Ok(Json(json!({"path": q.path, "bytes": n})))
+}
+
+/// Puts a body in a file on a machine, in its folder `inside` or from the
+/// user's home. Returns the whole path there, and the size.
+pub(super) async fn store_there(
+    s: &AppState,
+    host: &str,
+    inside: Option<&str>,
+    path: &str,
+    replace: bool,
+    body: Body,
+) -> Result<(String, u64), ApiError> {
+    use futures_util::StreamExt;
+    // `director host put` sends it whole, so it is gathered first.
+    let mut chunks = body.into_data_stream();
+    let mut all = Vec::new();
+    while let Some(c) = chunks.next().await {
+        let c = c.map_err(|e| ApiError::bad(format!("the upload broke off: {e}")))?;
+        if (all.len() + c.len()) as u64 > MAX_THERE {
+            return Err(too_large(path, MAX_THERE));
+        }
+        all.extend_from_slice(&c);
+    }
+    let inside = inside.map(|i| format!("--inside={i}"));
+    let mut args = vec!["host", "--json", "put"];
+    args.extend(inside.as_deref());
+    if !replace {
+        args.push("--new");
+    }
+    args.extend(["--", host, "-", path]);
+    let out = director(s, &args, &all).await?;
+    let said: Value = serde_json::from_slice(&out).map_err(ApiError::internal)?;
+    let at = said["path"].as_str().unwrap_or(path).to_owned();
+    Ok((at, all.len() as u64))
+}
+
+/// Puts a body in a file on this computer, inside the folder `root`, as it
+/// arrives. Returns its size.
+pub(super) async fn store_here(
+    root: &std::path::Path,
+    path: &str,
+    replace: bool,
+    over: Option<String>,
+    body: Body,
+    max: u64,
+) -> Result<u64, ApiError> {
+    use futures_util::StreamExt;
+    let (root, name) = (root.to_owned(), path.to_owned());
     let mut chunks = body.into_data_stream();
     let mut n: u64 = 0;
-    match &q.host {
-        Some(h) => {
-            // `director host put` sends it whole, so it is gathered first.
-            let mut all = Vec::new();
-            while let Some(c) = chunks.next().await {
-                let c = c.map_err(|e| ApiError::bad(format!("the upload broke off: {e}")))?;
-                n += c.len() as u64;
-                if n > MAX_THERE {
-                    return Err(too_large(&q.path, MAX_THERE));
-                }
-                all.extend_from_slice(&c);
-            }
-            let inside = format!("--inside={}", there(&p, h)?);
-            let mut args = vec!["host", "--json", "put", &inside];
-            if !q.replace {
-                args.push("--new");
-            }
-            args.extend(["--", h, "-", &q.path]);
-            director(&s, &args, &all).await?;
+    let mut up = blocking(move || files::Upload::begin(&root, &name, replace)).await?;
+    let mut file = tokio::fs::File::from_std(up.file().try_clone().map_err(ApiError::internal)?);
+    while let Some(c) = chunks.next().await {
+        // Dropping `up` removes what was written so far.
+        let c = c.map_err(|e| ApiError::bad(format!("the upload broke off: {e}")))?;
+        n += c.len() as u64;
+        if n > max {
+            return Err(too_large(path, max));
         }
-        None => {
-            let (root, path, replace) = (p.repo.clone(), q.path.clone(), q.replace);
-            let mut up = blocking(move || files::Upload::begin(&root, &path, replace)).await?;
-            let mut file =
-                tokio::fs::File::from_std(up.file().try_clone().map_err(ApiError::internal)?);
-            while let Some(c) = chunks.next().await {
-                // Dropping `up` removes what was written so far.
-                let c = c.map_err(|e| ApiError::bad(format!("the upload broke off: {e}")))?;
-                n += c.len() as u64;
-                if n > MAX {
-                    return Err(too_large(&q.path, MAX));
-                }
-                file.write_all(&c)
-                    .await
-                    .map_err(|e| ApiError::bad(format!("{}: {e}", up.shown())))?;
-            }
-            file.flush().await.map_err(ApiError::internal)?;
-            drop(file);
-            blocking(move || up.finish()).await?;
-        }
+        file.write_all(&c)
+            .await
+            .map_err(|e| ApiError::bad(format!("{}: {e}", up.shown())))?;
     }
-    Ok(Json(json!({"path": q.path, "bytes": n})))
+    file.flush().await.map_err(ApiError::internal)?;
+    drop(file);
+    blocking(move || match over {
+        Some(sha256) => up.finish_over(&sha256),
+        None => up.finish(),
+    })
+    .await?;
+    Ok(n)
 }
 
 fn too_large(path: &str, max: u64) -> ApiError {

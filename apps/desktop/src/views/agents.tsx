@@ -1,26 +1,44 @@
-import { ArrowRightLeft, CornerDownLeft, Plus, Trash2 } from "lucide-react";
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  ArrowRightLeft,
+  CornerDownLeft,
+  GitFork,
+  MessageSquare,
+  Moon,
+  Pencil,
+  PictureInPicture2,
+  Plus,
+  RotateCw,
+  SquareTerminal,
+  Trash2,
+} from "lucide-react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Guard } from "@/components/guard";
-import { Shell, useRequest } from "@/components/form";
+import { Field, Shell, useRequest } from "@/components/form";
 import { LiveDot, PixelGlyph } from "@/components/glyph";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { DropdownMenuItem } from "@/components/ui/menu";
 import type { Client, DirectorEvent, Project, RunInfo, RunOutput, TerminalInfo } from "@/lib/api";
+import { type ChatHead, type ChatNow, isBusy } from "@/lib/chat";
+import { keyOf, onUnsaved, unsaved } from "@/lib/doc";
+import { split } from "@/lib/files";
 import { stateLook } from "@/lib/format";
 import {
   LEAST,
   type Layout,
   type Line,
+  type Slot,
   type Tile,
   alongside,
   drag,
+  dropped,
   goesAlong,
   holdsWork,
-  move,
+  inFront,
   parts,
   place,
   rowsOf,
+  slotsOf,
   tileLook,
   tileTitle,
 } from "@/lib/grid";
@@ -28,14 +46,24 @@ import type { Work } from "@/lib/hooks";
 import { endLine, runLines } from "@/lib/run";
 import { cn } from "@/lib/utils";
 import { Compare } from "@/views/compare";
+import { FileShown } from "@/views/files";
 import { OrchestratorTile } from "@/views/orchestrator";
 import { RsiTile } from "@/views/rsi";
 import { type Frame, type Grid, GridProvider, TileFrame, useGrid } from "@/views/tile";
 
 // The terminal emulator is as big as the rest of the app.
 const Screen = lazy(() => import("@/views/screen"));
+const Talk = lazy(() => import("@/views/talk"));
+
+/** The size a program starts with; its tile sends its own at once. */
+const START = { cols: 80, rows: 24 };
 
 const KEEP = 400;
+
+/** How high the tabs of a place are, and how far down a tile what is let go
+ *  on it becomes one of them. */
+const TABS = 30;
+const TOP = 44;
 
 /** Everybody at work on the project, side by side (ADR-055). */
 export function AgentGrid({
@@ -53,6 +81,10 @@ export function AgentGrid({
   onReview,
   onProject,
   onAsk,
+  onShow,
+  onFloat,
+  onFile,
+  windowed,
 }: {
   client: Client;
   project: Project;
@@ -69,12 +101,24 @@ export function AgentGrid({
   onReview: Grid["onReview"];
   onProject: Grid["onProject"];
   onAsk: Grid["onAsk"];
+  onShow: Grid["onShow"];
+  onFloat: Grid["onFloat"];
+  onFile: Grid["onFile"];
+  /** Which other window a tile can go to. */
+  windowed: (t: Tile) => { label: string; run: () => void };
 }) {
   const box = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
   const [error, setError] = useState<string | null>(null);
   const [comparing, setComparing] = useState<string | null>(null);
-  const [held, setHeld] = useState<{ key: string; over: string | null } | null>(null);
+  const [talks, setTalks] = useState<ReadonlySet<string>>(new Set());
+  useEffect(() => {
+    client.launchers().then(
+      (l) => setTalks(new Set(l.agents.filter((a) => a.chat).map((a) => a.id))),
+      () => {},
+    );
+  }, [client]);
+  const [held, setHeld] = useState<{ key: string; over: string | null; tab: boolean } | null>(null);
 
   useEffect(() => {
     const el = box.current;
@@ -87,14 +131,20 @@ export function AgentGrid({
     return () => watch.disconnect();
   }, []);
 
+  const slots = useMemo(() => slotsOf(tiles, layout), [tiles, layout]);
   const rows = useMemo(
-    () => rowsOf(tiles.length, size.width, layout.columns, size.height),
-    [tiles.length, size.width, size.height, layout.columns],
+    () => rowsOf(slots.length, size.width, layout.columns, size.height),
+    [slots.length, size.width, size.height, layout.columns],
   );
   const spots = useMemo(() => place(rows, layout.widths, layout.heights), [rows, layout.widths, layout.heights]);
   const tall = Math.max(size.height, rows.length * LEAST.height);
-  const keys = tiles.map((t) => t.key);
-  const filled = big !== null && keys.includes(big);
+  const filled = big !== null && tiles.some((t) => t.key === big);
+  /** Brings a tab to the front. */
+  const front = (key: string) => {
+    onActive(key);
+    onLayout(inFront(layout, key));
+    if (filled) onBig(key);
+  };
 
   const grid = useMemo<Grid>(
     () => ({
@@ -109,17 +159,23 @@ export function AgentGrid({
       onProject,
       onAsk,
       onCompare: setComparing,
+      onShow,
+      talks,
+      onFloat,
+      onFile,
     }),
-    [client, project, work.lanes, work.runs, work.refresh, onNew, onReview, onProject, onAsk],
+    [client, project, work.lanes, work.runs, work.refresh, onNew, onReview, onProject, onAsk, onShow, talks, onFloat, onFile],
   );
 
-  /** Moves a tile with the pointer: it goes where it is let go. */
-  const grab = (key: string) => (e: React.PointerEvent) => {
-    if (e.button !== 0 || filled || (e.target as HTMLElement).closest("button,a,input,select,[tabindex]")) return;
+  /** Moves a tile with the pointer, with the tabs beside it when `whole`: it
+   *  goes where it is let go. */
+  const grab = (key: string, whole: boolean) => (e: React.PointerEvent) => {
+    if (e.button !== 0 || filled) return;
+    if (whole && (e.target as HTMLElement).closest("button,a,input,select,[tabindex]")) return;
     const el = box.current;
     if (!el) return;
     const from = { x: e.clientX, y: e.clientY };
-    let over: string | null = null;
+    let over: { key: string; tab: boolean } | null = null;
     let moving = false;
     const at = (x: number, y: number) => {
       const b = el.getBoundingClientRect();
@@ -128,13 +184,15 @@ export function AgentGrid({
       const i = spots.tiles.findIndex(
         (r) => px >= r.left && px < r.left + r.width && py >= r.top && py < r.top + r.height,
       );
-      return keys[i] ?? null;
+      const slot = slots[i];
+      const down = (py - (spots.tiles[i]?.top ?? 0)) * tall;
+      return slot ? { key: slot.key, tab: down < TOP + (slot.tiles.length > 1 ? TABS : 0) } : null;
     };
     const go = (m: PointerEvent) => {
       if (!moving && Math.hypot(m.clientX - from.x, m.clientY - from.y) < 6) return;
       moving = true;
       over = at(m.clientX, m.clientY);
-      setHeld({ key, over });
+      setHeld({ key, over: over?.key ?? null, tab: !!over?.tab });
     };
     const end = (drop: boolean) => {
       window.removeEventListener("pointermove", go);
@@ -142,7 +200,7 @@ export function AgentGrid({
       window.removeEventListener("pointercancel", stop);
       window.removeEventListener("keydown", esc);
       setHeld(null);
-      if (drop && moving && over && over !== key) onLayout({ ...layout, order: move(keys, key, over) });
+      if (drop && moving && over) onLayout(dropped(layout, slots, { key, whole }, over));
     };
     const up = () => end(true);
     const stop = () => end(false);
@@ -184,12 +242,21 @@ export function AgentGrid({
         <div ref={box} className={cn("relative min-h-0 flex-1 overflow-x-hidden", filled ? "overflow-y-hidden" : "overflow-y-auto")}>
           <div className="relative" style={{ height: filled ? size.height : tall }}>
             {size.width > 0 &&
-              tiles.map((t, i) => {
+              slots.flatMap((s, i) => {
                 const r = spots.tiles[i];
-                if (!r) return null;
-                const isBig = big === t.key;
+                if (!r) return [];
+                const isBig = s.tiles.some((t) => t.key === big);
                 const box = isBig ? { left: 0, top: 0, width: 1, height: 1 } : r;
-                return (
+                const at = {
+                  left: `${box.left * 100}%`,
+                  top: `${box.top * 100}%`,
+                  width: `${box.width * 100}%`,
+                };
+                const many = s.tiles.length > 1;
+                const before = slots[i - 1];
+                const over = held?.over === s.key;
+                const own = !!held && s.tiles.some((t) => t.key === held.key);
+                const all = s.tiles.map((t) => (
                   <div
                     key={t.key}
                     data-tile={t.key}
@@ -197,16 +264,12 @@ export function AgentGrid({
                     onFocusCapture={() => active !== t.key && onActive(t.key)}
                     className={cn(
                       "absolute p-1",
-                      filled && !isBig && "invisible",
+                      // It stays in the page, so that its terminal goes on.
+                      (t.key !== s.key || (filled && !isBig)) && "invisible",
                       held?.key === t.key && "opacity-50",
-                      held && held.over === t.key && held.key !== t.key && "rounded-[14px] ring-2 ring-info",
+                      over && !held?.tab && (!own || many) && "rounded-[14px] ring-2 ring-info",
                     )}
-                    style={{
-                      left: `${box.left * 100}%`,
-                      top: `${box.top * 100}%`,
-                      width: `${box.width * 100}%`,
-                      height: `${box.height * 100}%`,
-                    }}
+                    style={{ ...at, height: `${box.height * 100}%`, ...(many && { paddingTop: TABS }) }}
                   >
                     <TileOf
                       tile={t}
@@ -214,12 +277,53 @@ export function AgentGrid({
                         active: active === t.key,
                         big: isBig,
                         onBig: () => onBig(isBig ? null : t.key),
-                        onGrab: grab(t.key),
+                        onGrab: grab(t.key, true),
+                        apart: windowed(t),
+                        join:
+                          !many && before
+                            ? {
+                                to: tileTitle(before.tiles.find((x) => x.key === before.key) ?? t),
+                                run: () =>
+                                  onLayout(
+                                    dropped(layout, slots, { key: t.key, whole: true }, { key: before.key, tab: true }),
+                                  ),
+                              }
+                            : undefined,
+                        leave: many
+                          ? () =>
+                              onLayout(dropped(layout, slots, { key: t.key, whole: false }, { key: t.key, tab: false }))
+                          : undefined,
                       }}
                       onHide={(run) => onLayout({ ...layout, hidden: [...layout.hidden, run].slice(-200) })}
+                      onAway={(path) => onLayout({ ...layout, files: layout.files.filter((p) => p !== path) })}
                     />
                   </div>
-                );
+                ));
+                if (many)
+                  all.push(
+                    <Tabs
+                      key={`tabs:${s.tiles[0]?.key}`}
+                      slot={s}
+                      work={work}
+                      hidden={filled && !isBig}
+                      style={at}
+                      onFront={front}
+                      onGrab={(key) => grab(key, false)}
+                    />,
+                  );
+                if (over && held?.tab && !own)
+                  all.push(
+                    <div
+                      key="drop"
+                      className="pointer-events-none absolute z-20 p-1"
+                      style={{ ...at, height: TOP + (many ? TABS : 0) }}
+                    >
+                      <div className="grid h-full place-items-center rounded-[12px] border border-info bg-surface-3 text-[12px] text-text-1">
+                        Put it here as a tab
+                      </div>
+                    </div>,
+                  );
+                return all;
               })}
             {!filled &&
               spots.lines.map((l) => (
@@ -238,6 +342,66 @@ export function AgentGrid({
         </div>
       </div>
     </GridProvider>
+  );
+}
+
+/** The tabs of tiles that share a place. */
+function Tabs({
+  slot,
+  work,
+  hidden,
+  style,
+  onFront,
+  onGrab,
+}: {
+  slot: Slot;
+  work: Work;
+  hidden: boolean;
+  style: React.CSSProperties;
+  onFront: (key: string) => void;
+  onGrab: (key: string) => (e: React.PointerEvent) => void;
+}) {
+  return (
+    <div
+      role="tablist"
+      aria-label="In this tile"
+      style={{ ...style, height: TABS }}
+      className={cn("absolute z-10 flex gap-1 overflow-x-auto px-1.5 pt-1", hidden && "invisible")}
+      onKeyDown={(e) => {
+        const step = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
+        if (!step) return;
+        e.preventDefault();
+        const all = [...e.currentTarget.querySelectorAll<HTMLElement>('[role="tab"]')];
+        const at = all.indexOf(document.activeElement as HTMLElement);
+        all[(at + step + all.length) % all.length]?.focus();
+      }}
+    >
+      {slot.tiles.map((t) => {
+        const on = t.key === slot.key;
+        const runs = (t.kind === "orchestrator" || t.kind === "rsi") && work.runs.some((r) => r.what === t.kind && r.status === "running");
+        const { tone, verb } = runs ? { tone: "creating" as const, verb: "Working" } : tileLook(t, work.lanes);
+        return (
+          <button
+            key={t.key}
+            type="button"
+            role="tab"
+            aria-selected={on}
+            tabIndex={on ? 0 : -1}
+            title={verb ? `${tileTitle(t)}: ${verb}` : tileTitle(t)}
+            onPointerDown={onGrab(t.key)}
+            onClick={() => onFront(t.key)}
+            className={cn(
+              "flex h-6 min-w-0 max-w-44 items-center gap-1.5 rounded-full px-2.5 text-[12px] text-text-3 outline-none hover:text-text-1 focus-visible:ring-2 focus-visible:ring-info/60",
+              on && "bg-surface-3 text-text-1",
+              !on && tone === "warning" && "text-warning",
+            )}
+          >
+            <LiveDot tone={tone} />
+            <span className="truncate">{tileTitle(t)}</span>
+          </button>
+        );
+      })}
+    </div>
   );
 }
 
@@ -304,7 +468,15 @@ function Gutter({
   );
 }
 
-function TileOf(p: { tile: Tile; frame: Frame; onHide: (run: string) => void }) {
+type TileProps = {
+  tile: Tile;
+  frame: Frame;
+  onHide: (run: string) => void;
+  /** Takes a file out of the grid. */
+  onAway: (path: string) => void;
+};
+
+function TileOf(p: TileProps) {
   return (
     <Guard what={tileTitle(p.tile)}>
       <TileKind {...p} />
@@ -312,7 +484,7 @@ function TileOf(p: { tile: Tile; frame: Frame; onHide: (run: string) => void }) 
   );
 }
 
-function TileKind({ tile: t, frame, onHide }: { tile: Tile; frame: Frame; onHide: (run: string) => void }) {
+function TileKind({ tile: t, frame, onHide, onAway }: TileProps) {
   switch (t.kind) {
     case "orchestrator":
       return <OrchestratorTile frame={frame} />;
@@ -320,17 +492,86 @@ function TileKind({ tile: t, frame, onHide }: { tile: Tile; frame: Frame; onHide
       return <RsiTile frame={frame} />;
     case "terminal":
       return <TerminalTile tile={t} terminal={t.terminal} frame={frame} />;
+    case "chat":
+      return <ChatTile tile={t} chat={t.chat} frame={frame} />;
     case "run":
       return <RunTile tile={t} run={t.run} frame={frame} onHide={onHide} />;
     case "work":
       return <WorkTile tile={t} frame={frame} />;
+    case "file":
+      return <FileTile key={t.path} tile={t} frame={frame} onAway={onAway} />;
   }
 }
 
+/** A file of the project beside those who work on it. */
+function FileTile({
+  tile,
+  frame,
+  onAway,
+}: {
+  tile: Extract<Tile, { kind: "file" }>;
+  frame: Frame;
+  onAway: (path: string) => void;
+}) {
+  const { client, project, onReview, onFile } = useGrid();
+  const [size, setSize] = useState<number | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const { dir, name } = split(tile.path);
+  const changed = useSyncExternalStore(onUnsaved, unsaved).includes(keyOf(project.id, "", tile.path));
+  useEffect(() => {
+    let gone = false;
+    client.files(project.id, dir, "").then(
+      (all) => {
+        if (gone) return;
+        const f = all.find((e) => e.name === name && e.kind !== "dir");
+        if (f) setSize(f.size);
+        else setError("This file is not there any more.");
+      },
+      (e: Error) => !gone && setError(e.message),
+    );
+    return () => {
+      gone = true;
+    };
+  }, [client, project.id, dir, name]);
+  return (
+    <TileFrame
+      frame={frame}
+      tone={changed ? "warning" : "idle"}
+      title={name}
+      verb={changed ? "Not saved" : dir || undefined}
+      close={{ label: changed ? "Close. What is not saved stays in Files" : "Close", run: () => onAway(tile.path) }}
+    >
+      {error ? (
+        <div role="alert" className="p-4 text-text-2">
+          {error}
+        </div>
+      ) : (
+        size !== null && (
+          <FileShown
+            client={client}
+            project={project.id}
+            host=""
+            path={tile.path}
+            name={name}
+            size={size}
+            onOpen={(path) => onFile(path, tile.key)}
+            onReview={() => onReview("", false)}
+          />
+        )
+      )}
+    </TileFrame>
+  );
+}
+
 /** Asks who goes on with what an agent did, in the same folder. */
-function handOver(g: Grid, workspace: string | undefined, of: { terminal: string } | { run: string }, live: boolean) {
+function handOver(
+  g: Grid,
+  workspace: string | undefined,
+  of: { terminal: string } | { run: string } | { chat: string },
+  live: boolean,
+) {
   void g.client.handoff(g.project.id, of).then(
-    (h) => g.onNew({ workspace, after: { ...h, ...(live && "terminal" in of ? { terminal: of.terminal } : {}) } }),
+    (h) => g.onNew({ workspace, after: { ...h, ...(live && !("run" in of) ? of : {}) } }),
     g.fail,
   );
 }
@@ -354,11 +595,13 @@ async function tidy(g: Grid, name: string | undefined) {
 function TerminalTile({ tile, terminal: t, frame }: { tile: Tile; terminal: TerminalInfo; frame: Frame }) {
   const g = useGrid();
   const look = tileLook(tile, g.lanes);
+  // The workspace is another tile's, as for one of a team.
+  const mine = tile.place !== undefined || (t.place === undefined && !t.lead);
   const end = () =>
     void g.client
       .closeTerminal(g.project.id, t.id)
       .then(g.refresh)
-      .then(() => (t.kind === "beside" ? undefined : tidy(g, t.place)))
+      .then(() => tidy(g, tile.place))
       .then(g.refresh)
       .catch(g.fail);
   return (
@@ -369,17 +612,52 @@ function TerminalTile({ tile, terminal: t, frame }: { tile: Tile; terminal: Term
       verb={look.verb}
       asks={t.running ? t.attention?.text : undefined}
       terminal={t.id}
-      place={t.place}
+      place={tile.place ?? (t.kind === "beside" ? t.place : undefined)}
       close={{ label: t.running ? "End it and close" : "Close", run: end }}
       menu={
-        t.running && t.kind === "agent" && t.here ? (
-          <DropdownMenuItem onSelect={() => handOver(g, t.place, { terminal: t.id }, true)}>
-            <ArrowRightLeft /> Hand over to another agent
+        (t.running || t.asleep) && t.kind === "agent" && t.here && mine ? (
+          <>
+            <DropdownMenuItem onSelect={() => handOver(g, t.place, { terminal: t.id }, true)}>
+              <ArrowRightLeft /> Hand over to another agent
+            </DropdownMenuItem>
+            {t.running && t.session && t.stage !== "working" && (
+              <DropdownMenuItem
+                onSelect={() => void g.client.sleepTerminal(g.project.id, t.id).then(g.refresh).catch(g.fail)}
+              >
+                <Moon /> Put to sleep
+              </DropdownMenuItem>
+            )}
+            {t.news && t.stage !== "working" && (
+              <DropdownMenuItem
+                onSelect={() => void g.client.restartTerminal(g.project.id, t.id, START).then(g.refresh).catch(g.fail)}
+              >
+                <RotateCw /> Start again with what you changed
+              </DropdownMenuItem>
+            )}
+            {t.session && !t.inside && t.stage !== "working" && t.agent && g.talks.has(t.agent) && (
+              <DropdownMenuItem
+                onSelect={() =>
+                  void g.client
+                    .terminalToChat(g.project.id, t.id)
+                    .then(async (c) => {
+                      await g.refresh();
+                      g.onShow(`chat:${c.id}`);
+                    })
+                    .catch(g.fail)
+                }
+              >
+                <MessageSquare /> Continue in the app
+              </DropdownMenuItem>
+            )}
+          </>
+        ) : t.running && (t.kind === "shell" || t.kind === "wsl") ? (
+          <DropdownMenuItem onSelect={() => g.onFloat(tile.key)}>
+            <PictureInPicture2 /> Float over everything
           </DropdownMenuItem>
         ) : undefined
       }
       actions={
-        !t.running && t.place ? (
+        !t.running && !t.asleep && t.place && !t.lead ? (
           <Button
             size="sm"
             className="h-6"
@@ -399,11 +677,122 @@ function TerminalTile({ tile, terminal: t, frame }: { tile: Tile; terminal: Term
           terminal={t}
           active={frame.active}
           onEnded={() => void g.refresh()}
+          onWake={(size) => g.client.wakeTerminal(g.project.id, t.id, size).then(g.refresh)}
+          onRestart={
+            t.kind === "agent" && t.here && t.session && mine
+              ? (size) => g.client.restartTerminal(g.project.id, t.id, size).then(g.refresh)
+              : undefined
+          }
           onAsk={(text) => g.onAsk(`From the terminal of ${tileTitle(tile)}:\n\n${text}\n\n`)}
           onGive={(text) => g.onNew({ task: `From the terminal of ${tileTitle(tile)}:\n\n${text}\n\n` })}
           onFail={g.fail}
         />
       </Suspense>
+    </TileFrame>
+  );
+}
+
+function ChatTile({ tile, chat, frame }: { tile: Tile; chat: ChatHead; frame: Frame }) {
+  const g = useGrid();
+  const { client, project, refresh, fail, onShow } = g;
+  // Its own connection knows sooner than the grid.
+  const [live, setLive] = useState<ChatNow | null>(null);
+  const h = live?.id === chat.id ? live : chat;
+  const look = tileLook({ key: tile.key, kind: "chat", chat: h, place: tile.place }, g.lanes);
+  const [name, setName] = useState<string | null>(null);
+  const busy = isBusy(h);
+  const act = (f: () => Promise<unknown>) => void f().then(refresh).catch(fail);
+  const fork = useCallback(
+    async (say?: string) => {
+      const c = await client.forkChat(project.id, chat.id);
+      if (say) await client.chatDo(project.id, c.id, { act: "say", text: say });
+      await refresh();
+      onShow(`chat:${c.id}`);
+    },
+    [client, project.id, chat.id, refresh, onShow],
+  );
+  const inTerminal = async (open: () => Promise<TerminalInfo>) => {
+    const t = await open();
+    await refresh();
+    onShow(`terminal:${t.id}`);
+  };
+  return (
+    <TileFrame
+      frame={frame}
+      tone={look.tone}
+      title={tileTitle({ key: tile.key, kind: "chat", chat: h })}
+      verb={look.verb}
+      asks={h.asks[0]?.title}
+      place={tile.place}
+      busy={busy}
+      close={{
+        label: busy ? "End it and close" : "Close",
+        run: () =>
+          act(async () => {
+            await client.chatDo(project.id, chat.id, { act: "close" });
+            localStorage.removeItem(`director.chat.draft.${chat.id}`);
+            await refresh();
+            await tidy(g, tile.place);
+          }),
+      }}
+      menu={
+        <>
+          <DropdownMenuItem onSelect={() => setName(h.title ?? "")}>
+            <Pencil /> Rename
+          </DropdownMenuItem>
+          {h.can.fork && h.session && (
+            <DropdownMenuItem onSelect={() => void fork().catch(fail)}>
+              <GitFork /> Go on in a second chat from here
+            </DropdownMenuItem>
+          )}
+          {h.session && !busy && (
+            <DropdownMenuItem
+              onSelect={() => void inTerminal(() => client.chatToTerminal(project.id, chat.id, START)).catch(fail)}
+            >
+              <SquareTerminal /> Continue in its terminal
+            </DropdownMenuItem>
+          )}
+          <DropdownMenuItem onSelect={() => handOver(g, tile.place, { chat: chat.id }, true)}>
+            <ArrowRightLeft /> Hand over to another agent
+          </DropdownMenuItem>
+          {h.status === "idle" && h.can.resume && (
+            <DropdownMenuItem onSelect={() => act(() => client.chatDo(project.id, chat.id, { act: "sleep" }))}>
+              <Moon /> Put to sleep
+            </DropdownMenuItem>
+          )}
+        </>
+      }
+    >
+      <Suspense fallback={null}>
+        <Talk
+          client={client}
+          project={project.id}
+          chat={chat.id}
+          active={frame.active}
+          onNow={setLive}
+          onFork={fork}
+          onSignIn={() =>
+            void inTerminal(() =>
+              client.openTerminal(project.id, { agent: chat.agent, workspace: tile.place, permissions: "ask", ...START }),
+            ).catch(fail)
+          }
+        />
+      </Suspense>
+      {name !== null && (
+        <Shell
+          title="Rename this chat"
+          text="Its name is on its tile and in the list of agents."
+          action="Rename"
+          disabled={!name.trim()}
+          onAction={() => {
+            act(() => client.chatDo(project.id, chat.id, { act: "rename", title: name.trim() }));
+            setName(null);
+          }}
+          onClose={() => setName(null)}
+        >
+          <Field autoFocus label="Name" value={name} onChange={(e) => setName(e.target.value)} />
+        </Shell>
+      )}
     </TileFrame>
   );
 }

@@ -4,6 +4,7 @@
 import type { CloudJob, CloudView, Cost, CostPart, MachineRow, ModelPrice, Price, SyncWhen } from "./api";
 import type { Tone } from "./format";
 import { stateLook } from "./format";
+import { locale } from "./language";
 
 type Connected = Extract<CloudView, { connected: true }>;
 
@@ -117,20 +118,23 @@ export function money(amount: number, currency: string): string {
 
 /** Where a cost is heading, in words. */
 export const heading = (c: Cost, currency: string, atLeast = false) =>
-  c.by_end === null ? "too early to tell for the whole month" : `${atLeast ? "at least" : "about"} ${money(c.by_end, currency)} by the end of the month`;
+  c.by_end === null ? "too early to tell for the whole month"
+    : atLeast
+      ? `at least ${money(c.by_end, currency)} by the end of the month`
+      : `about ${money(c.by_end, currency)} by the end of the month`;
 
-const CALLS: Record<CostPart["what"], [string, string]> = {
-  runs: ["run", "runs"],
-  advisor: ["Advisor call", "Advisor calls"],
-  orchestrator: ["Orchestrator call", "Orchestrator calls"],
-  workers: ["worker call", "worker calls"],
-  skills: ["skill assistant call", "skill assistant calls"],
-  rsi: ["RSI call", "RSI calls"],
+const CALLS: Record<CostPart["what"], (n: number) => string> = {
+  runs: (n) => (n === 1 ? "1 run" : `${n} runs`),
+  advisor: (n) => (n === 1 ? "1 Advisor call" : `${n} Advisor calls`),
+  orchestrator: (n) => (n === 1 ? "1 Orchestrator call" : `${n} Orchestrator calls`),
+  workers: (n) => (n === 1 ? "1 worker call" : `${n} worker calls`),
+  skills: (n) => (n === 1 ? "1 skill assistant call" : `${n} skill assistant calls`),
+  rsi: (n) => (n === 1 ? "1 RSI call" : `${n} RSI calls`),
 };
 
 /** What the money went to: "3 runs, 12 Advisor calls". */
 export const spentOn = (parts: CostPart[]) =>
-  parts.map((p) => `${p.count} ${CALLS[p.what][p.count === 1 ? 0 : 1]}`).join(", ");
+  parts.map((p) => CALLS[p.what](p.count)).join(", ");
 
 /** An amount of which some may be unknown, which is not nothing. */
 export const known = (p: { so_far: number; count: number; without_cost: number }) =>
@@ -148,7 +152,7 @@ export function typedPrice(input: string, output: string, cached: string): Model
 
 const HOUR = 3_600_000;
 const clock = (t: Date) =>
-  t.toLocaleString(undefined, { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  t.toLocaleString(locale(), { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 
 /** When a machine is deleted, or why it was not, in words. Null when the
  *  user chose no time. */

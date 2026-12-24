@@ -16,6 +16,7 @@
 //!   "cloud": false,
 //!   "hosts": false,
 //!   "chat_services": false,
+//!   "plugins": false,
 //!   "contact": "it@example.com"
 //! }
 //! ```
@@ -58,6 +59,9 @@ pub struct Managed {
     /// Whether bots may talk on Telegram, Slack and Discord.
     #[serde(default)]
     pub chat_services: Option<bool>,
+    /// Whether plugins may be installed and used.
+    #[serde(default)]
+    pub plugins: Option<bool>,
     /// Whom to ask, shown with each refusal.
     #[serde(default)]
     pub contact: Option<String>,
@@ -71,6 +75,7 @@ pub enum Ability {
     Cloud,
     Hosts,
     ChatServices,
+    Plugins,
 }
 
 impl Ability {
@@ -81,6 +86,7 @@ impl Ability {
             Self::Cloud => "keeping projects in the cloud",
             Self::Hosts => "working on other machines",
             Self::ChatServices => "bots on chat services",
+            Self::Plugins => "plugins",
         }
     }
 }
@@ -128,6 +134,7 @@ impl Managed {
             cloud: both(self.cloud, other.cloud),
             hosts: both(self.hosts, other.hosts),
             chat_services: both(self.chat_services, other.chat_services),
+            plugins: both(self.plugins, other.plugins),
             contact: self.contact.or(other.contact),
         }
     }
@@ -143,6 +150,7 @@ impl Managed {
             Ability::Cloud => self.cloud,
             Ability::Hosts => self.hosts,
             Ability::ChatServices => self.chat_services,
+            Ability::Plugins => self.plugins,
         }
         .unwrap_or(true)
     }

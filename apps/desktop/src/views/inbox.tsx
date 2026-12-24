@@ -21,6 +21,7 @@ const FROM: Record<InboxEntry["source"], string> = {
   task: "Agent",
   bot: "Bot",
   automation: "Schedule",
+  chat: "A chat",
   terminal: "Agent",
   workspace: "Workspace",
 };

@@ -1,4 +1,5 @@
 import type { Lane, LandingStep, Lanes, RunInfo, TerminalInfo } from "./api";
+import { type ChatHead, chatLook } from "./chat";
 import type { Tone } from "./format";
 
 /** Where the user was in a project (row O-B07). */
@@ -14,14 +15,20 @@ export function readSpot(text: string | null, tabs: readonly string[]): Spot {
 }
 
 /** Whoever works on the project, side by side (ADR-055): the Orchestrator,
- *  RSI, agents and shells in terminals, Director's own runs, and workspaces
+ *  RSI, agents and shells in terminals, chats, Director's own runs, and workspaces
  *  whose work has not landed though nobody is there any more. */
 export type Tile =
   | { key: "orchestrator"; kind: "orchestrator"; place?: undefined }
   | { key: "rsi"; kind: "rsi"; place?: undefined }
   | { key: string; kind: "terminal"; terminal: TerminalInfo; place?: string }
+  | { key: string; kind: "chat"; chat: ChatHead; place?: string }
   | { key: string; kind: "run"; run: RunInfo; place?: string }
-  | { key: string; kind: "work"; place: string };
+  | { key: string; kind: "work"; place: string }
+  /** A file of the project the user wants beside them. */
+  | { key: string; kind: "file"; path: string; place?: undefined };
+
+export const fileKey = (path: string) => `file:${path}`;
+export const filesOf = (paths: string[]): Tile[] => paths.map((path) => ({ key: fileKey(path), kind: "file", path }));
 
 /** A bot's workspace. Bots have their own view, so they are here only while
  *  they work. */
@@ -33,7 +40,13 @@ export const FIXED: Tile[] = [
 ];
 
 /** What is on the grid. `hidden` holds the runs that were put away. */
-export function tilesOf(terminals: TerminalInfo[], runs: RunInfo[], lanes: Lane[], hidden: string[]): Tile[] {
+export function tilesOf(
+  terminals: TerminalInfo[],
+  runs: RunInfo[],
+  lanes: Lane[],
+  hidden: string[],
+  chats: ChatHead[] = [],
+): Tile[] {
   const out: Tile[] = [...FIXED];
   const there = new Set<string>();
   for (const t of terminals) {
@@ -42,8 +55,17 @@ export function tilesOf(terminals: TerminalInfo[], runs: RunInfo[], lanes: Lane[
       if (t.running || lanes.some((l) => l.name === t.place)) out.push({ key: `terminal:${t.id}`, kind: "terminal", terminal: t });
       continue;
     }
+    // The workspace is the tile's of the one that started it.
+    if (t.lead && terminals.some((l) => l.id === t.lead)) {
+      out.push({ key: `terminal:${t.id}`, kind: "terminal", terminal: t });
+      continue;
+    }
     out.push({ key: `terminal:${t.id}`, kind: "terminal", terminal: t, place: t.place });
-    if (t.place && t.running) there.add(t.place);
+    if (t.place && (t.running || t.asleep)) there.add(t.place);
+  }
+  for (const c of chats) {
+    out.push({ key: `chat:${c.id}`, kind: "chat", chat: c, place: c.place ?? undefined });
+    if (c.place) there.add(c.place);
   }
   // The newest of a workspace stands for it.
   const newest = new Map<string, RunInfo>();
@@ -113,13 +135,18 @@ export function tileLook(t: Tile, lanes: Lanes): { tone: Tone; verb: string } {
   switch (t.kind) {
     case "terminal": {
       const x = t.terminal;
+      if (x.asleep) return { tone: "idle", verb: "Asleep" };
       if (!x.running) {
         if (x.ended_because) return { tone: "warning", verb: `Ended: ${x.ended_because}` };
         return x.exit_code ? { tone: "danger", verb: `Ended with ${x.exit_code}` } : { tone: "idle", verb: "Ended" };
       }
       if (x.attention) return { tone: "warning", verb: "Needs you" };
-      return { tone: "success", verb: x.kind === "agent" ? "Open" : "Shell" };
+      if (x.stage === "working") return { tone: "creating", verb: "Working" };
+      if (x.stage === "done") return { tone: "success", verb: "Your turn" };
+      return { tone: "success", verb: x.lead ? "Teammate" : x.kind === "agent" ? /* as state */ "Open" : "Shell" };
     }
+    case "chat":
+      return chatLook(t.chat);
     case "run":
       if (t.run.status === "running") return { tone: "creating", verb: "Working" };
       if (t.run.status === "cancelled") return { tone: "idle", verb: "Stopped" };
@@ -141,10 +168,14 @@ export function tileTitle(t: Tile): string {
       return "RSI";
     case "terminal":
       return t.terminal.kind === "beside" ? `${t.terminal.title}, ${t.terminal.place}` : t.terminal.title;
+    case "chat":
+      return t.chat.title ?? t.chat.name;
     case "run":
       return t.run.task.split("\n")[0] || "Run";
     case "work":
       return t.place;
+    case "file":
+      return t.path.split("/").pop() ?? t.path;
   }
 }
 
@@ -157,8 +188,16 @@ export type Layout = {
   widths: number[][];
   heights: number[];
   hidden: string[];
+  /** The tile that floats over everything instead of being in the grid. */
+  floating?: string;
+  /** Tiles that share one place, as tabs. */
+  tabs: string[][];
+  /** Which tab of each is in front; the first one without any. */
+  front: string[];
+  /** The files that are tiles, by their paths. */
+  files: string[];
 };
-export const EMPTY: Layout = { order: [], columns: 0, widths: [], heights: [], hidden: [] };
+export const EMPTY: Layout = { order: [], columns: 0, widths: [], heights: [], hidden: [], tabs: [], front: [], files: [] };
 
 export function readLayout(text: string | null): Layout {
   try {
@@ -171,10 +210,18 @@ export function readLayout(text: string | null): Layout {
       widths: Array.isArray(v.widths) ? v.widths.map(numbers) : [],
       heights: numbers(v.heights),
       hidden: strings(v.hidden).slice(-200),
+      floating: typeof v.floating === "string" ? v.floating : undefined,
+      tabs: Array.isArray(v.tabs) ? v.tabs.map(strings).filter((g) => g.length > 1) : [],
+      front: strings(v.front).slice(-50),
+      files: strings(v.files).slice(-50),
     };
   } catch {
     return EMPTY;
   }
+}
+
+export function withoutFloating(tiles: Tile[], floating: string | undefined): Tile[] {
+  return floating ? tiles.filter((t) => t.key !== floating) : tiles;
 }
 
 /** In the user's order; what is new comes last. */
@@ -186,14 +233,63 @@ export function arrange(tiles: Tile[], order: string[]): Tile[] {
   return tiles.map((t, i) => [t, i] as const).sort(([a, i], [b, j]) => at(a) - at(b) || i - j).map(([t]) => t);
 }
 
-/** `key` put where `target` is. */
-export function move(keys: string[], key: string, target: string): string[] {
-  const from = keys.indexOf(key);
-  const to = keys.indexOf(target);
-  if (from < 0 || to < 0 || from === to) return keys;
-  const rest = keys.filter((k) => k !== key);
-  rest.splice(to, 0, key);
-  return rest;
+/** One place of the grid: the tiles in it, and the key of the one in front. */
+export type Slot = { key: string; tiles: Tile[] };
+
+export function slotsOf(tiles: Tile[], { tabs, front }: Pick<Layout, "tabs" | "front">): Slot[] {
+  const out: Slot[] = [];
+  const done = new Set<string>();
+  for (const t of tiles) {
+    if (done.has(t.key)) continue;
+    const group = tabs.find((g) => g.includes(t.key)) ?? [t.key];
+    const its = group.flatMap((k) => tiles.find((x) => x.key === k && !done.has(k)) ?? []);
+    for (const x of its) done.add(x.key);
+    out.push({ key: its.find((x) => front.includes(x.key))?.key ?? its[0]?.key ?? t.key, tiles: its });
+  }
+  return out;
+}
+
+/** The arrangement with this tile in front of those it shares its place with. */
+export function inFront(l: Layout, key: string): Layout {
+  const group = l.tabs.find((g) => g.includes(key));
+  if (!group || (group.find((k) => l.front.includes(k)) ?? group[0]) === key) return l;
+  return { ...l, front: [...l.front.filter((k) => !group.includes(k)), key].slice(-50) };
+}
+
+/** `key` as the last tab where `by` is, in front. */
+export function asTab(l: Layout, by: string, key: string): Layout {
+  if (by === key) return l;
+  const rest = l.tabs.map((g) => g.filter((k) => k !== key));
+  const at = rest.findIndex((g) => g.includes(by));
+  const tabs = at < 0 ? [...rest, [by, key]] : rest.map((g, i) => (i === at ? [...g, key] : g));
+  return inFront({ ...l, tabs: tabs.filter((g) => g.length > 1) }, key);
+}
+
+/** The arrangement after a tile was let go: `whole` moves all tabs of its
+ *  place. It becomes a tab of what it was let go on, or takes its place. A
+ *  tab let go on its own place gets one beside it. */
+export function dropped(
+  l: Layout,
+  slots: Slot[],
+  from: { key: string; whole: boolean },
+  to: { key: string; tab: boolean },
+): Layout {
+  const all = slots.map((s) => s.tiles.map((t) => t.key));
+  const a = all.findIndex((g) => g.includes(from.key));
+  const b = all.findIndex((g) => g.includes(to.key));
+  const group = all[a];
+  if (!group || b < 0) return l;
+  if (a === b && (from.whole || to.tab || group.length < 2)) return l;
+  const moved = from.whole ? group : [from.key];
+  let left = all.map((g, i) => (i === a ? g.filter((k) => !moved.includes(k)) : g));
+  if (to.tab) left = left.map((g, i) => (i === b ? [...g, ...moved] : g));
+  else if (a === b) left.splice(b + 1, 0, moved);
+  else {
+    left = left.filter((g) => g.length > 0);
+    left.splice(b, 0, moved);
+  }
+  const next = { ...l, order: left.flat(), tabs: left.filter((g) => g.length > 1) };
+  return to.tab ? inFront(next, from.key) : next;
 }
 
 /** The least a tile can be used at. */

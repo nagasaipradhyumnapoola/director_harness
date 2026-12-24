@@ -121,6 +121,27 @@ async fn moves(at: &Jira, key: &str) -> Result<Vec<(String, String)>, Trouble> {
         .collect())
 }
 
+/// All statuses by name, as work goes through them.
+pub(crate) async fn columns(at: &Jira) -> Result<Vec<String>, Trouble> {
+    let r = request(at, reqwest::Method::GET, "status").send().await;
+    let v = answer("jira", r).await?;
+    let mut all: Vec<(usize, String)> = v
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|s| {
+            let place = match s["statusCategory"]["key"].as_str() {
+                Some("new") => 0,
+                Some("done") => 2,
+                _ => 1,
+            };
+            Some((place, s["name"].as_str()?.to_owned()))
+        })
+        .collect();
+    all.sort_by_key(|(place, _)| *place);
+    Ok(crate::issues::once(all.into_iter().map(|(_, n)| n)))
+}
+
 pub(crate) async fn states(at: &Jira, key: &str) -> Result<Vec<String>, Trouble> {
     let key = tracker_key("jira", key)?;
     Ok(moves(at, &key).await?.into_iter().map(|(n, _)| n).collect())

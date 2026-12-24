@@ -3,10 +3,14 @@
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Subcommand, ValueEnum};
+use director_agents::choices;
 use director_agents::settings::{self, Mode};
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub enum ModeArg {
+    /// Ask, as the agent does by itself. In runs without a terminal, where
+    /// nobody can answer, the same as `edits`.
+    Ask,
     /// Edit files in the workspace; anything else as the agent asks.
     Edits,
     /// Skip the agent's approval prompts.
@@ -24,6 +28,13 @@ pub enum AgentsAction {
         /// An account made with `login`, or `default` for the agent's own.
         #[arg(long)]
         account: Option<String>,
+        /// Passed to the agent's own model flag; `default` for its usual one.
+        #[arg(long)]
+        model: Option<String>,
+        /// Whether its terminals share the agent's one background server, or
+        /// each has its own. Only for agents that have such a server.
+        #[arg(long)]
+        shared_server: Option<bool>,
     },
     /// Your accounts for an agent, and the one in use.
     Accounts { agent: String },
@@ -50,12 +61,15 @@ pub async fn run(action: AgentsAction, json: bool) -> Result<()> {
             agent,
             permissions,
             account,
+            model,
+            shared_server,
         } => {
             let a = spec(&agent)?;
             let mut all = settings::load(&home).map_err(|e| anyhow!(e))?;
             let entry = all.entry(a.id.to_owned()).or_default();
             if let Some(p) = permissions {
                 entry.permissions = Some(match p {
+                    ModeArg::Ask => Mode::Ask,
                     ModeArg::Edits => Mode::Edits,
                     ModeArg::Full => Mode::Full,
                 });
@@ -75,19 +89,39 @@ pub async fn run(action: AgentsAction, json: bool) -> Result<()> {
                     entry.account = Some(acc);
                 }
             }
+            if let Some(m) = model {
+                if m == "default" {
+                    entry.model = None;
+                } else {
+                    choices::check_model(&m).map_err(|e| anyhow!(e))?;
+                    if choices::choices(a.id).model.is_empty() {
+                        bail!("{} cannot be told which model to use", a.name);
+                    }
+                    entry.model = Some(m);
+                }
+            }
+            if let Some(yes) = shared_server {
+                if choices::choices(a.id).alone.is_none() {
+                    bail!("{} has no background server to share", a.name);
+                }
+                entry.shared_server = yes;
+            }
             let now = entry.clone();
             settings::save(&home, &all).map_err(|e| anyhow!(e))?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&now)?);
             } else {
                 println!(
-                    "{}: {} permissions, {} account, from its next launch.",
+                    "{}: {} permissions, {} account, {} model, from its next launch.",
                     a.name,
                     match now.permissions {
                         Some(Mode::Full) => "full",
-                        _ => "edits",
+                        Some(Mode::Edits) => "edits",
+                        Some(Mode::Ask) => "ask",
+                        None => "its default",
                     },
-                    now.account.as_deref().unwrap_or("its default")
+                    now.account.as_deref().unwrap_or("its default"),
+                    now.model.as_deref().unwrap_or("its default")
                 );
             }
         }

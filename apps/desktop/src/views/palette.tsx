@@ -10,6 +10,8 @@ export type Jump = {
   name: string;
   /** Told apart from others of that name, and found by it too. */
   hint?: string;
+  /** Found by these as well, which are not shown. */
+  words?: string;
   icon: React.ReactNode;
   keys?: string;
   run: () => void;
@@ -91,6 +93,7 @@ export function Palette({
                     <Command.Item
                       key={`${j.name}-${i}`}
                       value={`${g} ${j.name} ${j.hint ?? ""} ${i}`}
+                      keywords={j.words ? [j.words] : undefined}
                       onSelect={() => pick(j.run)}
                       className={row}
                     >

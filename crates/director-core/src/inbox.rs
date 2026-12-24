@@ -36,6 +36,7 @@ pub enum Source {
     Bot,
     Automation,
     Terminal,
+    Chat,
     Workspace,
 }
 

@@ -31,7 +31,7 @@ enum How {
 
 #[derive(Debug, Serialize)]
 struct Card {
-    /// `terminal`, or what the run is for.
+    /// `terminal`, `chat`, or what the run is for.
     kind: Value,
     /// The terminal's or the run's.
     id: String,
@@ -126,8 +126,18 @@ async fn now(State(s): State<AppState>) -> ApiResult {
         let heard = s.0.terminals.heard(&t.id).unwrap_or(t.started_at);
         let at = t.ended_at.unwrap_or(heard);
         let wrong = t.ended_because.is_some() || t.exit_code != Some(0);
-        let Some(state) = of_terminal(t.attention.is_some(), t.running, wrong, ago(at)) else {
-            continue;
+        let state = if t.asleep {
+            How::Idle
+        } else {
+            match of_terminal(t.attention.is_some(), t.running, wrong, ago(at)) {
+                Some(state) => state,
+                None => continue,
+            }
+        };
+        // Its screen may still move when it is done.
+        let state = match (state, t.stage) {
+            (How::Working, Some(director_terminal::Stage::Done)) => How::Done,
+            (s, _) => s,
         };
         let asks = t.attention.as_ref().map(|a| a.text.clone());
         // What it last said of itself.
@@ -144,8 +154,9 @@ async fn now(State(s): State<AppState>) -> ApiResult {
         let detail = asks
             .filter(|a| !a.is_empty())
             .or_else(|| t.ended_because.clone())
-            .or_else(|| ended_with(t.exit_code.filter(|_| !t.running)))
+            .or_else(|| ended_with(t.exit_code.filter(|_| !t.running && !t.asleep)))
             .or_else(note)
+            .or_else(|| t.asleep.then(|| "Asleep".to_owned()))
             .unwrap_or_default();
         let on = t.host.as_ref().map(|h| format!(" on {h}"));
         cards.push(Card {
@@ -162,6 +173,32 @@ async fn now(State(s): State<AppState>) -> ApiResult {
             host: t.host,
             place: t.place,
             at: t.attention.map_or(at, |a| a.at),
+        });
+    }
+    for (h, detail, needs, busy, at) in chats::cards(&s) {
+        let Some(p) = of(&h.about.owner) else {
+            continue;
+        };
+        let state = if needs {
+            How::NeedsYou
+        } else if busy {
+            How::Working
+        } else if h.done_at.is_some() && ago(at) < LONG {
+            How::Done
+        } else {
+            How::Idle
+        };
+        cards.push(Card {
+            kind: json!("chat"),
+            id: h.about.id,
+            project: h.about.owner,
+            project_name: p.name.clone(),
+            name: h.about.name,
+            detail,
+            state,
+            host: None,
+            place: h.about.place,
+            at,
         });
     }
     let every: Vec<RunInfo> =

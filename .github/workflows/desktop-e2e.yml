@@ -1,0 +1,98 @@
+name: desktop-e2e
+
+# The desktop app as a user gets it: built twice, installed, its windows and a
+# plugin used, and updated from the first to the second. With a key made for
+# this run and releases that this run serves itself.
+on:
+  push:
+    branches: [main, "batch*"]
+    paths: &paths
+      - "apps/desktop/src-tauri/**"
+      - "apps/desktop/e2e/**"
+      - "apps/desktop/src/lib/windows.ts"
+      - "apps/desktop/src/lib/update.ts"
+      - "apps/desktop/src/views/update.tsx"
+      - "apps/desktop/src/views/leave.tsx"
+      - "crates/director-cli/src/update_cmd.rs"
+      - "scripts/release.mjs"
+      - ".github/workflows/desktop-e2e.yml"
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  DIRECTOR_RELEASES_URL: http://127.0.0.1:8123/releases/latest
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.97.0"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            apps/desktop/src-tauri
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - run: npm ci
+        working-directory: apps/desktop
+      - name: director, which comes with the app
+        run: |
+          cargo build --locked -p director-cli
+          mkdir -p apps/desktop/src-tauri/binaries
+          cp target/debug/director.exe apps/desktop/src-tauri/binaries/director-x86_64-pc-windows-msvc.exe
+      - name: Two versions of the app
+        working-directory: apps/desktop
+        run: |
+          npm run -s tauri -- signer generate --ci -p "" -w "$RUNNER_TEMP/trial.key" > /dev/null
+          export TAURI_SIGNING_PRIVATE_KEY="$(cat "$RUNNER_TEMP/trial.key")" TAURI_SIGNING_PRIVATE_KEY_PASSWORD=""
+          DIRECTOR_UPDATE_KEY="$(cat "$RUNNER_TEMP/trial.key.pub")" node ../../scripts/release.mjs conf src-tauri/release.conf.json
+          # The releases of this run come over http.
+          local='{"plugins":{"updater":{"dangerousInsecureTransportProtocol":true}}}'
+          out=src-tauri/target/debug/bundle/nsis
+          for v in 0.1.0 0.1.1; do
+            npm run tauri -- build --debug --bundles nsis --config src-tauri/release.conf.json --config "$local" --config "{\"version\":\"$v\"}"
+          done
+          ls -la "$out"
+      # The runner is an administrator, and there the web view may not listen
+      # to the environment of the app. This computer is thrown away.
+      - name: Let the web view be driven
+        shell: pwsh
+        run: |
+          $at = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+          New-Item -Path $at -Force | Out-Null
+          Set-ItemProperty -Path $at -Name 'director-desktop.exe' -Value '--remote-debugging-port=9333'
+      - name: Install, use and update it
+        working-directory: apps/desktop
+        run: |
+          out="$PWD/src-tauri/target/debug/bundle/nsis"
+          node e2e/app.e2e.mjs "$out/Director_0.1.0_x64-setup.exe" "$out/Director_0.1.1_x64-setup.exe" \
+            "$out/Director_0.1.1_x64-setup.exe.sig" 0.1.1 "$PWD/../../target/debug/director.exe"
+        timeout-minutes: 12
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-e2e
+          path: apps/desktop/e2e/shots
+          if-no-files-found: ignore
+          retention-days: 14

@@ -1,9 +1,11 @@
 name: release
 
-# A version tag (v1.2.3) builds the CLI for each platform, the desktop app's
-# installers, and SHA256SUMS, and publishes them as a GitHub release, which
-# `director update` installs from. Run by hand, it builds everything and
-# keeps it as workflow artifacts without publishing.
+# A version tag (v1.2.3, or v1.2.3-rc.1 for a release candidate) builds the
+# CLI for each platform, the desktop app's installers, and SHA256SUMS, and
+# publishes them as a GitHub release, from which `director update` and the app
+# update themselves. Run by hand, it builds everything and keeps it as
+# workflow artifacts without publishing. docs/RELEASING.md says which keys it
+# takes and what is missing without them.
 on:
   push:
     tags: ["v*"]
@@ -16,9 +18,21 @@ env:
   CARGO_TERM_COLOR: always
   # Release builds know where their updates come from.
   DIRECTOR_RELEASES_URL: https://api.github.com/repos/${{ github.repository }}/releases/latest
+  # And who signs them. The public half; empty when there is no key yet.
+  DIRECTOR_UPDATE_KEY: ${{ vars.DIRECTOR_UPDATE_KEY }}
 
 jobs:
+  # The tag and every file that has the version say the same.
+  version:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: node scripts/release.mjs check "$GITHUB_REF_NAME"
+
   cli:
+    needs: version
+    if: ${{ !failure() && !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
@@ -27,6 +41,10 @@ jobs:
             target: x86_64-unknown-linux-musl
             asset: director-x86_64-linux
             # Static, without the OS keychain: keys come from the environment.
+            flags: --no-default-features
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            asset: director-aarch64-linux
             flags: --no-default-features
           - os: windows-latest
             target: x86_64-pc-windows-msvc
@@ -47,7 +65,7 @@ jobs:
         run: |
           rustup toolchain install 1.97.0 --profile minimal --target ${{ matrix.target }}
           rustup default 1.97.0
-      - if: matrix.target == 'x86_64-unknown-linux-musl'
+      - if: endsWith(matrix.target, '-linux-musl')
         run: sudo apt-get update && sudo apt-get install -y musl-tools
       - run: cargo build --release --locked --target ${{ matrix.target }} -p director-cli ${{ matrix.flags }}
       - name: Name the binary for its platform
@@ -62,6 +80,8 @@ jobs:
           path: out/${{ matrix.asset }}
 
   desktop:
+    needs: cli
+    if: ${{ !failure() && !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
@@ -74,6 +94,8 @@ jobs:
         run: |
           rustup toolchain install 1.97.0 --profile minimal
           rustup default 1.97.0
+      - if: runner.os == 'macOS'
+        run: rustup target add x86_64-apple-darwin aarch64-apple-darwin
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update
@@ -85,36 +107,123 @@ jobs:
           cache-dependency-path: apps/desktop/package-lock.json
       - run: npm ci
         working-directory: apps/desktop
-      # Unsigned: installers are signed once the project has signing keys.
+      - if: runner.os != 'Linux'
+        uses: actions/download-artifact@v4
+        with:
+          pattern: director-*
+          path: cli
+          merge-multiple: true
+      # The app runs tasks with the `director` beside it.
+      - name: director, which comes with the app
+        shell: bash
+        run: |
+          to=apps/desktop/src-tauri/binaries && mkdir -p "$to"
+          case "$RUNNER_OS" in
+            Windows) cp cli/director-x86_64-windows.exe "$to/director-x86_64-pc-windows-msvc.exe" ;;
+            macOS)
+              cp cli/director-aarch64-macos "$to/director-aarch64-apple-darwin"
+              cp cli/director-x86_64-macos "$to/director-x86_64-apple-darwin"
+              lipo -create cli/director-aarch64-macos cli/director-x86_64-macos -output "$to/director-universal-apple-darwin"
+              chmod +x "$to"/* ;;
+            # The one for servers has no keychain; this one has.
+            Linux)
+              cargo build --release --locked -p director-cli
+              cp target/release/director "$to/director-x86_64-unknown-linux-gnu" ;;
+          esac
       # The CLI pinned in package.json, checked by npm ci against the lockfile.
-      - run: npm run tauri -- build
+      # Tauri signs with what is in the environment, and takes an empty value
+      # for a key, so only those that exist are given.
+      - name: Installers
+        shell: bash
         working-directory: apps/desktop
+        env:
+          UPDATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          UPDATE_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          NOTARY_ID: ${{ secrets.APPLE_ID }}
+          NOTARY_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          NOTARY_TEAM: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [ -n "$UPDATE_KEY" ]; then
+            export TAURI_SIGNING_PRIVATE_KEY="$UPDATE_KEY" TAURI_SIGNING_PRIVATE_KEY_PASSWORD="$UPDATE_PASSWORD"
+          elif [ -n "$DIRECTOR_UPDATE_KEY" ]; then
+            echo "DIRECTOR_UPDATE_KEY is set, but not TAURI_SIGNING_PRIVATE_KEY"; exit 1
+          fi
+          if [ "$RUNNER_OS" = macOS ] && [ -n "$CERTIFICATE" ]; then
+            export APPLE_CERTIFICATE="$CERTIFICATE" APPLE_CERTIFICATE_PASSWORD="$CERTIFICATE_PASSWORD"
+            if [ -n "$NOTARY_ID" ]; then
+              export APPLE_ID="$NOTARY_ID" APPLE_PASSWORD="$NOTARY_PASSWORD" APPLE_TEAM_ID="$NOTARY_TEAM"
+            fi
+          fi
+          node ../../scripts/release.mjs conf src-tauri/release.conf.json
+          case "$RUNNER_OS" in
+            # An .msi cannot have the version of a release candidate.
+            Windows) case "$GITHUB_REF_NAME" in v*-*) with="--bundles nsis" ;; *) with="--bundles nsis,msi" ;; esac ;;
+            macOS) with="--target universal-apple-darwin --bundles app,dmg" ;;
+            Linux) with="--bundles deb,appimage" ;;
+          esac
+          npm run tauri -- build --config src-tauri/release.conf.json $with
+      - name: Gather them
+        shell: bash
+        run: |
+          mkdir -p out
+          find apps/desktop/src-tauri/target -path '*/release/bundle/*' -type f \
+            \( -name '*.msi' -o -name '*-setup.exe' -o -name '*.dmg' -o -name '*.app.tar.gz' -o -name '*.deb' -o -name '*.AppImage' -o -name '*.sig' \) \
+            -exec cp {} out/ \;
+          ls -la out
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-${{ runner.os }}
-          path: |
-            apps/desktop/src-tauri/target/release/bundle/msi/*.msi
-            apps/desktop/src-tauri/target/release/bundle/nsis/*.exe
-            apps/desktop/src-tauri/target/release/bundle/dmg/*.dmg
-            apps/desktop/src-tauri/target/release/bundle/deb/*.deb
-            apps/desktop/src-tauri/target/release/bundle/appimage/*.AppImage
+          path: out
           if-no-files-found: error
 
   publish:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [cli, desktop]
+    needs: [version, cli, desktop]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
       - uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
-      - name: Checksums
-        working-directory: dist
-        run: sha256sum * > SHA256SUMS && cat SHA256SUMS
+      - run: npm ci
+        working-directory: apps/desktop
+      - name: What updates need, and checksums
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          node scripts/release.mjs files dist "$GITHUB_REF_NAME" "$GITHUB_REPOSITORY"
+          # They are in latest.json now.
+          rm -f dist/*.sig
+          (cd dist && sha256sum * > ../SHA256SUMS) && mv SHA256SUMS dist/ && cat dist/SHA256SUMS
+          if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            (cd apps/desktop && npm run -s tauri -- signer sign ../../dist/SHA256SUMS > /dev/null)
+          fi
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --generate-notes
+        run: |
+          case "$GITHUB_REF_NAME" in *-*) kind=--prerelease ;; *) kind= ;; esac
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --generate-notes $kind
+      # Into the project's Homebrew tap, when there is one.
+      - name: Homebrew
+        if: ${{ vars.HOMEBREW_TAP != '' && !contains(github.ref_name, '-') }}
+        env:
+          TAP: ${{ vars.HOMEBREW_TAP }}
+          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          git clone --depth 1 "https://x-access-token:$TAP_TOKEN@github.com/$TAP.git" tap
+          mkdir -p tap/Formula tap/Casks
+          cp dist/director.rb tap/Formula/
+          if [ -f dist/director-app.rb ]; then cp dist/director-app.rb tap/Casks/; fi
+          cd tap && git add -A
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -m "Director $GITHUB_REF_NAME" && git push
