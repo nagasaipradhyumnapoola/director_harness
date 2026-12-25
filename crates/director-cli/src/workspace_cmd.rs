@@ -5,8 +5,10 @@ use std::path::PathBuf;
 use anyhow::{Context, Result, anyhow};
 use clap::{Args, Subcommand};
 use director_connect::landing::{Landing, Lanes};
-use director_core::{groups, together, worktrees};
+use director_core::{groups, together, workspace_machines as machines, worktrees};
 use serde_json::json;
+
+use crate::rented::{self, Place};
 
 #[derive(Debug, Args)]
 pub struct WorkspaceArgs {
@@ -38,6 +40,15 @@ enum WorkspaceCommand {
         /// --with.
         #[arg(long, value_name = "NAME", conflicts_with = "from")]
         group: Option<String>,
+        /// Give it a machine of its own, one of `[[machines]]` in
+        /// `.director/workspace.toml`.
+        #[arg(long, value_name = "NAME", conflicts_with_all = ["with", "group"])]
+        machine: Option<String>,
+    },
+    /// The machines that workspaces have for themselves.
+    Machine {
+        #[command(subcommand)]
+        command: MachineCommand,
     },
     /// Repositories that tasks are often over, saved by name.
     Group {
@@ -73,6 +84,100 @@ enum WorkspaceCommand {
         #[arg(long)]
         yes: bool,
     },
+}
+
+#[derive(Debug, Subcommand)]
+enum MachineCommand {
+    /// Which workspaces have one, and how it is.
+    List,
+    /// Makes one for a workspace, as `[[machines]]` in
+    /// `.director/workspace.toml` says, and brings the work there.
+    Create { workspace: String, recipe: String },
+    /// Brings the work here and stops the machine for a while.
+    Suspend { workspace: String },
+    /// Starts it again; also one where something went wrong.
+    Resume { workspace: String },
+    /// Brings the work here and ends the machine.
+    Destroy {
+        workspace: String,
+        /// End it even when its work cannot be brought here. What is only
+        /// there is lost.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Takes it off the list without ending it, as when it is gone at its
+    /// provider already. One that is not goes on costing money.
+    Forget { workspace: String },
+    /// Brings what is on the machine into the workspace here.
+    Get { workspace: String },
+    /// Brings what landing made of the work, and the newest project, to the
+    /// machine.
+    Put { workspace: String },
+}
+
+async fn machine(place: &Place, json: bool, c: MachineCommand) -> Result<()> {
+    let e = |s: String| anyhow!(s);
+    let r = match c {
+        MachineCommand::List => {
+            let all = machines::seen(&place.state).map_err(e)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&all)?);
+            } else if all.is_empty() {
+                println!("No workspace has a machine of its own.");
+            }
+            for r in all.iter().filter(|_| !json) {
+                show(r);
+            }
+            return Ok(());
+        }
+        MachineCommand::Create { workspace, recipe } => place.create(&workspace, &recipe).await?,
+        MachineCommand::Suspend { workspace } => place.suspend(&workspace).await?,
+        MachineCommand::Resume { workspace } => place.resume(&workspace).await?,
+        MachineCommand::Get { workspace } => place.get(&workspace).await?,
+        MachineCommand::Put { workspace } => place.put(&workspace).await?,
+        MachineCommand::Forget { workspace } => {
+            place.forget(&workspace).await?;
+            if json {
+                println!("{}", json!({ "forgotten": workspace }));
+            } else {
+                println!("The machine of {workspace} is forgotten. Nothing ended it.");
+            }
+            return Ok(());
+        }
+        MachineCommand::Destroy { workspace, force } => {
+            place.destroy(&workspace, force).await?;
+            if json {
+                println!("{}", json!({ "ended": workspace }));
+            } else {
+                println!("The machine of {workspace} is gone.");
+            }
+            return Ok(());
+        }
+    };
+    if json {
+        println!("{}", serde_json::to_string_pretty(&r)?);
+    } else {
+        show(&r);
+    }
+    Ok(())
+}
+
+fn show(r: &machines::Rented) {
+    let phase = json!(r.phase);
+    println!(
+        "{:<20} {:<12} {} ({}){}",
+        r.workspace,
+        phase.as_str().unwrap_or_default(),
+        r.host,
+        r.recipe.name,
+        r.folder
+            .as_ref()
+            .map(|f| format!(", in {f}"))
+            .unwrap_or_default()
+    );
+    if let Some(d) = &r.detail {
+        println!("    {d}");
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -155,6 +260,9 @@ pub async fn run(args: WorkspaceArgs) -> Result<()> {
     }
     match command {
         WorkspaceCommand::Group { command } => group(&home, repo, args.json, command)?,
+        WorkspaceCommand::Machine { command } => {
+            machine(&Place::new(&home, &repo), args.json, command).await?;
+        }
         WorkspaceCommand::New { name, with, .. } if !with.is_empty() => {
             let repos: Vec<PathBuf> = std::iter::once(repo).chain(with).collect();
             let (task, made) = together::create(&home, &name, &repos).await.map_err(e)?;
@@ -189,13 +297,32 @@ pub async fn run(args: WorkspaceArgs) -> Result<()> {
                 std::process::exit(1);
             }
         }
-        WorkspaceCommand::New { name, from, .. } => {
+        WorkspaceCommand::New {
+            name,
+            from,
+            machine,
+            ..
+        } => {
+            if let Some(m) = &machine {
+                machines::recipe(&home, &repo, m).map_err(e)?;
+            }
             let c = worktrees::create(&home, &repo, &name, from.as_deref())
                 .await
                 .map_err(e)?;
+            let its = match &machine {
+                Some(m) => Some(Place::new(&home, &repo).create(&name, m).await?),
+                None => None,
+            };
             if args.json {
-                println!("{}", serde_json::to_string_pretty(&c)?);
+                let mut v = json!(c);
+                if let Some(r) = &its {
+                    v["machine"] = json!(r);
+                }
+                println!("{}", serde_json::to_string_pretty(&v)?);
             } else {
+                if let Some(r) = &its {
+                    show(r);
+                }
                 println!(
                     "{} is ready at {} on branch {}.",
                     c.workspace.name,
@@ -249,9 +376,23 @@ pub async fn run(args: WorkspaceArgs) -> Result<()> {
             force,
         } => {
             let task = together::find(&home, &repo, &name).map_err(e)?;
+            let place = Place::new(&home, &repo);
+            let its = place.of(&name)?;
+            // Whether it holds work of its own is seen here, so it has to be
+            // here first.
+            if its
+                .as_ref()
+                .is_some_and(|m| m.phase == machines::Phase::Ready)
+                && !force
+            {
+                place.get(&name).await?;
+            }
             let r = worktrees::remove(&home, &repo, &name, keep_branch, force)
                 .await
                 .map_err(e)?;
+            if its.is_some() {
+                place.destroy(&name, true).await?;
+            }
             if args.json {
                 println!("{}", serde_json::to_string_pretty(&r)?);
             } else {
@@ -313,7 +454,17 @@ pub async fn run(args: WorkspaceArgs) -> Result<()> {
                 home: &home,
                 repo: &repo,
             };
-            let r = lanes.land(&name, message.as_deref()).await?;
+            let place = Place::new(&home, &repo);
+            let its = place.of(&name)?;
+            if its.is_some() {
+                place.get(&name).await?;
+            }
+            let r = lanes.land(&name, message.as_deref()).await;
+            // Whatever came of it, the machine goes on from the same commits.
+            if its.is_some() {
+                place.put(&name).await?;
+            }
+            let r = r?;
             if args.json {
                 println!("{}", serde_json::to_string_pretty(&r)?);
             }
@@ -373,7 +524,8 @@ pub async fn run(args: WorkspaceArgs) -> Result<()> {
             }
             if args.json {
                 let v = json!({ "setup": c.setup, "archive": c.archive, "checks": c.checks,
-                    "terminals": c.terminals, "issue_task": c.issue_task, "digest": digest,
+                    "terminals": c.terminals, "machines": c.machines,
+                    "issue_task": c.issue_task, "digest": digest,
                     "trusted": yes || already });
                 println!("{}", serde_json::to_string_pretty(&v)?);
                 return Ok(());
@@ -398,6 +550,15 @@ pub async fn run(args: WorkspaceArgs) -> Result<()> {
             }
             if c.terminals.is_empty() {
                 println!("  (none)");
+            }
+            for m in &c.machines {
+                println!(
+                    "Machine {}, run on this computer when a workspace asks for one:",
+                    m.name
+                );
+                for (what, c) in rented::commands(m) {
+                    println!("  {what}: {c}");
+                }
             }
             if let Some(t) = &c.issue_task {
                 println!("Said to an agent that starts on an issue:");

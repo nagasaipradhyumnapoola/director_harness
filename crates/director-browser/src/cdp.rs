@@ -23,12 +23,16 @@ const LARGEST: usize = 256 << 20;
 /// What the browser says by itself.
 #[derive(Clone, Debug)]
 pub struct Event {
+    /// Which one it is, counted from 1.
+    pub number: u64,
     pub method: String,
     pub session: Option<String>,
     pub params: Value,
 }
 
-type Waiting = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>>;
+/// An answer, and how many events came before it.
+type Answer = (Result<Value, String>, u64);
+type Waiting = Arc<Mutex<HashMap<u64, oneshot::Sender<Answer>>>>;
 
 /// A connection that can be shared. When the browser ends, everything that
 /// waits is told so, and so is everything asked later.
@@ -75,6 +79,7 @@ impl Cdp {
             }
         });
         tokio::spawn(async move {
+            let mut number = 0;
             while let Some(Ok(m)) = from.next().await {
                 let Ok(text) = m.to_text() else { continue };
                 let Ok(mut v) = serde_json::from_str::<Value>(text) else {
@@ -82,15 +87,18 @@ impl Cdp {
                 };
                 if let Some(id) = v["id"].as_u64() {
                     if let Some(w) = lock(&waiting).remove(&id) {
-                        let _ = w.send(match v.get("error") {
+                        let answer = match v.get("error") {
                             Some(e) => {
                                 Err(e["message"].as_str().unwrap_or("not possible").to_owned())
                             }
                             None => Ok(v["result"].take()),
-                        });
+                        };
+                        let _ = w.send((answer, number));
                     }
                 } else if let Some(method) = v["method"].as_str() {
+                    number += 1;
                     let _ = events.send(Event {
+                        number,
                         method: method.to_owned(),
                         session: v["sessionId"].as_str().map(str::to_owned),
                         params: v["params"].take(),
@@ -102,6 +110,7 @@ impl Cdp {
             ended.store(true, Ordering::SeqCst);
             lock(&waiting).clear();
             let _ = events.send(Event {
+                number: number + 1,
                 method: "Director.ended".into(),
                 session: None,
                 params: Value::Null,
@@ -121,6 +130,11 @@ impl Cdp {
         method: &str,
         params: Value,
     ) -> Result<Value, String> {
+        self.ask_after(session, method, params).await.0
+    }
+
+    /// The same, with the number of the last event before the answer.
+    pub async fn ask_after(&self, session: Option<&str>, method: &str, params: Value) -> Answer {
         let id = self.last.fetch_add(1, Ordering::Relaxed) + 1;
         let mut m = json!({"id": id, "method": method, "params": params});
         if let Some(s) = session {
@@ -130,14 +144,14 @@ impl Cdp {
         lock(&self.waiting).insert(id, tell);
         if self.ended.load(Ordering::SeqCst) || self.out.send(m.to_string()).is_err() {
             lock(&self.waiting).remove(&id);
-            return Err(ENDED.into());
+            return (Err(ENDED.into()), 0);
         }
         match tokio::time::timeout(ANSWER, told).await {
-            Ok(Ok(r)) => r.map_err(|e| format!("{method}: {e}")),
-            Ok(Err(_)) => Err(ENDED.into()),
+            Ok(Ok((r, before))) => (r.map_err(|e| format!("{method}: {e}")), before),
+            Ok(Err(_)) => (Err(ENDED.into()), 0),
             Err(_) => {
                 lock(&self.waiting).remove(&id);
-                Err(format!("{method}: the page did not answer"))
+                (Err(format!("{method}: the page did not answer")), 0)
             }
         }
     }

@@ -23,6 +23,8 @@ export const START = { cols: 80, rows: 24 };
 /** Whether an agent was last talked to in the app or in its terminal. */
 const TALK_KEY = "director.agent.talk";
 type Side = "terminal" | "app";
+/** Before the name of a machine that is made for the workspace. */
+const OWN = "new:";
 /** The Linux of WSL a project's agents were last started in. */
 const WHERE_KEY = "director.agent.where";
 /** How many the same task may be given to at once. */
@@ -37,6 +39,7 @@ export function NewAgent({
   project,
   asked,
   noWorkspaces,
+  machine,
   onClose,
   onStarted,
 }: {
@@ -45,6 +48,8 @@ export function NewAgent({
   asked: Asked;
   /** Why the project cannot have workspaces. */
   noWorkspaces?: string;
+  /** The machine the workspace that was asked for has for itself. */
+  machine?: string;
   onClose: () => void;
   /** The tiles that are new. */
   onStarted: (keys: string[]) => void;
@@ -138,16 +143,22 @@ export function NewAgent({
   const listed = [...known.agents.map((a) => a.id), ...known.models];
   const last = linux !== null && !known.agents.some((a) => a.id === target) ? "" : target;
   const chosen = last || (known.seen ? ((linux === null ? listed[0] : known.agents[0]?.id) ?? "") : "");
-  const isWatched = (who: string) => isModel(who) || (directed && linux === null);
+  // A machine the project's own commands make for the new workspace.
+  const recipes = asked.workspace || after || noWorkspaces ? [] : (file?.machines ?? []);
+  const fresh = recipes.find((m) => host === OWN + m.name)?.name;
+  const isWatched = (who: string) => isModel(who) || (directed && linux === null && !fresh && !machine);
   const watched = kind === "agent" && isWatched(chosen);
-  const away = host !== "" && !host.startsWith(IN_WSL) && !watched;
+  const rented = watched ? undefined : fresh;
+  const away = host !== "" && !host.startsWith(IN_WSL) && !host.startsWith(OWN) && !watched;
+  /** It works on another machine, one way or the other. */
+  const far = away || !!rented || !!machine;
   const canOwn = !asked.workspace && !after && !noWorkspaces && !away;
-  const makes = canOwn && own;
+  const makes = canOwn && (own || !!rented);
   // Another agent starts the way that is kept for it.
   const first = { who: chosen, how: how?.who === chosen ? how.how : undefined };
   /** Where it is talked to; nothing for one that only has a terminal. */
   const sideOf = (who: string): Side | null =>
-    kind !== "agent" || isWatched(who) || away || !launcherOf(who)?.chat
+    kind !== "agent" || isWatched(who) || far || !launcherOf(who)?.chat
       ? null
       : (sides[who] ?? (localStorage.getItem(`${TALK_KEY}.${who}`) === "app" ? "app" : "terminal"));
   const team = kind === "agent" && makes ? [first, ...others] : [first];
@@ -158,7 +169,7 @@ export function NewAgent({
   const many = all.length;
   const anyWatched = kind === "agent" && all.some(isWatched);
   // One agent that is talked to: only that is started in a folder of several.
-  const canSpan = kind === "agent" && makes && many === 1 && !isWatched(chosen);
+  const canSpan = kind === "agent" && makes && many === 1 && !isWatched(chosen) && !rented;
   const spans = canSpan ? also : [];
   const free = projects.filter((p) => !also.includes(p.id));
   /** Saved groups this project is in, by the others of each. */
@@ -175,8 +186,8 @@ export function NewAgent({
   };
   /** Claude Code can start others; only there and only when talked to. */
   const canTeam =
-    kind === "agent" && chosen === "claude" && many === 1 && !watched && !away && linux === null && sideOf(chosen) !== "app";
-  const shares = kind === "agent" && !watched && !away && !!launcherOf(chosen)?.can.shared;
+    kind === "agent" && chosen === "claude" && many === 1 && !watched && !far && linux === null && sideOf(chosen) !== "app";
+  const shares = kind === "agent" && !watched && !far && !!launcherOf(chosen)?.can.shared;
   const anyOpen = kind !== "page" && kind !== "phone" && (kind !== "agent" || !all.every((who) => isWatched(who) || sideOf(who) === "app"));
   const lacking = all.find((who) => sideOf(who) === "app" && !launcherOf(who)?.chat?.ready);
   const savedName = pick === NEW || saved.some((q) => q.name === pick) ? pick : (saved[0]?.name ?? NEW);
@@ -191,8 +202,9 @@ export function NewAgent({
   // One that is gone since leaves the usual one.
   const shellId = found?.shells.some((s) => s.id === shell) ? shell : found?.shells[0]?.id;
   const canAdmin = kind === "shell" && host === "" && found?.admin === "ready" && !shellId?.startsWith("wsl:");
+  const unread = makes && !isShown && !!file?.acts && !file.trusted;
   const ready =
-    kind === "agent"
+    unread && rented ? false : kind === "agent"
       ? all.every(Boolean) &&
         !lacking && (found !== null || !host.startsWith(IN_WSL)) && ((!anyWatched && many === 1) || !!task.trim() || (!!after && along))
       : kind === "phone"
@@ -264,16 +276,18 @@ export function NewAgent({
               }
             : kind === "saved"
               ? { command: adding ? name.trim() : savedName }
-              : away
+              : far
                 ? {}
                 : { shell: shellId, admin: (admin && canAdmin) || undefined }),
           ...where,
           together: spans.length ? spans : undefined,
           host: away ? host : undefined,
+          machine: rented,
           memory_mb: linux === null ? capped.mb : undefined,
           ...START,
         });
-        return { key: `terminal:${t.id}`, place: t.place };
+        // Its machine is made first, which its workspace shows.
+        return { key: t.id ? `terminal:${t.id}` : `work:${t.place}`, place: t.place };
       };
       const ends = await Promise.allSettled(team.map(one));
       const started = ends.flatMap((e) => (e.status === "fulfilled" ? [e.value] : []));
@@ -288,7 +302,7 @@ export function NewAgent({
       // Two in one folder would change it under each other.
       if (after?.terminal) await client.closeTerminal(project.id, after.terminal).catch(() => {});
       if (after?.chat) await client.chatDo(project.id, after.chat, { act: "close" }).catch(() => {});
-      if (kind === "shell" && !away && shellId) localStorage.setItem(SHELL_KEY, shellId);
+      if (kind === "shell" && !far && shellId) localStorage.setItem(SHELL_KEY, shellId);
       if (kind === "agent") {
         // Where the project's agents live stays; a machine is chosen anew.
         if (linux !== null) localStorage.setItem(`${WHERE_KEY}.${project.id}`, host);
@@ -706,7 +720,7 @@ export function NewAgent({
             type="checkbox"
             className="mt-0.5"
             checked={makes}
-            disabled={!canOwn}
+            disabled={!canOwn || !!rented}
             onChange={(e) => setOwn(e.target.checked)}
           />
           <span>
@@ -715,14 +729,16 @@ export function NewAgent({
               {noWorkspaces ??
                 (away
                   ? `On ${host} it works in the project's folder there.`
-                  : makes
+                  : rented
+                    ? "A copy of the project on a machine made for it, which takes a few minutes. Its work comes here on its own, and into the project when you land it."
+                    : makes
                     ? "A copy of the project. Its work comes in when you land it, merged with everybody else's."
                     : "It changes the project's folder itself, and so may others at the same time.")}
             </span>
           </span>
         </label>
       )}
-      {makes && !isShown && file?.acts && !file.trusted && (
+      {unread && file && (
         <Unread
           file={file}
           busy={busy}
@@ -737,7 +753,7 @@ export function NewAgent({
           }
         />
       )}
-      {kind === "agent" && linux === null && !all.every(isModel) && !spans.length && (
+      {kind === "agent" && linux === null && !fresh && !machine && !all.every(isModel) && !spans.length && (
         <label className="flex items-start gap-2 text-text-1">
           <input type="checkbox" className="mt-0.5" checked={directed} onChange={(e) => setDirected(e.target.checked)} />
           <span>
@@ -801,7 +817,7 @@ export function NewAgent({
                   </span>
                 </label>
               )}
-              {(machines.length > 0 || wsls.length > 0) && (
+              {(machines.length > 0 || wsls.length > 0 || recipes.length > 0) && (
                 <label className="block text-[12px] text-text-2">
                   Where
                   <select
@@ -816,6 +832,11 @@ export function NewAgent({
                     {wsls.map((s) => (
                       <option key={s.id} value={s.id}>
                         {s.name}
+                      </option>
+                    ))}
+                    {recipes.map((m) => (
+                      <option key={OWN + m.name} value={OWN + m.name}>
+                        {`A new machine for it: ${m.name}`}
                       </option>
                     ))}
                     {machines.map((h) => (
@@ -854,6 +875,10 @@ function Unread({ file, busy, onAllow }: { file: WorkspaceFile; busy: boolean; o
     ["Opens beside the agent", file.terminals.map((t) => t.command)],
     ["Must pass before work lands", file.checks],
     ["Runs before a workspace goes", file.archive],
+    [
+      "Makes, stops and ends a machine for a workspace that is to have one",
+      file.machines.flatMap((m) => [m.create, m.suspend, m.resume, m.destroy].filter((c): c is string => !!c)),
+    ],
     ["Said to an agent that starts on an issue", file.issue_task ? [file.issue_task] : []],
   ];
   return (

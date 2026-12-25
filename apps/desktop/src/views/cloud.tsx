@@ -17,9 +17,10 @@ import { Button } from "@/components/ui/button";
 import { ManagedNote, useManaged } from "@/components/managed";
 import { Input } from "@/components/ui/input";
 import type { CloudJob, CloudView as View, Client, Costs, HostList, HostProbe, MachineRow, Project, PushPlan } from "@/lib/api";
-import { ending, heading, jobLook, known, money, relationLook, setupSteps, shownPath, size, spentOn, split, type StepId, syncChoice, syncValue } from "@/lib/cloud";
+import { ending, heading, jobLook, known, money, phoneLook, relationLook, setupSteps, runsOn, shownPath, size, spentOn, split, type StepId, syncChoice, syncValue } from "@/lib/cloud";
 import { ago } from "@/lib/format";
 import { locale } from "@/lib/language";
+import { wantsSignIn } from "@/lib/ssh";
 import { cn } from "@/lib/utils";
 import {
   CatalogDialog,
@@ -251,6 +252,12 @@ export function CloudView({ client, project }: { client: Client; project: Projec
               })
             }
             onDevices={() => setOpen({ what: "devices" })}
+            onRemovePhone={(device) =>
+              void act(`Removing ${device}`, async () => {
+                await client.removeLive(project.id, device);
+                return `${device} no longer reaches this computer.`;
+              })
+            }
             onDisconnect={() => setOpen({ what: "disconnect" })}
           />
         )}
@@ -278,6 +285,7 @@ export function CloudView({ client, project }: { client: Client; project: Projec
               return `${host} is no longer listed. Anything running on it still runs.`;
             })
           }
+          onSigned={() => void loadMachines()}
           onDelete={(machine) => setOpen({ what: "delete", machine })}
           onSchedule={(machine) => setOpen({ what: "schedule", machine })}
         />
@@ -497,6 +505,7 @@ function StoragePanel({
   onSync,
   onHandoff,
   onDevices,
+  onRemovePhone,
   onDisconnect,
 }: {
   v: Extract<View, { connected: true }>;
@@ -504,6 +513,7 @@ function StoragePanel({
   onSync: (value: string) => void;
   onHandoff: (push: boolean) => void;
   onDevices: () => void;
+  onRemovePhone: (device: string) => void;
   onDisconnect: () => void;
 }) {
   const s = v.config.storage;
@@ -576,6 +586,26 @@ function StoragePanel({
             Push this copy's work before a machine is given a task
           </label>
         </Fact>
+        {v.live.phones.length > 0 && (
+          <Fact label="Phones that reach this computer">
+            <ul className="flex flex-col gap-1">
+              {v.live.phones.map((p) => {
+                const look = phoneLook(p.device, v.live.now);
+                return (
+                  <li key={p.device} className="flex items-center gap-2 text-[12px]">
+                    <LiveDot tone={look.tone} />
+                    <span className="text-text-1">{p.device}</span>
+                    <span className="text-text-3">{look.label}</span>
+                    <Button size="sm" variant="ghost" onClick={() => onRemovePhone(p.device)} disabled={busy} aria-label={`Keep ${p.device} from this computer`}>
+                      Remove
+                    </Button>
+                  </li>
+                );
+              })}
+            </ul>
+            {v.live.now?.problem && <div className="mt-1 text-[12px] text-danger">{v.live.now.problem}</div>}
+          </Fact>
+        )}
       </dl>
     </Panel>
   );
@@ -603,6 +633,7 @@ function MachinesPanel({
   onUndeploy,
   onStop,
   onForget,
+  onSigned,
   onDelete,
   onSchedule,
 }: {
@@ -619,6 +650,7 @@ function MachinesPanel({
   onUndeploy: (host: string) => void;
   onStop: (host: string) => void;
   onForget: (host: string) => void;
+  onSigned: () => void;
   onDelete: (m: MachineRow) => void;
   onSchedule: (m: MachineRow) => void;
 }) {
@@ -666,7 +698,7 @@ function MachinesPanel({
             machine={m}
             deployed={here}
             canDeploy={ready}
-            runtime={runtimes.find((r) => r.holder === h.name)}
+            runtime={runtimes.find((r) => runsOn(r.holder, h.name))}
             busy={busy}
             client={client}
             project={project}
@@ -674,6 +706,8 @@ function MachinesPanel({
             onUndeploy={() => onUndeploy(h.name)}
             onStop={() => onStop(h.name)}
             onForget={() => onForget(h.name)}
+            signedIn={!!hosts.signed_in?.includes(h.name)}
+            onSigned={onSigned}
             onDelete={m && (() => onDelete(m))}
             onSchedule={m && (() => onSchedule(m))}
           />
@@ -819,16 +853,20 @@ function HostCard(p: {
   onUndeploy: () => void;
   onStop: () => void;
   onForget: () => void;
+  signedIn: boolean;
+  /** The user signed in or out. */
+  onSigned: () => void;
   onDelete: (() => void) | undefined;
   onSchedule: (() => void) | undefined;
 }) {
   const [probe, setProbe] = useState<HostProbe | string | null>(null);
   const [checking, setChecking] = useState(false);
   const [log, setLog] = useState<{ running: boolean; managed: boolean; log: string } | null>(null);
-  const check = async () => {
+  const check = async (signIn = false) => {
     setChecking(true);
     try {
-      setProbe(await p.client.probeHost(p.name));
+      setProbe(await (signIn ? p.client.signInTo(p.name) : p.client.probeHost(p.name)));
+      if (signIn) p.onSigned();
       if (p.deployed) setLog((await p.client.runtimeOn(p.project.id, p.name)).runtime);
     } catch (e) {
       setProbe((e as Error).message);
@@ -836,6 +874,19 @@ function HostCard(p: {
       setChecking(false);
     }
   };
+  const signOut = async () => {
+    setChecking(true);
+    try {
+      await p.client.signOutOf(p.name);
+      setProbe(null);
+      p.onSigned();
+    } catch (e) {
+      setProbe((e as Error).message);
+    } finally {
+      setChecking(false);
+    }
+  };
+  const refused = typeof probe === "string" && wantsSignIn(probe);
   const working = p.runtime?.state === "working";
   const tone = typeof probe === "string" ? "danger" : working ? "creating" : p.deployed ? "success" : "idle";
   return (
@@ -846,15 +897,27 @@ function HostCard(p: {
           <div className="text-text-1">{p.name}</div>
           <div className="truncate text-[11px] text-text-3">
             <span className="font-mono">{p.where}</span>
+            {p.signedIn ? " · signed in" : ""}
             {p.deployed ? " · runs this project" : ""}
             {p.runtime ? ` · ${p.runtime.state}, ${p.runtime.jobs_today} job(s) and $${p.runtime.usd_today.toFixed(2)} today` : ""}
             {p.machine ? ` · ${money(p.machine.price.monthly, p.machine.price.currency)} a month` : ""}
           </div>
           {p.machine && p.onSchedule && <Ends m={p.machine} busy={p.busy} onSchedule={p.onSchedule} />}
         </div>
-        <Button size="sm" variant="ghost" onClick={() => void check()} disabled={checking}>
-          {checking ? "Checking" : "Check"}
-        </Button>
+        {p.signedIn && (
+          <Button size="sm" variant="ghost" onClick={() => void signOut()} disabled={checking}>
+            Sign out
+          </Button>
+        )}
+        {refused ? (
+          <Button size="sm" variant="default" onClick={() => void check(true)} disabled={checking}>
+            {checking ? "Signing in" : "Sign in"}
+          </Button>
+        ) : (
+          <Button size="sm" variant="ghost" onClick={() => void check()} disabled={checking}>
+            {checking ? "Checking" : "Check"}
+          </Button>
+        )}
         {p.deployed ? (
           <>
             <Button size="sm" variant="ghost" onClick={p.onStop} disabled={p.busy}>

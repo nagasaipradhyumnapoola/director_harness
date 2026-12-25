@@ -40,12 +40,13 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/projects/{id}/browser/tabs/{tab}/watch", get(watch))
 }
 
-pub(super) fn desk(home: &Path, exe: &Path) -> Desk {
+pub(super) fn desk(home: &Path, exe: &Path, ssh: Arc<super::ssh::Ssh>) -> Desk {
     Desk::new(
         &home.join("browser"),
         Box::new(OverSsh {
             home: home.to_owned(),
             exe: exe.to_owned(),
+            ssh,
         }),
     )
 }
@@ -80,6 +81,7 @@ fn allowed() -> Result<(), ApiError> {
 struct OverSsh {
     home: PathBuf,
     exe: PathBuf,
+    ssh: Arc<super::ssh::Ssh>,
 }
 
 impl Way for OverSsh {
@@ -91,6 +93,7 @@ impl Way for OverSsh {
             let mut cmd = tokio::process::Command::new(&self.exe);
             cmd.args(["host", "proxy", "--", machine])
                 .env("DIRECTOR_HOME", &self.home)
+                .envs(self.ssh.env())
                 .stdin(std::process::Stdio::piped())
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped());

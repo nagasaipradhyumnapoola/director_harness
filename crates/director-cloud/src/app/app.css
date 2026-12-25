@@ -90,3 +90,51 @@ footer { margin-top: 32px; text-align: center; }
 #file-body { margin: 8px 0 0; max-height: 70vh; overflow: auto; background: var(--s1); border-radius: 10px; padding: 10px 12px; color: var(--t2); white-space: pre; }
 #file-body .add { color: var(--ok); } #file-body .del { color: var(--bad); } #file-body .gap { color: var(--t3); }
 @media (prefers-reduced-motion: reduce) { .glyph.live i { animation: none; opacity: .8; } }
+
+.live-head { margin: 0 4px 12px; color: var(--t1); }
+.live-head .dot { margin-top: 0; }
+.tabs { display: flex; gap: 2px; background: var(--s2); border: 1px solid var(--border); border-radius: 12px; padding: 3px; margin-bottom: 12px; }
+.tabs button { flex: 1 0 auto; border: 0; border-radius: 9px; background: transparent; color: var(--t2); padding: 8px 4px; font-size: 13px; }
+.tabs button[aria-selected="true"] { background: var(--s3); color: var(--t1); }
+.bad { color: var(--bad); } #live-problem:empty, #view-problem:empty { display: none; }
+#live-tab { margin-bottom: 20px; } #live-tab > * + * { margin-top: 12px; }
+#live-tab .form { display: flex; flex-direction: column; gap: 8px; }
+.form .label { margin: 0; }
+select { width: 100%; background: var(--s3); color: var(--t1); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; font: inherit; }
+.tick { display: flex; gap: 8px; align-items: center; min-height: 32px; } .tick[hidden] { display: none; }
+.tick input { width: 18px; height: 18px; flex: none; accent-color: var(--info); }
+button.small { padding: 4px 10px; font-size: 12px; }
+button:focus-visible, .job:focus-visible, .file:focus-visible, select:focus-visible { outline: 2px solid var(--info); outline-offset: 1px; }
+.op.C { color: var(--bad); } .op.R { color: var(--info); } .op.\? { color: var(--t3); }
+
+dialog.full { width: 100vw; max-width: none; height: 100dvh; max-height: none; margin: 0; border: 0; border-radius: 0; background: var(--bg); padding: calc(8px + env(safe-area-inset-top)) 12px calc(8px + env(safe-area-inset-bottom)); }
+dialog.full[open] { display: flex; flex-direction: column; gap: 8px; }
+#view-title { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+#view-problem { margin: 0; overflow-wrap: anywhere; }
+#view-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+#view-foot { display: flex; flex-direction: column; gap: 8px; }
+.screen { flex: 1; min-height: 0; overflow: hidden; }
+.keys { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; }
+.key { flex: none; min-width: 42px; min-height: 40px; padding: 6px 10px; border-radius: 10px; background: var(--s3); color: var(--t1); font-size: 13px; }
+.key.danger { color: var(--bad); margin-left: auto; }
+.key[aria-pressed="true"] { background: var(--t1); color: #000; }
+.edit { flex: 1; resize: none; white-space: pre; overflow: auto; }
+.key:disabled { opacity: .4; }
+.bar { gap: 6px; margin-bottom: 8px; } .bar input { flex: 1; min-width: 0; border-radius: 999px; padding: 9px 14px; }
+.stage { flex: 1; min-height: 0; overflow: hidden; touch-action: none; background: var(--s1); border-radius: 10px; }
+.page { display: block; width: 100%; transform-origin: 0 0; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.page:not([src]) { visibility: hidden; }
+form.row { flex-direction: row; } form.row input { flex: 1; min-width: 0; }
+
+.log { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; }
+.said { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--t1); }
+.said.mine { align-self: flex-end; max-width: 85%; background: var(--s3); border-radius: 16px; padding: 8px 12px; }
+.note { color: var(--t3); font-size: 12px; overflow-wrap: anywhere; } .note.bad { color: var(--bad); }
+.tool { background: var(--s1); border: 1px solid var(--border); border-radius: 10px; padding: 8px 12px; }
+.tool summary { cursor: pointer; overflow-wrap: anywhere; }
+.log pre, .ask pre { margin: 8px 0 0; max-height: 40vh; overflow: auto; color: var(--t2); }
+.log .add, .ask .add { color: var(--ok); } .log .del, .ask .del { color: var(--bad); }
+.asks { max-height: 50vh; overflow-y: auto; } .asks:empty { display: none; }
+.ask { display: flex; flex-direction: column; gap: 8px; margin: 0 0 8px; border-color: var(--warn); }
+.ask .title { color: var(--t1); } .wrap { overflow-wrap: anywhere; }
+.answers { display: flex; flex-wrap: wrap; gap: 8px; } .answers .primary { align-self: auto; }

@@ -107,6 +107,9 @@ impl Journal {
     /// the other side's state only where that side changed it later.
     /// Returns the number of events added.
     pub async fn absorb(&self, other: &Path) -> Result<u64, JournalError> {
+        // A version can be saved in the moment another process makes the
+        // journal, and then holds one that has no tables yet.
+        Self::open(other).await?.close().await;
         let mut conn = self.pool.acquire().await?;
         sqlx::query("ATTACH DATABASE ? AS other")
             .bind(other.to_string_lossy().into_owned())
@@ -643,6 +646,14 @@ mod tests {
     async fn a_task_stamped_in_the_future_counts_as_now() {
         let dir = tempfile::tempdir().expect("tmp");
         let (task, run) = (TaskId::new(), RunId::new());
+        let empty = dir.path().join("empty.db");
+        std::fs::write(&empty, "").expect("write");
+        let mine = Journal::open(&dir.path().join("mine.db"))
+            .await
+            .expect("open");
+        assert_eq!(mine.absorb(&empty).await.expect("nothing in it"), 0);
+        mine.close().await;
+
         let theirs = dir.path().join("theirs.db");
         let other = Journal::open(&theirs).await.expect("open");
         other

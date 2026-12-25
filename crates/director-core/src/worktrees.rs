@@ -42,6 +42,9 @@ pub struct Config {
     /// Opened in each new workspace, beside its agent.
     #[serde(default)]
     pub terminals: Vec<Tab>,
+    /// Machines a workspace can get for itself, made by these commands.
+    #[serde(default)]
+    pub machines: Vec<crate::workspace_machines::Recipe>,
     /// Said to an agent that starts on an issue, before the issue itself.
     /// `{{url}}` and `{{key}}` are the issue's.
     #[serde(default)]
@@ -62,6 +65,7 @@ pub struct Tab {
 
 /// Each is a tile next to the agents.
 const MOST_TABS: usize = 6;
+const MOST_MACHINES: usize = 16;
 
 impl Config {
     /// Whether it says anything that waits for the user's trust.
@@ -70,6 +74,7 @@ impl Config {
             && self.archive.is_empty()
             && self.checks.is_empty()
             && self.terminals.is_empty()
+            && self.machines.is_empty()
             && self.issue_task.is_none())
     }
 
@@ -84,6 +89,15 @@ impl Config {
                 return Err(format!(
                     "{FILE}: a terminal has a command of one line, and a title of at most 60 characters"
                 ));
+            }
+        }
+        if self.machines.len() > MOST_MACHINES {
+            return Err(format!("{FILE}: at most {MOST_MACHINES} machines"));
+        }
+        for (n, m) in self.machines.iter().enumerate() {
+            m.check()?;
+            if self.machines[..n].iter().any(|o| o.name == m.name) {
+                return Err(format!("{FILE}: two machines are called {}", m.name));
             }
         }
         // The title of an issue is anybody's, so it is not put among what
@@ -224,7 +238,7 @@ pub struct Ran {
     pub output: String,
 }
 
-pub(crate) fn check_name(name: &str) -> Result<(), String> {
+pub fn check_name(name: &str) -> Result<(), String> {
     let ok = !name.is_empty()
         && name.len() <= 64
         && !name.starts_with(['-', '.'])

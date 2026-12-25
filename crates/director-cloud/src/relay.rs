@@ -9,6 +9,9 @@
 //! hands a phone a link whose fragment (never sent to any server) carries
 //! the relay address, the phone's token and the project identity.
 //!
+//! It also passes frames between a phone and a computer that are both
+//! connected now ([`crate::live`]). It reads none of them and keeps none.
+//!
 //! What the relay cannot see, it can still change for a browser: the web
 //! client it serves is the code that holds the project key on the phone. A
 //! relay operator, or anyone who can rewrite its responses, could serve a
@@ -32,7 +35,7 @@ use async_trait::async_trait;
 use axum::{
     Json, Router,
     body::Bytes,
-    extract::{DefaultBodyLimit, Path as UrlPath, Query, State},
+    extract::{DefaultBodyLimit, Path as UrlPath, Query, State, WebSocketUpgrade},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{delete, get, post},
@@ -44,6 +47,7 @@ use tokio::sync::RwLock;
 
 use crate::{
     folder::FolderStore,
+    live,
     store::{Etag, ObjectStore, Put, StoreError, check_key, check_prefix},
 };
 
@@ -79,6 +83,7 @@ pub struct Relay {
     store: FolderStore,
     tokens: RwLock<Tokens>,
     tokens_path: PathBuf,
+    rooms: live::Rooms,
 }
 
 fn sha_hex(s: &str) -> String {
@@ -136,6 +141,7 @@ impl Relay {
                 store,
                 tokens: RwLock::new(tokens),
                 tokens_path,
+                rooms: live::Rooms::default(),
             }),
             admin,
         ))
@@ -164,6 +170,8 @@ impl Relay {
         });
         save_tokens(&self.tokens_path, &tokens)?;
         *guard = tokens;
+        // Whoever is connected with the one before is not that device now.
+        self.rooms.end(name);
         Ok(t)
     }
 
@@ -191,6 +199,7 @@ impl Relay {
             // success also survives a restart.
             save_tokens(&self.tokens_path, &tokens)?;
             *guard = tokens;
+            self.rooms.end(name);
         }
         Ok(removed)
     }
@@ -216,7 +225,11 @@ impl Relay {
             .to_str()
             .ok()?
             .strip_prefix("Bearer ")?;
-        let h = sha_hex(t.trim());
+        self.whose(t).await
+    }
+
+    async fn whose(&self, token: &str) -> Option<TokenEntry> {
+        let h = sha_hex(token.trim());
         self.tokens
             .read()
             .await
@@ -511,11 +524,75 @@ async fn revoke_device(State(r): Shared, UrlPath(name): UrlPath<String>, h: Head
     }
 }
 
+/// Who the caller is here: a computer learns the name phones find it by.
+async fn show_me(State(r): Shared, h: HeaderMap) -> Response {
+    match r.caller(&h).await {
+        Some(w) => {
+            Json(serde_json::json!({ "name": w.name, "project": w.project })).into_response()
+        }
+        None => error(StatusCode::UNAUTHORIZED, "unknown token"),
+    }
+}
+
+#[derive(Deserialize)]
+struct Whom {
+    /// The computer a phone wants; without it the caller is one.
+    to: Option<String>,
+}
+
+async fn connect(
+    State(r): Shared,
+    Query(q): Query<Whom>,
+    h: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Response {
+    // A browser cannot set a header here, so it names a second protocol.
+    let named = h
+        .get_all(header::SEC_WEBSOCKET_PROTOCOL)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .find_map(|p| p.trim().strip_prefix(live::TOKEN));
+    let who = match (r.caller(&h).await, named) {
+        (None, Some(t)) => r.whose(t).await,
+        (w, _) => w,
+    };
+    // The admin's token is of no project, and connects nobody.
+    let Some((w, project)) = who.and_then(|w| w.project.clone().map(|p| (w, p))) else {
+        return error(StatusCode::UNAUTHORIZED, "unknown token");
+    };
+    ws.protocols([live::PROTOCOL])
+        .max_message_size(live::MAX_FRAME + 64)
+        .on_upgrade(move |ws| async move {
+            let talk = async {
+                match q.to {
+                    Some(to) => r.rooms.phone(ws, project, to, w.name.clone()).await,
+                    None => r.rooms.computer(ws, project, w.name.clone()).await,
+                }
+            };
+            // Its token may have been revoked before it was in a room, where
+            // the revoking would have found it.
+            let still = async {
+                let known = |e: &TokenEntry| e.hash == w.hash;
+                if !r.tokens.read().await.tokens.iter().any(known) {
+                    r.rooms.end(&w.name);
+                }
+            };
+            tokio::join!(biased; talk, still);
+        })
+}
+
 const APP_HTML: &str = include_str!("app/index.html");
 const APP_JS: &str = include_str!("app/app.js");
 const APP_CSS: &str = include_str!("app/app.css");
 const SEAL_JS: &str = include_str!("app/seal.js");
 const PUSH_JS: &str = include_str!("app/push.js");
+const LIVE_JS: &str = include_str!("app/live.js");
+const WORK_JS: &str = include_str!("app/work.js");
+const WEB_JS: &str = include_str!("app/web.js");
+/// The terminal of the desktop app, xterm.js 6.0.0 (MIT, see its folder).
+const XTERM_JS: &str = include_str!("app/vendor/xterm.js");
+const XTERM_CSS: &str = include_str!("app/vendor/xterm.css");
 const SW_JS: &str = include_str!("app/sw.js");
 const ICON: &str = include_str!("app/icon.svg");
 /// Without it a phone cannot keep the page as an app, which an iPhone
@@ -529,7 +606,8 @@ fn asset(body: &'static str, kind: &'static str) -> Response {
     h.insert(
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static(
-            "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; \
+            // The terminal writes its colours as a style sheet of its own.
+            "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; \
              img-src 'self' data:; worker-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
         ),
     );
@@ -556,6 +634,8 @@ pub fn router(relay: Arc<Relay>) -> Router {
         .route("/v1/list", get(list_values))
         .route("/v1/devices", post(add_device).get(list_devices))
         .route("/v1/devices/{name}", delete(revoke_device))
+        .route("/v1/me", get(show_me))
+        .route("/v1/live", get(connect))
         .route("/healthz", get(|| async { "ok" }))
         .route(
             "/",
@@ -572,6 +652,26 @@ pub fn router(relay: Arc<Relay>) -> Router {
         .route(
             "/push.js",
             get(|| async { asset(PUSH_JS, "text/javascript; charset=utf-8") }),
+        )
+        .route(
+            "/live.js",
+            get(|| async { asset(LIVE_JS, "text/javascript; charset=utf-8") }),
+        )
+        .route(
+            "/work.js",
+            get(|| async { asset(WORK_JS, "text/javascript; charset=utf-8") }),
+        )
+        .route(
+            "/web.js",
+            get(|| async { asset(WEB_JS, "text/javascript; charset=utf-8") }),
+        )
+        .route(
+            "/xterm.js",
+            get(|| async { asset(XTERM_JS, "text/javascript; charset=utf-8") }),
+        )
+        .route(
+            "/xterm.css",
+            get(|| async { asset(XTERM_CSS, "text/css; charset=utf-8") }),
         )
         .route(
             "/sw.js",
@@ -793,6 +893,17 @@ pub struct Pairing {
     /// shown only on the device that pairs and never sent anywhere.
     pub key: String,
     pub device: String,
+    /// What it needs to reach a computer now, when it may.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live: Option<Reach>,
+}
+
+/// A computer a phone may connect to, and the secret only the two have.
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Reach {
+    pub computer: String,
+    /// Hex.
+    pub key: String,
 }
 
 /// Leaves out the token and the key, which unlock the project.
@@ -891,6 +1002,35 @@ pub async fn add_device_remote(
         .await
         .map_err(|e| StoreError::Protocol(e.to_string()))?;
     Ok(made.token)
+}
+
+/// The name and the project of a device's token.
+#[derive(Debug, Deserialize)]
+pub struct Me {
+    pub name: String,
+    pub project: Option<String>,
+}
+
+/// Asks the relay at `base` whose `token` is.
+pub async fn me(base: &str, token: &str) -> Result<Me, StoreError> {
+    check_transport(base)?;
+    let resp = admin_client()?
+        .get(format!("{}/v1/me", base.trim_end_matches('/')))
+        .bearer_auth(token)
+        .send()
+        .await
+        .map_err(io)?;
+    if resp.status() == StatusCode::NOT_FOUND {
+        return Err(StoreError::Protocol(
+            "this relay is of an older version of Director; update it for live connections".into(),
+        ));
+    }
+    if !resp.status().is_success() {
+        return Err(RelayStore::fail(resp).await);
+    }
+    resp.json()
+        .await
+        .map_err(|e| StoreError::Protocol(e.to_string()))
 }
 
 /// Serves the relay on `listener` until the process ends.
@@ -1013,6 +1153,7 @@ mod tests {
             project: "abc".into(),
             key: "00".repeat(32),
             device: "phone".into(),
+            live: None,
         };
         let link = p.link().expect("link");
         assert!(link.starts_with("https://relay.example/#pair="));

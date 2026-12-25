@@ -656,7 +656,7 @@ impl Lanes<'_> {
                 c.path
             )));
         }
-        git.stage(&paths).await?;
+        git.stage_unsaved(&paths).await?;
         let words = name.replace(['-', '_'], " ");
         let m = message
             .map(str::trim)

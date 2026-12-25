@@ -130,6 +130,15 @@ async fn two_can_watch_and_the_size_can_change() {
     b.wait(&t, &Until::Text("The end".into()), SOON)
         .await
         .expect("loads");
+    // Pages change what they are called long after they loaded.
+    b.run(&t, "document.title = 'two news'").await.expect("run");
+    tokio::time::timeout(SOON, async {
+        while b.info(&t).expect("tab").title != "two news" {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("its new title");
     let size = |width, height| Size {
         width,
         height,

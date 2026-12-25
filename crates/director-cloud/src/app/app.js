@@ -4,6 +4,7 @@
 
 import { sealer } from "./seal.js";
 import { isOn, possible, turnOff, turnOn } from "./push.js";
+import { start } from "./work.js";
 
 const STORE = "director.pairing.v1";
 const $ = (id) => document.getElementById(id);
@@ -196,7 +197,7 @@ function showLines(title, lines) {
   const flush = (run) => {
     for (const [op, line] of run) {
       const span = document.createElement("span");
-      span.className = op === "+" ? "add" : op === "-" ? "del" : "";
+      span.className = op === "+" ? "add" : op === "-" ? "del" : op === "@" ? "gap" : "";
       span.textContent = `${op}${line}\n`;
       pre.append(span);
     }
@@ -348,6 +349,7 @@ async function main() {
     return;
   }
   $("paired").hidden = false;
+  if (p.live) start(p, { lineDiff, showLines });
   const api = await client(p);
   let current = null;
   let views = [];

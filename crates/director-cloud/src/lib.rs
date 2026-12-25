@@ -13,6 +13,7 @@ pub mod folder;
 pub mod forecast;
 pub mod host;
 pub mod jobs;
+pub mod live;
 pub mod load;
 pub mod provision;
 pub mod push;
@@ -20,6 +21,7 @@ pub mod relay;
 pub mod runtime;
 pub mod s3;
 pub mod seal;
+pub mod signin;
 pub mod store;
 pub mod sync;
 

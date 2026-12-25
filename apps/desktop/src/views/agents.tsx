@@ -8,6 +8,8 @@ import {
   PictureInPicture2,
   Plus,
   RotateCw,
+  Server,
+  ServerOff,
   SquareTerminal,
   Trash2,
 } from "lucide-react";
@@ -35,6 +37,7 @@ import {
   goesAlong,
   holdsWork,
   inFront,
+  machineOf,
   parts,
   place,
   rowsOf,
@@ -1007,6 +1010,15 @@ function WorkTile({ tile, frame }: { tile: Extract<Tile, { kind: "work" }>; fram
   const look = tileLook(tile, g.lanes);
   const lane = g.lanes.lanes.find((l) => l.name === tile.place);
   const [removing, setRemoving] = useState(false);
+  const [ending, setEnding] = useState(false);
+  const machine = machineOf(g.lanes, tile.place);
+  /** Nothing is being done with it just now. */
+  const still = machine?.phase === "ready" || machine?.phase === "suspended" || machine?.phase === "failed";
+  const act = (action: "suspend" | "resume") => {
+    void g.client.machineDo(g.project.id, tile.place, action).then(g.refresh, g.fail).finally(g.refresh);
+    // It takes a while, which shows at once.
+    setTimeout(g.refresh, 600);
+  };
   const { busy, error, run } = useRequest();
   const drop = useCallback(
     (force: boolean) =>
@@ -1028,12 +1040,55 @@ function WorkTile({ tile, frame }: { tile: Extract<Tile, { kind: "work" }>; fram
       verb={look.verb}
       place={tile.place}
       menu={
-        <DropdownMenuItem danger onSelect={() => setRemoving(true)}>
-          <Trash2 /> Remove workspace
-        </DropdownMenuItem>
+        <>
+          {machine?.phase === "ready" && machine.recipe.suspend && (
+            <DropdownMenuItem onSelect={() => act("suspend")}>
+              <Moon /> Suspend its machine
+            </DropdownMenuItem>
+          )}
+          {still && lane && (
+            <DropdownMenuItem danger onSelect={() => setEnding(true)}>
+              <ServerOff /> End its machine
+            </DropdownMenuItem>
+          )}
+          {lane && (
+            <DropdownMenuItem danger onSelect={() => setRemoving(true)}>
+              <Trash2 /> Remove workspace
+            </DropdownMenuItem>
+          )}
+        </>
       }
     >
       <div className="flex h-full flex-col gap-2 overflow-y-auto p-3 text-[12px]">
+        {machine && (
+          <div className="flex flex-col items-start gap-2 rounded-[12px] border border-line px-3 py-2">
+            <div className="flex w-full items-center gap-2 text-text-2">
+              <Server className="size-3.5 shrink-0 text-text-3" />
+              <span className="min-w-0 flex-1 truncate font-mono text-[11px]">{machine.host}</span>
+              {machine.phase === "suspended" && (
+                <Button size="sm" onClick={() => act("resume")}>
+                  Resume
+                </Button>
+              )}
+              {machine.phase === "failed" && machine.folder && lane && (
+                <Button size="sm" onClick={() => act("resume")}>
+                  Try again
+                </Button>
+              )}
+              {machine.phase === "failed" && !(machine.folder && lane) && (
+                <Button size="sm" onClick={() => setEnding(true)}>
+                  End its machine
+                </Button>
+              )}
+            </div>
+            {machine.detail && (
+              <pre className="max-h-40 w-full overflow-y-auto whitespace-pre-wrap break-words font-mono text-[11px] text-warning">
+                {machine.detail}
+              </pre>
+            )}
+            {!lane && <div className="text-text-3">Its workspace is gone. The machine may still cost money.</div>}
+          </div>
+        )}
         {lane?.trouble && <div className="text-warning">{lane.trouble}</div>}
         {lane?.files.length ? (
           <ul className="font-mono text-[11px] text-text-2">
@@ -1045,9 +1100,9 @@ function WorkTile({ tile, frame }: { tile: Extract<Tile, { kind: "work" }>; fram
             {lane.files.length > 60 && <li className="text-text-3">and {lane.files.length - 60} more</li>}
           </ul>
         ) : (
-          <div className="text-text-3">Nothing changed here yet.</div>
+          lane && <div className="text-text-3">Nothing changed here yet.</div>
         )}
-        {leader ? (
+        {!lane || (machine && machine.phase !== "ready") ? null : leader ? (
           <>
             <div className="text-text-3">One task over several projects. It is worked on from {leader.name}.</div>
             <Button size="sm" className="self-start" onClick={() => g.onProject(leader.id)}>
@@ -1067,7 +1122,7 @@ function WorkTile({ tile, frame }: { tile: Extract<Tile, { kind: "work" }>; fram
             holds
               ? `Its folder goes, with changes to ${lane.files.length === 1 ? "1 file" : `${lane.files.length} files`} that have not landed. This cannot be undone.`
               : "Its folder goes. It holds nothing the project does not have."
-          }${span.others.length ? ` It goes from ${span.others.map((o) => o.name).join(", ")} as well.` : ""}`}
+          }${span.others.length ? ` It goes from ${span.others.map((o) => o.name).join(", ")} as well.` : ""}${machine ? " Its machine is ended too." : ""}`}
           // What stopped it is said; the user may not mind.
           action={error ? "Remove anyway" : "Remove"}
           danger
@@ -1077,6 +1132,45 @@ function WorkTile({ tile, frame }: { tile: Extract<Tile, { kind: "work" }>; fram
           onClose={() => setRemoving(false)}
         />
       )}
+      {ending && <EndMachine place={tile.place} stays={!!lane} onClose={() => setEnding(false)} />}
     </TileFrame>
+  );
+}
+
+/** Ends the machine of a workspace. What stops it is said, and then it can be
+ *  ended without its work, and in the end be forgotten. */
+function EndMachine({ place, stays, onClose }: { place: string; stays: boolean; onClose: () => void }) {
+  const g = useGrid();
+  const { busy, error, run } = useRequest();
+  const [step, setStep] = useState(stays ? 0 : 1);
+  const go = () =>
+    run(async () => {
+      try {
+        await g.client.machineDo(g.project.id, place, step === 2 ? "forget" : "destroy", step === 1);
+      } catch (e) {
+        setStep((s) => Math.min(s + 1, 2));
+        throw e;
+      } finally {
+        await g.refresh();
+      }
+      onClose();
+    });
+  return (
+    <Shell
+      title={`End the machine of ${place}?`}
+      text={
+        step === 2
+          ? "Director can take it off its list. That ends nothing: look at its provider, where it may go on costing money."
+          : step === 1
+            ? "It is ended as it is. What is only there is lost."
+            : "Its work is brought here first. The workspace stays, and work goes on here."
+      }
+      action={step === 2 ? "Take it off the list" : step === 1 ? "End it anyway" : "End it"}
+      danger
+      busy={busy}
+      error={error}
+      onAction={() => void go()}
+      onClose={onClose}
+    />
   );
 }

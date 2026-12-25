@@ -161,6 +161,7 @@ async fn start(
                     "{name} is over several repositories, which takes an agent in a terminal"
                 )));
             }
+            terminal::works_here(&p, &name)?;
             review::folder(&s, &p, Some(&name)).await?
         };
         if let Some(note) = lanes::neighbours(&s, &p, &name).await {

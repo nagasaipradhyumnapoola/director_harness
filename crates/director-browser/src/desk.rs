@@ -417,7 +417,7 @@ impl Desk {
             lock(&self.0.awake).retain(|_, (x, _)| x != w);
         }
         let program = find::browser()?;
-        let mut more = Vec::new();
+        let mut more = extra(std::env::var("DIRECTOR_BROWSER_ARGS").ok().as_deref());
         let mut name = w.0.clone();
         let mut way = None;
         if let Some(m) = &w.1 {
@@ -859,10 +859,42 @@ impl Desk {
     }
 }
 
+/// Arguments of the user's own for the browser, for a machine that needs
+/// some: which way it reaches its graphics card, for one. Those that would
+/// open it to others, or give it another profile, are Director's.
+fn extra(said: Option<&str>) -> Vec<String> {
+    said.unwrap_or_default()
+        .split_whitespace()
+        .filter(|a| a.starts_with("--"))
+        .filter(|a| {
+            let name = a.split('=').next().unwrap_or(a).to_ascii_lowercase();
+            !name.starts_with("--remote-") && name != "--user-data-dir"
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_machine_may_need_arguments_of_its_own() {
+        assert!(extra(None).is_empty());
+        assert_eq!(
+            extra(Some("--use-angle=vulkan  --ignore-gpu-blocklist")),
+            ["--use-angle=vulkan", "--ignore-gpu-blocklist"]
+        );
+        // Not a page to open, nor what guards the browser.
+        assert!(
+            extra(Some(
+                "https://a.example --remote-debugging-address=0.0.0.0 \
+                 --Remote-Allow-Origins=* --user-data-dir=/home/ann"
+            ))
+            .is_empty()
+        );
+    }
 
     struct Nowhere;
     impl Way for Nowhere {

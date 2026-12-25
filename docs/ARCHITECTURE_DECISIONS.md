@@ -916,3 +916,61 @@ Format: context → decision → consequences. Status `accepted` unless noted. D
   - **Drafts** are parts of the bot's answer that Director finds and writes to Gmail itself. One that cannot be written stays in the answer with the reason.
   - **Two more schedules:** `mail: SEARCH` starts when mail comes that the search finds, `event: MINUTES` before an event starts. Director asks Google each minute while one of them is on. Each mail, and each event at its time, starts it once.
 - **Consequences:** The user has some steps to do at Google once. While that app is in "Testing", Google ends each sign-in after 7 days; the form says so. Attachments and pictures are not shown. A mail is noticed within about a minute, while Director runs. Tested with a stand-in of Google; no real account was used.
+
+## ADR-086 A phone on this computer now: through the relay, sealed between the two
+
+- **Date:** 2026-12-25. **Context:** rows O-I03 and O-I07. A paired phone saw the cloud version and queued tasks (ADR-042). It could not reach a terminal, a chat, or changes that were not pushed.
+- **Decision:**
+  - **The relay the user has already passes the frames.** The computer connects out to it and waits, so nothing listens on the computer and no port is opened. The relay reads none of the frames and writes none down.
+  - **A secret of its own for each phone.** `director cloud pair NAME --live` puts it in the pairing link and in this computer's keychain. The project's key does not open the connection, so other devices of the project cannot, and neither can the relay. A phone paired without `--live` has no such way.
+  - **Keys for one connection.** Both sides make a P-384 key for it. The two results and the phone's secret make the AES-256-GCM keys (HKDF with SHA-384), bound to what both said first and to the phone's name. Recorded traffic stays closed when the phone's secret is lost later. Each frame is sealed with its number: one that is lost, repeated or moved ends the connection. Nothing is done for a phone until its first sealed frame opens.
+  - **One project, and a list of what may be asked.** Terminals, chats, changes, files and pages of the paired project. Settings, keys, secrets and other projects are not on the list. This keeps mistakes small and is no wall: in a terminal the phone can do what the user can, and the pairing says so.
+  - **A program apart from the server.** `director serve` keeps `director cloud live` running for each project with such a phone, and it asks the server as the app does. When it fails, the server does not.
+  - **No more than the phone takes.** At most 2 MB wait for a phone; a program that prints more waits, as it does for a slow terminal. An answer holds at most 1 MB.
+  - **Ends at once.** `director cloud live --remove NAME`, or Remove in the app, ends it on this computer without the relay. `director cloud unpair` ends the token at the relay as well, and the relay closes what is open.
+  - **The terminal of the desktop app** (xterm.js, MIT) is served by the relay with the page. It writes its colours as a style sheet, so the page allows inline styles; scripts still come only from the relay's own files, and everything shown is set as text.
+- **Consequences:** The relay serves the page that holds the phone's secret, so it must be one the user runs or trusts, as before. The phone needs Director running on the computer. One view has a terminal at a time: opened on the phone it leaves the app's tile, which offers to take it back. Other apps are not on the phone; the browser's pages and the agents' accounts came with ADR-090. An older relay must be updated first, and says so.
+
+## ADR-087 What `ssh` asks is asked in the app, and one sign-in serves everything after it
+
+- **Date:** 2026-12-25. **Context:** the rest of row O-I02. Director uses the system's `ssh`, which asks on a terminal: whether a host key is right, a passphrase, a password, a code, a touch of a key. The app has no terminal to ask on, so such machines worked only through an `ssh-agent`.
+- **Decision:**
+  - **`ssh` asks Director.** `SSH_ASKPASS` names Director itself, which passes the question to the app and the answer back. Nothing reads what `ssh` prints to guess a question.
+  - **Only a sign-in that the user started raises a question.** Everything else that connects, such as a look at a machine's files, gets what is known already or nothing. So no question comes up out of nowhere, and none is answered by habit.
+  - **A new host key is shown with its fingerprint** and accepted by the user alone. One that changed is refused, and no button accepts it.
+  - **One connection for all.** On Linux and macOS the sign-in opens a connection that later commands share, so a code is asked once. Each forwarded port is carried by a client of its own over it, and ends with that.
+  - **Passwords and passphrases stay in the memory of Director's server** until it ends or the user signs out, and only when the app asked for them. A code is never kept. None of them is in an argument, a file or a log.
+- **Consequences:** The `ssh` of Windows cannot share a connection. There Director answers with the passphrase or the password it was given; a machine that wants a new code each time cannot be used from Windows. A touch of a key and Kerberos go through `ssh` as they are and were not tried with real hardware or a real domain. Tested with OpenSSH's server on Linux, and on GitHub's Windows machine with the server and the client of Windows.
+
+## ADR-088 Copies of a machine image are machines of their own
+
+- **Date:** 2026-12-25. **Context:** the rest of row O-I04. Whoever puts Director into a machine image starts many computers with one token of the API, one list of phones, and one name in the queue of jobs.
+- **Decision:**
+  - **`DIRECTOR_INSTANCE_ID`** is set to what each copy has for itself, such as the id its cloud gave it. When it differs from the last start, Director sets the old token and the phones with a live connection aside before it listens, and makes new ones. Without the variable nothing ever changes.
+  - **The last five identities are kept** in `identity-backups`, so that a wrong id can be put right.
+  - **A runtime adds a short form of the id to its name.** Two copies would take each other's jobs for their own otherwise. The id itself is not told.
+  - **`director service reset-identity --yes`** does the same by hand, only while Director does not run.
+  - **Graphics cards need no switch.** The browser that Director starts without a window draws with the card where there is one; this was measured. `DIRECTOR_BROWSER_ARGS` adds arguments for machines that need some, and leaves out those that would open the browser to others.
+- **Consequences:** The key of a project's cloud stays in a copy: it is what makes it a device of the project. An image for others must not have joined a project.
+
+## ADR-089 A machine for one workspace: the project's commands make it, and work lands from here
+
+- **Date:** 2026-12-25. **Context:** the rest of row O-I01. An agent that needs more than this computer, or should be kept away from it, gets a machine of its own that goes when its work is done.
+- **Decision:**
+  - **Commands instead of providers.** `[[machines]]` in `.director/workspace.toml` names a command that makes a machine and one that ends it, and may name two that suspend and resume it. `create` ends with a line of JSON that says how to reach it by `ssh` or WSL. So any provider with a command line works, and Director holds none of their keys. A recipe without `destroy` is refused.
+  - **They run on this computer, so only once trusted.** They are part of the file whose exact text the user allows (ADR-054). A machine keeps the commands it was made with: a file that changed since neither leaves it running nor ends it in another way.
+  - **The workspace here stays the place work lands from.** Review, checks, conflicts and landing are the same as for every other workspace. What the agent did there is brought here: its commits, and its files as they are.
+  - **Work travels as a bundle of git over the same `ssh`.** The machine gets no key to this computer, to the repository or to its host. Files that git ignores stay here, so an `.env` does not travel.
+  - **Nothing is overwritten.** Director remembers the files as both sides last had them. When both changed since, they are merged; where they meet in the same lines, neither side is touched and it says who has to do what.
+  - **A machine is not forgotten.** It is written down before the command that makes it starts. One that could not be ended stays in sight with the reason, also when its workspace is gone, because it may cost money. Taking it off the list is a step of its own that says so.
+- **Consequences:** Work comes here about every half minute while somebody looks, and before landing, suspending and ending; what an agent did since is only there. Only agents and shells in a terminal work on such a machine; chats and Director's own runs stay on this computer. A task over several repositories stays here too. The first transfer holds the history of the project, up to 1 GB. The machine needs git and, for an agent, that agent and its sign-in. Tested with a stand-in for the provider and for `ssh`; no real account was used.
+
+## ADR-090 The browser's pages and the agents' accounts on the phone
+
+- **Date:** 2026-12-25. **Context:** what was left of row O-I07 after ADR-086: a look at a page of the project, and the choice of the account an agent starts as.
+- **Decision:**
+  - **The page stays on the computer.** The phone gets the picture that the app gets, over the sealed connection, and sends touches and text. Nothing of a page runs on the phone, so a page cannot reach the pairing, and `localhost` is the computer's.
+  - **Touches are what a phone does.** A tap presses, one finger scrolls, two make the picture larger. Text is typed in a field below, since the phone cannot know what is under a finger on a picture.
+  - **Phone size is a choice that is seen.** A page opened on the phone has the phone's size; one that was open keeps its own until the user switches. On the computer its tile shows that size and can change it back.
+  - **The account alone.** A phone may choose which of the existing accounts an agent starts as, and sees how much of each one's limits is gone. How much an agent may do without asking, and signing in to an account, stay on the computer.
+- **Consequences:** Pages of the project are on the phone with whatever they are signed in to. Files that a page gives, its console, and profiles are not. A choice of account holds for the computer too, for the next start; what runs goes on as it is.

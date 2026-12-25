@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Lane, RunInfo, TerminalInfo } from "./api";
+import type { Lane, RunInfo, TerminalInfo, WorkMachine } from "./api";
 import type { WebTab } from "./browser";
 import type { ChatHead } from "./chat";
 import {
@@ -320,5 +320,31 @@ describe("tiles that share a place", () => {
     const l = drop({ ...EMPTY, files: ["a"] }, "a", true, "b", true);
     expect(readLayout(JSON.stringify(l))).toEqual({ ...l, floating: undefined });
     expect(readLayout('{"tabs":[["a"],3,["a","b"]],"front":"x"}')).toMatchObject({ tabs: [["a", "b"]], front: [] });
+  });
+});
+
+describe("a machine of its own", () => {
+  const machine = (workspace: string, phase: WorkMachine["phase"]): WorkMachine => ({
+    workspace,
+    host: `shop-${workspace}`,
+    recipe: { name: "sandbox" },
+    phase,
+  });
+
+  it("shows how it is while nobody can work there", () => {
+    const [, , tile] = tilesOf([], [], [lane("claude-1")], [], [], [machine("claude-1", "creating")]);
+    const look = (phase: WorkMachine["phase"]) =>
+      tileLook(tile!, { lanes: [lane("claude-1")], landings: {}, machines: [machine("claude-1", phase)] }).verb;
+    expect([look("creating"), look("suspended"), look("failed")]).toEqual([
+      "Making its machine",
+      "Suspended",
+      "Machine trouble",
+    ]);
+    expect(look("ready")).toBe("Empty");
+  });
+
+  it("stays in sight when its workspace is gone", () => {
+    const all = tilesOf([], [], [lane("a")], [], [], [machine("a", "ready"), machine("b", "failed")]);
+    expect(all.slice(2).map((x) => x.key)).toEqual(["work:a", "work:b"]);
   });
 });

@@ -509,6 +509,7 @@ async fn open(
         together: b.together,
         like: a.id.to_owned(),
         prompt: b.prompt,
+        anywhere: false,
     };
     let placed = terminal::place(&s, &p, w, || exe(a).map(|_| ())).await?;
     let (place, folder) = match placed.place {

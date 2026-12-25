@@ -14,7 +14,13 @@
 //! The diff leaves out Director's state and secret-looking files, because it
 //! is sent to a model; their names are reported in `hidden`.
 
-use std::{path::Path, process::Stdio, time::Duration};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::{Mutex, PoisonError},
+    time::{Duration, Instant},
+};
 
 use tokio::process::Command;
 
@@ -156,12 +162,8 @@ pub async fn git_output(
     git_once(root, index, args, limit).await
 }
 
-async fn git_once(
-    root: &Path,
-    index: Option<&Path>,
-    args: &[&str],
-    limit: Duration,
-) -> Result<std::process::Output, String> {
+/// Git in `root` with an environment that names it no programs.
+fn plain_git(root: &Path) -> Command {
     let mut cmd = Command::new("git");
     cmd.arg("-C")
         .arg(root)
@@ -171,7 +173,6 @@ async fn git_once(
             "-c",
             "core.untrackedCache=false",
         ])
-        .args(args)
         .stdin(Stdio::null())
         .kill_on_drop(true);
     cmd.env_clear();
@@ -180,12 +181,75 @@ async fn git_once(
             cmd.env(name, value);
         }
     }
-    cmd.env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_TERMINAL_PROMPT", "0")
+    cmd.env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_OPTIONAL_LOCKS", "0");
+    cmd
+}
+
+/// How git changes the ends of lines where only the system says so, as Git
+/// for Windows does. The rest of that configuration stays out, since it
+/// names programs; without this, files that the user's own git wrote would
+/// look changed from the first line to the last.
+async fn line_ends(root: &Path, limit: Duration) -> Option<String> {
+    static SYSTEM: tokio::sync::OnceCell<Option<String>> = tokio::sync::OnceCell::const_new();
+    static OWN: Mutex<Option<HashMap<PathBuf, (Instant, bool)>>> = Mutex::new(None);
+    const KEPT: Duration = Duration::from_secs(60);
+    let ask = async |mut cmd: Command| {
+        cmd.args(["core.autocrlf"]);
+        let out = tokio::time::timeout(limit, cmd.output()).await.ok()?.ok()?;
+        let how = String::from_utf8_lossy(&out.stdout).trim().to_lowercase();
+        ["true", "input", "false"]
+            .contains(&how.as_str())
+            .then_some(how)
+    };
+    let system = SYSTEM
+        .get_or_init(|| {
+            let mut cmd = plain_git(Path::new("."));
+            cmd.args(["config", "--system", "--get"]);
+            ask(cmd)
+        })
+        .await
+        .clone()?;
+    // What the user or the repository says comes before the system.
+    let known = {
+        let own = OWN.lock().unwrap_or_else(PoisonError::into_inner);
+        own.as_ref()
+            .and_then(|m| m.get(root))
+            .filter(|(at, _)| at.elapsed() < KEPT)
+            .map(|(_, own)| *own)
+    };
+    let own = match known {
+        Some(own) => own,
+        None => {
+            let mut cmd = plain_git(root);
+            cmd.env("GIT_CONFIG_NOSYSTEM", "1")
+                .args(["config", "--get"]);
+            let own = ask(cmd).await.is_some();
+            let mut all = OWN.lock().unwrap_or_else(PoisonError::into_inner);
+            let all = all.get_or_insert_default();
+            all.retain(|_, (at, _)| at.elapsed() < KEPT);
+            all.insert(root.to_owned(), (Instant::now(), own));
+            own
+        }
+    };
+    (!own).then_some(system)
+}
+
+async fn git_once(
+    root: &Path,
+    index: Option<&Path>,
+    args: &[&str],
+    limit: Duration,
+) -> Result<std::process::Output, String> {
+    let ends = line_ends(root, limit).await;
+    let mut cmd = plain_git(root);
+    if let Some(how) = ends {
+        cmd.arg("-c").arg(format!("core.autocrlf={how}"));
+    }
     if let Some(i) = index {
         cmd.env("GIT_INDEX_FILE", i);
     }
+    cmd.args(args).env("GIT_CONFIG_NOSYSTEM", "1");
     tokio::time::timeout(limit, cmd.output())
         .await
         .map_err(|_| format!("git {} timed out", args.first().unwrap_or(&"")))?
@@ -503,6 +567,38 @@ mod tests {
 
         let cut = workspace_diff(d, &base, 40).await.expect("diff");
         assert!(cut.truncated && cut.text.contains("[diff cut at 40"));
+    }
+
+    /// Git for Windows says in the system's configuration that lines end in
+    /// another way in the folder than in the repository.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn lines_end_as_the_users_own_git_has_them() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let d = dir.path();
+        let own = |args: &[&str]| {
+            let o = std::process::Command::new("git")
+                .arg("-C")
+                .arg(d)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .output()
+                .expect("git");
+            String::from_utf8_lossy(&o.stdout).trim().to_owned()
+        };
+        own(&["init", "-q"]);
+        std::fs::write(d.join("a.txt"), "one\r\ntwo\r\n").expect("write");
+        own(&["add", "-A"]);
+        own(&["commit", "-qm", "first"]);
+        // Written again, so that git reads it instead of trusting its time.
+        std::fs::write(d.join("a.txt"), "one\r\ntwo\r\n").expect("write");
+        let ours = async || {
+            let args = ["status", "--porcelain"];
+            let o = git_output(d, None, &args, GIT_TIMEOUT).await.expect("git");
+            String::from_utf8_lossy(&o.stdout).trim().to_owned()
+        };
+        assert_eq!(ours().await, own(&["status", "--porcelain"]));
+        assert_eq!(ours().await, "");
     }
 
     #[tokio::test]

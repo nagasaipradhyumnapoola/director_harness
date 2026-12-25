@@ -46,10 +46,11 @@ Every agent CLI in Orca's catalogue is in the registry (`director agents`), 46 l
 |---|---|
 | A folder (external drive, network share) | Tested |
 | S3-compatible storage (Amazon S3, R2, B2, Wasabi, MinIO, GCS interoperability) | Stand-in implementing Signature V4 and conditional writes |
-| Director's relay | Tested (real relay in-process) |
-| SSH hosts with Linux or macOS | Stand-in; key-based login only |
-| SSH hosts with Windows | The real OpenSSH server of Windows on GitHub's machine, with `cmd` and with PowerShell as its shell, in the workflow `windows-host`; key-based login only |
+| Director's relay | Tested (real relay in-process); live connections of phones with the page's JavaScript in Node and in headless Edge, not on a real phone |
+| SSH hosts with Linux or macOS | Stand-in, and OpenSSH's server on Linux; keys with and without a passphrase, new and changed host keys |
+| SSH hosts with Windows | The real OpenSSH server of Windows on GitHub's machine, with `cmd` and with PowerShell as its shell, in the workflow `windows-host`; keys with and without a passphrase |
 | WSL | Tested where WSL exists |
+| A machine for one workspace | Stand-ins for the provider and for `ssh`; no provider's account was used |
 | Hetzner Cloud, DigitalOcean | Stand-ins of their APIs; no machine was created |
 | Gmail, Google Calendar | A stand-in of Google's sign-in and APIs; no real account was used |
 

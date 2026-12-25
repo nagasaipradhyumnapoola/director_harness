@@ -5,9 +5,9 @@
 //!
 //! SSH goes through the system `ssh`, so the user's aliases, keys, agent,
 //! hardware keys and jump hosts work as they do in a terminal. An unknown
-//! or changed host key is always an error here: what Director sends next
-//! can include the project's key, so the first contact is the user's to
-//! confirm. The user's SSH agent is never forwarded, since commands a model
+//! or changed host key is an error here: what Director sends next can
+//! include the project's key, so the first contact is the user's to confirm,
+//! by signing in ([`crate::signin`]). The user's SSH agent is never forwarded, since commands a model
 //! chose run on the other side.
 //!
 //! Nothing secret is put on a command line, where other users of the
@@ -33,10 +33,10 @@ pub enum HostError {
     #[error("cannot reach {host}: {why}")]
     Unreachable { host: String, why: String },
     #[error(
-        "{target} is not a host this machine knows. Connect once with `ssh {target}`, compare the \
-         fingerprint it shows with the machine's own, then try again"
+        "this computer does not know the host key of {host}. Sign in to compare its fingerprint \
+         with the machine's own: on its card in the app, or with `director host sign-in {host}`"
     )]
-    UnknownHostKey { target: String },
+    UnknownHostKey { host: String },
     #[error(
         "the host key of {target} has changed. Someone may be between you and it; find out why \
          before removing the old key from known_hosts"
@@ -182,7 +182,7 @@ const RUNTIMES: &str = ".director/runtimes";
 const TOOLS: &str =
     "git docker node npm python3 uv cargo go java gcc make tmux claude codex gemini";
 
-fn ssh_program() -> String {
+pub(crate) fn ssh_program() -> String {
     std::env::var("DIRECTOR_SSH")
         .ok()
         .filter(|v| !v.is_empty())
@@ -382,8 +382,12 @@ exit 0
 /// status. Nothing where git could run a program the repository names.
 const GIT_STATUS: &str = r#"
 cd -- "$1" || exit 0
-export GIT_OPTIONAL_LOCKS=0 GIT_TERMINAL_PROMPT=0 GIT_CONFIG_NOSYSTEM=1
-g() { git -c core.fsmonitor=false -c core.untrackedCache=false "$@"; }
+export GIT_OPTIONAL_LOCKS=0 GIT_TERMINAL_PROMPT=0
+e=$(git config --system --get core.autocrlf 2>/dev/null)
+export GIT_CONFIG_NOSYSTEM=1
+o=$(git config --get core.autocrlf 2>/dev/null)
+e=${o:-${e:-false}}
+g() { git -c core.fsmonitor=false -c core.untrackedCache=false -c core.autocrlf="$e" "$@"; }
 p=$(g rev-parse --show-prefix 2>/dev/null) || exit 0
 c=$(g config --show-scope --name-only --get-regexp '^filter\.' 2>/dev/null)
 r=$?
@@ -466,7 +470,7 @@ impl Host {
 
     /// Refuses what could be read as an option of `ssh` or `wsl.exe`. A
     /// record read from disk is checked again before each use.
-    fn check(&self) -> Result<(), HostError> {
+    pub(crate) fn check(&self) -> Result<(), HostError> {
         managed::check(Ability::Hosts).map_err(HostError::Invalid)?;
         let bad = |why: String| Err(HostError::Invalid(why));
         if !valid_name(&self.name) {
@@ -523,7 +527,8 @@ impl Host {
         }
     }
 
-    fn ssh_options(&self) -> Vec<String> {
+    /// `unknown` is what `ssh` does with a host key it does not know.
+    pub(crate) fn ssh_options(&self, unknown: &str) -> Vec<String> {
         let Reach::Ssh {
             port,
             identity,
@@ -533,18 +538,17 @@ impl Host {
         else {
             return Vec::new();
         };
-        let mut a: Vec<String> = [
-            // Set here so a permissive user setting cannot turn it off.
-            "-oStrictHostKeyChecking=yes",
+        // Set here so a permissive user setting cannot turn it off.
+        let mut a = vec![format!("-oStrictHostKeyChecking={unknown}")];
+        let more = [
             "-oConnectTimeout=15",
             "-oServerAliveInterval=15",
             "-oServerAliveCountMax=3",
             // No agent and no display for what runs over there.
             "-a",
             "-x",
-        ]
-        .map(str::to_owned)
-        .into();
+        ];
+        a.extend(more.map(str::to_owned));
         if let Some(p) = port {
             a.extend(["-p".to_owned(), p.to_string()]);
         }
@@ -556,11 +560,7 @@ impl Host {
             ]);
         }
         if let Some(k) = known_hosts {
-            // OpenSSH splits this value at spaces unless it is quoted.
-            a.push(format!(
-                "-oUserKnownHostsFile=\"{}\"",
-                k.display().to_string().replace('\\', "/")
-            ));
+            a.push(format!("-oUserKnownHostsFile={}", one_word(k)));
         }
         a
     }
@@ -578,14 +578,16 @@ impl Host {
         Ok(match &self.reach {
             Reach::Ssh { target, .. } => {
                 let mut c = tokio::process::Command::new(ssh_program());
-                c.args(self.ssh_options());
+                c.args(self.ssh_options("yes"));
                 if terminal {
+                    self.known(&mut c)?;
                     // One that nobody looks at would only change what a
                     // command prints, and Windows loses its exit code.
                     let here = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
                     c.arg(if here { "-t" } else { "-T" });
                 } else {
-                    c.args(["-T", "-oBatchMode=yes", "-oClearAllForwardings=yes"]);
+                    c.args(["-T", "-oClearAllForwardings=yes"]);
+                    self.unattended(&mut c)?;
                 }
                 // ssh joins its arguments with spaces and hands them to the
                 // user's login shell, so every word is quoted here.
@@ -631,13 +633,7 @@ impl Host {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        let mut child = cmd.spawn().map_err(|e| HostError::Unreachable {
-            host: self.name.clone(),
-            why: match &self.reach {
-                Reach::Ssh { .. } => format!("cannot start {}: {e}", ssh_program()),
-                Reach::Wsl { .. } => format!("cannot start wsl.exe: {e}"),
-            },
-        })?;
+        let mut child = cmd.spawn().map_err(|e| self.lost(&e))?;
         let (mut i, mut o, mut e) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
         let mut out = Output::default();
         let mut err = Vec::new();
@@ -677,26 +673,56 @@ impl Host {
         Ok(out)
     }
 
+    pub(crate) fn lost(&self, e: &std::io::Error) -> HostError {
+        HostError::Unreachable {
+            host: self.name.clone(),
+            why: match &self.reach {
+                Reach::Ssh { .. } => format!("cannot start {}: {e}", ssh_program()),
+                Reach::Wsl { .. } => format!("cannot start wsl.exe: {e}"),
+            },
+        }
+    }
+
+    /// Why the host's key was not accepted, when that is what `ssh` said.
+    pub(crate) fn refusal(&self, stderr: &str) -> Option<HostError> {
+        let Reach::Ssh { target, .. } = &self.reach else {
+            return None;
+        };
+        if stderr.contains("IDENTIFICATION HAS CHANGED") {
+            let target = target.clone();
+            return Some(HostError::ChangedHostKey { target });
+        }
+        // It goes on without the key, and then says only that nobody was let in.
+        if stderr.contains("are too open") {
+            return Some(HostError::Unreachable {
+                host: self.name.clone(),
+                why: "ssh does not use the key, because other accounts of this computer can read \
+                      its file. Let only your own account read it"
+                    .into(),
+            });
+        }
+        (stderr.contains("Host key verification failed") || stderr.contains("host key is known"))
+            .then(|| HostError::UnknownHostKey {
+                host: self.name.clone(),
+            })
+    }
+
     /// Tells a failure to reach the host from a failure of the command.
     fn transport_error(&self, out: &Output) -> Result<(), HostError> {
         match &self.reach {
-            Reach::Ssh { target, .. } if out.code == 255 => {
-                let target = target.clone();
-                if out.stderr.contains("IDENTIFICATION HAS CHANGED") {
-                    return Err(HostError::ChangedHostKey { target });
-                }
-                if out.stderr.contains("Host key verification failed")
-                    || out.stderr.contains("host key is known")
-                {
-                    return Err(HostError::UnknownHostKey { target });
+            Reach::Ssh { .. } if out.code == 255 => {
+                if let Some(e) = self.refusal(&out.stderr) {
+                    return Err(e);
                 }
                 let why = out.stderr.lines().last().unwrap_or("ssh failed");
                 let mut why = why.trim_end_matches('.').to_owned();
                 if out.stderr.contains("Permission denied") {
-                    why.push_str(
-                        ". Director cannot answer password or code prompts: add the key to \
-                         ssh-agent, or keep a connection open with ControlMaster",
-                    );
+                    why.push_str(&format!(
+                        ". If ssh has to ask you something, sign in first: on the machine's card \
+                         in the app, or with `director host sign-in {}`. A key in ssh-agent works \
+                         too",
+                        self.name
+                    ));
                 }
                 Err(HostError::Unreachable {
                     host: self.name.clone(),
@@ -844,10 +870,11 @@ exec systemd-run --user --scope --quiet -p MemoryMax="$m" -p MemorySwapMax=0 -- 
             return Ok(None);
         };
         let mut c = tokio::process::Command::new(ssh_program());
-        c.args(self.ssh_options())
-            .args(["-N", "-oBatchMode=yes", "-oExitOnForwardFailure=yes"])
-            // Bound to loopback here too: a preview is for this machine.
-            .arg("-L")
+        c.args(self.ssh_options("yes"))
+            .args(["-N", "-oExitOnForwardFailure=yes"]);
+        self.unattended(&mut c)?;
+        // Bound to loopback here too: a preview is for this machine.
+        c.arg("-L")
             .arg(format!("127.0.0.1:{local}:127.0.0.1:{port}"))
             .arg("--")
             .arg(target)
@@ -865,9 +892,10 @@ exec systemd-run --user --scope --quiet -p MemoryMax="$m" -p MemorySwapMax=0 -- 
             return Ok(None);
         };
         let mut c = tokio::process::Command::new(ssh_program());
-        c.args(self.ssh_options())
-            .args(["-N", "-oBatchMode=yes", "-oExitOnForwardFailure=yes"])
-            .arg("-D")
+        c.args(self.ssh_options("yes"))
+            .args(["-N", "-oExitOnForwardFailure=yes"]);
+        self.unattended(&mut c)?;
+        c.arg("-D")
             .arg(format!("127.0.0.1:{local}"))
             .arg("--")
             .arg(target)
@@ -1601,6 +1629,22 @@ fn service_id(id: &str) -> Result<(), HostError> {
     }
 }
 
+/// A path as the value of an option. OpenSSH splits such a value at spaces
+/// unless it is quoted; the `ssh` of Git for Windows gets quotes wrong in an
+/// argument without a space, so they are only where they are needed.
+fn one_word(p: &Path) -> String {
+    let p = p.display().to_string().replace('\\', "/");
+    if p.contains([' ', '\'']) {
+        format!("\"{p}\"")
+    } else {
+        p
+    }
+}
+
+pub(crate) fn hash(b: &[u8]) -> String {
+    hex(&Sha256::digest(b))
+}
+
 fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
@@ -1874,6 +1918,13 @@ mod tests {
             .contains("has changed")
         );
         assert!(err(255, "me@host: Permission denied (publickey).").contains("ssh-agent"));
+        let open = err(
+            255,
+            "Permissions for 'C:/keys/id' are too open.\nme@host: Permission denied (publickey).",
+        );
+        assert!(open.contains("other accounts") && !open.contains("sign-in"));
+        assert_eq!(one_word(Path::new("/k/known")), "/k/known");
+        assert_eq!(one_word(Path::new("/my keys/known")), "\"/my keys/known\"");
         assert_eq!(err(1, "anything"), "");
     }
 

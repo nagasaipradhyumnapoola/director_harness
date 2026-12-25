@@ -14,6 +14,7 @@ pub mod gate;
 pub mod groups;
 pub mod home;
 pub mod hooks;
+pub mod identity;
 pub mod inbox;
 pub mod journal;
 pub mod judge;
@@ -43,6 +44,7 @@ pub mod together;
 pub mod trace;
 pub mod twin;
 pub mod versions;
+pub mod workspace_machines;
 pub mod worktrees;
 
 pub use budget::{BudgetGovernor, Exhausted};

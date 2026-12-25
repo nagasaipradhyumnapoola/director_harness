@@ -8,8 +8,12 @@ on:
     paths: &paths
       - "crates/director-cloud/src/host.rs"
       - "crates/director-cloud/src/load.rs"
+      - "crates/director-cloud/src/signin.rs"
+      - "crates/director-cli/src/askpass.rs"
       - "crates/director-cli/src/host_cmd.rs"
+      - "crates/director-cli/tests/ssh_asks.rs"
       - "crates/director-cli/tests/windows_host.rs"
+      - "crates/director-server/src/ssh.rs"
       - ".github/workflows/windows-host.yml"
   pull_request:
     paths: *paths
@@ -36,7 +40,7 @@ jobs:
         with:
           toolchain: "1.97.0"
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test -p director-cli --test windows_host --no-run
+      - run: cargo test -p director-cli --test windows_host --test ssh_asks --no-run
       - name: Start the SSH server with a key of this run
         shell: pwsh
         run: |
@@ -45,14 +49,19 @@ jobs:
             Add-WindowsCapability -Online -Name "OpenSSH.Server~~~~0.0.1.0" | Out-Null
           }
           $key = "$env:RUNNER_TEMP\key"
+          $locked = "$env:RUNNER_TEMP\locked"
           ssh-keygen -q -t ed25519 -N '' -f $key
+          ssh-keygen -q -t ed25519 -N 'open sesame' -f $locked
           Start-Service sshd
           $keys = "$env:ProgramData\ssh\administrators_authorized_keys"
-          Copy-Item "$key.pub" $keys
+          Get-Content "$key.pub", "$locked.pub" | Out-File -Encoding ascii $keys
           icacls $keys /inheritance:r /grant "Administrators:F" /grant "SYSTEM:F" | Out-Null
           New-Item -ItemType Directory -Force "$HOME\.ssh" | Out-Null
           ssh-keyscan -t ed25519 127.0.0.1 2>$null | Out-File -Encoding ascii "$HOME\.ssh\known_hosts"
           "DIRECTOR_TEST_WINDOWS_KEY=$key" >> $env:GITHUB_ENV
+          "DIRECTOR_TEST_SSH_KEY=$locked" >> $env:GITHUB_ENV
+          "DIRECTOR_TEST_SSH=$env:USERNAME@127.0.0.1" >> $env:GITHUB_ENV
+          "DIRECTOR_TEST_SSH_WINDOWS=1" >> $env:GITHUB_ENV
           "DIRECTOR_TEST_WINDOWS_SSH=$env:USERNAME@127.0.0.1" >> $env:GITHUB_ENV
           ssh -i $key -oBatchMode=yes "$env:USERNAME@127.0.0.1" "git --version"
       - name: With cmd as its shell
@@ -65,6 +74,12 @@ jobs:
             -Value "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" | Out-Null
           Restart-Service sshd
           cargo test -p director-cli --test windows_host
+      - name: With a passphrase, and a host key nobody knows yet
+        if: "!cancelled()"
+        shell: pwsh
+        run: |
+          Remove-Item "$HOME\.ssh\known_hosts"
+          cargo test -p director-cli --test ssh_asks -- --nocapture
       - name: What the server said
         if: failure()
         shell: pwsh

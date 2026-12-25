@@ -31,6 +31,8 @@ director-tools = { version = "0.1.0", path = "../director-tools" }
 director-vcs = { version = "0.1.0", path = "../director-vcs" }
 base64 = "0.22"
 chrono = "0.4.45"
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+getrandom = "0.4"
 minisign-verify = "0.2"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
 rpassword = "7.5.5"
@@ -39,7 +41,8 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.10.9"
 tempfile = "3.27.0"
-tokio = { version = "1.54.1", features = ["io-std", "rt-multi-thread", "macros", "net", "signal", "process", "time"] }
+tokio = { version = "1.54.1", features = ["io-std", "rt-multi-thread", "macros", "net", "signal", "process", "sync", "time"] }
+tokio-tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
 tokio-util = "0.7.20"
 toml = "1.2.3"
 tracing = "0.1.44"
@@ -52,6 +55,11 @@ workspace = true
 name = "computer"
 harness = false
 
+# It stands in for `ssh` and for a provider.
+[[test]]
+name = "workspace_machines"
+harness = false
+
 [[test]]
 name = "windows_host"
 harness = false
@@ -60,5 +68,4 @@ harness = false
 director-browser = { version = "0.1.0", path = "../director-browser" }
 axum = { version = "0.8", default-features = false, features = ["form", "http1", "json", "query", "tokio"] }
 reqwest = { version = "0.13.5", features = ["json"] }
-futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "handshake"] }

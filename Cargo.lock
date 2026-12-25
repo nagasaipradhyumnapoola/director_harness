@@ -794,6 +794,7 @@ dependencies = [
  "director-tools",
  "director-vcs",
  "futures-util",
+ "getrandom 0.4.4",
  "minisign-verify",
  "reqwest",
  "rpassword",

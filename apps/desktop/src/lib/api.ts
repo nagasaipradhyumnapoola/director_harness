@@ -5,6 +5,7 @@
 import type { WebDo, WebOpen, WebState, WebTab } from "./browser";
 import type { ChatAct, ChatHead } from "./chat";
 import type { Answer, ComputerState, Grant, Phone, PhoneDo } from "./computer";
+import type { SshAsk } from "./ssh";
 
 export type Bucket = "needs_you" | "problem" | "done" | "working";
 
@@ -112,8 +113,20 @@ export interface Lanes {
   races?: Race[];
   /** What agents said of where they are, by workspace or terminal. */
   notes?: Record<string, { text: string; at: string }>;
+  /** Machines workspaces have for themselves; also of ones that are gone. */
+  machines?: WorkMachine[];
   /** Why there are none, as in a folder without git. */
   unavailable?: string;
+}
+/** A machine one workspace has for itself, made by the project's commands. */
+export interface WorkMachine {
+  workspace: string;
+  host: string;
+  recipe: { name: string; suspend?: string };
+  phase: "creating" | "ready" | "suspending" | "suspended" | "resuming" | "destroying" | "failed";
+  detail?: string;
+  /** The project's folder there, once the work is in it. */
+  folder?: string;
 }
 
 /** The inbox: what needs the user, went wrong or is done. */
@@ -570,7 +583,13 @@ export type CloudView =
       error: string | null;
       deployments: Deployment[];
       last_auto_push: { at: string; ok: boolean; message: string } | null;
+      /** Phones that may reach this computer, and how their connection stands. */
+      live: LivePhones;
     };
+export type LivePhones = {
+  phones: { device: string; at: string }[];
+  now: { state: "connecting" | "ready" | "away" | "failed"; phones: string[]; problem: string | null } | null;
+};
 export type PushPlan = {
   version: string;
   objects_needed: number;
@@ -614,7 +633,7 @@ export type HostReach =
   | { kind: "ssh"; target: string; port?: number | null; windows?: boolean }
   | { kind: "wsl"; distro: string };
 export type HostRow = { name: string } & HostReach;
-export type HostList = { hosts: HostRow[]; wsl: string[]; ssh_aliases: string[] };
+export type HostList = { hosts: HostRow[]; wsl: string[]; ssh_aliases: string[]; signed_in?: string[] };
 export type HostProbe = {
   os: string;
   arch: string;
@@ -761,6 +780,7 @@ export type WorkspaceFile = {
   archive: string[];
   checks: string[];
   terminals: { title?: string; command: string }[];
+  machines: { name: string; create: string; destroy: string; suspend?: string; resume?: string }[];
   issue_task: string | null;
 };
 /** A terminal of the server (spec §86). It goes on when its view closes. */
@@ -866,6 +886,8 @@ export type NewTerminal = {
   workspace?: string;
   /** Make it first; without a name, it gets one. */
   new_workspace?: boolean;
+  /** And a machine for it, by its name in the workspace file. */
+  machine?: string;
   /** Other projects the task is over as well, by id. */
   together?: string[];
   /** The most memory its programs may use together. */
@@ -1604,8 +1626,11 @@ export class Client {
   /** Whether queuing work for a machine pushes this copy first. */
   cloudHandoff = (project: string, push: boolean) => this.cloudCall<unknown>(project, "/handoff", { push });
   cloudInvite = (project: string) => this.cloudCall<{ code: string }>(project, "/invite", {});
-  cloudPair = (project: string, device: string, relay_admin: string) =>
-    this.cloudCall<{ device: string; link: string }>(project, "/pair", { device, relay_admin });
+  cloudPair = (project: string, device: string, relay_admin: string, live: boolean) =>
+    this.cloudCall<{ device: string; link: string }>(project, "/pair", { device, relay_admin, live });
+  /** Ends a phone's live connection for good; the rest of its pairing stays. */
+  removeLive = (project: string, device: string) =>
+    this.cloudCall<unknown>(project, `/live/${encodeURIComponent(device)}/remove`, {});
   cloudJobs = (project: string) => this.cloudCall<CloudJob[]>(project, "/jobs");
   cloudQueue = (project: string, task: string) => this.cloudCall<{ id: string }>(project, "/jobs", { task });
   catalog = () => this.call<CatalogEntry[]>("GET", "/cloud/catalog");
@@ -1616,6 +1641,12 @@ export class Client {
     this.call<unknown>("POST", "/hosts", h);
   probeHost = (name: string) => this.call<HostProbe>("POST", `/hosts/${name}/probe`, {});
   removeHost = (name: string) => this.call<unknown>("POST", `/hosts/${name}/remove`, {});
+  /** Ends when the user has answered all that `ssh` asked. */
+  signInTo = (name: string) => this.call<HostProbe>("POST", `/hosts/${name}/sign-in`, {});
+  signOutOf = (name: string) => this.call<unknown>("POST", `/hosts/${name}/sign-out`, {});
+  sshAsks = () => this.call<{ asks: SshAsk[] }>("GET", "/ssh");
+  /** `null` gives up. */
+  answerSsh = (id: number, answer: string | null) => this.call<unknown>("POST", "/ssh/answer", { id, answer });
   runtimeOn = (project: string, host: string) =>
     this.call<RuntimeOnHost>("GET", `/projects/${project}/hosts/${host}`);
   deploy = (project: string, host: string, o: DeployOptions) =>
@@ -1719,6 +1750,14 @@ export class Client {
   allTerminals = () => this.call<TerminalInfo[]>("GET", "/terminals");
   terminalLoad = () => this.call<Load>("GET", "/terminals/load");
   terminals = (project: string) => this.call<TerminalInfo[]>("GET", `/projects/${project}/terminals`);
+  /** What is done with the machine a workspace has for itself. */
+  machineDo = (
+    project: string,
+    workspace: string,
+    action: "suspend" | "resume" | "destroy" | "forget",
+    force = false,
+  ) =>
+    this.call<unknown>("POST", `/projects/${project}/lanes/${encodeURIComponent(workspace)}/machine/${action}`, { force });
   openTerminal = (project: string, t: NewTerminal) =>
     this.call<TerminalInfo>("POST", `/projects/${project}/terminals`, t);
   chats = (project: string) => this.call<ChatHead[]>("GET", `/projects/${project}/chats`);
@@ -1881,6 +1920,8 @@ export class Client {
       browser?: () => void;
       /** An agent asks for an app, was answered, or a phone is shown. */
       computer?: () => void;
+      /** `ssh` asks something, or it is settled. */
+      ssh?: () => void;
     },
   ): () => void {
     let cursor = 0;
@@ -1904,6 +1945,7 @@ export class Client {
           | { type: "inbox"; inbox: InboxCounts }
           | { type: "browser" }
           | { type: "computer" }
+          | { type: "ssh" }
           | { type: "notify"; entry: InboxEntry; sound: boolean };
         if (v.type === "event") {
           cursor = nextCursor(cursor, v.cursor);
@@ -1918,6 +1960,8 @@ export class Client {
           on.browser?.();
         } else if (v.type === "computer") {
           on.computer?.();
+        } else if (v.type === "ssh") {
+          on.ssh?.();
         }
       };
       ws.onclose = () => {

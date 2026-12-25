@@ -146,6 +146,59 @@ fn the_api_runs_at_login_apart_from_the_app() {
     assert!(s.record().is_none(), "its record goes with it");
 }
 
+/// A copy of a machine has an id of its own, and with it another identity
+/// than the machine it was copied from (O-I04, ADR-088).
+#[test]
+fn a_copy_of_the_machine_has_a_token_of_its_own() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let s = Service {
+        home: tmp.path().join("home"),
+        place: tmp.path().join("startup"),
+    };
+    let token = s.home.join("server").join("token");
+    // Starts it as the machine `id`, and says what its token is.
+    let run = |id: &str| {
+        let _ = std::fs::remove_file(s.home.join("server").join("server.json"));
+        let exe = std::env::var_os("DIRECTOR_TEST_BIN")
+            .map_or_else(|| env!("CARGO_BIN_EXE_director").into(), PathBuf::from);
+        let mut server = Command::new(exe)
+            .args(["serve", "--port", "0"])
+            .env("DIRECTOR_HOME", &s.home)
+            .env("DIRECTOR_INSTANCE_ID", id)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("serve");
+        let up = (0..200).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            s.record().is_some()
+        });
+        // The identity is not changed under one that runs.
+        let (reset, _, why) = s.director(&["service", "reset-identity", "--yes"]);
+        let _ = server.kill();
+        let _ = server.wait();
+        assert!(up, "it did not start");
+        assert!(!reset && why.contains("runs here"), "{why}");
+        std::fs::read_to_string(&token).expect("token")
+    };
+    let first = run("i-one");
+    assert_eq!(run("i-one"), first, "the same machine stays who it is");
+    let copy = run("i-two");
+    assert_ne!(copy, first);
+    let old = s.home.join("identity-backups");
+    let kept = std::fs::read_dir(&old).expect("backups").flatten().next();
+    let kept = kept.expect("one").path().join("server").join("token");
+    assert_eq!(std::fs::read_to_string(kept).expect("old"), first);
+
+    let (ok, _, why) = s.director(&["service", "reset-identity"]);
+    assert!(!ok && why.contains("--yes"), "{why}");
+    let v = s.json(&["service", "reset-identity", "--yes"]);
+    assert!(v["replaced"].is_string(), "{v}");
+    assert!(!token.exists());
+    assert_ne!(run("i-two"), copy);
+}
+
 /// A request without a client library: the health route needs no token.
 fn http(port: u64, path: &str) -> String {
     use std::io::{Read, Write};

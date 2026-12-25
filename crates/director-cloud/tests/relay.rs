@@ -94,6 +94,7 @@ async fn devices_share_a_project_through_the_relay() {
         project: project.clone(),
         key: key.clone(),
         device: "phone".into(),
+        live: None,
     }
     .link()
     .expect("link");

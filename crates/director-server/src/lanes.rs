@@ -8,6 +8,7 @@ use std::time::Duration;
 use director_connect::Programs;
 use director_connect::landing::{Landing, Lane, Lanes};
 use director_core::inbox::{Entry, Kind, Source};
+use director_core::workspace_machines::{self, Phase, Rented};
 use director_core::{notes, together, worktrees};
 
 use super::*;
@@ -16,6 +17,8 @@ use super::*;
 const ASKS: u32 = 3;
 const ANSWER: Duration = Duration::from_secs(45 * 60);
 const LOOK: Duration = Duration::from_secs(3);
+/// The same, on a machine.
+const LOOK_AWAY: Duration = Duration::from_secs(15);
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
@@ -24,6 +27,10 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/projects/{id}/lanes", get(show).post(create))
         .route("/projects/{id}/lanes/{name}/land", post(land))
         .route("/projects/{id}/lanes/{name}/remove", post(remove))
+        .route(
+            "/projects/{id}/lanes/{name}/machine/{action}",
+            post(machine_action),
+        )
 }
 
 /// How the landing of one workspace goes.
@@ -135,6 +142,127 @@ pub(super) async fn work_folder(
     }
 }
 
+/// The machine workspace `name` has for itself.
+pub(super) fn machine_of(p: &Project, name: &str) -> Result<Option<Rented>, ApiError> {
+    let all = workspace_machines::load(&p.state_dir).map_err(ApiError::bad)?;
+    Ok(all.into_iter().find(|r| r.workspace == name))
+}
+
+/// `director workspace machine …`, which does all that is done with one.
+pub(super) async fn on_machine(
+    s: &AppState,
+    p: &Project,
+    action: &str,
+    name: &str,
+    more: &[&str],
+) -> ApiResult {
+    let mut args = vec![
+        "workspace".to_owned(),
+        "machine".into(),
+        action.into(),
+        "--json".into(),
+        format!("--repo={}", p.repo.display()),
+    ];
+    args.extend(more.iter().map(|a| (*a).to_owned()));
+    args.extend(["--".to_owned(), name.to_owned()]);
+    if let Ok(mut all) = s.0.brought.lock() {
+        all.insert((p.id(), name.to_owned()), std::time::Instant::now());
+    }
+    cloud::director(s, args, Vec::new()).await
+}
+
+/// Starts making the machine `recipe` for workspace `name`, which takes
+/// minutes. It is on the list once this returns.
+pub(super) async fn begin_machine(
+    s: &AppState,
+    p: &Project,
+    name: &str,
+    recipe: &str,
+) -> Result<tokio::task::JoinHandle<Result<(), ApiError>>, ApiError> {
+    let args = [
+        "workspace",
+        "machine",
+        "create",
+        "--json",
+        &format!("--repo={}", p.repo.display()),
+        "--",
+        name,
+        recipe,
+    ];
+    let args = args.map(str::to_owned).to_vec();
+    let to = s.clone();
+    let made = tokio::spawn(async move { cloud::director(&to, args, Vec::new()).await.map(drop) });
+    for _ in 0..100 {
+        if made.is_finished() || machine_of(p, name)?.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    Ok(made)
+}
+
+/// Brings the work of machines here now and then, so that what is shown of
+/// their workspaces is not old. What fails is said when it matters.
+fn bring_near(s: &AppState, p: &Project, all: &[Rented]) {
+    const NOW_AND_THEN: Duration = Duration::from_secs(30);
+    for r in all.iter().filter(|r| r.phase == Phase::Ready) {
+        let key = (p.id(), r.workspace.clone());
+        let old =
+            s.0.brought
+                .lock()
+                .is_ok_and(|b| b.get(&key).is_none_or(|at| at.elapsed() > NOW_AND_THEN));
+        let landing =
+            s.0.landings
+                .lock()
+                .is_ok_and(|l| l.get(&key).is_some_and(Step::under_way));
+        if old && !landing {
+            let (s, p, name) = (s.clone(), p.clone(), r.workspace.clone());
+            if let Ok(mut b) = s.0.brought.lock() {
+                b.insert(key, std::time::Instant::now());
+            }
+            tokio::spawn(async move { on_machine(&s, &p, "get", &name, &[]).await });
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct MachineAction {
+    #[serde(default)]
+    force: bool,
+}
+
+async fn machine_action(
+    State(s): State<AppState>,
+    UrlPath((id, name, action)): UrlPath<(String, String, String)>,
+    Json(b): Json<MachineAction>,
+) -> ApiResult {
+    let p = project(&s, &id)?;
+    let r = machine_of(&p, &name)?
+        .ok_or_else(|| ApiError::missing(format!("{name} has no machine of its own")))?;
+    let stops = matches!(action.as_str(), "suspend" | "destroy");
+    if !stops && !matches!(action.as_str(), "resume" | "get" | "forget") {
+        return Err(ApiError::missing("suspend, resume, destroy, forget or get"));
+    }
+    if stops {
+        let there = |t: &director_terminal::Info| {
+            t.running && t.kind != terminal::BESIDE && t.host.as_ref() == Some(&r.host)
+        };
+        if let Some(t) = s.0.terminals.list().iter().find(|t| there(t)) {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                format!("{} still runs there; close it first", t.title),
+            ));
+        }
+        terminal::end_beside(&s, &p, &name).await;
+    }
+    let force: &[&str] = if b.force && action == "destroy" {
+        &["--force"]
+    } else {
+        &[]
+    };
+    on_machine(&s, &p, &action, &name, force).await
+}
+
 /// The lanes as the app is told of them: which project each repository of a
 /// task is.
 fn told(s: &AppState, all: &[Lane]) -> Value {
@@ -168,6 +296,8 @@ async fn show(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> ApiRes
             .filter(|((of, _), _)| *of == id)
             .map(|((_, n), step)| (n.clone(), json!(step)))
             .collect();
+    let machines = workspace_machines::seen(&p.state_dir).unwrap_or_default();
+    bring_near(&s, &p, &machines);
     let mut notes = serde_json::Map::new();
     for t in s.0.terminals.list() {
         if t.owner == id
@@ -198,7 +328,8 @@ async fn show(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> ApiRes
                 }
             }
             Ok(Json(
-                json!({ "lanes": told(&s, &all), "landings": landings, "races": races, "notes": notes }),
+                json!({ "lanes": told(&s, &all), "landings": landings, "races": races,
+                    "notes": notes, "machines": machines }),
             ))
         }
         Err(t) => Ok(Json(
@@ -315,6 +446,7 @@ async fn workspace_file(State(s): State<AppState>, UrlPath(id): UrlPath<String>)
     Ok(Json(json!({
         "file": worktrees::FILE, "acts": c.acts(), "setup": c.setup, "archive": c.archive,
         "checks": c.checks, "terminals": c.terminals, "issue_task": c.issue_task,
+        "machines": c.machines,
         "trusted": worktrees::trusted(&s.0.home, &p.repo, &text),
         "digest": director_tools::sha256_hex(&text),
     })))
@@ -373,6 +505,11 @@ async fn remove(
             ));
         }
     }
+    let machine = machine_of(&p, &name)?;
+    if machine.as_ref().is_some_and(|m| m.phase == Phase::Ready) && !b.force {
+        // Whether it holds work of its own is seen here.
+        on_machine(&s, &p, "get", &name, &[]).await.map(drop)?;
+    }
     for p in &all {
         terminal::end_beside(&s, p, &name).await;
         // While one is in the folder, Windows does not let it go.
@@ -386,6 +523,17 @@ async fn remove(
         asleep::forget_in(&s, &p.id(), &name);
         chats::close_in(&s, &p.id(), &name).await;
         s.0.browsers.forget(&p.id(), Some(&name)).await;
+    }
+    if machine.is_some() {
+        on_machine(&s, &p, "destroy", &name, &["--force"])
+            .await
+            .map(drop)
+            .map_err(|ApiError(c, why)| {
+                ApiError(
+                    c,
+                    format!("{name} is gone here, but its machine is still there: {why}"),
+                )
+            })?;
     }
     Ok(Json(json!(r)))
 }
@@ -474,8 +622,23 @@ pub(super) async fn bring_in(s: AppState, p: Project, name: String, message: Opt
         repo: &p.repo,
     };
     let mut asked = 0;
+    let away = matches!(machine_of(&p, &name), Ok(Some(_)));
     loop {
-        let (phase, detail, prompt) = match lanes.land(&name, message.as_deref()).await {
+        if away && let Err(ApiError(_, why)) = on_machine(&s, &p, "get", &name, &[]).await {
+            return set(&s, &p, &name, "stopped", why);
+        }
+        let came = lanes.land(&name, message.as_deref()).await;
+        // Whatever came of it, the machine goes on from the same commits.
+        if away && let Err(ApiError(_, why)) = on_machine(&s, &p, "put", &name, &[]).await {
+            let landed = matches!(came, Ok(Landing::Landed { .. }));
+            let why = if landed {
+                format!("It landed. {why}")
+            } else {
+                why
+            };
+            return set(&s, &p, &name, "stopped", why);
+        }
+        let (phase, detail, prompt) = match came {
             Err(t) => return set(&s, &p, &name, "stopped", t.to_string()),
             Ok(Landing::Nothing) => {
                 let d = "It holds nothing the project does not have".into();
@@ -591,7 +754,11 @@ pub(super) async fn bring_in(s: AppState, p: Project, name: String, message: Opt
         );
         let until = tokio::time::Instant::now() + ANSWER;
         loop {
-            tokio::time::sleep(LOOK).await;
+            tokio::time::sleep(if away { LOOK_AWAY } else { LOOK }).await;
+            // In the middle of a merge it fails, and is asked again.
+            if away {
+                let _ = on_machine(&s, &p, "get", &name, &[]).await;
+            }
             if let Ok(Some(now)) = lanes.ready(&name, &newest).await
                 && Some(&now) != before.as_ref()
             {

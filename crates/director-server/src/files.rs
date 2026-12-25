@@ -157,6 +157,7 @@ async fn director_out(s: &AppState, args: &[&str]) -> Result<Body, ApiError> {
     let mut cmd = tokio::process::Command::new(&s.0.exe);
     cmd.args(args)
         .env("DIRECTOR_HOME", &s.0.home)
+        .envs(s.0.ssh.env())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -431,6 +432,7 @@ async fn director(s: &AppState, args: &[&str], input: &[u8]) -> Result<Vec<u8>, 
     let mut cmd = tokio::process::Command::new(&s.0.exe);
     cmd.args(args)
         .env("DIRECTOR_HOME", &s.0.home)
+        .envs(s.0.ssh.env())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

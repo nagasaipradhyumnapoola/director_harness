@@ -783,6 +783,7 @@ export function DevicesDialog({
   const [kind, setKind] = useState<"computer" | "phone">("computer");
   const [device, setDevice] = useState("phone");
   const [admin, setAdmin] = useState("");
+  const [live, setLive] = useState(false);
   const [code, setCode] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const { busy, error, run } = useRequest();
@@ -792,7 +793,7 @@ export function DevicesDialog({
       setCode(
         kind === "computer"
           ? (await client.cloudInvite(project.id)).code
-          : (await client.cloudPair(project.id, device.trim(), admin.trim())).link,
+          : (await client.cloudPair(project.id, device.trim(), admin.trim(), live)).link,
       );
       setAdmin("");
     });
@@ -834,6 +835,25 @@ export function DevicesDialog({
             onChange={(e) => setAdmin(e.target.value)}
             hint="Used once. Not saved."
           />
+          <label className="flex items-start gap-2 text-[12px] text-text-2">
+            <input
+              type="checkbox"
+              checked={live}
+              onChange={(e) => {
+                setLive(e.target.checked);
+                setCode(null);
+              }}
+              className="mt-0.5 accent-info"
+            />
+            <span>
+              Reach this computer from it: terminals, chats, changes and files
+              {live && (
+                <span className="mt-1 block text-warning">
+                  Whoever has the phone or the link can run commands on this computer while Director is open.
+                </span>
+              )}
+            </span>
+          </label>
         </>
       )}
       {code && (

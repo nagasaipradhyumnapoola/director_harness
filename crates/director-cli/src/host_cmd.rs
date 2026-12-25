@@ -13,12 +13,14 @@ use anyhow::{Context, Result, anyhow, bail};
 use clap::{Args, Subcommand, ValueEnum};
 use director_cloud::host::{self, Host, Hosts, Probe, Reach, Service};
 use director_cloud::runtime::price_args;
+use director_cloud::signin::{self, Asking};
 use director_contracts::Pricing;
 use director_core::secrets::{self, For, Place};
 use director_tools::{GIVEN, SecretEnv};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::carry;
 use crate::cloud_cmd::{self, Revoked};
 
 /// Everything a host answers is untrusted text.
@@ -52,6 +54,12 @@ pub enum HostCommand {
     Remove { name: String },
     /// Check that a machine answers, and what it has.
     Probe { name: String },
+    /// Sign in to a machine whose `ssh` asks something: a passphrase, a
+    /// password, a code, a touch of a key, or whether its host key is right.
+    /// The connection stays open for what Director does there later.
+    SignIn { name: String },
+    /// Close the connection that signing in opened.
+    SignOut { name: String },
     /// Put Director on the machine.
     Install {
         name: String,
@@ -406,9 +414,25 @@ fn slug(s: &str, max: usize) -> String {
 pub async fn run(args: HostArgs) -> Result<()> {
     let json = args.json;
     match args.command {
-        HostCommand::Add { name, to } => add(&name, to, json),
+        HostCommand::Add { name, to } => add(&name, to, json).await,
         HostCommand::List => list(json).await,
-        HostCommand::Remove { name } => remove(&name, json),
+        HostCommand::Remove { name } => remove(&name, json).await,
+        HostCommand::SignIn { name } => sign_in(&name, json).await,
+        HostCommand::SignOut { name } => {
+            let was = find(&name)?.sign_out().await?;
+            if json {
+                return print_json(&json!({ "signed_out": was }));
+            }
+            say!(
+                "{}",
+                if was {
+                    "Signed out."
+                } else {
+                    "You were not signed in."
+                }
+            );
+            Ok(())
+        }
         HostCommand::Probe { name } => {
             let h = find(&name)?;
             let p = h.probe().await?;
@@ -658,7 +682,7 @@ pub fn terminal_here() -> Option<String> {
 /// Files copied whole through memory.
 const MAX_COPY: u64 = 512 * 1024 * 1024;
 
-fn add(name: &str, to: AddTarget, json: bool) -> Result<()> {
+async fn add(name: &str, to: AddTarget, json: bool) -> Result<()> {
     let reach = match to {
         AddTarget::Ssh {
             target,
@@ -679,7 +703,11 @@ fn add(name: &str, to: AddTarget, json: bool) -> Result<()> {
     };
     let h = Host::new(name, reach)?;
     let dir = home()?;
+    let before = Hosts::load(&dir)?.get(name).ok().cloned();
     Hosts::update(&dir, |all| all.put(h.clone()))?;
+    if let Some(b) = before.filter(|b| *b != h) {
+        let _ = b.sign_out().await;
+    }
     if json {
         return print_json(&h);
     }
@@ -690,8 +718,31 @@ fn add(name: &str, to: AddTarget, json: bool) -> Result<()> {
     Ok(())
 }
 
-fn remove(name: &str, json: bool) -> Result<()> {
+/// In the app when its server started this, else in this terminal.
+async fn sign_in(name: &str, json: bool) -> Result<()> {
+    let h = find(name)?;
+    let app = std::env::var_os(signin::ASK_TOKEN).is_some();
+    let asking = if app { Asking::App } else { Asking::Here };
+    h.sign_in(asking).await?;
+    if json {
+        return print_json(&json!({ "signed_in": true }));
+    }
+    if cfg!(windows) {
+        say!(
+            "{name} let you in, and its host key is known now. On Windows, ssh cannot keep the \
+             connection for later commands: put the key in ssh-agent, or sign in from the app."
+        );
+    } else {
+        say!("Signed in to {name}. `director host sign-out {name}` closes the connection.");
+    }
+    Ok(())
+}
+
+async fn remove(name: &str, json: bool) -> Result<()> {
     let dir = home()?;
+    if let Ok(h) = find(name) {
+        let _ = h.sign_out().await;
+    }
     let removed = Hosts::update(&dir, |h| h.remove(name))?;
     if json {
         return print_json(&json!({ "removed": removed }));
@@ -709,13 +760,18 @@ fn remove(name: &str, json: bool) -> Result<()> {
 
 async fn list(json: bool) -> Result<()> {
     let known = Hosts::load(&home()?)?.hosts;
+    let signed: Vec<&str> = known
+        .iter()
+        .filter(|h| h.signed_in())
+        .map(|h| h.name.as_str())
+        .collect();
     let distros = host::wsl_distros().await;
     let aliases = std::env::home_dir()
         .map(|h| host::ssh_aliases(&h.join(".ssh").join("config")))
         .unwrap_or_default();
     if json {
         return print_json(&json!({
-            "hosts": known, "wsl": distros, "ssh_aliases": aliases,
+            "hosts": known, "signed_in": signed, "wsl": distros, "ssh_aliases": aliases,
         }));
     }
     if known.is_empty() {
@@ -725,7 +781,9 @@ async fn list(json: bool) -> Result<()> {
         );
     }
     for h in &known {
-        say!("{:<16} {}", h.name, h.describe());
+        let there = signed.contains(&h.name.as_str());
+        let there = if there { "  signed in" } else { "" };
+        say!("{:<16} {}{there}", h.name, h.describe());
     }
     if !distros.is_empty() {
         say!("WSL distributions here: {}", distros.join(", "));
@@ -823,6 +881,14 @@ async fn undeploy(on: OnHost, json: bool) -> Result<()> {
 pub(crate) async fn forward(name: &str, port: u16, local: Option<u16>) -> Result<()> {
     let h = find(name)?;
     let local = local.unwrap_or(port);
+    if h.connection().is_some() {
+        let l = tokio::net::TcpListener::bind(("127.0.0.1", local)).await?;
+        say!("http://127.0.0.1:{local} is port {port} on {name}. Ctrl-C to stop.");
+        return tokio::select! {
+            r = carry::serve(&h, &l, Some(format!("127.0.0.1:{port}"))) => r,
+            _ = tokio::signal::ctrl_c() => Ok(()),
+        };
+    }
     let Some(mut c) = h.forward(port, local)? else {
         say!("WSL shares this machine's loopback: open http://127.0.0.1:{port}");
         return Ok(());
@@ -844,6 +910,18 @@ pub(crate) async fn forward(name: &str, port: u16, local: Option<u16>) -> Result
 /// Prints the port as JSON once the way is open.
 async fn proxy(name: &str) -> Result<()> {
     let h = find(name)?;
+    if h.connection().is_some() {
+        let l = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+        println!("{}", json!({ "port": l.local_addr()?.port() }));
+        let lost = tokio::select! {
+            r = carry::serve(&h, &l, None) => r.is_err(),
+            () = input_ends() => false,
+        };
+        if lost {
+            eprintln!("The connection to {name} ended.");
+        }
+        leave(i32::from(lost));
+    }
     // Free a moment ago, and ssh says so when it no longer is.
     let port = std::net::TcpListener::bind(("127.0.0.1", 0))?
         .local_addr()?

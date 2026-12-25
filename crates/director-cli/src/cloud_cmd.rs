@@ -23,8 +23,12 @@ use director_cloud::{
     Budget, Cloud, CloudError, Credentials, FolderStore, Invite, Job, ObjectStore, Pairing,
     PushReport, Put, Relay, RelayStore, Runtime, RuntimeConfig, S3Config, S3Store, new_id, relay,
 };
-use director_contracts::Pricing;
+use director_contracts::{
+    Pricing,
+    managed::{self, Ability},
+};
 use director_core::{
+    identity,
     spending::Prices,
     versions::{self, Options},
 };
@@ -33,7 +37,7 @@ use director_vcs::{CheckpointKind, MergeOutcome, ObjectId, Strategy, Vcs};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::verified_sync;
+use crate::{live_cmd, verified_sync};
 
 /// Names, summaries and job text can come from another device, so control
 /// characters and bidi overrides are neutralised before printing.
@@ -150,7 +154,25 @@ pub enum CloudCommand {
     /// Make a relay device token for a phone or another machine and print
     /// its pairing link. Needs the relay's admin token in
     /// DIRECTOR_RELAY_ADMIN.
-    Pair { device: String },
+    Pair {
+        device: String,
+        /// Let the phone reach this computer while Director runs here: its
+        /// terminals, chats, changes and files. Whoever has the link can
+        /// then run commands on this computer.
+        #[arg(long)]
+        live: bool,
+    },
+    /// Hold this computer's connection for the phones paired with
+    /// `pair --live`. Director does this by itself while it runs.
+    Live {
+        /// End a phone's live connection for good, and keep the rest of
+        /// its pairing. Needs nothing from the relay.
+        #[arg(long, value_name = "DEVICE")]
+        remove: Option<String>,
+        /// End when standard input is closed.
+        #[arg(long, hide = true, conflicts_with = "remove")]
+        attached: bool,
+    },
     /// Revoke a relay device, such as a lost phone: its token stops working
     /// at once. Needs DIRECTOR_RELAY_ADMIN. The device still knows the
     /// project key, which only a new cloud project changes.
@@ -589,6 +611,9 @@ pub async fn run(args: CloudArgs) -> Result<()> {
             if let CloudCommand::Handoff { when } = command {
                 return handoff(&p, when, json);
             }
+            if let CloudCommand::Live { remove, attached } = command {
+                return live(&p, &vcs, remove, attached, json).await;
+            }
             if let CloudCommand::Hook { add, remove } = command {
                 return hook(&p, &vcs, add, remove).await;
             }
@@ -654,8 +679,10 @@ pub async fn run(args: CloudArgs) -> Result<()> {
                     catch_up(&p, &vcs, &cloud, strategy, json).await
                 }
                 CloudCommand::Invite => invite(&vcs, &cfg, json),
-                CloudCommand::Pair { device } => pair(&vcs, &cfg, &device, json).await,
-                CloudCommand::Unpair { device } => unpair(&cfg, &device, json).await,
+                CloudCommand::Pair { device, live } => {
+                    pair(&p, &vcs, &cfg, &device, live, json).await
+                }
+                CloudCommand::Unpair { device } => unpair(&p, &vcs, &cfg, &device, json).await,
                 CloudCommand::Queue {
                     task,
                     task_file,
@@ -685,6 +712,7 @@ pub async fn run(args: CloudArgs) -> Result<()> {
                 | CloudCommand::Handoff { .. }
                 | CloudCommand::Hook { .. }
                 | CloudCommand::HookCalls { .. }
+                | CloudCommand::Live { .. }
                 | CloudCommand::Disconnect => {
                     unreachable!("handled above")
                 }
@@ -1229,10 +1257,18 @@ fn relay_admin() -> Result<String> {
     Ok(v.trim().to_owned())
 }
 
-async fn unpair(cfg: &CloudConfig, device: &str, json: bool) -> Result<()> {
+async fn unpair(p: &Project, vcs: &Vcs, cfg: &CloudConfig, device: &str, json: bool) -> Result<()> {
     let Storage::Relay { url } = &cfg.storage else {
         bail!("this project does not use a relay");
     };
+    // First, and without the relay: a lost phone must not reach this
+    // computer because the relay is away or the admin token not at hand.
+    live_cmd::forget(
+        default_store().as_ref(),
+        &p.state,
+        &vcs.identity()?.0,
+        device,
+    )?;
     let revoked = relay::revoke_device_remote(url, &relay_admin()?, device).await?;
     if json {
         return print_json(&json!({ "device": device, "revoked": revoked }));
@@ -1359,27 +1395,126 @@ pub(crate) async fn handover(
     })
 }
 
-async fn pair(vcs: &Vcs, cfg: &CloudConfig, device: &str, json: bool) -> Result<()> {
+/// Serves the project's phones, or takes one off the list.
+async fn live(
+    p: &Project,
+    vcs: &Vcs,
+    remove: Option<String>,
+    attached: bool,
+    json: bool,
+) -> Result<()> {
+    let keys = default_store();
+    let (project, _) = vcs.identity()?;
+    if let Some(device) = remove {
+        let removed = live_cmd::forget(keys.as_ref(), &p.state, &project, &device)?;
+        if json {
+            return print_json(&json!({ "device": device, "removed": removed }));
+        }
+        if removed {
+            say!("{device} no longer reaches this computer.");
+        } else {
+            say!("{device} had no live connection here.");
+        }
+        return Ok(());
+    }
+    managed::check(Ability::Cloud).map_err(anyhow::Error::msg)?;
+    let cfg = load_config(&p.state)?;
+    let Storage::Relay { url } = &cfg.storage else {
+        bail!("phones connect through a relay; this project uses other storage");
+    };
+    let token = need(
+        secret(keys.as_ref(), RELAY_TOKEN_ENV, "relay", &project)?,
+        RELAY_TOKEN_ENV,
+    )?;
+    let here = p
+        .state
+        .file_name()
+        .context("the project has no folder of its own")?;
+    let c = live_cmd::Computer {
+        relay: url.clone(),
+        token,
+        project,
+        here: here.to_string_lossy().into_owned(),
+        name: cfg.device.clone(),
+        state: p.state.clone(),
+    };
+    if live_cmd::phones(&p.state)?.phones.is_empty() {
+        bail!(
+            "no phone may connect to this project; pair one with `director cloud pair NAME --live`"
+        );
+    }
+    let closed = async {
+        if attached {
+            let _ = tokio::io::copy(&mut tokio::io::stdin(), &mut tokio::io::sink()).await;
+        } else {
+            let _ = tokio::signal::ctrl_c().await;
+        }
+    };
+    tokio::select! {
+        r = live_cmd::serve(c, keys.into()) => r,
+        () = closed => Ok(()),
+    }
+}
+
+async fn pair(
+    p: &Project,
+    vcs: &Vcs,
+    cfg: &CloudConfig,
+    device: &str,
+    live: bool,
+    json: bool,
+) -> Result<()> {
     let Storage::Relay { url } = &cfg.storage else {
         bail!(
             "pairing needs a relay; this project uses other storage (use `director cloud invite`)"
         );
     };
     let (project, key) = vcs.identity()?;
+    let keys = default_store();
+    // Asked before anything is made: an older relay cannot do this.
+    let computer = if live {
+        let mine = need(
+            secret(keys.as_ref(), RELAY_TOKEN_ENV, "relay", &project)?,
+            RELAY_TOKEN_ENV,
+        )?;
+        let me = relay::me(url, &mine).await?;
+        if me.name == device {
+            bail!("{device} is this computer's own name at the relay; name the phone otherwise");
+        }
+        Some(me.name)
+    } else {
+        None
+    };
     let token = relay::add_device_remote(url, &relay_admin()?, device, &project).await?;
+    // Paired again without it, the phone has no live connection either.
+    live_cmd::forget(keys.as_ref(), &p.state, &project, device)?;
+    let live = match computer {
+        Some(computer) => Some(relay::Reach {
+            computer,
+            key: live_cmd::admit(keys.as_ref(), &p.state, &project, device)?,
+        }),
+        None => None,
+    };
+    let reaches = live.is_some();
     let link = Pairing {
         relay: url.clone(),
         token,
         project,
         key,
         device: device.to_owned(),
+        live,
     }
     .link()?;
     if json {
-        return print_json(&json!({ "device": device, "link": link }));
+        return print_json(&json!({ "device": device, "link": link, "live": reaches }));
     }
     eprintln!(
-        "This link holds the project key and {device}'s token. Open it only on {device}; anyone with it can read and change the project."
+        "This link holds the project key and {device}'s token. Open it only on {device}; anyone with it can read and change the project{}.",
+        if reaches {
+            ", and run commands on this computer while Director runs"
+        } else {
+            ""
+        }
     );
     println!("{link}");
     Ok(())
@@ -1663,6 +1798,7 @@ pub async fn runtime_cmd(args: RuntimeArgs) -> Result<()> {
     let (cloud, cfg) = open_cloud(&p, &vcs)?;
     let run_args = base_url.map(|u| format!("--base-url={u}"));
     let holder = holder.unwrap_or_else(|| format!("runtime-{}", cfg.device));
+    let holder = identity::holder(&holder, identity::instance().as_deref());
     let rt = Runtime::new(
         cloud,
         vcs,

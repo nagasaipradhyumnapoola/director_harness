@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { CloudJob, CloudStatus, CloudView, MachineRow } from "./api";
-import { acceptable, ending, forInput, heading, jobLook, known, money, relationLook, setupSteps, shownPath, size, spentOn, split, syncChoice, syncValue, typedPrice, unsynced, validName } from "./cloud";
+import { acceptable, ending, forInput, heading, jobLook, known, money, phoneLook, relationLook, runsOn, setupSteps, shownPath, size, spentOn, split, syncChoice, syncValue, typedPrice, unsynced, validName } from "./cloud";
 
 type Connected = Extract<CloudView, { connected: true }>;
 
@@ -21,6 +21,7 @@ const view = (s: Partial<CloudStatus> | null, more: Partial<Connected> = {}): Co
   error: null,
   deployments: [],
   last_auto_push: null,
+  live: { phones: [], now: null },
   ...more,
 });
 
@@ -59,6 +60,14 @@ describe("when a project is uploaded", () => {
 });
 
 describe("unsynced", () => {
+  it("says whether a phone reaches this computer", () => {
+    const now = { state: "ready" as const, phones: ["phone"], problem: null };
+    expect(phoneLook("phone", now).label).toBe("Connected now");
+    expect(phoneLook("tablet", now).label).toBe("Can connect");
+    expect(phoneLook("phone", { state: "away", phones: [], problem: "no answer" }).label).toBe("Relay not reached");
+    expect(phoneLook("phone", null).label).toBe("Connecting to the relay");
+  });
+
   it("reminds only about work the cloud does not have", () => {
     expect(unsynced({ connected: false })).toBe(false);
     expect(unsynced(view({}))).toBe(false);
@@ -174,6 +183,12 @@ describe("a machine that is deleted at a chosen time", () => {
     const byHand = row({ deleted_at: "2026-12-16T10:00:00Z" });
     const live = row({});
     expect(split([ended, old, byHand, live], now)).toEqual({ live: [live], ended: [ended] });
+  });
+  it("knows the runtime of a host, also on a copy of a machine", () => {
+    expect(runsOn("box", "box")).toBe(true);
+    expect(runsOn("box-0a1b2c3d", "box")).toBe(true);
+    expect(runsOn("box-two", "box")).toBe(false);
+    expect(runsOn("boxer", "box")).toBe(false);
   });
   it("gives an input the time on this clock", () => {
     expect(forInput(new Date(2026, 0, 5, 7, 3))).toBe("2026-01-05T07:03");

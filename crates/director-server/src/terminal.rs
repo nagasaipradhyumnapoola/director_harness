@@ -9,6 +9,7 @@ use std::ffi::OsString;
 
 use axum::extract::ws::{CloseFrame, Message as WsMessage, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path as UrlPath, Query, State};
+use axum::http::StatusCode;
 use axum::response::Response;
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -305,6 +306,8 @@ pub(super) struct Open {
     /// Make that workspace first; without a name, it gets one.
     #[serde(default)]
     new_workspace: bool,
+    /// And a machine for it, one of those the workspace file describes.
+    machine: Option<String>,
     /// Other projects the task is over as well, by id (ADR-059).
     #[serde(default)]
     together: Vec<String>,
@@ -413,6 +416,8 @@ pub(super) struct Where {
     pub together: Vec<String>,
     pub like: String,
     pub prompt: Option<String>,
+    /// It can also start on the machine a workspace has for itself.
+    pub anywhere: bool,
 }
 
 pub(super) struct Placed {
@@ -473,6 +478,9 @@ pub(super) async fn place(
             ]
         };
     }
+    if !w.anywhere {
+        works_here(p, &name)?;
+    }
     let path = lanes::work_folder(s, p, &name).await?;
     if let Some(asked) = placed.prompt.as_mut().filter(|t| !t.trim().is_empty()) {
         if let Some(t) = together::find(&s.0.home, &p.repo, &name).map_err(ApiError::bad)? {
@@ -485,6 +493,18 @@ pub(super) async fn place(
     }
     placed.place = Some((name, path));
     Ok(placed)
+}
+
+/// Fails when `name` has a machine of its own: two would work on the same
+/// thing in two places.
+pub(super) fn works_here(p: &Project, name: &str) -> Result<(), ApiError> {
+    match lanes::machine_of(p, name)? {
+        Some(m) => Err(ApiError::bad(format!(
+            "{name} is worked on at {}. Start a terminal agent for it, which works there",
+            m.host
+        ))),
+        None => Ok(()),
+    }
 }
 
 async fn open(
@@ -531,18 +551,73 @@ async fn open(
         together: std::mem::take(&mut b.together),
         like: b.agent.clone().unwrap_or_else(|| "work".into()),
         prompt: b.prompt.take(),
+        anywhere: true,
     };
+    let recipe = b.machine.take().filter(|m| !m.is_empty());
+    if recipe.is_some() && (!w.new || !w.together.is_empty() || b.team || b.admin) {
+        return Err(ApiError::bad(
+            "a machine is made for one agent or shell in a new workspace",
+        ));
+    }
     if (w.new || w.named.as_ref().is_some_and(|n| !n.is_empty()))
         && (b.host.is_some() || b.setup.is_some())
     {
         return Err(ApiError::bad("a workspace is on this computer"));
     }
-    let placed = place(&s, &p, w, || here(&s, &p, &b).map(|_| ())).await?;
+    let placed = place(&s, &p, w, || match &recipe {
+        Some(m) => director_core::workspace_machines::recipe(&s.0.home, &p.repo, m)
+            .map(drop)
+            .map_err(ApiError::bad),
+        None => here(&s, &p, &b).map(|_| ()),
+    })
+    .await?;
+    if let (Some(m), Some((name, _))) = (recipe, &placed.place) {
+        let name = name.clone();
+        let made = lanes::begin_machine(&s, &p, &name, &m).await?;
+        let v = json!({ "place": name, "created": placed.made.first() });
+        tokio::spawn(async move {
+            let done = async {
+                made.await.map_err(ApiError::internal)??;
+                if let Some(why) = lanes::machine_of(&p, &name)?.and_then(|m| m.detail) {
+                    lanes::say(&s, &p, &name, why);
+                }
+                open_in(&s, &p, b, placed, saved).await
+            };
+            if let Err(ApiError(_, why)) = done.await {
+                lanes::say(&s, &p, &name, why);
+            }
+        });
+        return Ok(Json(v));
+    }
+    open_in(&s, &p, b, placed, saved).await
+}
+
+/// Opens what `b` says in the place that was found for it, on the machine
+/// that has for itself.
+async fn open_in(
+    s: &AppState,
+    p: &Project,
+    mut b: Open,
+    placed: Placed,
+    saved: Option<(String, String)>,
+) -> ApiResult {
     b.prompt = placed.prompt;
+    if let Some((name, _)) = &placed.place
+        && let Some(m) = lanes::machine_of(p, name)?
+    {
+        if m.phase != director_core::workspace_machines::Phase::Ready {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                format!("the machine of {name} is not ready"),
+            ));
+        }
+        b.shell = None;
+        b.host = Some(m.host);
+    }
     let mut spec = match (&b.setup, &b.host) {
-        (Some(set), _) => setup(&s, &p, set, b.size)?,
-        (None, Some(h)) => on_host(&s, &p, h, &b)?,
-        (None, None) => with_env(&s, &p, &b, b.gets())?,
+        (Some(set), _) => setup(s, p, set, b.size)?,
+        (None, Some(h)) => on_host(s, p, h, &b)?,
+        (None, None) => with_env(s, p, &b, b.gets())?,
     };
     if let Some((name, path)) = placed.place {
         spec.cwd = Some(plain(&path));
@@ -553,14 +628,14 @@ async fn open(
         spec.prefill = Some(c);
         spec.submit = true;
     }
-    let how = again(&s, &b, &spec)?;
+    let how = again(s, &b, &spec)?;
     let t = s.0.terminals.open(spec)?;
     if let Some(how) = how {
-        asleep::remember(&s, &t.id, how);
+        asleep::remember(s, &t.id, how);
     }
     let mut v = json!(t);
     for (p, c) in placed.all.iter().zip(&placed.made) {
-        beside(&s, p, c);
+        beside(s, p, c);
     }
     if let Some(c) = placed.made.first() {
         v["created"] = json!(c);
@@ -775,9 +850,14 @@ pub(super) const BESIDE: &str = "beside";
 /// agent starts whether they do or not: one that fails says so in the inbox.
 pub(super) fn beside(s: &AppState, p: &Project, made: &worktrees::Created) {
     let name = &made.workspace.name;
+    let machine = lanes::machine_of(p, name).ok().flatten();
     for t in &made.terminals {
         let title = t.title.clone().unwrap_or_else(|| t.command.clone());
-        let opened = with_env(s, p, &Open::default(), For::User).and_then(|mut spec| {
+        let spec = match &machine {
+            Some(m) => on_host(s, p, &m.host, &Open::default()),
+            None => with_env(s, p, &Open::default(), For::User),
+        };
+        let opened = spec.and_then(|mut spec| {
             spec.kind = BESIDE.into();
             spec.title = title.clone();
             spec.prefill = Some(t.command.clone());
@@ -1161,7 +1241,14 @@ fn on_host(s: &AppState, p: &Project, host: &str, b: &Open) -> Result<Spec, ApiE
         program: s.0.exe.clone(),
         args: args.into_iter().map(OsString::from).collect(),
         cwd: None,
-        env: vec![("DIRECTOR_HOME".into(), s.0.home.clone().into())],
+        env: s
+            .0
+            .ssh
+            .env()
+            .into_iter()
+            .map(|(k, v)| (k.into(), v.into()))
+            .chain([("DIRECTOR_HOME".into(), s.0.home.clone().into())])
+            .collect(),
         without: Vec::new(),
         size: b.size,
         prefill,

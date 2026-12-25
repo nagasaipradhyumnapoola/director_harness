@@ -59,6 +59,7 @@ import {
 import { setOpener, tell } from "@/lib/app";
 import { webChanged } from "@/lib/browser";
 import { computerChanged } from "@/lib/computer";
+import { sshChanged } from "@/lib/ssh";
 import { type Tone, bucketLook } from "@/lib/format";
 import {
   EMPTY,
@@ -70,6 +71,7 @@ import {
   fileKey,
   filesOf,
   inFront,
+  machineOf,
   readLayout,
   readSpot,
   tileLook,
@@ -115,6 +117,7 @@ import { BotsView, type Picked } from "@/views/bots";
 import { ChatView } from "@/views/chat";
 import { CloudView } from "@/views/cloud";
 import { PermissionCard } from "@/views/computer";
+import { SshQuestions } from "@/views/ssh";
 import { ListeningPill } from "@/views/dictation";
 import { EnvironmentView } from "@/views/environment";
 import { FilesView } from "@/views/files";
@@ -323,6 +326,7 @@ function Workbench({ conn }: { conn: Connection }) {
       inbox: setInbox,
       browser: webChanged,
       computer: computerChanged,
+      ssh: sshChanged,
       notify: (e, sound) => {
         // Said once, however many windows there are.
         if (here !== MAIN) return;
@@ -371,12 +375,12 @@ function Workbench({ conn }: { conn: Connection }) {
   /** The project's tiles in all windows; the files are this one's. */
   const every = useMemo(
     () => [
-      ...tilesOf(work.terminals, work.runs, work.lanes.lanes, layout.hidden, work.chats),
+      ...tilesOf(work.terminals, work.runs, work.lanes.lanes, layout.hidden, work.chats, work.lanes.machines),
       ...pages,
       ...phonesOf(work.phones),
       ...filesOf(layout.files),
     ],
-    [pages, work.phones, work.terminals, work.chats, work.runs, work.lanes.lanes, layout.hidden, layout.files],
+    [pages, work.phones, work.terminals, work.chats, work.runs, work.lanes.lanes, work.lanes.machines, layout.hidden, layout.files],
   );
   const ownerOf = useCallback(
     (t: { key: string; place?: string }) => (id && !t.key.startsWith("file:") ? windowOf(windows, id, t) : here),
@@ -1188,6 +1192,7 @@ function Workbench({ conn }: { conn: Connection }) {
           project={project}
           asked={asked}
           noWorkspaces={work.lanes.unavailable}
+          machine={machineOf(work.lanes, asked.workspace)?.host}
           onClose={() => {
             setAsked(null);
             // Of several, some may have started before one failed.
@@ -1225,6 +1230,7 @@ function Workbench({ conn }: { conn: Connection }) {
         <SecretsDialog client={client} project={project} onClose={() => setDialog(null)} />
       )}
       {here === MAIN && <PermissionCard client={client} projects={projects ?? []} again={again} />}
+      {here === MAIN && <SshQuestions client={client} />}
       {here === MAIN && <UpdateDialog client={client} />}
       {here === MAIN ? <LeaveReminder client={client} /> : <CloseReminder />}
     </div>

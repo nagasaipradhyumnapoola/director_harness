@@ -40,6 +40,14 @@ enum ServiceCommand {
     Uninstall,
     /// Whether it starts at login, and whether it runs.
     Status,
+    /// On a copy of a machine: give it a token of its own and forget the
+    /// phones that reach the other. With DIRECTOR_INSTANCE_ID set, a copy
+    /// does that by itself when it starts.
+    ResetIdentity {
+        /// Without this it only says what it would do.
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 /// Where a test puts the entry instead of the user's own folders. It is
@@ -273,6 +281,9 @@ pub async fn run(args: ServiceArgs) -> Result<()> {
         ServiceCommand::Install => install(&home, &e).await?,
         ServiceCommand::Uninstall => uninstall(&home, &e).await?,
         ServiceCommand::Status => {}
+        ServiceCommand::ResetIdentity { yes } => {
+            return reset_identity(&home, yes, args.json).await;
+        }
     }
     let port = director_server::running(&home).await;
     let s = State {
@@ -296,6 +307,31 @@ pub async fn run(args: ServiceArgs) -> Result<()> {
         ),
         (false, Some(p)) => say!("Director's API runs on port {p}, but does not start at login."),
         (false, None) => say!("Director's API does not start at login, and is not running."),
+    }
+    Ok(())
+}
+
+async fn reset_identity(home: &Path, yes: bool, json: bool) -> Result<()> {
+    if director_server::running(home).await.is_some() {
+        bail!("Director runs here. Stop it first: it holds the identity it started with");
+    }
+    if !yes {
+        bail!(
+            "this makes a new token for Director's API here, and phones that reach this computer \
+             have to pair again. Add --yes to do it"
+        );
+    }
+    let old = director_core::identity::reset(home)?;
+    if json {
+        println!("{}", json!({ "replaced": old }));
+        return Ok(());
+    }
+    match old {
+        Some(o) => say!(
+            "The next start makes a new identity. The old one is in {}.",
+            o.display()
+        ),
+        None => say!("There was no identity yet."),
     }
     Ok(())
 }

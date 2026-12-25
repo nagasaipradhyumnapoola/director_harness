@@ -6,6 +6,7 @@
 <meta name="color-scheme" content="dark">
 <meta name="referrer" content="no-referrer">
 <title>Director</title>
+<link rel="stylesheet" href="/xterm.css">
 <link rel="stylesheet" href="/app.css">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/icon.svg">
@@ -34,6 +35,21 @@
 </main>
 
 <main id="paired" hidden>
+  <section id="live" hidden>
+    <div class="row live-head"><span class="dot" id="live-dot"></span><span class="grow" id="live-status" aria-live="polite"></span></div>
+    <div id="live-body" hidden>
+      <div class="tabs" id="live-tabs" role="tablist" aria-label="On the computer">
+        <button type="button" role="tab" data-tab="terminals" aria-selected="true">Terminals</button>
+        <button type="button" role="tab" data-tab="chats" aria-selected="false">Chats</button>
+        <button type="button" role="tab" data-tab="changes" aria-selected="false">Changes</button>
+        <button type="button" role="tab" data-tab="files" aria-selected="false">Files</button>
+        <button type="button" role="tab" data-tab="pages" aria-selected="false">Pages</button>
+      </div>
+      <p id="live-problem" class="bad" role="alert"></p>
+      <div id="live-tab" role="tabpanel"></div>
+    </div>
+  </section>
+
   <section class="card head">
     <div class="row">
       <span class="chip" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M17.5 19a4.5 4.5 0 1 0-1.4-8.8A6 6 0 0 0 4 12a4 4 0 0 0 1 7.9"/></svg></span>
@@ -55,10 +71,12 @@
     </form>
   </section>
 
-  <h2 class="section">Files</h2>
-  <input id="file-filter" class="mono" type="search" placeholder="Filter files" aria-label="Filter files" autocomplete="off">
-  <ul id="files" class="list files"></ul>
-  <p id="files-note" class="muted mono"></p>
+  <div id="cloud-files">
+    <h2 class="section">Files of the cloud version</h2>
+    <input id="file-filter" class="mono" type="search" placeholder="Filter files" aria-label="Filter files" autocomplete="off">
+    <ul id="files" class="list files"></ul>
+    <p id="files-note" class="muted mono"></p>
+  </div>
 
   <h2 class="section">Tasks</h2>
   <ul id="jobs" class="list"></ul>
@@ -74,6 +92,13 @@
       <input id="message" maxlength="2000" placeholder="Message for this task" required>
       <button type="submit" class="primary">Send</button>
     </form>
+  </dialog>
+
+  <dialog id="view" class="full" aria-labelledby="view-title">
+    <form method="dialog" class="dialog-head"><h3 id="view-title"></h3><button class="ghost">Close</button></form>
+    <p id="view-problem" class="muted" role="status"></p>
+    <div id="view-body"></div>
+    <div id="view-foot"></div>
   </dialog>
 
   <dialog id="file-dialog">

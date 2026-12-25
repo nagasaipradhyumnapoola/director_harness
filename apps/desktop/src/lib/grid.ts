@@ -1,4 +1,4 @@
-import type { Lane, LandingStep, Lanes, RunInfo, TerminalInfo } from "./api";
+import type { Lane, LandingStep, Lanes, RunInfo, TerminalInfo, WorkMachine } from "./api";
 import { type WebTab, pageName } from "./browser";
 import { type ChatHead, chatLook } from "./chat";
 import type { Phone } from "./computer";
@@ -53,6 +53,7 @@ export function tilesOf(
   lanes: Lane[],
   hidden: string[],
   chats: ChatHead[] = [],
+  machines: WorkMachine[] = [],
 ): Tile[] {
   const out: Tile[] = [...FIXED];
   const there = new Set<string>();
@@ -93,8 +94,35 @@ export function tilesOf(
     if (there.has(l.name)) continue;
     if (l.name.startsWith(BOT) && !holdsWork(l)) continue;
     out.push({ key: `work:${l.name}`, kind: "work", place: l.name });
+    there.add(l.name);
+  }
+  // One that could not be ended may still cost money.
+  for (const m of machines) {
+    if (!there.has(m.workspace)) out.push({ key: `work:${m.workspace}`, kind: "work", place: m.workspace });
   }
   return out;
+}
+
+export const machineOf = (lanes: Lanes, place: string | undefined) => lanes.machines?.find((m) => m.workspace === place);
+
+/** How a workspace's machine reads while it is not simply there. */
+export function machineLook(m: WorkMachine | undefined): { tone: Tone; verb: string } | undefined {
+  switch (m?.phase) {
+    case "creating":
+      return { tone: "thinking", verb: "Making its machine" };
+    case "suspending":
+      return { tone: "thinking", verb: "Suspending" };
+    case "suspended":
+      return { tone: "idle", verb: "Suspended" };
+    case "resuming":
+      return { tone: "thinking", verb: "Resuming" };
+    case "destroying":
+      return { tone: "thinking", verb: "Ending its machine" };
+    case "failed":
+      return { tone: "danger", verb: "Machine trouble" };
+    default:
+      return undefined;
+  }
 }
 
 /** It holds something the project does not have. */
@@ -159,6 +187,8 @@ export function tileLook(t: Tile, lanes: Lanes): { tone: Tone; verb: string } {
       if (t.run.status === "cancelled") return { tone: "idle", verb: "Stopped" };
       return endLook(t.run);
     case "work": {
+      const m = machineLook(machineOf(lanes, t.place));
+      if (m) return m;
       const l = lanes.lanes.find((x) => x.name === t.place);
       return l && holdsWork(l) ? { tone: "analyzing", verb: "Not landed" } : { tone: "idle", verb: "Empty" };
     }

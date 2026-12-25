@@ -22,6 +22,8 @@ use tokio::sync::{broadcast, watch};
 
 /// What is kept of a page's console and of its requests.
 const KEPT: usize = 300;
+/// What the browser said is taken in at once, so this is never reached.
+const KNOWN: Duration = Duration::from_secs(5);
 /// Tabs of one browser, so that a page cannot open them without end.
 const TABS: usize = 60;
 /// How large a tab is until somebody shows it.
@@ -119,6 +121,8 @@ struct Inner {
     tabs: Mutex<BTreeMap<u64, Arc<Tab>>>,
     last: AtomicU64,
     changed: broadcast::Sender<()>,
+    /// The last event that was taken in.
+    known: watch::Sender<u64>,
 }
 
 #[derive(Clone)]
@@ -169,6 +173,7 @@ impl Browser {
             tabs: Mutex::default(),
             last: AtomicU64::new(0),
             changed,
+            known: watch::channel(0).0,
         }));
         tokio::spawn(follow(Arc::downgrade(&b.0), events));
         // Every new page waits until it is set up, also one a page opens.
@@ -314,8 +319,14 @@ impl Browser {
         Ok(())
     }
 
+    /// Asks a page. What the browser said before its answer is known by then:
+    /// that there is another page now, above all.
     async fn ask(&self, t: &Tab, method: &str, params: Value) -> Done<Value> {
-        self.0.cdp.ask(Some(&t.session), method, params).await
+        let (r, before) = self.0.cdp.ask_after(Some(&t.session), method, params).await;
+        let mut known = self.0.known.subscribe();
+        // It fails when the browser has ended, which the next question says.
+        let _ = tokio::time::timeout(KNOWN, known.wait_for(|n| *n >= before)).await;
+        r
     }
 
     /// Runs `expression` in the page and gives what it gives, as JSON.
@@ -502,10 +513,23 @@ impl Browser {
         Ok((mean(0), mean(1)))
     }
 
+    /// Where to point for `what`. When another page came while it was looked
+    /// for, that place is one of the new page, and it is refused.
+    async fn place(&self, t: &Tab, what: &str) -> Done<(f64, f64)> {
+        let loader = || lock(&t.state).loader.clone();
+        let before = loader();
+        let node = self.node(t, what).await?;
+        let at = self.middle(t, &node).await?;
+        if before.is_empty() || loader() == before {
+            Ok(at)
+        } else {
+            Err("Another page came meanwhile. Take a new snapshot".into())
+        }
+    }
+
     pub async fn click(&self, id: &str, what: &str, how: Click) -> Done {
         let t = self.tab(id)?;
-        let node = self.node(&t, what).await?;
-        let (x, y) = self.middle(&t, &node).await?;
+        let (x, y) = self.place(&t, what).await?;
         let button = if how == Click::Right { "right" } else { "left" };
         let mouse = |kind: &str, count: u32| {
             json!({
@@ -540,8 +564,7 @@ impl Browser {
 
     pub async fn hover(&self, id: &str, what: &str) -> Done {
         let t = self.tab(id)?;
-        let node = self.node(&t, what).await?;
-        let (x, y) = self.middle(&t, &node).await?;
+        let (x, y) = self.place(&t, what).await?;
         self.mouse(
             &t,
             json!({"type": "mouseMoved", "x": x, "y": y, "button": "none"}),
@@ -1020,6 +1043,26 @@ const UNDER: &str = r#"(x, y) => {
 
 const PICK: &str = include_str!("pick.js");
 
+const RENAMED: &str = "directorRenamed";
+/// Tells when a page is called something else, as many are long after they
+/// loaded. The browser itself does not say so. At most four times a second.
+const TITLE: &str = r#"(() => {
+  if (top !== self) return;
+  let was, soon;
+  const look = () => {
+    soon = 0;
+    if (document.title !== was) directorRenamed((was = document.title));
+  };
+  const see = () => {
+    was = document.title;
+    if (document.head)
+      new MutationObserver(() => (soon ||= setTimeout(look, 250)))
+        .observe(document.head, { childList: true, characterData: true, subtree: true });
+  };
+  if (document.readyState === "loading") addEventListener("DOMContentLoaded", see, { once: true });
+  else see();
+})()"#;
+
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn dots(length: u32, scale: f64) -> u32 {
     (f64::from(length) * scale).ceil().min(8192.0) as u32
@@ -1232,6 +1275,15 @@ impl Inner {
                 "Emulation.setFocusEmulationEnabled",
                 json!({"enabled": true}),
             ),
+            // In a world of its own: the page sees neither of the two.
+            (
+                "Runtime.addBinding",
+                json!({"name": RENAMED, "executionContextName": RENAMED}),
+            ),
+            (
+                "Page.addScriptToEvaluateOnNewDocument",
+                json!({"source": TITLE, "worldName": RENAMED, "runImmediately": true}),
+            ),
             ("Runtime.runIfWaitingForDebugger", json!({})),
         ];
         let all = first.map(|(method, params)| self.cdp.ask(s, method, params));
@@ -1319,39 +1371,46 @@ async fn follow(inner: std::sync::Weak<Inner>, mut events: broadcast::Receiver<E
             Err(broadcast::error::RecvError::Closed) => return,
         };
         let Some(b) = inner.upgrade() else { return };
-        match e.method.as_str() {
-            "Browser.downloadWillBegin" => {
-                b.file_begins(&e.params);
-                let _ = b.changed.send(());
+        take_in(&b, &e);
+        b.known.send_replace(e.number);
+        if e.method == "Director.ended" {
+            return;
+        }
+    }
+}
+
+fn take_in(b: &Arc<Inner>, e: &Event) {
+    match e.method.as_str() {
+        "Browser.downloadWillBegin" => {
+            b.file_begins(&e.params);
+            let _ = b.changed.send(());
+        }
+        "Browser.downloadProgress" => {
+            b.file_goes_on(&e.params);
+            let _ = b.changed.send(());
+        }
+        "Director.ended" => {
+            b.ended.store(true, Ordering::SeqCst);
+            lock(&b.tabs).clear();
+            let _ = b.changed.send(());
+        }
+        "Target.attachedToTarget" => {
+            if let Some(t) = b.take(&e.params) {
+                let b = b.clone();
+                tokio::spawn(async move {
+                    b.set_up(&t).await;
+                    let _ = b.changed.send(());
+                });
             }
-            "Browser.downloadProgress" => {
-                b.file_goes_on(&e.params);
-                let _ = b.changed.send(());
+        }
+        "Target.detachedFromTarget" => {
+            if let Some(t) = b.of(e.params["sessionId"].as_str()) {
+                b.forget(&t.target);
             }
-            "Director.ended" => {
-                b.ended.store(true, Ordering::SeqCst);
-                lock(&b.tabs).clear();
-                let _ = b.changed.send(());
-                return;
-            }
-            "Target.attachedToTarget" => {
-                if let Some(t) = b.take(&e.params) {
-                    let b = b.clone();
-                    tokio::spawn(async move {
-                        b.set_up(&t).await;
-                        let _ = b.changed.send(());
-                    });
-                }
-            }
-            "Target.detachedFromTarget" => {
-                if let Some(t) = b.of(e.params["sessionId"].as_str()) {
-                    b.forget(&t.target);
-                }
-            }
-            _ => {
-                if let Some(t) = b.of(e.session.as_deref()) {
-                    page_event(&b, &t, &e);
-                }
+        }
+        _ => {
+            if let Some(t) = b.of(e.session.as_deref()) {
+                page_event(b, &t, e);
             }
         }
     }
@@ -1423,6 +1482,7 @@ fn page_event(b: &Arc<Inner>, t: &Arc<Tab>, e: &Event) {
             title(b, t);
         }
         "Page.domContentEventFired" | "Page.loadEventFired" => title(b, t),
+        "Runtime.bindingCalled" if p["name"] == RENAMED => title(b, t),
         "Page.javascriptDialogOpening" => {
             let kind = p["type"].as_str().unwrap_or_default().to_owned();
             // Leaving a page was decided by whoever left it.

@@ -104,6 +104,12 @@ async fn output(
     env: Vec<(&'static str, String)>,
 ) -> Result<std::process::Output, ApiError> {
     let mut cmd = tokio::process::Command::new(&s.0.exe);
+    if args
+        .first()
+        .is_some_and(|a| a == "host" || a == "workspace")
+    {
+        cmd.envs(s.0.ssh.env());
+    }
     cmd.args(&args)
         .envs(env)
         .env("DIRECTOR_HOME", &s.0.home)
@@ -129,7 +135,7 @@ pub(super) fn refused(stderr: &[u8]) -> ApiError {
 }
 
 /// `director cloud` for one project.
-async fn cloud(
+pub(super) async fn cloud(
     s: &AppState,
     p: &Project,
     rest: impl IntoIterator<Item = String>,
@@ -224,9 +230,13 @@ pub(super) fn deployed(p: &Project) -> Value {
 
 /// The project's folder on one machine, when it is there.
 pub(super) fn folder_on(p: &Project, host: &str) -> Option<String> {
-    deployed(p).as_array()?.iter().find(|d| d["host"] == host)?["dir"]
-        .as_str()
-        .map(str::to_owned)
+    let its = || director_core::workspace_machines::folder_on(&p.state_dir, host);
+    let deployed = deployed(p);
+    let dir = deployed
+        .as_array()
+        .and_then(|all| all.iter().find(|d| d["host"] == host));
+    dir.and_then(|d| d["dir"].as_str().map(str::to_owned))
+        .or_else(its)
 }
 
 async fn deployments(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> ApiResult {
@@ -254,6 +264,7 @@ async fn show(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> ApiRes
     Ok(Json(json!({
         "connected": true, "config": cfg, "status": status, "error": error,
         "deployments": deployed, "last_auto_push": auto,
+        "live": live::shown(&s, &p),
     })))
 }
 
@@ -462,6 +473,9 @@ async fn invite(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> ApiR
 struct Device {
     device: String,
     relay_admin: Option<String>,
+    /// The phone may reach this computer now, not only the cloud version.
+    #[serde(default)]
+    live: bool,
 }
 
 /// The relay's admin token for one command. It is never saved: it can add
@@ -480,7 +494,10 @@ async fn pair(
     Json(b): Json<Device>,
 ) -> ApiResult {
     let p = project(&s, &id)?;
-    let args = words(["pair", "--", b.device.trim()]);
+    let args = words(["pair"])
+        .into_iter()
+        .chain(b.live.then(|| "--live".to_owned()))
+        .chain(words(["--", b.device.trim()]));
     cloud(&s, &p, args, admin(&b.relay_admin)).await
 }
 
@@ -749,6 +766,8 @@ async fn host_action(
     UrlPath((host, action)): UrlPath<(String, String)>,
 ) -> ApiResult {
     let (action, _one) = match action.as_str() {
+        "sign-in" => return super::ssh::sign_in(&s, &host).await,
+        "sign-out" => return super::ssh::sign_out(&s, &host).await,
         "probe" => ("probe", None),
         "remove" => ("remove", Some(changing(&s)?)),
         _ => return Err(ApiError::missing("no such action")),

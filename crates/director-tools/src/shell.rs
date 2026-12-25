@@ -207,6 +207,16 @@ pub async fn run_check(
     Ok(r)
 }
 
+/// As [`run_shell`], with these variables as well. They are no secrets.
+pub async fn run_script(
+    command: &str,
+    cwd: &Path,
+    timeout: Duration,
+    vars: &[(String, String)],
+) -> std::io::Result<CommandOutput> {
+    run_with(command, cwd, timeout, vars).await
+}
+
 async fn run_with(
     command: &str,
     cwd: &Path,

@@ -33,6 +33,7 @@ mod groups;
 mod handoff;
 mod inbox;
 mod lanes;
+mod live;
 mod load;
 mod mcp;
 mod panes;
@@ -42,6 +43,7 @@ mod review;
 mod rsi;
 mod runs;
 mod said;
+mod ssh;
 mod terminal;
 pub mod usage;
 mod wsl;
@@ -121,6 +123,8 @@ struct Inner {
     landings: std::sync::Mutex<std::collections::BTreeMap<(String, String), lanes::Step>>,
     /// Names of workspaces that are being made, by project.
     names: std::sync::Mutex<std::collections::HashSet<(String, String)>>,
+    /// When the work of a workspace's machine was last brought here.
+    brought: std::sync::Mutex<std::collections::HashMap<(String, String), std::time::Instant>>,
     /// Held while a project's `races.json` is changed.
     races: std::sync::Mutex<()>,
     /// How much the inbox holds.
@@ -155,6 +159,8 @@ struct Inner {
     computer: computer::Computer,
     /// Held while the list of MCP servers is changed.
     servers: std::sync::Mutex<()>,
+    live: live::Standing,
+    ssh: Arc<ssh::Ssh>,
 }
 
 /// Finished runs a server keeps listing: one that runs for weeks as a
@@ -285,7 +291,8 @@ pub async fn bind(cfg: Config) -> std::io::Result<(TcpListener, AppState)> {
         format!("[::1]:{port}"),
     ];
     let token = token(&cfg.home)?;
-    let browsers = browser::desk(&cfg.home, &cfg.exe);
+    let ssh = Arc::new(ssh::Ssh::new()?);
+    let browsers = browser::desk(&cfg.home, &cfg.exe, ssh.clone());
     let computer = computer::Computer::new(&cfg.home);
     let state = AppState(Arc::new(Inner {
         home: cfg.home,
@@ -300,6 +307,7 @@ pub async fn bind(cfg: Config) -> std::io::Result<(TcpListener, AppState)> {
         notices: tokio::sync::broadcast::channel(64).0,
         landings: std::sync::Mutex::default(),
         names: std::sync::Mutex::default(),
+        brought: std::sync::Mutex::default(),
         races: std::sync::Mutex::default(),
         inbox: tokio::sync::watch::channel(Value::Null).0,
         lines: std::sync::Mutex::default(),
@@ -318,6 +326,8 @@ pub async fn bind(cfg: Config) -> std::io::Result<(TcpListener, AppState)> {
         browsers,
         computer,
         servers: std::sync::Mutex::default(),
+        live: live::Standing::default(),
+        ssh,
     }));
     asleep::restore(&state);
     chats::restore(&state);
@@ -355,6 +365,7 @@ pub async fn serve(
     let rest = tokio::spawn(asleep::work(state.clone()));
     let pages = tokio::spawn(browser::tell(state.clone()));
     let apps = tokio::spawn(computer::rest(state.clone()));
+    let phones = tokio::spawn(live::keep(state.clone()));
     let terminals = state.0.terminals.clone();
     let ending = state.clone();
     let shutdown = async move {
@@ -363,6 +374,7 @@ pub async fn serve(
         let _ = asleep::keep(&ending);
         chats::end_all(&ending).await;
         ending.0.browsers.end().await;
+        ssh::end(&ending).await;
         // An open terminal is an open connection, which is waited for.
         ending.0.terminals.close_all();
     };
@@ -371,6 +383,7 @@ pub async fn serve(
         .await;
     auto.abort();
     apps.abort();
+    phones.abort();
     scheduled.abort();
     watched.abort();
     ends.abort();
@@ -485,6 +498,8 @@ pub fn router(state: AppState) -> Router {
         .merge(choices::routes())
         .merge(inbox::routes())
         .merge(lanes::routes())
+        .merge(live::routes())
+        .merge(ssh::routes())
         .merge(mcp::routes())
         .merge(google::routes())
         .merge(panes::routes())

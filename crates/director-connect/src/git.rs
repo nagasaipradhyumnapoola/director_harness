@@ -1,6 +1,7 @@
 //! The Git side of a project (parity row O-F04): what changed, staging,
 //! committing, pushing, the graph of commits, and conflicts.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -559,6 +560,48 @@ impl Git<'_> {
         self.on(&["add", "-A"], paths).await
     }
 
+    /// Stages files that [`Self::unsaved`] named, those that are gone too.
+    pub(crate) async fn stage_unsaved(&self, paths: &[String]) -> Result<(), Trouble> {
+        let left = self.to_add(paths, &[]).await?;
+        if left.is_empty() {
+            return Ok(());
+        }
+        self.stage(&left).await
+    }
+
+    /// `paths` without those that neither the folder nor the index has any
+    /// more, as after `git rm`: their going is staged, and `git add` refuses
+    /// to be told of them.
+    async fn to_add(
+        &self,
+        paths: &[String],
+        index: &[(&str, &str)],
+    ) -> Result<Vec<String>, Trouble> {
+        let gone: Vec<&str> = paths
+            .iter()
+            .map(String::as_str)
+            .filter(|p| self.repo.join(p).symlink_metadata().is_err())
+            .collect();
+        let mut settled: HashSet<&str> = gone.iter().copied().collect();
+        // A few at a time: Windows limits the length of a command line.
+        for some in gone.chunks(50) {
+            let mut args = vec!["ls-files", "-z", "--"];
+            args.extend(some);
+            let r = self.raw_with(&args, None, LOCAL, index).await?;
+            if !r.ok {
+                return Err(Trouble::read("git", &r.stderr));
+            }
+            for known in r.text().split('\0') {
+                settled.remove(known);
+            }
+        }
+        Ok(paths
+            .iter()
+            .filter(|p| !settled.contains(p.as_str()))
+            .cloned()
+            .collect())
+    }
+
     pub async fn unstage(&self, paths: &[String]) -> Result<(), Trouble> {
         self.on(&["reset", "-q"], paths).await
     }
@@ -914,7 +957,11 @@ impl Git<'_> {
                 return Err(Trouble::read("git", &r.stderr));
             }
         }
+        let paths = self.to_add(paths, &own).await?;
         for (args, input) in [(&add[..], Some(paths.join("\0"))), (&["write-tree"], None)] {
+            if input.as_ref().is_some_and(String::is_empty) {
+                continue;
+            }
             let r = self.raw_with(args, input.as_deref(), LOCAL, &own).await?;
             if !r.ok {
                 return Err(Trouble::read("git", &r.stderr));
@@ -1125,7 +1172,7 @@ impl Git<'_> {
 /// Copies git's index with its time. A file written in the same moment as the
 /// index looks unchanged by its own time and size; git then reads it, but only
 /// while the index is not younger than the file.
-fn copy_index(from: &Path, to: &Path) -> std::io::Result<()> {
+pub fn copy_index(from: &Path, to: &Path) -> std::io::Result<()> {
     // The time first: an index that is written meanwhile then counts as older.
     let written = std::fs::metadata(from)?.modified()?;
     std::fs::copy(from, to)?;
@@ -1194,6 +1241,50 @@ mod tests {
             git.changed_since("HEAD", &seen).await.expect("changed"),
             ["list.txt"]
         );
+    }
+
+    #[tokio::test]
+    async fn a_file_that_git_was_told_to_remove_is_no_obstacle() {
+        let dir = tempfile::tempdir().expect("dir");
+        let repo = dir.path();
+        let sh = |args: &[&str]| {
+            let o = std::process::Command::new("git")
+                .arg("-C")
+                .arg(repo)
+                .args(["-c", "user.name=Ann", "-c", "user.email=ann@example.com"])
+                .args(args)
+                .output()
+                .expect("git");
+            assert!(o.status.success(), "{args:?}: {o:?}");
+        };
+        sh(&["init", "-q"]);
+        for name in ["kept.txt", "removed.txt", "deleted.txt"] {
+            std::fs::write(repo.join(name), name).expect("write");
+        }
+        sh(&["add", "."]);
+        sh(&["commit", "-qm", "first"]);
+        let programs = Programs::on_path();
+        let git = Git {
+            programs: &programs,
+            repo,
+        };
+        sh(&["rm", "-q", "removed.txt"]);
+        // Alone, there is nothing left to stage.
+        let seen = git.snapshot(&[]).await.expect("snapshot");
+        let what = git.changed_since("HEAD", &seen).await.expect("changed");
+        assert_eq!(what, ["removed.txt"]);
+
+        std::fs::remove_file(repo.join("deleted.txt")).expect("remove");
+        std::fs::write(repo.join("new.txt"), "new").expect("write");
+        let seen = git.snapshot(&[]).await.expect("snapshot");
+        let what = git.changed_since("HEAD", &seen).await.expect("changed");
+        assert_eq!(what, ["deleted.txt", "new.txt", "removed.txt"]);
+        let paths = git.unsaved(&[]).await.expect("unsaved");
+        git.stage_unsaved(&paths).await.expect("stage");
+        let left = git.status().await.expect("status").changes;
+        assert!(left.iter().all(|c| c.unstaged.is_none()), "{left:?}");
+        // One that was never there is still an error.
+        assert!(git.stage(&["typo.txt".to_owned()]).await.is_err());
     }
 
     #[test]

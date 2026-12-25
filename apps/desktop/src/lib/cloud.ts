@@ -1,7 +1,7 @@
 // What the Cloud view decides from the API's answers, kept apart from the
 // components so it can be tested.
 
-import type { CloudJob, CloudView, Cost, CostPart, MachineRow, ModelPrice, Price, SyncWhen } from "./api";
+import type { CloudJob, CloudView, Cost, CostPart, LivePhones, MachineRow, ModelPrice, Price, SyncWhen } from "./api";
 import type { Tone } from "./format";
 import { stateLook } from "./format";
 import { locale } from "./language";
@@ -31,6 +31,14 @@ export function relationLook(v: Connected): { tone: Tone; label: string; hint: s
         hint: "Catch Up merges them. Lines that clash are marked for you, never overwritten.",
       };
   }
+}
+
+/** How a phone's way to this computer stands. */
+export function phoneLook(device: string, now: LivePhones["now"]): { tone: Tone; label: string } {
+  if (now?.phones.includes(device)) return { tone: "success", label: "Connected now" };
+  if (now?.state === "ready") return { tone: "idle", label: "Can connect" };
+  if (now?.problem) return { tone: "danger", label: "Relay not reached" };
+  return { tone: "thinking", label: "Connecting to the relay" };
 }
 
 /** When a project is uploaded, as the menu's value. */
@@ -202,6 +210,11 @@ export function size(bytes: number): string {
 
 /** A path as people write it: Windows' long-path prefix is left out. */
 export const shownPath = (p: string) => p.replace(/^\\\\\?\\UNC\\/, "\\\\").replace(/^\\\\\?\\/, "");
+
+/** Whether a runtime is the one of host `name`. On a machine that was given
+ * an id of its own, the runtime's name ends with eight hex digits of it. */
+export const runsOn = (holder: string, name: string) =>
+  holder === name || (holder.startsWith(`${name}-`) && /^[0-9a-f]{8}$/.test(holder.slice(name.length + 1)));
 
 /** A host name Director accepts, from what the user typed. */
 export const validName = (n: string) => /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/.test(n);

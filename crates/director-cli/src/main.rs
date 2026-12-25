@@ -2,9 +2,11 @@
 
 mod advisor_cmd;
 mod agents_cmd;
+mod askpass;
 mod automations_cmd;
 mod bots_cmd;
 mod browser_cmd;
+mod carry;
 mod cloud_cmd;
 mod commands_cmd;
 mod computer_cmd;
@@ -15,6 +17,7 @@ mod eval_cmd;
 mod files_cmd;
 mod host_cmd;
 mod inbox_cmd;
+mod live_cmd;
 mod machine_cmd;
 mod machine_ends;
 mod mcp_cmd;
@@ -24,6 +27,7 @@ mod phone_cmd;
 mod plugins_cmd;
 mod profiles_cmd;
 mod providers_cmd;
+mod rented;
 mod review_cmd;
 mod rsi_cmd;
 mod said_cmd;
@@ -53,7 +57,7 @@ use director_contracts::{
 };
 use director_core::{
     AgentReviewer, Backend, Element, Journal, Kernel, ModelTier, Profile, ReviewMode, Reviewer,
-    RunConfig, RunResult, context::TaskContext, policy::Policies, run_task_with,
+    RunConfig, RunResult, context::TaskContext, identity, policy::Policies, run_task_with,
 };
 use director_providers::{HttpProvider, PRESETS};
 use director_tools::{SecretEnv, ToolLimits, Toolbox, Workspace};
@@ -513,6 +517,10 @@ fn main() -> ExitCode {
 }
 
 async fn run_command() -> ExitCode {
+    // `ssh` started this to ask something, and gives no command.
+    if let Ok(host) = std::env::var(director_cloud::signin::ASK_FOR) {
+        return askpass::run(&host).await;
+    }
     let cli = Cli::parse();
     // A broken policy of the administrator's stops everything but finding
     // out about it.
@@ -657,6 +665,17 @@ async fn serve(host: std::net::IpAddr, port: u16) -> Result<()> {
     // find only one of them.
     if let Some(port) = director_server::running(&home).await {
         anyhow::bail!("Director's API already runs for this home, on port {port}");
+    }
+    // One that cannot be replaced is still the identity: better served
+    // than nothing.
+    match identity::settle(&home, identity::instance().as_deref()) {
+        Ok(Some(old)) => eprintln!(
+            "This is a copy of another machine: it has a token of its own now, and phones pair \
+             with it again. What it had is in {}",
+            old.display()
+        ),
+        Ok(None) => {}
+        Err(e) => eprintln!("warning: the identity of this copy was not replaced: {e}"),
     }
     let (listener, state) = director_server::bind(director_server::Config {
         home: home.clone(),

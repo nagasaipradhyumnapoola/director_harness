@@ -41,6 +41,9 @@ describe.each(readdirSync(LANGUAGES))("%s", (file) => {
     expect(missing(said, texts)).toEqual([]);
     expect(Object.keys(said).filter((k) => !texts.get(k)?.sure)).toEqual([]);
   });
+  it("holds texts alone, not lines of a list they came from", () => {
+    expect(Object.entries(said).filter(([, v]) => !v.trim() || v.includes("=>"))).toEqual([]);
+  });
   it("puts in what the source does", () => {
     const wrong = Object.entries(said).filter(([k, v]) => fillsOf(k, v) !== null);
     expect(wrong.map(([k, v]) => `${k} | ${v} | ${fillsOf(k, v)}`)).toEqual([]);
