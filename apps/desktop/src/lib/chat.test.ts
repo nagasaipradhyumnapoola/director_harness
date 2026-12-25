@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { Launcher } from "./api";
 import {
   type AskField,
   type ChatHead,
@@ -6,6 +7,7 @@ import {
   type Entry,
   changed,
   chatLook,
+  chatters,
   filled,
   followChat,
   fullness,
@@ -14,6 +16,7 @@ import {
   pictureOf,
   rowsOf,
   startOf,
+  staysChat,
   stillNamed,
   summed,
   typing,
@@ -218,4 +221,28 @@ it("a file is named from the chat's folder, and whole when it is elsewhere", () 
   expect(within("/home/sam/shop-old/a", "/home/sam/shop")).toBe("/home/sam/shop-old/a");
   expect(within("/home/sam/shop/../.ssh/config", "/home/sam/shop")).toBe("/home/sam/shop/../.ssh/config");
   expect(within("src/cart.py", "/home/sam/shop")).toBe("src/cart.py");
+});
+
+describe("a chat and a terminal", () => {
+  const agent = (id: string, chat: Launcher["chat"]) => ({ id, name: id, chat }) as Launcher;
+
+  it("offers who can chat now, the same agent first", () => {
+    const all = [
+      agent("claude", { ready: true, install: "npm install" }),
+      agent("pi", { ready: false, install: "npm install" }),
+      agent("codex", { ready: true, install: null }),
+      agent("ante", null),
+    ];
+    const ids = (first?: string) => chatters(all, first).map((a) => a.id);
+    expect(ids()).toEqual(["claude", "codex"]);
+    expect(ids("codex")).toEqual(["codex", "claude"]);
+    expect(ids("pi")).toEqual(["claude", "codex"]);
+  });
+
+  it("says why it stays a chat", () => {
+    expect(staysChat(head({ session: "s" }), true)).toBeUndefined();
+    expect(staysChat(head(), false)).toBeUndefined();
+    expect(staysChat(head(), true)).toContain("keeps no conversation");
+    expect(staysChat(head({ session: "s", status: "working" }), true)).toContain("at work");
+  });
 });

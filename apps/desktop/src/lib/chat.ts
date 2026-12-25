@@ -1,6 +1,6 @@
 // Chats with agents in the app (row O-A14, ADR-071): what the server tells,
 // and how it is read.
-import type { Client } from "./api";
+import type { Client, Launcher } from "./api";
 import type { Tone } from "./format";
 import type { DiffLine } from "./review";
 
@@ -98,6 +98,20 @@ export type ChatAct =
   | { act: "sign_in"; method: string }
   | { act: "reply"; ask: number; reply: "decline" | { pick: string } | { fill: Record<string, unknown> } }
   | { act: "rename"; title: string };
+
+/** The agents a chat can be opened with right now, `first` before the
+ *  others. */
+export function chatters(all: Launcher[], first?: string): Launcher[] {
+  const can = all.filter((a) => a.chat?.ready);
+  return [...can.filter((a) => a.id === first), ...can.filter((a) => a.id !== first)];
+}
+
+/** Why a chat cannot go on in the agent's own terminal now; `said` when
+ *  something was said in it. */
+export function staysChat(h: Pick<ChatHead, "status" | "session" | "name">, said: boolean): string | undefined {
+  if (isBusy(h)) return "It is at work. Stop it first.";
+  if (said && !h.session) return `${h.name} keeps no conversation that its terminal could go on with.`;
+}
 
 export const isBusy = (h: Pick<ChatHead, "status">) =>
   h.status === "starting" || h.status === "working" || h.status === "waiting";

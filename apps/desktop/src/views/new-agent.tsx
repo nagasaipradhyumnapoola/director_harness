@@ -20,7 +20,7 @@ import type { Asked } from "@/views/tile";
 const NEW = "\u0000new";
 /** The size a program starts with; its tile sends its own at once. */
 export const START = { cols: 80, rows: 24 };
-/** Whether an agent was last talked to in the app or in its terminal. */
+/** Whether an agent was last talked to in a chat or in its terminal. */
 const TALK_KEY = "director.agent.talk";
 type Side = "terminal" | "app";
 /** Before the name of a machine that is made for the workspace. */
@@ -160,7 +160,7 @@ export function NewAgent({
   const sideOf = (who: string): Side | null =>
     kind !== "agent" || isWatched(who) || far || !launcherOf(who)?.chat
       ? null
-      : (sides[who] ?? (localStorage.getItem(`${TALK_KEY}.${who}`) === "app" ? "app" : "terminal"));
+      : (sides[who] ?? (localStorage.getItem(TALK_KEY) === "app" ? "app" : "terminal"));
   const team = kind === "agent" && makes ? [first, ...others] : [first];
   const all = team.map((t) => t.who);
   const launcherOf = (who: string) => known.agents.find((a) => a.id === who);
@@ -233,7 +233,7 @@ export function NewAgent({
           const fits = a && modes(a.can, isWatched(t.who)).some(([m]) => m === t.how?.permissions);
           const keep = a && t.how && toKeep(a.can, fits ? t.how : { ...t.how, permissions: a.can.now.permissions });
           const side = sideOf(t.who);
-          if (side) localStorage.setItem(`${TALK_KEY}.${t.who}`, side);
+          if (side) localStorage.setItem(TALK_KEY, side);
           if (keep) await client.setAgent(t.who, keep);
           if (a) rememberModel(t.who, howOf(t).model);
         }
@@ -320,6 +320,17 @@ export function NewAgent({
     const side = sideOf(t.who);
     return (
       <>
+        {side && (
+          <Segments
+            label={`How you talk to ${a.name}`}
+            value={side}
+            onChange={(s) => setSides({ ...sides, [t.who]: s })}
+            options={[
+              ["app", "Chat"],
+              ["terminal", "Terminal"],
+            ]}
+          />
+        )}
         <HowFields
           client={client}
           agent={side === "app" ? inApp(a) : a}
@@ -327,27 +338,18 @@ export function NewAgent({
           onChange={put}
           watched={isWatched(t.who)}
         />
-        {side && (
-          <Segments
-            label={`Where you talk to ${a.name}`}
-            value={side}
-            onChange={(s) => setSides({ ...sides, [t.who]: s })}
-            options={[
-              ["terminal", "In its terminal"],
-              ["app", "In the app"],
-            ]}
-          />
-        )}
-        {side === "app" && a.chat && !a.chat.ready && (
+        {side === "app" && a.chat && (!a.chat.ready || a.chat.install) && (
           <div className="flex items-center gap-3 rounded-[12px] border border-line px-3 py-2 text-[12px] text-text-2">
             <span className="min-w-0 flex-1">
               {a.chat.install ? (
                 <>
-                  {a.name} needs one more program to talk in the app:{" "}
+                  {a.chat.ready
+                    ? "It can chat as it is. With one more program it also asks you while it works:"
+                    : `${a.name} needs one more program to chat:`}{" "}
                   <code className="break-words font-mono text-[11px] text-text-1">{a.chat.install}</code>
                 </>
               ) : (
-                `This ${a.name} cannot talk in the app. A newer one may.`
+                `This ${a.name} cannot chat. A newer one may.`
               )}
             </span>
             {a.chat.install && (

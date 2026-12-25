@@ -227,6 +227,7 @@ fn launcher(how: &str) -> Launcher {
                 .to_vec(),
             env: vec![(STAND_IN.to_owned(), how.clone().into())],
             servers: BTreeMap::new(),
+            bridged: false,
         })
     })
 }

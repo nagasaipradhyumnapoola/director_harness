@@ -10,7 +10,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/menu";
 import { IconButton, Tip } from "@/components/ui/tip";
-import type { Client, Handoff, Lanes, Project, RunInfo } from "@/lib/api";
+import type { Client, Handoff, Lanes, Launcher, Project, RunInfo } from "@/lib/api";
 import { type Tone, ago } from "@/lib/format";
 import { alongside, holdsWork, landingUnderWay } from "@/lib/grid";
 import { faultOf } from "@/lib/run";
@@ -36,6 +36,9 @@ export type Asked = {
   };
 };
 
+/** Where a new tile goes. */
+export type Next = { insteadOf: string } | { beside: string };
+
 /** What every tile of the grid can use. */
 export type Grid = {
   client: Client;
@@ -57,8 +60,15 @@ export type Grid = {
   onCompare: (race: string) => void;
   /** Shows a tile, also one that is about to be there. */
   onShow: (key: string) => void;
-  /** The agents that can be talked to in the app. */
-  talks: ReadonlySet<string>;
+  /** The agents that can be talked to in a chat, once they are installed. */
+  talks: Launcher[];
+  /** Looks again which those are. */
+  onLook: () => void;
+  /** Opens a chat with an agent as a tab of the tile `by`. */
+  onChat: (agent: string, by: string) => void;
+  /** Shows a tile that is new, instead of the one it goes on from or as a
+   *  tab beside one. */
+  onNext: (key: string, at: Next) => void;
   /** Takes a terminal out of the grid, to be over everything. */
   onFloat: (key: string) => void;
   /** Those who can be given something to do. */
@@ -162,9 +172,11 @@ export function TileFrame({
       <header
         onPointerDown={frame.onGrab}
         onDoubleClick={(e) => !(e.target as HTMLElement).closest("button") && frame.onBig()}
-        className="flex h-9 shrink-0 cursor-grab select-none items-center gap-2 border-b border-line pl-3 pr-1 active:cursor-grabbing"
+        className="flex h-9 shrink-0 cursor-grab select-none items-center gap-1 border-b border-line pl-3 pr-1 active:cursor-grabbing @md:gap-2"
       >
-        {MOVING.includes(tone) ? <PixelGlyph tone={tone} size={11} /> : <LiveDot tone={tone} />}
+        <span title={verb} className="mr-1 flex shrink-0 items-center @md:mr-0">
+          {MOVING.includes(tone) ? <PixelGlyph tone={tone} size={11} /> : <LiveDot tone={tone} />}
+        </span>
         <span className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
           <span
             className={cn("truncate text-[13px] font-medium text-text-1", asks ? "max-w-[60%] shrink-0" : "min-w-0")}
@@ -177,7 +189,8 @@ export function TileFrame({
               {asks}
             </span>
           ) : (
-            verb && <span className="shrink-0 whitespace-nowrap text-[11px] text-text-3">{verb}</span>
+            // Its dot says it too, and its name needs the room.
+            verb && <span className={cn("shrink-0 whitespace-nowrap text-[11px] text-text-3", actions && "hidden @md:inline")}>{verb}</span>
           )}
         </span>
         {place && <LaneChip name={place} busy={busy} />}

@@ -2,7 +2,7 @@ import { useSyncExternalStore } from "react";
 
 /** The app's shortcuts. In a terminal most keys are the program's, so there
  *  only those that programs do not use. The user can choose others. */
-export type Action = "palette" | "files" | "new" | "big" | "inbox" | "float" | "settings" | "dictate";
+export type Action = "palette" | "files" | "new" | "chat" | "big" | "inbox" | "float" | "settings" | "dictate";
 export type AppKey = { do: Action } | { do: "tile"; n: number };
 
 type Shortcut = { id: Action; name: string; keys: string[] };
@@ -13,6 +13,7 @@ export const SHORTCUTS: Shortcut[] = [
   { id: "palette", name: "Search everything", keys: ["Ctrl K", "Ctrl Shift P"] },
   { id: "files", name: "Open a file", keys: ["Ctrl P"] },
   { id: "new", name: "New agent", keys: ["Ctrl Shift N"] },
+  { id: "chat", name: "New chat", keys: ["Ctrl Shift O"] },
   { id: "big", name: "Fill the window with a tile", keys: ["Ctrl Shift M"] },
   { id: "float", name: "Floating terminal", keys: ["Ctrl `"] },
   { id: "inbox", name: "Inbox", keys: ["Ctrl Shift I"] },

@@ -331,6 +331,16 @@ export function asTab(l: Layout, by: string, key: string): Layout {
   return inFront({ ...l, tabs: tabs.filter((g) => g.length > 1) }, key);
 }
 
+/** `to` in the place of `from`, whose work it goes on with. `tiles` are all
+ *  of them, as they are shown. */
+export function inPlaceOf(l: Layout, tiles: Tile[], from: string, to: string): Layout {
+  const swap = (keys: string[]) => keys.map((k) => (k === from ? to : k));
+  const at = tiles.findIndex((t) => t.key === from);
+  // One that nobody moved is where it is because of those before it.
+  const order = l.order.includes(from) || at < 0 ? l.order : tiles.slice(0, at + 1).map((t) => t.key);
+  return { ...l, order: swap(order), tabs: l.tabs.map(swap), front: swap(l.front) };
+}
+
 /** The arrangement after a tile was let go: `whole` moves all tabs of its
  *  place. It becomes a tab of what it was let go on, or takes its place. A
  *  tab let go on its own place gets one beside it. */

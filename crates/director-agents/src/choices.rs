@@ -49,7 +49,7 @@ pub fn choices(agent: &str) -> Choices {
             model: &["--model", "{model}"],
             edits: &["--permission-mode", "acceptEdits"],
             full: &["--dangerously-skip-permissions"],
-            usual: &["opus", "sonnet", "haiku"],
+            usual: &["fable", "opus", "sonnet", "haiku"],
             ..NONE
         },
         "codex" => Choices {

@@ -20,6 +20,9 @@ it("leaves a shell its own keys", () => {
   expect(appKey(press("P", { ctrlKey: true, shiftKey: true }), true)).toEqual({ do: "palette" });
   expect(appKey(press("k", { metaKey: true }), true)).toEqual({ do: "palette" });
   expect(appKey(press("c", { ctrlKey: true, shiftKey: true }), true)).toBeNull();
+  // One more chat, also from a terminal.
+  expect(appKey(press("O", { ctrlKey: true, shiftKey: true }), true)).toEqual({ do: "chat" });
+  expect(appKey(press("o", { ctrlKey: true }), false)).toBeNull();
 });
 
 it("takes the keys the user chose, and no others that are in use", () => {

@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use crate::registry::AgentSpec;
+use crate::registry::{AgentSpec, OutputDialect};
 use crate::{detect, registry};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,13 +79,41 @@ pub fn speaks(agent: &str) -> Option<Speaks> {
     known.or_else(|| registry::find(agent)?.acp_args.map(itself))
 }
 
-/// The program to start for a chat with `a`, when it is on this computer.
+/// Whether Director can speak ACP for `a`: it runs the agent once for each
+/// message, and tells what that prints (see [`super::bridge`]).
 #[must_use]
-pub fn program(a: &AgentSpec) -> Option<PathBuf> {
-    match speaks(a.id)?.program {
+pub fn bridged(a: &AgentSpec) -> bool {
+    a.headless
+        .is_some_and(|h| h.output != OutputDialect::GenericJsonl)
+}
+
+/// How a chat with an agent is started on this computer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Way {
+    /// This program speaks ACP.
+    Speaks(PathBuf),
+    /// The agent's own program, which Director speaks for.
+    Bridged(PathBuf),
+}
+
+/// The way to talk with `a` in the app, when what that takes is here. A
+/// program that speaks for itself comes first: it can ask while it works.
+#[must_use]
+pub fn way(a: &AgentSpec) -> Option<Way> {
+    let own = speaks(a.id).and_then(|s| match s.program {
         Some(p) => detect::which(p),
         None => detect::locate(a),
-    }
+    });
+    own.map(Way::Speaks).or_else(|| {
+        let exe = bridged(a).then(|| detect::locate(a)).flatten();
+        exe.map(Way::Bridged)
+    })
+}
+
+/// Whether `a` can be talked to in the app, once it is installed.
+#[must_use]
+pub fn talks(a: &AgentSpec) -> bool {
+    speaks(a.id).is_some() || bridged(a)
 }
 
 #[cfg(test)]
@@ -105,5 +133,10 @@ mod tests {
             "as the registry has it"
         );
         assert!(speaks("aider").is_none());
+        let talks = |id: &str| talks(registry::find(id).expect(id));
+        for id in ["claude", "codex", "aider", "amp", "crush", "cursor", "pi"] {
+            assert!(talks(id), "{id}");
+        }
+        assert!(!talks("antigravity"), "it has only its terminal");
     }
 }

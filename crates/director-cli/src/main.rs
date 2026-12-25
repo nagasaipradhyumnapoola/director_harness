@@ -193,6 +193,14 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// Speaks for an agent in a chat of the app that cannot itself
+    /// (ADR-092).
+    #[command(hide = true)]
+    ChatFor {
+        agent: String,
+        #[arg(long)]
+        project: Option<String>,
+    },
     /// Stands in for tmux where an agent has a team (ADR-067).
     #[command(hide = true, disable_help_flag = true)]
     Tmux {
@@ -571,6 +579,9 @@ async fn run_command() -> ExitCode {
             said_cmd::run(args).await;
             Ok(ExitCode::SUCCESS)
         }
+        Command::ChatFor { agent, project } => chat_for(&agent, project.as_deref())
+            .await
+            .map(|()| ExitCode::SUCCESS),
         Command::Tmux { args } => team_cmd::run(args).await,
         Command::Browser(args) => browser_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
         Command::Computer(args) => computer_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
@@ -1805,6 +1816,24 @@ async fn failures(
         println!();
     }
     Ok(ExitCode::SUCCESS)
+}
+
+async fn chat_for(agent: &str, project: Option<&str>) -> anyhow::Result<()> {
+    use director_agents::{chat::bridge, locate, mcp, settings};
+    let spec = director_agents::find(agent).with_context(|| format!("no agent `{agent}`"))?;
+    let exe = locate(spec).with_context(|| format!("{} is not installed here", spec.name))?;
+    let home = director_core::home::director_home().context("no home folder")?;
+    let servers = mcp::load(&home).map_err(anyhow::Error::msg)?;
+    let me = std::env::current_exe()?;
+    let model = settings::model(&home, agent).map_err(anyhow::Error::msg)?;
+    bridge::serve(bridge::Given {
+        spec,
+        exe,
+        servers: servers.given(&me, &home, mcp::To { agent, project }),
+        model,
+    })
+    .await;
+    Ok(())
 }
 
 fn note(text: &str) -> anyhow::Result<()> {

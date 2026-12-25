@@ -20,8 +20,8 @@ import { LiveDot, PixelGlyph } from "@/components/glyph";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { DropdownMenuItem } from "@/components/ui/menu";
-import type { Client, DirectorEvent, Project, RunInfo, RunOutput, TerminalInfo } from "@/lib/api";
-import { type ChatHead, type ChatNow, isBusy } from "@/lib/chat";
+import type { Client, DirectorEvent, Launcher, Project, RunInfo, RunOutput, TerminalInfo } from "@/lib/api";
+import { type ChatHead, type ChatNow, isBusy, staysChat } from "@/lib/chat";
 import { keyOf, onUnsaved, unsaved } from "@/lib/doc";
 import { split } from "@/lib/files";
 import { stateLook } from "@/lib/format";
@@ -54,6 +54,7 @@ import { Compare } from "@/views/compare";
 import { FileShown } from "@/views/files";
 import { OrchestratorTile } from "@/views/orchestrator";
 import { RsiTile } from "@/views/rsi";
+import { NewChat, Sides } from "@/views/sides";
 import { type Frame, type Grid, GridProvider, TileFrame, useGrid } from "@/views/tile";
 
 // The terminal emulator is as big as the rest of the app.
@@ -89,6 +90,8 @@ export function AgentGrid({
   onShow,
   onFloat,
   onFile,
+  onChat,
+  onNext,
   windowed,
   seen,
 }: {
@@ -110,6 +113,8 @@ export function AgentGrid({
   onShow: Grid["onShow"];
   onFloat: Grid["onFloat"];
   onFile: Grid["onFile"];
+  onChat: Grid["onChat"];
+  onNext: Grid["onNext"];
   /** The grid is what is shown, and not another view. */
   seen: boolean;
   /** Which other window a tile can go to. */
@@ -119,13 +124,14 @@ export function AgentGrid({
   const [size, setSize] = useState({ width: 0, height: 0 });
   const [error, setError] = useState<string | null>(null);
   const [comparing, setComparing] = useState<string | null>(null);
-  const [talks, setTalks] = useState<ReadonlySet<string>>(new Set());
-  useEffect(() => {
+  const [talks, setTalks] = useState<Launcher[]>([]);
+  const onLook = useCallback(() => {
     client.launchers().then(
-      (l) => setTalks(new Set(l.agents.filter((a) => a.chat).map((a) => a.id))),
+      (l) => setTalks(l.agents.filter((a) => a.chat)),
       () => {},
     );
   }, [client]);
+  useEffect(onLook, [onLook]);
   const [held, setHeld] = useState<{ key: string; over: string | null; tab: boolean } | null>(null);
 
   useEffect(() => {
@@ -178,11 +184,14 @@ export function AgentGrid({
       onCompare: setComparing,
       onShow,
       talks,
+      onLook,
+      onChat,
+      onNext,
       agents,
       onFloat,
       onFile,
     }),
-    [client, project, work.lanes, work.runs, work.refresh, onNew, onReview, onProject, onAsk, onShow, talks, agents, onFloat, onFile],
+    [client, project, work.lanes, work.runs, work.refresh, onNew, onReview, onProject, onAsk, onShow, talks, onLook, onChat, onNext, agents, onFloat, onFile],
   );
 
   /** Moves a tile with the pointer, with the tabs beside it when `whole`: it
@@ -416,6 +425,8 @@ function Tabs({
             )}
           >
             <LiveDot tone={tone} />
+            {t.kind === "chat" && <MessageSquare className="size-3 shrink-0" />}
+            {t.kind === "terminal" && <SquareTerminal className="size-3 shrink-0" />}
             <span className="truncate">{tileTitle(t)}</span>
           </button>
         );
@@ -627,6 +638,16 @@ function TerminalTile({ tile, terminal: t, frame }: { tile: Tile; terminal: Term
       .then(() => tidy(g, tile.place))
       .then(g.refresh)
       .catch(g.fail);
+  /** What can be done where its program ended. */
+  const after = !t.running && !t.asleep && t.place && !t.lead && (
+    <Button
+      size="sm"
+      className="h-6"
+      onClick={() => (t.kind === "agent" ? handOver(g, t.place, { terminal: t.id }, true) : g.onNew({ workspace: t.place }))}
+    >
+      Go on here
+    </Button>
+  );
   return (
     <TileFrame
       frame={frame}
@@ -657,21 +678,6 @@ function TerminalTile({ tile, terminal: t, frame }: { tile: Tile; terminal: Term
                 <RotateCw /> Start again with what you changed
               </DropdownMenuItem>
             )}
-            {t.session && !t.inside && t.stage !== "working" && t.agent && g.talks.has(t.agent) && (
-              <DropdownMenuItem
-                onSelect={() =>
-                  void g.client
-                    .terminalToChat(g.project.id, t.id)
-                    .then(async (c) => {
-                      await g.refresh();
-                      g.onShow(`chat:${c.id}`);
-                    })
-                    .catch(g.fail)
-                }
-              >
-                <MessageSquare /> Continue in the app
-              </DropdownMenuItem>
-            )}
           </>
         ) : t.running && (t.kind === "shell" || t.kind === "wsl") ? (
           <DropdownMenuItem onSelect={() => g.onFloat(tile.key)}>
@@ -680,17 +686,31 @@ function TerminalTile({ tile, terminal: t, frame }: { tile: Tile; terminal: Term
         ) : undefined
       }
       actions={
-        !t.running && !t.asleep && t.place && !t.lead ? (
-          <Button
-            size="sm"
-            className="h-6"
-            onClick={() =>
-              t.kind === "agent" ? handOver(g, t.place, { terminal: t.id }, true) : g.onNew({ workspace: t.place })
-            }
-          >
-            Go on here
-          </Button>
-        ) : undefined
+        t.kind === "agent" && t.here && mine && (t.running || t.asleep || t.session) ? (
+          <>
+            {/* Also when its program ended: the conversation is still there. */}
+            {!t.inside && g.talks.some((a) => a.id === t.agent) && (
+              <Sides
+                now="terminal"
+                name={t.title}
+                why={
+                  t.running && t.stage === "working"
+                    ? "It is at work. Stop it first."
+                    : t.session
+                      ? undefined
+                      : "Its conversation is not known yet. Say something to it first."
+                }
+                onOther={async () => {
+                  const c = await g.client.terminalToChat(g.project.id, t.id);
+                  g.onNext(`chat:${c.id}`, { insteadOf: tile.key });
+                }}
+              />
+            )}
+            {t.running || t.asleep ? <NewChat by={tile.key} agent={t.agent} /> : after}
+          </>
+        ) : (
+          after
+        )
       }
     >
       <Suspense fallback={null}>
@@ -717,7 +737,7 @@ function TerminalTile({ tile, terminal: t, frame }: { tile: Tile; terminal: Term
 
 function ChatTile({ tile, chat, frame }: { tile: Tile; chat: ChatHead; frame: Frame }) {
   const g = useGrid();
-  const { client, project, refresh, fail, onShow } = g;
+  const { client, project, refresh, fail, onNext } = g;
   // Its own connection knows sooner than the grid.
   const [live, setLive] = useState<ChatNow | null>(null);
   const h = live?.id === chat.id ? live : chat;
@@ -729,16 +749,10 @@ function ChatTile({ tile, chat, frame }: { tile: Tile; chat: ChatHead; frame: Fr
     async (say?: string) => {
       const c = await client.forkChat(project.id, chat.id);
       if (say) await client.chatDo(project.id, c.id, { act: "say", text: say });
-      await refresh();
-      onShow(`chat:${c.id}`);
+      onNext(`chat:${c.id}`, { beside: tile.key });
     },
-    [client, project.id, chat.id, refresh, onShow],
+    [client, project.id, chat.id, onNext, tile.key],
   );
-  const inTerminal = async (open: () => Promise<TerminalInfo>) => {
-    const t = await open();
-    await refresh();
-    onShow(`terminal:${t.id}`);
-  };
   return (
     <TileFrame
       frame={frame}
@@ -748,6 +762,20 @@ function ChatTile({ tile, chat, frame }: { tile: Tile; chat: ChatHead; frame: Fr
       asks={h.asks[0]?.title}
       place={tile.place}
       busy={busy}
+      actions={
+        <>
+          <Sides
+            now="chat"
+            name={chat.name}
+            why={staysChat(h, !live || live.entries.some((e) => e.kind === "user" || e.kind === "agent"))}
+            onOther={async () => {
+              const t = await client.chatToTerminal(project.id, chat.id, START);
+              onNext(`terminal:${t.id}`, { insteadOf: tile.key });
+            }}
+          />
+          <NewChat by={tile.key} agent={chat.agent} />
+        </>
+      }
       close={{
         label: busy ? "End it and close" : "Close",
         run: () =>
@@ -766,13 +794,6 @@ function ChatTile({ tile, chat, frame }: { tile: Tile; chat: ChatHead; frame: Fr
           {h.can.fork && h.session && (
             <DropdownMenuItem onSelect={() => void fork().catch(fail)}>
               <GitFork /> Go on in a second chat from here
-            </DropdownMenuItem>
-          )}
-          {h.session && !busy && (
-            <DropdownMenuItem
-              onSelect={() => void inTerminal(() => client.chatToTerminal(project.id, chat.id, START)).catch(fail)}
-            >
-              <SquareTerminal /> Continue in its terminal
             </DropdownMenuItem>
           )}
           <DropdownMenuItem onSelect={() => handOver(g, tile.place, { chat: chat.id }, true)}>
@@ -795,9 +816,10 @@ function ChatTile({ tile, chat, frame }: { tile: Tile; chat: ChatHead; frame: Fr
           onNow={setLive}
           onFork={fork}
           onSignIn={() =>
-            void inTerminal(() =>
-              client.openTerminal(project.id, { agent: chat.agent, workspace: tile.place, permissions: "ask", ...START }),
-            ).catch(fail)
+            void client
+              .openTerminal(project.id, { agent: chat.agent, workspace: tile.place, permissions: "ask", ...START })
+              .then((t) => onNext(`terminal:${t.id}`, { beside: tile.key }))
+              .catch(fail)
           }
         />
       </Suspense>

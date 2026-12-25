@@ -20,6 +20,7 @@ import {
   LifeBuoy,
   LayoutGrid,
   MessageSquare,
+  MessageSquarePlus,
   PictureInPicture2,
   PlugZap,
   Plus,
@@ -45,6 +46,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/menu";
 import { IconButton, TipProvider } from "@/components/ui/tip";
+import { TARGET_KEY } from "@/components/who";
 import {
   type AgentNow,
   Client,
@@ -58,6 +60,7 @@ import {
 } from "@/lib/api";
 import { setOpener, tell } from "@/lib/app";
 import { webChanged } from "@/lib/browser";
+import { chatters } from "@/lib/chat";
 import { computerChanged } from "@/lib/computer";
 import { sshChanged } from "@/lib/ssh";
 import { type Tone, bucketLook } from "@/lib/format";
@@ -71,6 +74,7 @@ import {
   fileKey,
   filesOf,
   inFront,
+  inPlaceOf,
   machineOf,
   readLayout,
   readSpot,
@@ -140,7 +144,7 @@ import { SettingsView } from "@/views/settings";
 import { McpView } from "@/views/mcp";
 import { UsageView } from "@/views/usage";
 import { ActivityView } from "@/views/tasks";
-import type { Asked } from "@/views/tile";
+import type { Asked, Next } from "@/views/tile";
 import { VersionsView } from "@/views/versions";
 
 const PROJECT_KEY = "director.project";
@@ -514,6 +518,46 @@ function Workbench({ conn }: { conn: Connection }) {
     },
     [focus],
   );
+  /** Shows a new tile where it belongs, once it is there. */
+  const { refresh: look } = work;
+  const onNext = useCallback(
+    (key: string, at: Next) => {
+      const { layout: l, tiles: all, setLayout: put } = latest.current;
+      put("beside" in at ? asTab(l, at.beside, key) : inPlaceOf(l, all, at.insteadOf, key));
+      setStarted([key]);
+      void look();
+    },
+    [look],
+  );
+  const chatting = useRef(false);
+  /** Opens a chat in a workspace of its own, so that no two are in each
+   *  other's way: as a tab of the tile `by`, with the agent of that one
+   *  unless another is named. */
+  const newChat = async (agent?: string, by?: string) => {
+    if (!id || chatting.current) return;
+    chatting.current = true;
+    try {
+      const at = tiles.find((t) => t.key === (by ?? active));
+      const its = at?.kind === "chat" ? at.chat.agent : at?.kind === "terminal" ? at.terminal.agent : undefined;
+      const first = agent ?? its ?? localStorage.getItem(TARGET_KEY) ?? undefined;
+      const [one] = chatters((await client.launchers()).agents, first);
+      if (!agent && !one) return setAsked({});
+      const c = await client.openChat(id, {
+        agent: agent ?? one?.id ?? "",
+        new_workspace: !work.lanes.unavailable,
+      });
+      if (at && its) return onNext(`chat:${c.id}`, { beside: at.key });
+      setStarted([`chat:${c.id}`]);
+      void look();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      chatting.current = false;
+    }
+  };
+  const chat = useRef(newChat);
+  chat.current = newChat;
+  const onChat = useCallback((agent: string, by: string) => void chat.current(agent, by), []);
   // A link of an agent opens a page beside it.
   const openWeb = useRef<(url: string, at: { place?: string; machine?: string }) => void>(() => {});
   openWeb.current = (url, at) => {
@@ -702,6 +746,8 @@ function Workbench({ conn }: { conn: Connection }) {
           return now.id ? setFinding("files") : undefined;
         case "new":
           return now.id ? setAsked({}) : undefined;
+        case "chat":
+          return void chat.current();
         case "inbox":
           return here === MAIN ? setPage("inbox") : undefined;
         case "settings":
@@ -735,6 +781,7 @@ function Workbench({ conn }: { conn: Connection }) {
     ...(project
       ? [
           { group: "Do", name: "New agent", icon: <Plus />, keys: shortcut("new"), run: () => setAsked({}) },
+          { group: "Do", name: "New chat", icon: <MessageSquarePlus />, keys: shortcut("chat"), run: () => void newChat() },
           { group: "Do", name: "Open a web page", icon: <Globe />, run: () => setAsked({ page: true }) },
           { group: "Do", name: "Show a phone", icon: <Smartphone />, run: () => setAsked({ phone: true }) },
           ...(here === MAIN
@@ -1055,6 +1102,8 @@ function Workbench({ conn }: { conn: Connection }) {
                   onAsk={onAsk}
                   onShow={focus}
                   onFile={besideAgents}
+                  onChat={onChat}
+                  onNext={onNext}
                   windowed={windowed}
                   seen={shown && tab === "agents"}
                   onFloat={(key) => {

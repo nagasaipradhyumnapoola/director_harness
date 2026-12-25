@@ -218,9 +218,12 @@ async fn launchers(State(s): State<AppState>) -> ApiResult {
             .filter(|a| a.tui.is_some() && allowed.allows_agent(a.id))
             .map(|a| {
                 // Whether it talks in the app, and what it needs for that.
-                let chat = director_agents::chat::speaks(a.id).map(|how| {
-                    json!({"ready": director_agents::chat::program(a).is_some(),
-                           "install": how.install})
+                use director_agents::chat::{Way, speaks, talks, way};
+                let chat = talks(a).then(|| {
+                    let way = way(a);
+                    let own = matches!(way, Some(Way::Speaks(_)));
+                    let install = speaks(a.id).and_then(|s| s.install).filter(|_| !own);
+                    json!({"ready": way.is_some(), "install": install})
                 });
                 json!({"id": a.id, "name": a.name, "installed": interface(a).is_some(),
                        "can": director_agents::choices::offer(&s.0.home, &set, a),
@@ -1291,9 +1294,13 @@ async fn close(
 ) -> ApiResult {
     owned(&s, &id, &terminal)?;
     // Windows may take a moment to end a console.
-    tokio::task::spawn_blocking(move || s.0.terminals.close(&terminal))
-        .await
-        .map_err(ApiError::internal)??;
+    tokio::task::spawn_blocking(move || {
+        s.0.terminals.close(&terminal)?;
+        super::chats::let_go(&s);
+        Ok::<_, director_terminal::TerminalError>(())
+    })
+    .await
+    .map_err(ApiError::internal)??;
     Ok(Json(json!({"closed": true})))
 }
 

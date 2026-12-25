@@ -88,8 +88,30 @@ pub struct AgentOutcome {
     pub session: Option<String>,
 }
 
+/// What a chat wants of a run beyond what any other does.
+#[derive(Debug, Clone, Default)]
+pub struct Extra {
+    /// More options. Where the agent goes on with a session by a command of
+    /// its own, they are that command's.
+    pub args: Vec<String>,
+    /// Instead of the arguments for the permissions.
+    pub permissions: Option<Vec<String>>,
+    /// Starts a new session with all of the one that is gone on with.
+    pub fork: bool,
+    /// What goes to its stdin instead of the prompt.
+    pub stdin: Option<String>,
+}
+
 /// Builds the argument list for a headless run.
 pub fn build_args(spec: &AgentSpec, inv: &AgentInvocation<'_>) -> Result<Vec<String>, AgentError> {
+    build_with(spec, inv, &Extra::default())
+}
+
+pub(crate) fn build_with(
+    spec: &AgentSpec,
+    inv: &AgentInvocation<'_>,
+    extra: &Extra,
+) -> Result<Vec<String>, AgentError> {
     let h = spec.headless.ok_or(AgentError::NoHeadless(spec.id))?;
     let fill = |a: &&str| {
         a.replace("{prompt}", inv.prompt)
@@ -116,7 +138,11 @@ pub fn build_args(spec: &AgentSpec, inv: &AgentInvocation<'_>) -> Result<Vec<Str
         }
         AgentPermissions::ReadOnly => h.review_args,
     };
-    args.extend(perm.iter().map(|s| (*s).to_owned()));
+    match &extra.permissions {
+        Some(instead) => args.extend(instead.iter().cloned()),
+        None => args.extend(perm.iter().map(|s| (*s).to_owned())),
+    }
+    let mut more = extra.args.clone();
     if let Some(id) = inv.resume {
         if !can_resume(spec.id) || !valid_session(id) {
             return Err(AgentError::NoResume(spec.id));
@@ -125,11 +151,17 @@ pub fn build_args(spec: &AgentSpec, inv: &AgentInvocation<'_>) -> Result<Vec<Str
             // A subcommand after the options of `exec`, which keep the
             // sandbox; its own `-` reads the prompt from stdin.
             args.retain(|a| a != "-");
-            args.extend(["resume", id, "-"].map(str::to_owned));
+            args.push(if extra.fork { "fork" } else { "resume" }.to_owned());
+            args.append(&mut more);
+            args.extend([id, "-"].map(str::to_owned));
         } else {
             args.extend(["--resume", id].map(str::to_owned));
+            if extra.fork {
+                args.push("--fork-session".to_owned());
+            }
         }
     }
+    args.append(&mut more);
     Ok(args)
 }
 
@@ -151,9 +183,24 @@ pub async fn run(
     inv: &AgentInvocation<'_>,
     lines: mpsc::UnboundedSender<AgentLine>,
 ) -> Result<AgentOutcome, AgentError> {
+    let never = std::future::pending();
+    run_until(spec, exe, cwd, inv, &Extra::default(), lines, never).await
+}
+
+/// Like [`run`], and its process tree is killed as well once `stop` is
+/// ready: the outcome is that of one that took too long.
+pub async fn run_until(
+    spec: &AgentSpec,
+    exe: &Path,
+    cwd: &Path,
+    inv: &AgentInvocation<'_>,
+    extra: &Extra,
+    lines: mpsc::UnboundedSender<AgentLine>,
+    stop: impl Future<Output = ()>,
+) -> Result<AgentOutcome, AgentError> {
     managed::check_agent(spec.id, inv.permissions == AgentPermissions::Full)
         .map_err(AgentError::Managed)?;
-    let mut args = build_args(spec, inv)?;
+    let mut args = build_with(spec, inv, extra)?;
     // Some read the servers from a file. It names variables, holds no
     // values, and the guard removes it when the run ends.
     let mut given = crate::mcp::Handed::default();
@@ -204,7 +251,8 @@ pub async fn run(
     let stdout = child.stdout.take();
     let mut stderr = child.stderr.take();
     let stdin = child.stdin.take();
-    let prompt = inv.prompt.as_bytes().to_vec();
+    let prompt = extra.stdin.as_deref().unwrap_or(inv.prompt);
+    let prompt = prompt.as_bytes().to_vec();
 
     let mut acc = Accumulator::new(output);
     let work = async {
@@ -240,12 +288,16 @@ pub async fn run(
         (status, err)
     };
 
-    match tokio::time::timeout(inv.timeout, work).await {
-        Ok((status, err)) => {
+    let ended = tokio::select! {
+        r = tokio::time::timeout(inv.timeout, work) => r.ok(),
+        () = stop => None,
+    };
+    match ended {
+        Some((status, err)) => {
             let status = status.map_err(|e| AgentError::Spawn(spec.id, e.to_string()))?;
             Ok(acc.finish(status.code(), false, &err))
         }
-        Err(_) => {
+        None => {
             if let Some(pid) = pid {
                 director_tools::kill_tree(pid).await;
             }

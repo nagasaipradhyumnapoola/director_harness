@@ -353,6 +353,29 @@ impl Talk {
         self.settle();
     }
 
+    /// Goes on as another chat, after the agent had the conversation in its
+    /// own terminal. An agent that `retells` it says itself what was said.
+    #[must_use]
+    pub fn back(mut self, about: About, retells: bool) -> Self {
+        if retells {
+            let mut t = Self::new(about);
+            t.head.title = self.head.title;
+            t.head.session = self.head.session;
+            t.chosen = self.chosen;
+            t.queue = self.queue;
+            return t;
+        }
+        self.head.at = about.started_at;
+        self.head.about = about;
+        self.head.asks.clear();
+        self.settle();
+        self.notice(
+            "It was in its terminal in between, and remembers what was said there. That is not shown here.",
+            false,
+        );
+        self
+    }
+
     /// The same conversation once more, which goes its own way from here.
     pub(super) fn branch(&self, about: About) -> Self {
         let mut t = self.clone();
@@ -480,7 +503,17 @@ impl Talk {
                     s.now = u["currentModeId"].clone();
                 }
             }
-            "config_option_update" => self.settings_from(u),
+            "config_option_update" => {
+                self.settings_from(u);
+                // It left a mode by itself, such as its planning.
+                for s in &self.head.settings {
+                    if s.category.as_deref() == Some("mode")
+                        && let Some(v) = self.chosen.get_mut(&s.id)
+                    {
+                        v.clone_from(&s.now);
+                    }
+                }
+            }
             "session_info_update" => {
                 if let Some(t) = text(&u["title"]) {
                     self.head.title = Some(cut(&t, 200).into_owned());

@@ -60,6 +60,11 @@ harness = false
 name = "workspace_machines"
 harness = false
 
+# It stands in for agents that are started with options.
+[[test]]
+name = "chat_for"
+harness = false
+
 [[test]]
 name = "windows_host"
 harness = false

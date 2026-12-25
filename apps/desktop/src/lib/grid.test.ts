@@ -7,6 +7,7 @@ import {
   type Layout,
   asTab,
   dropped,
+  inPlaceOf,
   filesOf,
   pagesOf,
   pagesTogether,
@@ -303,6 +304,20 @@ describe("tiles that share a place", () => {
     expect(look(l)).toEqual(["a:a", "bd:d", "c:c"]);
     expect(look(drop(l, "b", true, "a", true))).toEqual(["abd:b", "c:c"]);
     expect(look(asTab(l, "file:b", "file:c"))).toEqual(["a:a", "bdc:c"]);
+  });
+
+  it("gives its place to what goes on with it", () => {
+    const next = [...tiles, tiles[0]!];
+    const see = (l: Layout) => {
+      const x = inPlaceOf(l, arrange(tiles, l.order), "file:b", "file:x");
+      const all = next.map((t, i) => (i === tiles.length ? { ...t, key: "file:x" } : t)).filter((t) => t.key !== "file:b");
+      return slotsOf(arrange(all as Tile[], x.order), x).map((s) => `${s.tiles.map((t) => t.key.slice(5)).join("")}:${s.key.slice(5)}`);
+    };
+    const [first, ...rest] = tiles.map((t) => t.key.slice(5)).filter((k) => k !== "b");
+    // Nobody moved it, and still it stays where it is.
+    expect(see(EMPTY)).toEqual([`${first}:${first}`, "x:x", ...rest.map((k) => `${k}:${k}`)]);
+    const l = { ...EMPTY, order: k("c", "b", "a"), tabs: [k("b", "a")], front: k("b") };
+    expect(see(l).slice(0, 2)).toEqual(["c:c", "xa:x"]);
   });
 
   it("moves whole, and gives one tab away", () => {

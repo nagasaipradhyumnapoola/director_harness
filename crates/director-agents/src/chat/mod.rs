@@ -6,6 +6,7 @@
 //! wait in a queue while it works. What it wants to do beyond what the user
 //! allowed is asked, and it waits for the answer.
 
+pub mod bridge;
 mod past;
 mod start;
 mod talk;
@@ -24,7 +25,7 @@ use tokio::io::AsyncReadExt;
 use tokio::sync::{Notify, watch};
 
 pub use past::{Past, past};
-pub use start::{Speaks, program, speaks};
+pub use start::{Speaks, Way, speaks, talks, way};
 pub use talk::{
     About, Answer, Ask, Can, Command, Diff, Entry, Field, Head, Image, Kept, Login, Message,
     Setting, Status, Step, Talk,
@@ -54,6 +55,9 @@ pub struct Launch {
     pub args: Vec<String>,
     pub env: Vec<(String, OsString)>,
     pub servers: BTreeMap<String, McpServer>,
+    /// It is Director's own [`bridge`], which is told more than others and
+    /// says which session the agent has.
+    pub bridged: bool,
 }
 
 pub type Launcher = Box<dyn Fn(&About) -> Result<Launch, String> + Send + Sync>;
@@ -75,6 +79,7 @@ struct Link {
     peer: Peer,
     pid: Option<u32>,
     session: String,
+    bridged: bool,
 }
 
 #[derive(Default)]
@@ -692,12 +697,18 @@ impl Chat {
                 peer: peer.clone(),
                 pid,
                 session: String::new(),
+                bridged: l.bridged,
             });
         });
         let r = self.greet(&peer, &l, &folder).await;
         self.with(|_, n| n.link = None);
         match r {
-            Ok(session) => Ok(Link { peer, pid, session }),
+            Ok(session) => Ok(Link {
+                peer,
+                pid,
+                session,
+                bridged: l.bridged,
+            }),
             Err(t) => {
                 if let Some(pid) = pid {
                     director_tools::kill_tree(pid).await;
@@ -834,8 +845,13 @@ impl Chat {
                 let text = "It goes on from before, and remembers what was said. It does not say it again here.";
                 t.notice(text, false);
             }
-            t.head.session = Some(session.clone());
-            t.from = None;
+            if l.bridged {
+                // The agent has none before the first message.
+                t.head.session.clone_from(&earlier);
+            } else {
+                t.head.session = Some(session.clone());
+                t.from = None;
+            }
             t.settings_from(&v);
             t.chosen.clone()
         });
@@ -864,6 +880,10 @@ impl Chat {
                 return None;
             }
             let m = t.queue.remove(0);
+            let also = l.bridged.then(|| {
+                json!({"director": {"permissions": t.head.about.permissions,
+                                    "said": t.told(bridge::SAID)}})
+            });
             t.push(Entry::User {
                 text: m.text.clone(),
                 files: m.files.clone(),
@@ -879,9 +899,9 @@ impl Chat {
             t.head.problem = None;
             t.head.plan.clear();
             n.steer = false;
-            Some((l, m))
+            Some((l, m, also))
         });
-        let Some((l, m)) = next else {
+        let Some((l, m, also)) = next else {
             return self.rest_status();
         };
         let folder = self.state().talk.head.about.folder.clone();
@@ -894,7 +914,10 @@ impl Chat {
                 .iter()
                 .map(|i| json!({"type": "image", "mimeType": i.mime, "data": i.data})),
         );
-        let p = json!({"sessionId": l.session, "prompt": prompt});
+        let mut p = json!({"sessionId": l.session, "prompt": prompt});
+        if let Some(also) = also {
+            p["_meta"] = also;
+        }
         let r = l.peer.call("session/prompt", p).await;
         if matches!(&r, Err(f) if f.is_gone()) {
             self.end().await;
@@ -1049,6 +1072,13 @@ impl Ear for Hearing {
                 // Another session is one that a subagent has.
                 let ours = n.link.as_ref().map_or("", |l| l.session.as_str());
                 if ours.is_empty() || p["sessionId"] == ours {
+                    let its = &p["update"]["_meta"]["director"]["session"];
+                    if n.link.as_ref().is_some_and(|l| l.bridged)
+                        && let Some(id) = its.as_str().filter(|i| crate::valid_session(i))
+                    {
+                        t.head.session = Some(id.to_owned());
+                        t.from = None;
+                    }
                     let known = n.replays.unwrap_or(false);
                     t.update(&p["update"], n.replays.is_some(), known);
                 }
