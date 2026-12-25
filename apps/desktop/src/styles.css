@@ -25,8 +25,8 @@
   --color-danger: #f87171;
   --color-info: #3b82f6;
 
-  --font-sans: "Geist Variable", ui-sans-serif, system-ui, sans-serif;
-  --font-mono: "Geist Mono Variable", ui-monospace, monospace;
+  --font-sans: "Geist Variable", var(--letters, ui-sans-serif), system-ui, sans-serif;
+  --font-mono: "Geist Mono Variable", ui-monospace, var(--letters, monospace), monospace;
 
   --radius-control: 8px;
   --radius-card: 12px;
@@ -40,6 +40,13 @@ body,
 #root {
   height: 100%;
 }
+
+/* Geist has none of these letters, and the font a system falls back to may be
+   one of its oldest. */
+:lang(zh-Hans) { --letters: "Microsoft YaHei UI", "PingFang SC", "Noto Sans CJK SC", "Noto Sans SC"; }
+:lang(zh-Hant) { --letters: "Microsoft JhengHei UI", "PingFang TC", "Noto Sans CJK TC", "Noto Sans TC"; }
+:lang(ja) { --letters: "Yu Gothic UI", "Hiragino Sans", "Noto Sans CJK JP", "Noto Sans JP"; }
+:lang(ko) { --letters: "Malgun Gothic", "Apple SD Gothic Neo", "Noto Sans CJK KR", "Noto Sans KR"; }
 
 body {
   margin: 0;

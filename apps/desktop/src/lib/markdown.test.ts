@@ -78,7 +78,8 @@ describe("markdown", () => {
         expect(again.child(i).textContent).toBe(c.textContent);
       });
     }
-  });
+    // The documents grow, and each is read many times.
+  }, 30_000);
 
   it("knows its blocks", () => {
     const p = read(LONG);

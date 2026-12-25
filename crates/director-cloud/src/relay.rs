@@ -590,6 +590,20 @@ const PUSH_JS: &str = include_str!("app/push.js");
 const LIVE_JS: &str = include_str!("app/live.js");
 const WORK_JS: &str = include_str!("app/work.js");
 const WEB_JS: &str = include_str!("app/web.js");
+const SAY_JS: &str = include_str!("app/say.js");
+/// The words of the page in other languages.
+const SAY: [(&str, &str); 10] = [
+    ("zh-Hans.json", include_str!("app/say/zh-Hans.json")),
+    ("zh-Hant.json", include_str!("app/say/zh-Hant.json")),
+    ("ko.json", include_str!("app/say/ko.json")),
+    ("ja.json", include_str!("app/say/ja.json")),
+    ("es.json", include_str!("app/say/es.json")),
+    ("fr.json", include_str!("app/say/fr.json")),
+    ("pt-BR.json", include_str!("app/say/pt-BR.json")),
+    ("ru.json", include_str!("app/say/ru.json")),
+    ("tr.json", include_str!("app/say/tr.json")),
+    ("de.json", include_str!("app/say/de.json")),
+];
 /// The terminal of the desktop app, xterm.js 6.0.0 (MIT, see its folder).
 const XTERM_JS: &str = include_str!("app/vendor/xterm.js");
 const XTERM_CSS: &str = include_str!("app/vendor/xterm.css");
@@ -664,6 +678,19 @@ pub fn router(relay: Arc<Relay>) -> Router {
         .route(
             "/web.js",
             get(|| async { asset(WEB_JS, "text/javascript; charset=utf-8") }),
+        )
+        .route(
+            "/say.js",
+            get(|| async { asset(SAY_JS, "text/javascript; charset=utf-8") }),
+        )
+        .route(
+            "/say/{language}",
+            get(
+                async |UrlPath(l): UrlPath<String>| match SAY.iter().find(|(tag, _)| *tag == l) {
+                    Some((_, words)) => asset(words, "application/json"),
+                    None => StatusCode::NOT_FOUND.into_response(),
+                },
+            ),
         )
         .route(
             "/xterm.js",

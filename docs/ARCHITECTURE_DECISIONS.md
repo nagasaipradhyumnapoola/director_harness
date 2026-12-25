@@ -860,7 +860,7 @@ Format: context → decision → consequences. Status `accepted` unless noted. D
   - **What the program goes by is left alone.** Values that are compared, class names, addresses, commands and prompts for agents are not texts. The built source is checked by TypeScript once more, which finds a value that was taken for a text.
   - **A gap fails the tests.** Each language must have every text and no other, with the same places in it. What is the same everywhere, such as names and code, is in a list of its own.
   - **It follows the computer**, or is chosen in the settings; every window starts again with it. That is refused while files are not saved.
-- **Consequences:** There is English and Spanish. The Spanish was written by the model that wrote the app, and nobody who speaks it has read it yet. What Director's server, the command line, agents and other programs say stays in English, and so does the page for phones. Another language is one file.
+- **Consequences:** There are English and ten more: Spanish, German, French, Japanese, Korean, Brazilian Portuguese, Russian, Turkish, and Chinese in simplified and traditional characters. They were written by the model that wrote the app, and nobody who speaks them has read them yet; the traditional Chinese was made from the simplified. The page for phones has the same languages. It is served as it is written, so it looks its texts up while it runs, and a test finds one that is not looked up. What Director's server, the command line, agents, other programs and notifications say stays in English. Another language is one file for the app and one for the phone.
 
 ## ADR-081 The built-in browser is the user's own Chromium without its window
 
@@ -873,7 +873,7 @@ Format: context → decision → consequences. Status `accepted` unless noted. D
   - **Through a machine:** `director host proxy` opens a SOCKS proxy of `ssh` that lives as long as somebody holds its input. A browser of its own goes through it, so that `localhost` is that machine's and its cookies stay apart.
   - **Sleep:** a tab nobody looks at for four hours gives its memory back and comes again where it was.
   - **Cookies come from a file the user exported.** Director does not read the stores of other browsers: that would need their keys, and the same code would serve somebody who should not have them.
-- **Consequences:** The debugging port has no password; programs that run as the user could use it, as they could read the browser's folder. `navigator.webdriver` stays true, so some sites refuse to sign a user in. Extensions, the password manager, passkeys and choosing a file for a page do not work: they need the browser's own window. A site that needs them is opened in the user's own browser from the menu of the tile. Sound is off. A picture every few milliseconds costs more than a web view would, so only tiles that can be seen get one.
+- **Consequences:** The debugging port has no password; programs that run as the user could use it, as they could read the browser's folder. `navigator.webdriver` stays true, so some sites refuse to sign a user in. Extensions, the password manager and passkeys need a window, which ADR-091 gives them. Choosing a file for a page works only there too. Sound is off. A picture every few milliseconds costs more than a web view would, so only tiles that can be seen get one.
 
 ## ADR-082 Other apps: read by their accessible names, allowed one by one
 
@@ -974,3 +974,13 @@ Format: context → decision → consequences. Status `accepted` unless noted. D
   - **Phone size is a choice that is seen.** A page opened on the phone has the phone's size; one that was open keeps its own until the user switches. On the computer its tile shows that size and can change it back.
   - **The account alone.** A phone may choose which of the existing accounts an agent starts as, and sees how much of each one's limits is gone. How much an agent may do without asking, and signing in to an account, stay on the computer.
 - **Consequences:** Pages of the project are on the phone with whatever they are signed in to. Files that a page gives, its console, and profiles are not. A choice of account holds for the computer too, for the next start; what runs goes on as it is.
+
+## ADR-091 What needs a window gets one, and the profile comes back
+
+- **Date:** 2026-12-25. **Context:** what was left of row O-E03. Extensions, saved passwords and passkeys belong to a browser with a window, and the built-in browser has none (ADR-081).
+- **Decision:**
+  - **The same profile, in the same browser, with a window.** From the menu of a page the user opens its profile in a window on the computer Director runs on. The pages of that profile sleep meanwhile, since two browsers cannot have one profile, and go on in their tiles when the window is closed, with what the window kept.
+  - **Nothing drives the window.** It is started without a debugging port, so neither Director nor an agent sees it or what is typed there, and a site finds an ordinary browser. An agent that wants the profile is told that it is in a window. No command opens one, and a paired phone cannot.
+  - **A page that asks for a passkey says so.** Without a window nobody could answer it, and the page would only seem to do nothing. A small script in the page notes the question, and the tile offers the window.
+  - **Closing is asked, then done.** The app closes the window as its user would, so that the browser writes down what it has, and ends it only when it does not follow. It closes with Director too.
+- **Consequences:** What was typed into the resting pages and not sent is lost, which the app says before. A site that keeps a sign-in only until the browser closes asks again. On a Mac a browser goes on without a window, so the button in the tile ends it. Passwords saved in the window are kept as the cookies are (`--password-store=basic`): safe from other people of the computer, not from programs that run as the user. Touch ID and the keychain of a Mac are not reached for the same reason; a security key or a phone is. A computer without a screen cannot open one. Tested with real windows on GitHub's Windows, macOS and Linux (workflow `browser-window`); no store was visited and no real passkey used.

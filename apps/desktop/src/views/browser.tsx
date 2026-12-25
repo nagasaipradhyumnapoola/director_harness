@@ -1,4 +1,5 @@
 import {
+  AppWindow,
   ArrowLeft,
   ArrowRight,
   Camera,
@@ -88,6 +89,7 @@ export function BrowserTile({ tile, frame }: { tile: Extract<Tile, { kind: "web"
   const [notes, setNotes] = useState<WebNote[]>([]);
   const [zoom, setZoom] = useState(1);
   const [cookies, setCookies] = useState(false);
+  const [asking, setAsking] = useState(false);
   const act = useCallback(
     <T,>(what: WebDo) => client.web<T>(project.id, t.id, what),
     [client, project.id, t.id],
@@ -102,7 +104,7 @@ export function BrowserTile({ tile, frame }: { tile: Extract<Tile, { kind: "web"
   /** Does something and shows what came of it. */
   const go = useCallback((what: WebDo) => void act(what).then(g.refresh, g.fail), [act, g.refresh, g.fail]);
   // Not shown, nobody draws it, and it can fall asleep.
-  const live = frame.seen && !rested && (!t.asleep || frame.active);
+  const live = frame.seen && !rested && !t.window && (!t.asleep || frame.active);
   // One put to sleep while it is shown rests until the user wants it. One
   // that an agent woke is shown again.
   const slept = useRef(t.asleep);
@@ -110,6 +112,12 @@ export function BrowserTile({ tile, frame }: { tile: Extract<Tile, { kind: "web"
     if (slept.current !== t.asleep) setRested(t.asleep && live);
     slept.current = t.asleep;
   }, [t.asleep, live]);
+  // Back from its window it goes on where it is looked at.
+  const away = useRef(t.window);
+  useEffect(() => {
+    if (away.current && !t.window) setRested(false);
+    away.current = t.window;
+  }, [t.window]);
   const name = pageName(t);
   const file = name.replace(/[^\p{L}\p{N}.-]+/gu, "-").slice(0, 60) || "page";
   const where = [t.place, t.via && `through ${t.via}`, t.profile !== "default" && t.profile].filter(Boolean).join(" · ");
@@ -134,7 +142,7 @@ export function BrowserTile({ tile, frame }: { tile: Extract<Tile, { kind: "web"
       frame={frame}
       tone={t.question ? "warning" : t.failed ? "danger" : t.loading ? "thinking" : t.asleep ? "idle" : "success"}
       title={name}
-      verb={t.asleep ? "Asleep" : where || undefined}
+      verb={t.window ? "In a window" : t.asleep ? "Asleep" : where || undefined}
       asks={t.question ? "The page asks something" : undefined}
       close={{ label: "Close the page", run: () => go({ do: "close" }) }}
       menu={
@@ -142,6 +150,11 @@ export function BrowserTile({ tile, frame }: { tile: Extract<Tile, { kind: "web"
           <DropdownMenuItem disabled={!/^https?:/.test(t.url)} onSelect={() => void openPage(client, t.url).catch(g.fail)}>
             <ExternalLink /> Open in your own browser
           </DropdownMenuItem>
+          {!t.window && (
+            <DropdownMenuItem onSelect={() => setAsking(true)}>
+              <AppWindow /> Go on in a window
+            </DropdownMenuItem>
+          )}
           <DropdownMenuItem
             onSelect={() =>
               void act<{ png: string }>({ do: "picture", whole: true }).then(
@@ -282,6 +295,8 @@ export function BrowserTile({ tile, frame }: { tile: Extract<Tile, { kind: "web"
               setNotes((all) => [...all, { id: (all.at(-1)?.id ?? 0) + 1, picked, text: "" }].slice(-20))
             }
           />
+        ) : t.window ? (
+          <InWindow onBack={() => client.webWindow(project.id, t.id, false).then(g.refresh, g.fail)} />
         ) : (
           t.asleep && (
             <button
@@ -297,6 +312,14 @@ export function BrowserTile({ tile, frame }: { tile: Extract<Tile, { kind: "web"
           )
         )}
         {t.question && <Asked key={t.question.text} question={t.question} onAnswer={(yes, text) => go({ do: "answer", yes, text })} />}
+        {t.passkey && !t.question && !t.window && (
+          <div role="alert" className="absolute inset-x-3 top-3 flex items-center gap-3 rounded-[10px] border border-line bg-surface-2 p-3 text-[13px] text-text-2">
+            <span className="min-w-0 flex-1">This page asks for a passkey. That needs a window.</span>
+            <Button size="sm" onClick={() => setAsking(true)}>
+              Go on in a window
+            </Button>
+          </div>
+        )}
         {t.failed && !t.question && (
           <div role="alert" className="absolute inset-x-3 top-3 rounded-[10px] border border-line bg-surface-2 p-3 text-[13px] text-text-2">
             {t.failed}
@@ -306,8 +329,81 @@ export function BrowserTile({ tile, frame }: { tile: Extract<Tile, { kind: "web"
       {notes.length > 0 && <Notes tab={t} notes={notes} onNotes={setNotes} onDone={() => setPicking(false)} />}
       {panel && <PanelView panel={panel} onPanel={setPanel} tab={t} act={act} />}
       </div>
+      {asking && (
+        <WindowDialog
+          onOpen={() => client.webWindow(project.id, t.id, true).then(g.refresh)}
+          onClose={() => setAsking(false)}
+        />
+      )}
       {cookies && <ProfilesDialog client={client} project={project.id} onClose={() => setCookies(false)} />}
     </TileFrame>
+  );
+}
+
+/** In place of a page whose profile is in a window. */
+function InWindow({ onBack }: { onBack: () => Promise<unknown> }) {
+  const [busy, setBusy] = useState(false);
+  return (
+    <div className="grid h-full place-items-center p-4">
+      <div className="flex max-w-[320px] flex-col items-center gap-3 text-center text-[13px] text-text-2">
+        <AppWindow className="size-5 text-text-3" />
+        <p>This profile is open in a window. Close it when you are done, and the page goes on here.</p>
+        <Button
+          size="sm"
+          variant="ghost"
+          disabled={busy}
+          onClick={() => {
+            setBusy(true);
+            void onBack().finally(() => setBusy(false));
+          }}
+        >
+          Close the window
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/** Before the pages of a profile go into a window. */
+function WindowDialog({ onOpen, onClose }: { onOpen: () => Promise<unknown>; onClose: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [bad, setBad] = useState("");
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="w-[min(440px,92vw)]">
+        <DialogTitle>Go on in a window</DialogTitle>
+        <DialogDescription>
+          Extensions, saved passwords and passkeys need a window of the browser. It opens on the computer Director runs on.
+        </DialogDescription>
+        <p className="text-[13px] text-text-2">
+          All pages of this profile rest until you close it. What you typed into them and did not send is lost. Agents cannot see
+          the window.
+        </p>
+        {bad && (
+          <p role="alert" className="text-[12px] text-danger">
+            {bad}
+          </p>
+        )}
+        <div className="flex justify-end gap-2">
+          <Button variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button
+            disabled={busy}
+            onClick={() => {
+              setBusy(true);
+              setBad("");
+              onOpen().then(onClose, (e: Error) => {
+                setBad(e.message);
+                setBusy(false);
+              });
+            }}
+          >
+            Open the window
+          </Button>
+        </div>
+      </DialogContent>
+    </Dialog>
   );
 }
 

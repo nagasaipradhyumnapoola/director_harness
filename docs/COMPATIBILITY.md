@@ -60,6 +60,8 @@ Every agent CLI in Orca's catalogue is in the registry (`director agents`), 46 l
 |---|---|
 | Terminal: PowerShell, cmd, bash, zsh through a pseudo-terminal | Tested on Windows and Linux |
 | Built-in browser: Chrome, Edge, Brave or Chromium of the computer | Tested with Chrome and Edge on Windows, and with what GitHub's Linux and macOS machines have |
+| A profile of it in a window (extensions, saved passwords, passkeys) | A real window on each system, in the workflow `browser-window`. A real passkey and an extension from a store: not checked |
+| Languages: English, Spanish, German, French, Japanese, Korean, Brazilian Portuguese, Russian, Turkish, Chinese (simplified, traditional) | Every text is there and fits its place, in the app and on the page for phones. Written by a model; nobody who speaks them has read them yet |
 | Other apps: UI Automation (Windows), accessibility (macOS), AT-SPI (Linux with X11) | A real window on each, in the workflow `other-apps`. Wayland: names only, not checked |
 | Phones: Android emulator, iOS simulator | Android 14 and the simulator of GitHub's Xcode, in the same workflow. A real phone on a cable: not checked |
 

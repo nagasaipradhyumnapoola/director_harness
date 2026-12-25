@@ -195,6 +195,10 @@ async fn devices_share_a_project_through_the_relay() {
         "/app.js",
         "/seal.js",
         "/push.js",
+        "/live.js",
+        "/work.js",
+        "/web.js",
+        "/say.js",
         "/sw.js",
         "/icon.svg",
         "/manifest.webmanifest",
@@ -209,6 +213,16 @@ async fn devices_share_a_project_through_the_relay() {
                 .is_success()
         );
     }
+    // Its words in the language of the phone, and nothing that is no language.
+    let say = |l: &str| http.get(format!("{base}/say/{l}.json")).send();
+    let words: std::collections::BTreeMap<String, String> = say("pt-BR")
+        .await
+        .expect("words")
+        .json()
+        .await
+        .expect("json");
+    assert_eq!(words["Terminals"], "Terminais");
+    assert_eq!(say("xx").await.expect("none").status(), 404);
 }
 
 /// The phone's sealer (WebCrypto, in seal.js) and the Rust one agree.

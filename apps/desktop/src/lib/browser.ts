@@ -22,6 +22,10 @@ export type WebTab = {
   forward: boolean;
   question: { kind: string; text: string } | null;
   failed: string | null;
+  /** It asked for a passkey, which a picture of a page cannot give. */
+  passkey: boolean;
+  /** Its profile is open in a window of its own; it rests until then. */
+  window: boolean;
 };
 export type WebFile = {
   id: string;

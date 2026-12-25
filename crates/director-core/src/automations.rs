@@ -76,9 +76,6 @@ pub struct Automation {
     pub history: Vec<Outcome>,
 }
 
-/// Two runs that end at once each change the file, one after the other.
-static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 const fn default_grace() -> u32 {
     60
 }
@@ -200,6 +197,38 @@ pub fn load(state: &Path) -> Result<Vec<Automation>, String> {
     }
 }
 
+/// Keeps all others, in this program and in others, from changing the file:
+/// the server notes how runs went while the user or a command edits. It is
+/// let go when the value is dropped, so not over anything that takes long.
+#[must_use = "it is let go when it is dropped"]
+pub struct Held {
+    _file: std::fs::File,
+}
+
+/// Waits for a turn. Whoever has it loads what there is then, and saves.
+pub fn hold(state: &Path) -> Result<Held, String> {
+    std::fs::create_dir_all(state).map_err(|e| e.to_string())?;
+    let at = state.join("automations.lock");
+    let f = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&at)
+        .map_err(|e| format!("{}: {e}", at.display()))?;
+    f.lock().map_err(|e| format!("{}: {e}", at.display()))?;
+    Ok(Held { _file: f })
+}
+
+/// Changes what there is, in one turn.
+pub fn change<T>(state: &Path, f: impl FnOnce(&mut Vec<Automation>) -> T) -> Result<T, String> {
+    let _held = hold(state)?;
+    let mut all = load(state)?;
+    let r = f(&mut all);
+    save(state, &all)?;
+    Ok(r)
+}
+
+/// Writes them all; whoever changes some has a turn from [`hold`].
 pub fn save(state: &Path, all: &[Automation]) -> Result<(), String> {
     std::fs::create_dir_all(state).map_err(|e| e.to_string())?;
     let tmp = state.join(format!("{FILE}.tmp"));
@@ -218,7 +247,7 @@ pub fn record(
     window: DateTime<Utc>,
     outcome: Outcome,
 ) -> Result<(), String> {
-    let _one = ONE.lock().map_err(|e| e.to_string())?;
+    let _held = hold(state)?;
     let mut all = load(state)?;
     let a = all
         .iter_mut()
@@ -237,7 +266,7 @@ pub fn record(
 /// Remembers the mails and events an automation runs for now, so that it does
 /// so once.
 pub fn notice(state: &Path, name: &str, ids: Vec<String>) -> Result<(), String> {
-    let _one = ONE.lock().map_err(|e| e.to_string())?;
+    let _held = hold(state)?;
     let mut all = load(state)?;
     let a = all
         .iter_mut()
@@ -252,7 +281,7 @@ pub fn notice(state: &Path, name: &str, ids: Vec<String>) -> Result<(), String> 
 /// Records how the run `run_id` ended. A session that did not work out is
 /// not gone on with.
 pub fn finish(state: &Path, name: &str, run_id: &str, end: RunEnd) -> Result<(), String> {
-    let _one = ONE.lock().map_err(|e| e.to_string())?;
+    let _held = hold(state)?;
     let mut all = load(state)?;
     let Some(a) = all.iter_mut().find(|a| a.name == name) else {
         return Ok(());
@@ -271,6 +300,31 @@ pub fn finish(state: &Path, name: &str, run_id: &str, end: RunEnd) -> Result<(),
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn those_who_change_it_at_once_all_count() {
+        let d = tempfile::tempdir().expect("dir");
+        let one = |name: String| -> Automation {
+            serde_json::from_value(serde_json::json!({
+                "name": name, "schedule": "daily 09:00", "enabled": true, "created_at": Utc::now(),
+            }))
+            .expect("an automation")
+        };
+        save(d.path(), &[one("first".into())]).expect("save");
+        std::thread::scope(|s| {
+            for t in 0..6 {
+                let (state, one) = (d.path(), &one);
+                s.spawn(move || {
+                    for i in 0..10 {
+                        change(state, |all| all.push(one(format!("a-{t}-{i}")))).expect("change");
+                        notice(state, "first", vec![format!("{t}-{i}")]).expect("notice");
+                    }
+                });
+            }
+        });
+        let all = load(d.path()).expect("load");
+        assert_eq!((all.len(), all[0].seen.len()), (61, 60));
+    }
 
     fn at(s: &str) -> DateTime<Utc> {
         chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M")

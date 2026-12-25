@@ -77,6 +77,7 @@ async fn save(
     Json(b): Json<NewAutomation>,
 ) -> ApiResult {
     let p = project(&s, &id)?;
+    let held = automations::hold(&p.state_dir).map_err(ApiError::internal)?;
     let mut all = automations::load(&p.state_dir).map_err(ApiError::internal)?;
     let old = all.iter().position(|a| a.name == b.name);
     let now = Utc::now();
@@ -128,6 +129,7 @@ async fn save(
         None => all.push(a),
     }
     automations::save(&p.state_dir, &all).map_err(ApiError::internal)?;
+    drop(held);
     s.0.watching.notify_one();
     Ok(Json(v))
 }
@@ -137,14 +139,14 @@ async fn remove(
     UrlPath((id, name)): UrlPath<(String, String)>,
 ) -> ApiResult {
     let p = project(&s, &id)?;
-    let mut all = automations::load(&p.state_dir).map_err(ApiError::internal)?;
-    let i = all
-        .iter()
-        .position(|a| a.name == name)
+    let mut a = automations::load(&p.state_dir)
+        .map_err(ApiError::internal)?
+        .into_iter()
+        .find(|a| a.name == name)
         .ok_or_else(|| ApiError::missing(format!("no automation `{name}`")))?;
-    super::channels::forget_hook(&s, &p, &mut all[i]).await?;
-    all.remove(i);
-    automations::save(&p.state_dir, &all).map_err(ApiError::internal)?;
+    super::channels::forget_hook(&s, &p, &mut a).await?;
+    automations::change(&p.state_dir, |all| all.retain(|a| a.name != name))
+        .map_err(ApiError::internal)?;
     Ok(Json(json!({ "removed": name })))
 }
 

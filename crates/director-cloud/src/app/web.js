@@ -2,6 +2,8 @@
 // what a finger does to it. The page runs on the computer; the phone gets
 // pictures alone, so nothing of a page ever runs here.
 
+import { tr } from "./say.js";
+
 /** Where on the page a point of its picture is. */
 export function spot(at, box, size) {
   const part = (v, from, len, all) => Math.min(all, Math.max(0, ((v - from) * all) / (len || 1)));
@@ -29,7 +31,7 @@ export function pinched(old, before, now, frame) {
 /** What a page is called in a list. */
 export function named(t) {
   if (t.title.trim()) return t.title.trim();
-  if (t.url === "about:blank") return "New page";
+  if (t.url === "about:blank") return tr("New page");
   try {
     return new URL(t.url).host || t.url;
   } catch {
@@ -57,7 +59,7 @@ export function page(kit, t, { small = false } = {}) {
   let line = null;
 
   const img = el("img", "page");
-  img.alt = "The page";
+  img.alt = tr("The page");
   img.draggable = false;
   const stage = el("div", "stage", [img]);
   const asked = el("div");
@@ -132,12 +134,12 @@ export function page(kit, t, { small = false } = {}) {
     b.addEventListener("click", doing(b, async () => (await f(), await refresh())));
     return b;
   };
-  const back = button("←", "Back", () => act({ do: "back" }));
-  const forward = button("→", "Forward", () => act({ do: "forward" }));
-  const again = button("⟳", "Load it again", () => act({ do: "reload" }));
+  const back = button("←", tr("Back"), () => act({ do: "back" }));
+  const forward = button("→", tr("Forward"), () => act({ do: "forward" }));
+  const again = button("⟳", tr("Load it again"), () => act({ do: "reload" }));
   const address = el("input", "mono");
-  address.setAttribute("aria-label", "Address");
-  address.placeholder = "Address, or what to look for";
+  address.setAttribute("aria-label", tr("Address"));
+  address.placeholder = tr("Address, or what to look for");
   address.inputMode = "url";
   address.autocapitalize = "off";
   address.spellcheck = false;
@@ -162,7 +164,7 @@ export function page(kit, t, { small = false } = {}) {
     scale: Math.min(2, window.devicePixelRatio || 1),
   });
   // As the page is on the computer, or as this phone would have it.
-  const size = el("button", "key", "Phone size");
+  const size = el("button", "key", tr("Phone size"));
   size.addEventListener(
     "click",
     doing(size, async () => {
@@ -173,7 +175,7 @@ export function page(kit, t, { small = false } = {}) {
       await refresh();
     }),
   );
-  const close = el("button", "key danger", "Close page");
+  const close = el("button", "key danger", tr("Close page"));
   close.addEventListener(
     "click",
     doing(close, async () => {
@@ -182,11 +184,11 @@ export function page(kit, t, { small = false } = {}) {
     }),
   );
   const text = el("input");
-  text.placeholder = "Type on the page";
-  text.setAttribute("aria-label", "Type on the page");
+  text.placeholder = tr("Type on the page");
+  text.setAttribute("aria-label", tr("Type on the page"));
   text.autocapitalize = "off";
   text.autocomplete = "off";
-  const type = el("button", "primary", "Type");
+  const type = el("button", "primary", tr("Type"));
   type.type = "submit";
   const typing = el("form", "row", [text, type]);
   typing.addEventListener("submit", (e) => {
@@ -213,9 +215,9 @@ export function page(kit, t, { small = false } = {}) {
     if (key === question) return;
     question = key;
     if (!q) return asked.replaceChildren();
-    const words = q.kind === "beforeunload" ? "Leave it? What you typed there may be lost." : q.text;
+    const words = q.kind === "beforeunload" ? tr("Leave it? What you typed there may be lost.") : q.text;
     const say = el("input");
-    say.setAttribute("aria-label", "Your answer");
+    say.setAttribute("aria-label", tr("Your answer"));
     const reply = (name, cls, yes) => {
       const b = el("button", cls, name);
       const what = () => ({ do: "answer", yes, ...(yes && q.kind === "prompt" ? { text: say.value } : {}) });
@@ -224,10 +226,10 @@ export function page(kit, t, { small = false } = {}) {
     };
     asked.replaceChildren(
       el("div", "card ask", [
-        el("div", "label", "The page says"),
+        el("div", "label", tr("The page says")),
         el("div", "said", words),
         q.kind === "prompt" ? say : null,
-        el("div", "answers", [reply("OK", "primary", true), q.kind === "alert" ? null : reply("Cancel", "ghost", false)]),
+        el("div", "answers", [reply(tr("OK"), "primary", true), q.kind === "alert" ? null : reply(tr("Cancel"), "ghost", false)]),
       ]),
     );
   }
@@ -237,7 +239,7 @@ export function page(kit, t, { small = false } = {}) {
     const found = tabs.find((x) => x.id === t.id);
     if (over) return;
     if (!found) {
-      problem.textContent = "The page was closed on the computer.";
+      problem.textContent = tr("The page was closed on the computer.");
       return;
     }
     now = found;
@@ -263,7 +265,7 @@ export function page(kit, t, { small = false } = {}) {
       if (!m.startsWith("{")) img.src = `data:image/jpeg;base64,${m}`;
       else if (JSON.parse(m).error) problem.textContent = JSON.parse(m).error;
     },
-    end: (why) => !over && (problem.textContent = why || "The connection ended."),
+    end: (why) => !over && (problem.textContent = why || tr("The connection ended.")),
   });
   const every = setInterval(() => !document.hidden && refresh().catch(() => {}), 1500);
   const first = small ? act({ do: "size", fixed: true, ...fits() }) : Promise.resolve();
@@ -275,19 +277,19 @@ export async function pages(kit) {
   const { el, doing } = kit;
   const { tabs } = await kit.get("/browser/tabs");
   const rows = tabs.map((t) => {
-    const below = [t.asleep && "asleep", t.question && "needs you", t.place, t.via, t.title.trim() && t.url];
+    const below = [t.asleep && tr("asleep"), t.question && tr("needs you"), t.place, t.via, t.title.trim() && t.url];
     const cls = t.question ? "queued" : t.asleep ? "" : "running";
     return kit.row(cls, named(t), below.filter(Boolean).join(" · "), () => page(kit, t));
   });
   const url = el("input", "mono");
   url.id = "page-address";
-  url.placeholder = "localhost:3000, or what to look for";
-  url.setAttribute("aria-label", "Address");
+  url.placeholder = tr("{0}, or what to look for", "localhost:3000");
+  url.setAttribute("aria-label", tr("Address"));
   url.inputMode = "url";
   url.autocapitalize = "off";
   url.spellcheck = false;
   url.value = document.getElementById("page-address")?.value ?? "";
-  const go = el("button", "primary", "Open");
+  const go = el("button", "primary", tr("Open"));
   go.addEventListener(
     "click",
     doing(go, async () => {
@@ -297,7 +299,7 @@ export async function pages(kit) {
     }),
   );
   return [
-    kit.list(rows, "No pages are open."),
-    el("div", "card form", [el("div", "label", "New page, in the browser on the computer"), url, go]),
+    kit.list(rows, tr("No pages are open.")),
+    el("div", "card form", [el("div", "label", tr("New page, in the browser on the computer")), url, go]),
   ];
 }

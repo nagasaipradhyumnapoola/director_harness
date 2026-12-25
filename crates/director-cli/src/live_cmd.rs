@@ -737,6 +737,8 @@ mod tests {
             ("GET", "~/browser"),
             ("POST", "~/browser/settings"),
             ("GET", "/browser/downloads"),
+            // It opens on the computer, where the phone's owner is not.
+            ("POST", "/browser/tabs/t3/window"),
             ("POST", "~/agents/claude/settings"),
             ("GET", "/../other/files"),
             ("POST", "/chats/.."),

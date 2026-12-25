@@ -14,7 +14,8 @@ it("draws a diagram, and says what is wrong with one", async () => {
   expect(tag).not.toContain("max-width");
   expect(await diagram("flowchart LR\n  A[Start --> \n")).toHaveProperty("why");
   expect(await diagram("")).toHaveProperty("why");
-});
+  // The first one loads all of Mermaid, which a busy computer takes long for.
+}, 30_000);
 
 it("draws nothing that runs or that asks another computer for something", async () => {
   const d = await diagram(

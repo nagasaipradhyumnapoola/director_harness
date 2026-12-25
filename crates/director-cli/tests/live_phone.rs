@@ -253,7 +253,11 @@ async fn a_phone_works_on_this_computer_until_it_is_removed() {
     git(&repo, &["commit", "-q", "-m", "first"]);
     let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("../director-cloud/src/app");
     let live = std::fs::read_to_string(app.join("live.js")).expect("live.js");
-    std::fs::write(js.join("live.mjs"), live.replace("./seal.js", "./seal.mjs")).expect("copy");
+    let live = live
+        .replace("./seal.js", "./seal.mjs")
+        .replace("./say.js", "./say.mjs");
+    std::fs::write(js.join("live.mjs"), live).expect("copy");
+    std::fs::copy(app.join("say.js"), js.join("say.mjs")).expect("copy");
     std::fs::copy(app.join("seal.js"), js.join("seal.mjs")).expect("copy");
     std::fs::write(js.join("phone.mjs"), PHONE).expect("script");
     std::fs::write(js.join("long.mjs"), LONG).expect("script");

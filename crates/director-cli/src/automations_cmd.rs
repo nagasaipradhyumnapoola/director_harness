@@ -1,7 +1,7 @@
 //! `director automations`: tasks that run on a schedule (ADR-046). The
 //! background service or the app runs them; `run` runs one here and now.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::Utc;
@@ -98,6 +98,13 @@ enum AutomationsCommand {
     },
 }
 
+/// Changes one as it is now, which the server may have changed meanwhile.
+fn set(state: &Path, name: &str, f: impl FnOnce(&mut Automation)) -> Result<()> {
+    automations::change(state, |all| all.iter_mut().find(|a| a.name == name).map(f))
+        .map_err(|e| anyhow!(e))?
+        .ok_or_else(|| anyhow!("there is no automation called {name}"))
+}
+
 pub async fn run(args: AutomationsArgs) -> Result<()> {
     let home = director_core::home::director_home()
         .context("no home directory for Director's state; set DIRECTOR_HOME")?;
@@ -131,6 +138,8 @@ pub async fn run(args: AutomationsArgs) -> Result<()> {
             grace,
         } => {
             let now = Utc::now();
+            let held = automations::hold(&state).map_err(e)?;
+            all = automations::load(&state).map_err(e)?;
             let old = all.iter().position(|a| a.name == name);
             let a = Automation {
                 name: name.clone(),
@@ -172,6 +181,7 @@ pub async fn run(args: AutomationsArgs) -> Result<()> {
                 None => all.push(a),
             }
             automations::save(&state, &all).map_err(e)?;
+            drop(held);
             // The server finds projects by the folder they map to.
             director_core::home::record_repo(&state, &repo)?;
             match next {
@@ -224,28 +234,27 @@ pub async fn run(args: AutomationsArgs) -> Result<()> {
         AutomationsCommand::Remove { name } => {
             let i = find(&all, &name)?;
             unhook(&state, &repo, &mut all[i]).await?;
-            all.remove(i);
-            automations::save(&state, &all).map_err(e)?;
+            automations::change(&state, |all| all.retain(|a| a.name != name)).map_err(e)?;
             println!("{name} was removed.");
         }
         AutomationsCommand::Pause { name } => {
-            let i = find(&all, &name)?;
-            all[i].enabled = false;
-            automations::save(&state, &all).map_err(e)?;
+            find(&all, &name)?;
+            set(&state, &name, |a| a.enabled = false)?;
             println!("{name} is paused.");
         }
         AutomationsCommand::Resume { name } => {
-            let i = find(&all, &name)?;
-            all[i].enabled = true;
-            // Windows that passed while paused are not made up for.
-            all[i].handled = Some(Utc::now());
-            automations::save(&state, &all).map_err(e)?;
+            find(&all, &name)?;
+            set(&state, &name, |a| {
+                a.enabled = true;
+                // Windows that passed while paused are not made up for.
+                a.handled = Some(Utc::now());
+            })?;
             println!("{name} runs on its schedule again.");
         }
         AutomationsCommand::Hook { name, off: true } => {
             let i = find(&all, &name)?;
             unhook(&state, &repo, &mut all[i]).await?;
-            automations::save(&state, &all).map_err(e)?;
+            set(&state, &name, |a| a.hook = None)?;
             println!("{name} cannot be called any more.");
         }
         AutomationsCommand::Hook { name, off: false } => {
@@ -267,11 +276,11 @@ pub async fn run(args: AutomationsArgs) -> Result<()> {
                 .as_ref()
                 .ok()
                 .and_then(|v| v["url"].as_str().map(str::to_owned));
-            all[i].hook = Some(hooks::Hook {
+            let hook = hooks::Hook {
                 id,
                 url: url.clone(),
-            });
-            automations::save(&state, &all).map_err(e)?;
+            };
+            set(&state, &name, |a| a.hook = Some(hook))?;
             match (url, relay) {
                 (Some(u), _) => println!("address: {u}"),
                 (None, r) => println!(

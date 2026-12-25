@@ -38,7 +38,7 @@ describe("the phone's page", () => {
       { minutes: 60, used_percent: 99, resets_at: now / 1000 - 60 },
     ];
     const all = [{ agent: "claude", windows }, { agent: "claude", account: "work", windows: [] }];
-    expect(gone(all, "", now)).toBe("80% of 1 w used, 12% of 5 h used");
+    expect(gone(all, "", now)).toBe("80% of 1 wk used, 12% of 5 hr used");
     expect(gone(all, "work", now)).toBe("");
     expect(gone([], "work", now)).toBe("");
   });

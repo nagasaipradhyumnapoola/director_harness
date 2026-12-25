@@ -5,6 +5,7 @@
 import { sealer } from "./seal.js";
 import { isOn, possible, turnOff, turnOn } from "./push.js";
 import { start } from "./work.js";
+import { ago, choose, chosen, load, NAMES, tr } from "./say.js";
 
 const STORE = "director.pairing.v1";
 const $ = (id) => document.getElementById(id);
@@ -29,7 +30,13 @@ function readPairing() {
       const ok =
         p.token && p.project && p.key && sameRelay &&
         (!current || !fresh ||
-          confirm(`Replace this phone's pairing?\n\nNew project: ${String(p.project).slice(0, 12)}\nNew device name: ${String(p.device || "")}\n\nOnly continue if you just opened this link from your own computer.`));
+          confirm(
+            [
+              tr("Replace this phone's pairing?"),
+              `${tr("New project: {0}", String(p.project).slice(0, 12))}\n${tr("New device name: {0}", String(p.device || ""))}`,
+              tr("Only continue if you just opened this link from your own computer."),
+            ].join("\n\n"),
+          ));
       history.replaceState(null, "", location.pathname);
       if (ok) {
         try { localStorage.setItem(STORE, JSON.stringify(p)); } catch {}
@@ -52,14 +59,6 @@ function id16() {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-function ago(iso) {
-  const s = Math.max(0, (Date.now() - Date.parse(iso)) / 1000);
-  if (s < 60) return `${Math.round(s)}s ago`;
-  if (s < 3600) return `${Math.round(s / 60)}m ago`;
-  if (s < 86400) return `${Math.round(s / 3600)}h ago`;
-  return `${Math.round(s / 86400)}d ago`;
-}
-
 async function client(p) {
   const s = await sealer(p.key);
   const base = `p/${p.project}/`;
@@ -69,7 +68,7 @@ async function client(p) {
       const key = base + rest;
       const r = await fetch(`/v1/o/${key}`, { headers: auth, cache: "no-store" });
       if (r.status === 404) return null;
-      if (r.status === 401 || r.status === 403) throw new Error("This phone's pairing was revoked.");
+      if (r.status === 401 || r.status === 403) throw new Error(tr("This phone's pairing was revoked."));
       if (!r.ok) throw new Error(`relay: ${r.status}`);
       const plain = await s.open(key, new Uint8Array(await r.arrayBuffer()));
       return JSON.parse(dec.decode(plain));
@@ -119,7 +118,7 @@ async function readText(api, f) {
   if (!f || !f.text) return null;
   const b = await api.bytes(`t/${f.blob}`);
   if (!b) return null;
-  if ((await sha256hex(b)) !== f.sha256) throw new Error(`${f.path} does not match its index`);
+  if ((await sha256hex(b)) !== f.sha256) throw new Error(tr("{0} does not match its index", f.path));
   return dec.decode(b);
 }
 
@@ -213,7 +212,7 @@ function showLines(title, lines) {
       flush(run.slice(0, 3));
       const gap = document.createElement("span");
       gap.className = "gap";
-      gap.textContent = `… ${same - 6} lines the same\n`;
+      gap.textContent = `… ${tr("{0} lines the same", same - 6)}\n`;
       pre.append(gap);
       flush(run.slice(-3));
     } else flush(run);
@@ -239,13 +238,27 @@ function jobState(view) {
   return "queued";
 }
 
+// How a task ended, in words; one that is not known here is said as it came.
+const ENDED = {
+  VERIFIED: () => tr("verified"),
+  PARTIALLY_VERIFIED: () => tr("partially verified"),
+  COMPLETED_WITH_LIMITATIONS: () => tr("completed with limitations"),
+  FAILED: () => tr("failed"),
+  CANCELLED: () => tr("cancelled"),
+  BLOCKED: () => tr("blocked"),
+  AWAITING_APPROVAL: () => tr("awaiting approval"),
+  REFUSED: () => tr("refused"),
+  STOPPED: () => tr("stopped"),
+};
+
 function describe(view) {
   const st = jobState(view);
-  if (st === "running") return `running on ${view.lease.holder}`;
-  if (st === "queued") return `queued ${ago(view.job.created_at)}`;
-  const cost = view.result.cost_usd != null ? ` · $${view.result.cost_usd.toFixed(2)}` : "";
-  const state = String(view.result.state).toLowerCase().replaceAll("_", " ");
-  return `${state} on ${view.result.holder} ${ago(view.result.finished_at)}${cost}`;
+  if (st === "running") return tr("running on {0}", view.lease.holder);
+  if (st === "queued") return tr("queued {0}", ago(view.job.created_at));
+  const state = String(view.result.state).toUpperCase();
+  const word = ENDED[state]?.() ?? state.toLowerCase().replaceAll("_", " ");
+  const cost = view.result.cost_usd != null && `$${view.result.cost_usd.toFixed(2)}`;
+  return [word, view.result.holder, ago(view.result.finished_at), cost].filter(Boolean).join(" · ");
 }
 
 async function loadJobs(api) {
@@ -265,14 +278,14 @@ async function loadJobs(api) {
 
 function renderHead(head) {
   if (!head || !head.version) {
-    $("head-version").textContent = "none yet";
+    $("head-version").textContent = tr("none yet");
     $("head-seq").textContent = "";
-    $("head-meta").textContent = "Push to Cloud from the computer to start.";
+    $("head-meta").textContent = tr("Push to Cloud from the computer to start.");
     return;
   }
   $("head-version").textContent = head.version.slice(0, 12);
   $("head-seq").textContent = `#${head.seq}`;
-  $("head-meta").textContent = `from ${head.device} · ${ago(head.at)}`;
+  $("head-meta").textContent = `${tr("from {0}", head.device)} · ${ago(head.at)}`;
 }
 
 function renderJobs(views, open) {
@@ -308,15 +321,15 @@ async function notifications(api, device) {
   const btn = $("push");
   if (!device || !possible()) {
     note.textContent = !isSecureContext
-      ? "They need an https address for the relay."
-      : "On an iPhone, add this page to the Home Screen and pair it there.";
+      ? tr("They need an https address for the relay.")
+      : tr("On an iPhone, add this page to the Home Screen and pair it there.");
     return;
   }
   let on = false;
   const show = () => {
     btn.hidden = false;
-    btn.textContent = on ? "Turn off" : "Turn on";
-    note.textContent = on ? "This phone hears when an agent is done or needs you." : "Hear when an agent is done or needs you.";
+    btn.textContent = on ? tr("Turn off") : tr("Turn on");
+    note.textContent = on ? tr("This phone hears when an agent is done or needs you.") : tr("Hear when an agent is done or needs you.");
   };
   on = await isOn(api, device);
   show();
@@ -334,21 +347,30 @@ async function notifications(api, device) {
   });
 }
 
+function languages() {
+  const s = $("language");
+  for (const [v, name] of [["", tr("Like this phone")], ...Object.entries(NAMES)]) s.append(new Option(name, v));
+  s.value = chosen();
+  s.addEventListener("change", () => choose(s.value));
+}
+
 async function main() {
+  await load();
   $("pair-form").addEventListener("submit", (e) => {
     e.preventDefault();
     const m = $("pair-link").value.trim().match(/#pair=[A-Za-z0-9_-]+$/);
-    if (!m) return island("Not a pairing link", "Director", "bad");
+    if (!m) return island(tr("Not a pairing link"), "Director", "bad");
     location.hash = m[0];
     location.reload();
   });
   const p = readPairing();
   if (!p) {
     $("unpaired").hidden = false;
-    island("Not paired", "Director", "");
+    island(tr("Not paired"), "Director", "");
     return;
   }
   $("paired").hidden = false;
+  languages();
   if (p.live) start(p, { lineDiff, showLines });
   const api = await client(p);
   let current = null;
@@ -361,7 +383,7 @@ async function main() {
     ul.replaceChildren();
     if (!index) {
       $("files-note").textContent = indexOf
-        ? "The files of this version were not sent to the phone."
+        ? tr("The files of this version were not sent to the phone.")
         : "";
       return;
     }
@@ -383,16 +405,16 @@ async function main() {
       li.addEventListener("keydown", (e) => e.key === "Enter" && open());
       ul.append(li);
     }
-    const more = hits.length > 100 ? ` · first 100 of ${hits.length} shown` : "";
-    $("files-note").textContent = `${index.files.length} files${index.truncated ? "+" : ""}${more}`;
+    const more = hits.length > 100 ? ` · ${tr("first 100 of {0} shown", hits.length)}` : "";
+    $("files-note").textContent = tr("{0} files", `${index.files.length}${index.truncated ? "+" : ""}`) + more;
   }
 
   async function openFile(f) {
     try {
       const text = await readText(api, f);
-      showText(f.path, text ?? "No copy on the phone: it is not text, or larger than 512 KB.");
+      showText(f.path, text ?? tr("No copy on the phone: it is not text, or larger than 512 KB."));
     } catch (e) {
-      island("Not shown", String(e.message || e), "bad");
+      island(tr("Not shown"), String(e.message || e), "bad");
     }
   }
 
@@ -400,14 +422,14 @@ async function main() {
     try {
       const [a, b] = await Promise.all([readText(api, c.old), readText(api, c.now)]);
       if ((c.old && a == null) || (c.now && b == null)) {
-        showText(c.path, "No copy on the phone: it is not text, or larger than 512 KB.");
+        showText(c.path, tr("No copy on the phone: it is not text, or larger than 512 KB."));
         return;
       }
       const ops = lineDiff(a ?? "", b ?? "");
       if (ops) showLines(c.path, ops);
-      else showText(c.path, "Too many changed lines to compare on a phone.");
+      else showText(c.path, tr("Too many changed lines to compare on a phone."));
     } catch (e) {
-      island("Not shown", String(e.message || e), "bad");
+      island(tr("Not shown"), String(e.message || e), "bad");
     }
   }
 
@@ -422,7 +444,7 @@ async function main() {
     if (after.parents.length && !before) return;
     const list = changes(before, after);
     $("changes-head").hidden = false;
-    $("changes-head").textContent = list.length ? `Changes (${list.length})` : "No changes";
+    $("changes-head").textContent = list.length ? `${tr("Changes")} (${list.length})` : tr("No changes");
     for (const c of list.slice(0, 200)) {
       const li = document.createElement("li");
       li.className = "file";
@@ -445,8 +467,8 @@ async function main() {
     current = v;
     $("job-title").textContent = v.job.objective;
     const dl = document.createElement("dl");
-    const rows = [["State", describe(v)], ["Checks", v.job.checks.join(", ") || "none"], ["From", v.job.created_by]];
-    if (v.result) rows.push(["Summary", v.result.summary], ["Version", (v.result.version || "none").slice(0, 12)]);
+    const rows = [[tr("State"), describe(v)], [tr("Checks"), v.job.checks.join(", ") || tr("none")], [tr("From"), v.job.created_by]];
+    if (v.result) rows.push([tr("Summary"), v.result.summary], [tr("Version"), v.result.version?.slice(0, 12) || tr("none")]);
     for (const [k, val] of rows) {
       const dt = document.createElement("dt");
       dt.textContent = k;
@@ -455,7 +477,7 @@ async function main() {
       dl.append(dt, dd);
     }
     $("job-body").replaceChildren(dl);
-    showChanges(v.result && v.result.version).catch((e) => island("Not shown", String(e.message || e), "bad"));
+    showChanges(v.result && v.result.version).catch((e) => island(tr("Not shown"), String(e.message || e), "bad"));
     const msgs = (await Promise.all(v.msgKeys.map((k) => api.get(k)))).filter(Boolean);
     msgs.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
     $("messages").replaceChildren(
@@ -481,9 +503,9 @@ async function main() {
       }
       renderJobs(views, openJob);
       const running = views.filter((v) => jobState(v) === "running").length;
-      island(running ? "Working" : "Up to date", running ? `${running} running` : `${views.length} tasks`, running ? "live" : "ok");
+      island(running ? tr("Working") : tr("Up to date"), running ? tr("{0} running", running) : tr("Tasks: {0}", views.length), running ? "live" : "ok");
     } catch (e) {
-      island("Offline", String(e.message || e), "bad");
+      island(tr("Offline"), String(e.message || e), "bad");
     }
   }
 
@@ -507,7 +529,7 @@ async function main() {
       $("checks").value = "";
       await refresh();
     } catch (err) {
-      island("Not sent", String(err.message || err), "bad");
+      island(tr("Not sent"), String(err.message || err), "bad");
     } finally {
       btn.disabled = false;
     }
@@ -527,12 +549,12 @@ async function main() {
       $("message").value = "";
       await openJob(current);
     } catch (err) {
-      island("Not sent", String(err.message || err), "bad");
+      island(tr("Not sent"), String(err.message || err), "bad");
     }
   });
 
   $("forget").addEventListener("click", async () => {
-    if (!confirm("Unpair this phone? It forgets the project key; pair again from the computer.")) return;
+    if (!confirm(tr("Unpair this phone? It forgets the project key; pair again from the computer."))) return;
     if (possible() && p.device) await turnOff(api, p.device).catch(() => {});
     try { localStorage.removeItem(STORE); } catch {}
     location.reload();

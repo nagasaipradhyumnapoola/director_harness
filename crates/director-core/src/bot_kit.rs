@@ -480,6 +480,7 @@ fn add_schedule(
     task: &str,
     enabled: bool,
 ) -> Result<(), String> {
+    let _held = automations::hold(state)?;
     let mut all = automations::load(state)?;
     if all.iter().any(|a| a.name == name) {
         return Err(format!("there already is an automation called {name}"));
@@ -514,9 +515,7 @@ pub fn bring(state: &Path, from: &Path, fields: &Value) -> Result<(Bot, Import),
 /// Removes a bot, its schedules, and its place in rooms.
 pub fn retire(home: &Path, state: &Path, project: &str, name: &str) -> Result<(), String> {
     bots::remove(state, name)?;
-    let mut all = automations::load(state)?;
-    all.retain(|a| a.bot.as_deref() != Some(name));
-    automations::save(state, &all)?;
+    automations::change(state, |all| all.retain(|a| a.bot.as_deref() != Some(name)))?;
     for mut r in bots::rooms(home)? {
         let before = r.members.len();
         r.members.retain(|m| m.project != project || m.bot != name);

@@ -2,6 +2,8 @@
 // sealed in the project's cloud, where only the project's own devices read
 // it.
 
+import { tr } from "./say.js";
+
 export function b64url(bytes) {
   let s = "";
   for (const b of new Uint8Array(bytes)) s += String.fromCharCode(b);
@@ -39,7 +41,7 @@ export function possible() {
 }
 
 export async function turnOn(api, device) {
-  if ((await Notification.requestPermission()) !== "granted") throw new Error("Notifications are blocked for this page.");
+  if ((await Notification.requestPermission()) !== "granted") throw new Error(tr("Notifications are blocked for this page."));
   const reg = await navigator.serviceWorker.ready;
   const { p } = await pair(api);
   // One made for another project's pair cannot be used for this one.

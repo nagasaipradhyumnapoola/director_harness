@@ -38,6 +38,8 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/projects/{id}/browser/tabs/{tab}", post(one))
         .route("/projects/{id}/browser/tabs/{tab}/send", post(send))
         .route("/projects/{id}/browser/tabs/{tab}/watch", get(watch))
+        .route("/projects/{id}/browser/tabs/{tab}/window", post(window))
+        .route("/projects/{id}/browser/tabs/{tab}/back", post(back))
 }
 
 pub(super) fn desk(home: &Path, exe: &Path, ssh: Arc<super::ssh::Ssh>) -> Desk {
@@ -367,6 +369,29 @@ async fn again(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> ApiRe
     allowed()?;
     let t = s.0.browsers.again(&id).await.map_err(ApiError::bad)?;
     Ok(Json(json!(t)))
+}
+
+/// Opens the profile of a tab in a window on this computer, and closes that
+/// window again. Only the app asks for it: agents have no way to.
+async fn window(
+    State(s): State<AppState>,
+    UrlPath((id, tab)): UrlPath<(String, String)>,
+) -> ApiResult {
+    allowed()?;
+    project(&s, &id)?;
+    its(&s, &id, &tab)?;
+    s.0.browsers.window(&tab).await.map_err(ApiError::bad)?;
+    Ok(Json(json!({})))
+}
+
+async fn back(
+    State(s): State<AppState>,
+    UrlPath((id, tab)): UrlPath<(String, String)>,
+) -> ApiResult {
+    project(&s, &id)?;
+    its(&s, &id, &tab)?;
+    s.0.browsers.back(&tab).await.map_err(ApiError::bad)?;
+    Ok(Json(json!({})))
 }
 
 /// What can be done with a tab.

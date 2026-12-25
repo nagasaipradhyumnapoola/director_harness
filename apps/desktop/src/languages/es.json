@@ -1939,5 +1939,13 @@
  "End it anyway": "Terminarla de todos modos",
  "A copy of the project on a machine made for it, which takes a few minutes. Its work comes here on its own, and into the project when you land it.": "Una copia del proyecto en una máquina creada para ella, lo que tarda unos minutos. Su trabajo llega aquí solo, y al proyecto cuando lo integras.",
  "A new machine for it: {0}": "Una máquina nueva para él: {0}",
- "Makes, stops and ends a machine for a workspace that is to have one": "Crea, detiene y termina una máquina para el espacio de trabajo que deba tenerla"
+ "Makes, stops and ends a machine for a workspace that is to have one": "Crea, detiene y termina una máquina para el espacio de trabajo que deba tenerla",
+ "In a window": "En una ventana",
+ "Go on in a window": "Seguir en una ventana",
+ "This page asks for a passkey. That needs a window.": "Esta página pide una llave de acceso. Para eso hace falta una ventana.",
+ "This profile is open in a window. Close it when you are done, and the page goes on here.": "Este perfil está abierto en una ventana. Ciérrala cuando termines y la página seguirá aquí.",
+ "Close the window": "Cerrar la ventana",
+ "Extensions, saved passwords and passkeys need a window of the browser. It opens on the computer Director runs on.": "Las extensiones, las contraseñas guardadas y las llaves de acceso necesitan una ventana del navegador. Se abre en el equipo donde funciona Director.",
+ "All pages of this profile rest until you close it. What you typed into them and did not send is lost. Agents cannot see the window.": "Todas las páginas de este perfil descansan hasta que la cierres. Se pierde lo que hayas escrito en ellas sin enviar. Los agentes no pueden ver la ventana.",
+ "Open the window": "Abrir la ventana"
 }

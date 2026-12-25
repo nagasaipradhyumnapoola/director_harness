@@ -12,8 +12,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::sync::broadcast;
+use tokio::sync::{Notify, broadcast};
 
+use super::cdp::Window;
 use super::{Browser, Done, Question, Size, Until, Watching, find};
 
 /// The profile there always is.
@@ -24,6 +25,9 @@ const IDLE: u64 = 4 * 60;
 /// Tabs that can be opened again after they were closed.
 const CLOSED: usize = 25;
 const FILE: &str = "tabs.json";
+/// What is said while a profile is in a window: two browsers cannot have one.
+const ELSEWHERE: &str = "This profile is open in a window of its own. \
+Its pages go on here when that window is closed.";
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -67,6 +71,9 @@ pub struct Shown {
     pub forward: bool,
     pub question: Option<Question>,
     pub failed: Option<String>,
+    pub passkey: bool,
+    /// Its profile is open in a window of its own; it rests until then.
+    pub window: bool,
 }
 
 /// A file a page gave.
@@ -129,10 +136,15 @@ struct Inner {
     running: tokio::sync::Mutex<HashMap<Which, Running>>,
     /// The browsers that run, for a look that cannot wait.
     now: Mutex<HashMap<Which, Browser>>,
+    /// The profiles the user has open in a window, and how each is told to
+    /// close.
+    windows: Mutex<HashMap<Which, Arc<Notify>>>,
     closed: Mutex<Vec<Tab>>,
     changed: broadcast::Sender<()>,
     /// Held while the file is written.
     file: Mutex<()>,
+    /// Arguments for every browser it starts.
+    more: Mutex<Vec<String>>,
 }
 
 #[derive(Clone)]
@@ -166,10 +178,21 @@ impl Desk {
             awake: Mutex::default(),
             running: tokio::sync::Mutex::default(),
             now: Mutex::default(),
+            windows: Mutex::default(),
             closed: Mutex::default(),
             changed: broadcast::channel(64).0,
             file: Mutex::default(),
+            more: Mutex::new(extra(
+                std::env::var("DIRECTOR_BROWSER_ARGS").ok().as_deref(),
+            )),
         }))
+    }
+
+    /// Gives every browser it starts these arguments too.
+    #[must_use]
+    pub fn with(self, more: &[&str]) -> Self {
+        lock(&self.0.more).extend(more.iter().map(|&a| a.to_owned()));
+        self
     }
 
     /// Puts tabs to sleep that nobody has used for long. Runs for as long as
@@ -311,6 +334,9 @@ impl Desk {
     /// sites kept. The default one is empty afterwards, others are gone.
     pub async fn remove_profile(&self, name: &str) -> Done {
         self.known(name)?;
+        if lock(&self.0.windows).keys().any(|w| w.0 == name) {
+            return Err(ELSEWHERE.into());
+        }
         let ids: Vec<String> = lock(&self.0.kept)
             .tabs
             .iter()
@@ -408,6 +434,9 @@ impl Desk {
     /// The process of a profile, started when there is none.
     async fn browser(&self, w: &Which) -> Done<Browser> {
         let mut running = self.0.running.lock().await;
+        if lock(&self.0.windows).contains_key(w) {
+            return Err(ELSEWHERE.into());
+        }
         if let Some(r) = running.get(w) {
             if r.browser.alive().await {
                 return Ok(r.browser.clone());
@@ -416,8 +445,26 @@ impl Desk {
             lock(&self.0.now).remove(w);
             lock(&self.0.awake).retain(|_, (x, _)| x != w);
         }
+        let (program, data, more, way) = self.how(w).await?;
+        let files = self.0.folder.join("downloads");
+        let b = Browser::start(&program, &data, &more, Some(&files)).await?;
+        running.insert(
+            w.clone(),
+            Running {
+                browser: b.clone(),
+                _way: way,
+            },
+        );
+        lock(&self.0.now).insert(w.clone(), b.clone());
+        tokio::spawn(follow(Arc::downgrade(&self.0), w.clone(), b.clone()));
+        Ok(b)
+    }
+
+    /// The program for a profile, its folder, what it is told, and the way
+    /// to the machine it goes through.
+    async fn how(&self, w: &Which) -> Done<(PathBuf, PathBuf, Vec<String>, Option<Led>)> {
         let program = find::browser()?;
-        let mut more = extra(std::env::var("DIRECTOR_BROWSER_ARGS").ok().as_deref());
+        let mut more = lock(&self.0.more).clone();
         let mut name = w.0.clone();
         let mut way = None;
         if let Some(m) = &w.1 {
@@ -432,18 +479,84 @@ impl Desk {
             way = Some(led);
         }
         let data = self.0.folder.join("profiles").join(name);
-        let files = self.0.folder.join("downloads");
-        let b = Browser::start(&program, &data, &more, Some(&files)).await?;
-        running.insert(
-            w.clone(),
-            Running {
-                browser: b.clone(),
-                _way: way,
-            },
-        );
-        lock(&self.0.now).insert(w.clone(), b.clone());
-        tokio::spawn(follow(Arc::downgrade(&self.0), w.clone(), b.clone()));
-        Ok(b)
+        Ok((program, data, more, way))
+    }
+
+    /// Opens the profile of a tab in a window, at the page of that tab, for
+    /// what a browser does only there: extensions, its password manager and
+    /// passkeys. Its tabs sleep until the window is closed.
+    pub async fn window(&self, id: &str) -> Done {
+        let tab = self.kept(id)?;
+        let w = (tab.profile.clone(), tab.via.clone());
+        // Held, so that nothing starts the profile again meanwhile.
+        let mut running = self.0.running.lock().await;
+        if lock(&self.0.windows).contains_key(&w) {
+            return Err(ELSEWHERE.into());
+        }
+        let (program, data, more, way) = self.how(&w).await?;
+        let url = self.shown(tab).tab.url;
+        let its: Vec<String> = lock(&self.0.awake)
+            .iter()
+            .filter(|(_, (x, _))| *x == w)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in its {
+            let _ = self.sleep(&id, true).await;
+        }
+        if let Some(r) = running.remove(&w) {
+            lock(&self.0.now).remove(&w);
+            lock(&self.0.awake).retain(|_, (x, _)| *x != w);
+            r.browser.end().await;
+        }
+        let mut window = Window::open(&program, &data, &more, &url)?;
+        // Without a screen it is gone at once.
+        if tokio::time::timeout(Duration::from_secs(1), window.closed())
+            .await
+            .is_ok()
+        {
+            self.changed();
+            return Err("The window closed at once. Has this computer a screen?".into());
+        }
+        let close = Arc::new(Notify::new());
+        lock(&self.0.windows).insert(w.clone(), close.clone());
+        drop(running);
+        self.changed();
+        let desk = Arc::downgrade(&self.0);
+        tokio::spawn(async move {
+            let told = tokio::select! {
+                () = window.closed() => false,
+                () = close.notified() => true,
+            };
+            if told {
+                window.close().await;
+            }
+            drop(way);
+            if let Some(i) = desk.upgrade() {
+                lock(&i.windows).remove(&w);
+                let _ = i.changed.send(());
+            }
+        });
+        Ok(())
+    }
+
+    /// Closes the window that has the profile of a tab.
+    pub async fn back(&self, id: &str) -> Done {
+        let tab = self.kept(id)?;
+        let w = (tab.profile, tab.via);
+        if let Some(c) = lock(&self.0.windows).get(&w) {
+            c.notify_one();
+        }
+        self.closed(|all| !all.contains_key(&w)).await
+    }
+
+    async fn closed(&self, done: impl Fn(&HashMap<Which, Arc<Notify>>) -> bool) -> Done {
+        for _ in 0..300 {
+            if done(&lock(&self.0.windows)) {
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        Err("The window does not close".into())
     }
 
     // Tabs.
@@ -464,6 +577,7 @@ impl Desk {
     }
 
     fn shown(&self, tab: Tab) -> Shown {
+        let window = lock(&self.0.windows).contains_key(&(tab.profile.clone(), tab.via.clone()));
         let at = lock(&self.0.awake).get(&tab.id).cloned();
         let live = at.and_then(|(w, live)| lock(&self.0.now).get(&w)?.info(&live).ok());
         match live {
@@ -481,6 +595,8 @@ impl Desk {
                 forward: i.forward,
                 question: i.question,
                 failed: i.failed,
+                passkey: i.passkey,
+                window,
             },
             None => Shown {
                 tab,
@@ -490,6 +606,8 @@ impl Desk {
                 forward: false,
                 question: None,
                 failed: None,
+                passkey: false,
+                window,
             },
         }
     }
@@ -698,8 +816,12 @@ impl Desk {
         }
     }
 
-    /// Ends every process. The tabs are kept.
+    /// Ends every process, those with a window too. The tabs are kept.
     pub async fn end(&self) {
+        for c in lock(&self.0.windows).values() {
+            c.notify_one();
+        }
+        let _ = self.closed(HashMap::is_empty).await;
         let ids: Vec<String> = lock(&self.0.awake).keys().cloned().collect();
         for id in ids {
             if let Ok(s) = self.tab(&id) {

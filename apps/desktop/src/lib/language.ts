@@ -5,18 +5,40 @@
 import { createElement, Fragment, type ReactNode } from "react";
 
 /** Each language by its own name. */
-export const NAMES: Record<string, string> = { en: "English", es: "Español" };
+export const NAMES: Record<string, string> = {
+  en: "English",
+  "zh-Hans": "简体中文",
+  "zh-Hant": "繁體中文",
+  ko: "한국어",
+  ja: "日本語",
+  es: "Español",
+  fr: "Français",
+  "pt-BR": "Português (Brasil)",
+  ru: "Русский",
+  tr: "Türkçe",
+  de: "Deutsch",
+};
 
 const KEY = "director.language";
 const files = import.meta.glob<Record<string, string>>("../languages/*.json", { import: "default" });
 let words: Record<string, string> = {};
 let tag = "en";
 
+/** What somebody reads: the language and its letters. Chinese of Taiwan and
+ *  of Hong Kong is written alike, and that of Singapore as in China. */
+function reads(tag: string): string {
+  try {
+    const { language, script } = new Intl.Locale(tag).maximize();
+    return `${language}-${script}`;
+  } catch {
+    return tag.toLowerCase();
+  }
+}
+
 /** The language of the list that somebody reading these wants. */
 export function match(wanted: readonly string[], have: readonly string[] = Object.keys(NAMES)): string {
   for (const w of wanted) {
-    const low = w.toLowerCase();
-    const found = have.find((h) => h.toLowerCase() === low) ?? have.find((h) => h.toLowerCase() === low.split("-")[0]);
+    const found = have.find((h) => h.toLowerCase() === w.toLowerCase()) ?? have.find((h) => reads(h) === reads(w));
     if (found) return found;
   }
   return "en";
@@ -31,6 +53,9 @@ export const chosen = (): string => {
 /** How dates and numbers are written. */
 export const locale = (): string | undefined => (tag === system() ? undefined : tag);
 export const language = () => tag;
+/** A number of a unit, as short as the language writes it. */
+export const units = (n: number, unit: "day" | "hour" | "minute") =>
+  new Intl.NumberFormat(tag, { style: "unit", unit, unitDisplay: "narrow" }).format(n);
 
 /** Before anything of the interface is loaded: many texts are made once. */
 export async function loadLanguage(): Promise<void> {

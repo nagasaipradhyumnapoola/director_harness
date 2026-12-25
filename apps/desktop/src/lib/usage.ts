@@ -1,4 +1,5 @@
 import type { AccountLimits, AgentUse, LimitWindow } from "./api";
+import { units } from "./language";
 
 const NAMES: Record<string, string> = { claude: "Claude Code", codex: "Codex", gemini: "Gemini CLI" };
 export const agentName = (id: string) => NAMES[id] ?? id;
@@ -15,8 +16,8 @@ export function windowName(minutes: number): string {
 export function untilThen(seconds: number, now = Date.now()): string {
   const m = Math.max(1, Math.ceil((seconds * 1000 - now) / 60_000));
   const [d, h] = [Math.floor(m / 1440), Math.floor((m % 1440) / 60)];
-  if (d) return h ? `${d} d ${h} h` : `${d} d`;
-  return h ? `${h} h ${m % 60} min` : `${m} min`;
+  const said = d ? [units(d, "day"), h && units(h, "hour")] : [h && units(h, "hour"), (m % 60 || !h) && units(m % 60, "minute")];
+  return said.filter(Boolean).join(" ");
 }
 
 /** What it was told before the limit began anew says nothing any more. */

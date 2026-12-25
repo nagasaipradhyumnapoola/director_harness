@@ -60,7 +60,7 @@ Sources: the Orca parity matrix (`docs/ORCA_PARITY_MATRIX.md`, generated from it
 |---|---|---|
 | O-A06 | Antigravity accounts, per-account usage | Accounts once Antigravity documents a way to choose its folder |
 
-### Partial (8)
+### Partial (6)
 
 | ID | Orca feature | Gap and plan |
 |---|---|---|
@@ -68,7 +68,5 @@ Sources: the Orca parity matrix (`docs/ORCA_PARITY_MATRIX.md`, generated from it
 | O-A02 | Claude Agent Teams launch with native panes | Windows, where Claude Code keeps teammates in its own terminal; a run with the real Claude Code |
 | O-A08 | Cursor CLI model selection and plan usage | Plan usage: the CLI shows it with `/usage` in its own terminal and documents no interface for other programs |
 | O-A11 | Hibernation of idle agent terminals with auto-resume | OpenCode, Antigravity, Grok and Devin in terminals: they document no dependable way to learn which conversation a terminal is in |
-| O-E03 | Profiles, cookie import, identity, passkeys, password manager, extensions | Extensions, password manager and passkeys need the browser's own window; cookies are not taken out of other browsers' stores on purpose |
 | O-I02 | SSH targets: host-key check, passphrases, MFA, Kerberos, FIDO2, port forwarding, managed server, Windows hosts | From Windows, a machine that asks for a new code each time: its `ssh` cannot share a connection; Kerberos and FIDO2 tried for real |
 | O-J07 | Install, auto-update, RC channel, Homebrew | A release: it needs the owner's keys, certificates and Homebrew tap |
-| O-J13 | Localization | Orca's other nine languages; texts of the server and of the page for phones; a reader who speaks Spanish |

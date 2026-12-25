@@ -83,6 +83,8 @@ pub struct TabInfo {
     pub question: Option<Question>,
     /// Why the page did not load.
     pub failed: Option<String>,
+    /// It asked for a passkey, which only a browser in a window can give.
+    pub passkey: bool,
 }
 
 struct State {
@@ -1063,6 +1065,26 @@ const TITLE: &str = r#"(() => {
   else see();
 })()"#;
 
+const PASSKEY: &str = "directorPasskey";
+/// Tells when a page asks for a passkey. Nobody could answer it here, and
+/// the page would only seem to do nothing. One that merely offers passkeys
+/// in a field for a name (`conditional`) does not wait for one.
+const ASKS: &str = r#"(() => {
+  const tell = globalThis.directorPasskey;
+  delete globalThis.directorPasskey;
+  const c = globalThis.CredentialsContainer?.prototype;
+  if (!c || typeof tell !== "function") return;
+  for (const name of ["get", "create"]) {
+    const was = c[name];
+    c[name] = {
+      [name](options) {
+        if (options?.publicKey && options.mediation !== "conditional") tell("");
+        return was.apply(this, arguments);
+      },
+    }[name];
+  }
+})()"#;
+
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn dots(length: u32, scale: f64) -> u32 {
     (f64::from(length) * scale).ceil().min(8192.0) as u32
@@ -1198,6 +1220,7 @@ impl Inner {
                     fixed,
                     question: None,
                     failed: None,
+                    passkey: false,
                 },
                 names: read::Names::default(),
                 seen: Vec::new(),
@@ -1283,6 +1306,12 @@ impl Inner {
             (
                 "Page.addScriptToEvaluateOnNewDocument",
                 json!({"source": TITLE, "worldName": RENAMED, "runImmediately": true}),
+            ),
+            // This one has to be in the page's own.
+            ("Runtime.addBinding", json!({"name": PASSKEY})),
+            (
+                "Page.addScriptToEvaluateOnNewDocument",
+                json!({"source": ASKS, "runImmediately": true}),
             ),
             ("Runtime.runIfWaitingForDebugger", json!({})),
         ];
@@ -1453,6 +1482,7 @@ fn page_event(b: &Arc<Inner>, t: &Arc<Tab>, e: &Event) {
                 if p["frame"]["unreachableUrl"].is_null() {
                     s.info.failed = None;
                 }
+                s.info.passkey = false;
                 s.info.title.clear();
                 s.names.clear();
                 s.seen.clear();
@@ -1483,6 +1513,9 @@ fn page_event(b: &Arc<Inner>, t: &Arc<Tab>, e: &Event) {
         }
         "Page.domContentEventFired" | "Page.loadEventFired" => title(b, t),
         "Runtime.bindingCalled" if p["name"] == RENAMED => title(b, t),
+        "Runtime.bindingCalled" if p["name"] == PASSKEY => {
+            lock(&t.state).info.passkey = true;
+        }
         "Page.javascriptDialogOpening" => {
             let kind = p["type"].as_str().unwrap_or_default().to_owned();
             // Leaving a page was decided by whoever left it.

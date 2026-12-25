@@ -3,6 +3,7 @@
 // Everything shown is set with textContent, never as HTML.
 
 import { Live } from "./live.js";
+import { span, tr } from "./say.js";
 import { pages } from "./web.js";
 
 const $ = (id) => document.getElementById(id);
@@ -51,13 +52,13 @@ export function merged(old, now) {
 
 /** What a chat is doing, in words, and the colour of its dot. */
 export function standing(h) {
-  if (h.asks.length || h.status === "needs_sign_in") return ["Needs you", "queued"];
-  if (h.status === "working") return [h.stopping ? "Stopping" : "Working", "running"];
-  if (h.status === "starting") return ["Starting", "running"];
-  if (h.status === "waiting") return ["Waits its turn", "queued"];
-  if (h.status === "failed") return ["Did not start", "failed"];
-  if (h.paused) return ["Stopped", "queued"];
-  return [h.status === "asleep" ? "Asleep" : h.done_at == null ? "Ready" : "Your turn", "done"];
+  if (h.asks.length || h.status === "needs_sign_in") return [tr("Needs you"), "queued"];
+  if (h.status === "working") return [h.stopping ? tr("Stopping") : tr("Working"), "running"];
+  if (h.status === "starting") return [tr("Starting"), "running"];
+  if (h.status === "waiting") return [tr("Waits its turn"), "queued"];
+  if (h.status === "failed") return [tr("Did not start"), "failed"];
+  if (h.paused) return [tr("Stopped"), "queued"];
+  return [h.status === "asleep" ? tr("Asleep") : h.done_at == null ? tr("Ready") : tr("Your turn"), "done"];
 }
 
 /** A diff of git's as [op, line] pairs, without its heading. */
@@ -70,8 +71,6 @@ export function lines(diff) {
   return body.map((l) => (l.startsWith("@@") ? ["@", l.slice(1)] : [l[0] ?? " ", l.slice(1)]));
 }
 
-const span = (m) => (m % 10080 === 0 ? `${m / 10080} w` : m % 1440 === 0 ? `${m / 1440} d` : m % 60 === 0 ? `${m / 60} h` : `${m} min`);
-
 /** How much of an account's limits is gone, the fullest first; nothing of
  *  what began anew since it was told. */
 export function gone(limits, account, now = Date.now()) {
@@ -79,7 +78,7 @@ export function gone(limits, account, now = Date.now()) {
   return (l?.windows ?? [])
     .filter((w) => w.resets_at === undefined || w.resets_at * 1000 > now)
     .sort((a, b) => b.used_percent - a.used_percent)
-    .map((w) => `${Math.round(w.used_percent)}% of ${span(w.minutes)} used`)
+    .map((w) => tr("{0}% of {1} used", Math.round(w.used_percent), span(w.minutes)))
     .join(", ");
 }
 
@@ -141,11 +140,11 @@ export function start(pairing, say) {
   function connect() {
     clearTimeout(timer);
     if (live) return;
-    status(`Connecting to ${pairing.live.computer}`, "queued");
+    status(tr("Connecting to {0}", pairing.live.computer), "queued");
     const mine = new Live(pairing, {
       here(info) {
         wait = 1000;
-        status(`Connected to ${info.name}`, "done");
+        status(tr("Connected to {0}", info.name), "done");
         $("live-body").hidden = false;
         $("cloud-files").hidden = true;
         live = mine;
@@ -158,13 +157,13 @@ export function start(pairing, say) {
         clearInterval(every);
         $("live-body").hidden = true;
         $("cloud-files").hidden = false;
-        if (why === "revoked") return status("This phone's pairing was revoked.", "failed");
+        if (why === "revoked") return status(tr("This phone's pairing was revoked."), "failed");
         status(
           why === "away"
-            ? `${pairing.live.computer} is not connected. Director must run there.`
+            ? tr("{0} is not connected. Director must run there.", pairing.live.computer)
             : why === "full"
-              ? "Too many phones are connected."
-              : "Not connected",
+              ? tr("Too many phones are connected.")
+              : tr("Not connected"),
           "failed",
         );
         if (!document.hidden) timer = setTimeout(connect, wait);
@@ -251,11 +250,11 @@ export function start(pairing, say) {
       }
       bar.append(b);
     }
-    const end = el("button", "key danger", "End");
+    const end = el("button", "key danger", tr("End"));
     end.addEventListener(
       "click",
       doing(end, async () => {
-        if (!confirm(`End ${t.title}? What runs in it stops.`)) return;
+        if (!confirm(tr("End {0}? What runs in it stops.", t.title))) return;
         await post(`/terminals/${t.id}/close`);
         $("view").close();
       }),
@@ -277,14 +276,14 @@ export function start(pairing, say) {
       text(m) {
         if (m.type === "start") [at, old] = [m.at, m.live];
         else if (m.type === "gap") at = m.at;
-        else if (m.type === "ended") over(`It ended${m.code == null ? "" : ` with ${m.code}`}.`);
-        else if (m.type === "taken_over") over("It is shown elsewhere now. Close this and open it again to have it here.");
+        else if (m.type === "ended") over(m.code == null ? tr("It ended.") : tr("It ended with {0}.", m.code));
+        else if (m.type === "taken_over") over(tr("It is shown elsewhere now. Close this and open it again to have it here."));
       },
       bytes(b) {
         const copy = b.slice();
         term.write(copy, () => (at += copy.length));
       },
-      end: (why) => over($("view-problem").textContent || why || "The connection ended."),
+      end: (why) => over($("view-problem").textContent || why || tr("The connection ended.")),
     });
     seen.observe(box);
     fit();
@@ -312,7 +311,7 @@ export function start(pairing, say) {
     }
     const all = limits.get(id).all;
     const words = (n, name) => [name, gone(all, n)].filter(Boolean).join(" · ");
-    const s = choice([["", words("", "Usual sign-in")], ...a.can.accounts.map((n) => [n, words(n, n)])]);
+    const s = choice([["", words("", tr("Usual sign-in"))], ...a.can.accounts.map((n) => [n, words(n, n)])]);
     s.value = a.can.now.account ?? "";
     s.addEventListener("change", async () => {
       try {
@@ -323,7 +322,7 @@ export function start(pairing, say) {
         trouble(e);
       }
     });
-    return el("label", "field", [el("span", "label", "Account"), s]);
+    return el("label", "field", [el("span", "label", tr("Account")), s]);
   }
 
   // What was chosen in a form stays when the list around it changes.
@@ -347,7 +346,7 @@ export function start(pairing, say) {
   async function terminals() {
     const all = await get("/terminals");
     const rows = all.map((t) => {
-      const words = t.asleep ? "asleep" : t.running ? (t.attention ? "needs you" : "running") : "ended";
+      const words = t.asleep ? tr("asleep") : t.running ? (t.attention ? tr("needs you") : tr("running")) : tr("ended");
       const cls = t.attention ? "queued" : t.running ? "running" : "";
       return row(cls, t.title, [words, t.place, t.host].filter(Boolean).join(" · "), () => terminal(t).catch(trouble));
     });
@@ -355,8 +354,8 @@ export function start(pairing, say) {
       ...known.agents.filter((a) => a.installed).map((a) => [`a:${a.id}`, a.name]),
       ...known.shells.map((s) => [`s:${s.id}`, s.name]),
     ]);
-    const own = tick("In a workspace of its own");
-    const go = el("button", "primary", "Open");
+    const own = tick(tr("In a workspace of its own"));
+    const go = el("button", "primary", tr("Open"));
     go.addEventListener(
       "click",
       doing(go, async () => {
@@ -368,18 +367,27 @@ export function start(pairing, say) {
     const fits = () => (own.hidden = !which.value.startsWith("a:"));
     which.addEventListener("change", fits);
     fits();
-    return [list(rows, "No terminals are open."), el("div", "card form", [el("div", "label", "New terminal"), which, box, own, go])];
+    return [list(rows, tr("No terminals are open.")), el("div", "card form", [el("div", "label", tr("New terminal")), which, box, own, go])];
   }
 
   // ---- Chats
 
+  // How far a step of an agent is.
+  const FAR = {
+    pending: () => tr("waiting"),
+    in_progress: () => tr("in progress"),
+    completed: () => tr("done"),
+    failed: () => tr("failed"),
+    stopped: () => tr("stopped"),
+  };
+
   function entry(e) {
     if (e.kind === "user") return el("div", "said mine", e.text);
     if (e.kind === "agent") return el("div", "said", e.text);
-    if (e.kind === "thought") return el("details", "tool", [el("summary", "", "Thought"), el("div", "said", e.text)]);
+    if (e.kind === "thought") return el("details", "tool", [el("summary", "", tr("Thought")), el("div", "said", e.text)]);
     if (e.kind === "notice") return el("div", `note${e.bad ? " bad" : ""}`, e.text);
     if (e.kind === "asked") return el("div", "note", `${e.title}: ${e.answer}`);
-    const inside = [el("summary", "", `${e.title} · ${e.status.replace("_", " ")}`)];
+    const inside = [el("summary", "", `${e.title} · ${FAR[e.status]?.() ?? e.status}`)];
     if (e.command) inside.push(el("pre", "mono", e.command));
     for (const d of e.diffs) inside.push(change(d));
     if (e.output) inside.push(el("pre", "mono", e.output));
@@ -410,11 +418,11 @@ export function start(pairing, say) {
       const fields = a.fields.map((f) => [f, field(f)]);
       parts.push(...fields.map(([, x]) => x.shown));
       answer(
-        a.url ? "Done" : "Send",
+        a.url ? tr("Done") : tr("Send"),
         () => ({ fill: Object.fromEntries(fields.map(([f, x]) => [f.name, x.value()]).filter(([, v]) => v !== undefined)) }),
         "primary",
       );
-      answer("Decline", () => "decline", "ghost");
+      answer(tr("Decline"), () => "decline", "ghost");
     }
     return el("div", "card ask", [...parts, row]);
   }
@@ -447,10 +455,10 @@ export function start(pairing, say) {
     const asks = el("div", "asks");
     const text = el("textarea");
     text.rows = 2;
-    text.placeholder = "Message";
-    text.setAttribute("aria-label", "Message");
+    text.placeholder = tr("Message");
+    text.setAttribute("aria-label", tr("Message"));
     const act = (b) => post(`/chats/${h.id}`, b);
-    const go = el("button", "primary", "Send");
+    const go = el("button", "primary", tr("Send"));
     go.addEventListener(
       "click",
       doing(go, async () => {
@@ -459,7 +467,7 @@ export function start(pairing, say) {
         text.value = "";
       }),
     );
-    const stop = el("button", "ghost", "Stop");
+    const stop = el("button", "ghost", tr("Stop"));
     stop.addEventListener("click", doing(stop, () => act({ act: "stop" })));
     const words = el("span", "muted grow");
     let shownAsks = "";
@@ -492,12 +500,12 @@ export function start(pairing, say) {
         if (key !== shownAsks) asks.replaceChildren(...now.asks.map((a) => question(a, act)));
         shownAsks = key;
         const [verb] = standing(now);
-        const waits = now.queue.length ? ` · ${now.queue.length} waiting` : "";
+        const waits = now.queue.length ? ` · ${tr("{0} waiting", now.queue.length)}` : "";
         words.textContent = (now.problem ?? verb) + waits;
         stop.hidden = !["starting", "working"].includes(now.status);
         if (low) log.scrollTop = log.scrollHeight;
       },
-      end: (why) => leave && ($("view-problem").textContent = why || "The connection ended."),
+      end: (why) => leave && ($("view-problem").textContent = why || tr("The connection ended.")),
     });
     view(h.title || h.name, () => line.close());
     $("view-body").append(log);
@@ -511,21 +519,21 @@ export function start(pairing, say) {
       return row(cls, h.title || h.name, [verb, h.name, h.place].filter(Boolean).join(" · "), () => chat(h));
     });
     const ready = known.agents.filter((a) => a.chat?.ready && a.installed);
-    if (!ready.length) return [list(rows, "No chats yet. No agent on that computer can chat here.")];
+    if (!ready.length) return [list(rows, tr("No chats yet. No agent on that computer can chat here."))];
     const { which, box } = agent("chats", ready.map((a) => [a.id, a.name]));
     const text = el("textarea");
     text.rows = 2;
-    text.placeholder = "What to do";
-    text.setAttribute("aria-label", "What to do");
-    const own = tick("In a workspace of its own");
-    const go = el("button", "primary", "Start");
+    text.placeholder = tr("What to do");
+    text.setAttribute("aria-label", tr("What to do"));
+    const own = tick(tr("In a workspace of its own"));
+    const go = el("button", "primary", tr("Start"));
     go.addEventListener(
       "click",
       doing(go, async () => {
         chat(await post("/chats", { agent: which.value, prompt: text.value || null, new_workspace: own.box.checked }));
       }),
     );
-    return [list(rows, "No chats yet."), el("div", "card form", [el("div", "label", "New chat"), which, box, text, own, go])];
+    return [list(rows, tr("No chats yet.")), el("div", "card form", [el("div", "label", tr("New chat")), which, box, text, own, go])];
   }
 
   // ---- Changes
@@ -539,20 +547,20 @@ export function start(pairing, say) {
       b.addEventListener("click", doing(b, async () => (await f(), await show(true))));
       return b;
     };
-    const where = choice([["", "The project's folder"], ...g.workspaces.map((w) => [w.name, w.name])]);
+    const where = choice([["", tr("The project's folder")], ...g.workspaces.map((w) => [w.name, w.name])]);
     where.value = place;
-    where.setAttribute("aria-label", "Working copy");
+    where.setAttribute("aria-label", tr("Working copy"));
     where.addEventListener("change", () => {
       place = where.value;
       show(true).catch(trouble);
     });
     const { staged, not } = sides(s.changes);
-    const part = (title, of, name, action) =>
+    const part = (title, of, name, all, action) =>
       of.length
         ? [
             el("div", "row", [
               el("div", "label grow", `${title} (${of.length})`),
-              button(`${name} all`, "ghost small", () => act(action, { paths: of.map((c) => c.path) })),
+              button(all, "ghost small", () => act(action, { paths: of.map((c) => c.path) })),
             ]),
             el(
               "ul",
@@ -576,20 +584,20 @@ export function start(pairing, say) {
     const message = el("textarea");
     message.id = "commit-message";
     message.rows = 2;
-    message.placeholder = "Commit message";
-    message.setAttribute("aria-label", "Commit message");
+    message.placeholder = tr("Commit message");
+    message.setAttribute("aria-label", tr("Commit message"));
     message.value = $("commit-message")?.value ?? "";
-    const far = [s.ahead && `${s.ahead} to push`, s.behind && `${s.behind} to pull`].filter(Boolean).join(" · ");
+    const far = [s.ahead && tr("{0} to push", s.ahead), s.behind && tr("{0} to pull", s.behind)].filter(Boolean).join(" · ");
     return [
       where,
-      el("p", "muted mono", [s.branch ?? "no branch", far, s.operation].filter(Boolean).join(" · ")),
-      ...part("Staged", staged, "Unstage", "unstage"),
-      ...part("Changes", not, "Stage", "stage"),
-      s.changes.length ? null : el("p", "muted center", "Nothing changed."),
+      el("p", "muted mono", [s.branch ?? tr("no branch"), far, s.operation].filter(Boolean).join(" · ")),
+      ...part(tr("Staged"), staged, tr("Unstage"), tr("Unstage all"), "unstage"),
+      ...part(tr("Changes"), not, tr("Stage"), tr("Stage all"), "stage"),
+      s.changes.length ? null : el("p", "muted center", tr("Nothing changed.")),
       staged.length
         ? el("div", "card form", [
             message,
-            button("Commit", "primary", async () => {
+            button(tr("Commit"), "primary", async () => {
               await act("commit", { message: message.value });
               message.value = "";
             }),
@@ -597,8 +605,8 @@ export function start(pairing, say) {
         : null,
       s.upstream || s.ahead
         ? el("div", "row", [
-            s.behind ? button("Pull", "ghost", () => act("pull")) : null,
-            s.ahead ? button("Push", "ghost", () => act("push")) : null,
+            s.behind ? button(tr("Pull"), "ghost", () => act("pull")) : null,
+            s.ahead ? button(tr("Push"), "ghost", () => act("push")) : null,
           ])
         : null,
     ];
@@ -613,14 +621,14 @@ export function start(pairing, say) {
     const b = await live.bytes("GET", `/files/content?${query({ path })}`);
     const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", b));
     let over = [...hash].map((x) => x.toString(16).padStart(2, "0")).join("");
-    if (b.includes(0)) throw new Error(`${path} is not text.`);
+    if (b.includes(0)) throw new Error(tr("{0} is not text.", path));
     const text = el("textarea", "mono edit");
     text.value = dec.decode(b);
     // Saved with the line ends it had: a text area knows only one kind.
     const windows = dec.decode(b).includes("\r\n");
     text.spellcheck = false;
     text.setAttribute("aria-label", path);
-    const save = el("button", "primary", "Save");
+    const save = el("button", "primary", tr("Save"));
     save.disabled = true;
     let dirty = false;
     text.addEventListener("input", () => {
@@ -636,7 +644,7 @@ export function start(pairing, say) {
         const h = new Uint8Array(await crypto.subtle.digest("SHA-256", out));
         over = [...h].map((x) => x.toString(16).padStart(2, "0")).join("");
         dirty = false;
-        $("view-problem").textContent = "Saved.";
+        $("view-problem").textContent = tr("Saved.");
       } catch (e) {
         save.disabled = false;
         $("view-problem").textContent = String(e.message || e);
@@ -645,14 +653,14 @@ export function start(pairing, say) {
     view(path, () => {});
     $("view-body").append(text);
     $("view-foot").append(el("div", "row", [el("span", "grow"), save]));
-    $("view").oncancel = (e) => dirty && !confirm("Close without saving?") && e.preventDefault();
+    $("view").oncancel = (e) => dirty && !confirm(tr("Close without saving?")) && e.preventDefault();
   }
 
   async function files() {
     const find = el("input", "mono");
     find.type = "search";
-    find.placeholder = "Find a file";
-    find.setAttribute("aria-label", "Find a file");
+    find.placeholder = tr("Find a file");
+    find.setAttribute("aria-label", tr("Find a file"));
     find.value = sought;
     find.addEventListener("change", () => {
       sought = find.value.trim();
@@ -677,7 +685,7 @@ export function start(pairing, say) {
       });
       if (folder) rows.unshift(el("li", "file", [el("span", "grow mono", "..")], go(folder.split("/").slice(0, -1).join("/"))));
     }
-    return [find, el("p", "muted mono", sought ? "" : folder || "The project's folder"), list(rows, "Nothing here.", "list files")];
+    return [find, el("p", "muted mono", sought ? "" : folder || tr("The project's folder")), list(rows, tr("Nothing here."), "list files")];
   }
 
   // ---- Parts they share

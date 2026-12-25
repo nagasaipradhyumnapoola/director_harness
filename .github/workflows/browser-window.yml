@@ -1,0 +1,51 @@
+name: browser-window
+
+# A profile of the built-in browser in a window of its own and back again.
+# Only here: nobody's own screen is used for it.
+on:
+  push:
+    branches: [main, "batch*"]
+    paths: &paths
+      - "crates/director-browser/**"
+      - ".github/workflows/browser-window.yml"
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: browser-window-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  DIRECTOR_TEST_WINDOW: "1"
+
+jobs:
+  window:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-15-intel, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.97.0"
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p director-browser --test live --no-run
+      - if: runner.os != 'Linux'
+        run: cargo test -p director-browser --test live passkey -- --nocapture
+      - if: runner.os == 'Linux'
+        env:
+          # GitHub's Linux does not let a browser build its own sandbox.
+          DIRECTOR_BROWSER_ARGS: --no-sandbox
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy xvfb
+          xvfb-run -a cargo test -p director-browser --test live passkey -- --nocapture

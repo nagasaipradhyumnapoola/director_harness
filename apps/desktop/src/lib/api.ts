@@ -1853,6 +1853,10 @@ export class Client {
   openWeb = (project: string, b: WebOpen) => this.call<WebTab>("POST", `/projects/${project}/browser/tabs`, b);
   web = <T>(project: string, tab: string, b: WebDo) =>
     this.call<T>("POST", `/projects/${project}/browser/tabs/${tab}`, b);
+  /** Opens the profile of a page in a window on the computer Director runs
+   *  on, or closes that window. */
+  webWindow = (project: string, tab: string, open: boolean) =>
+    this.call<unknown>("POST", `/projects/${project}/browser/tabs/${tab}/${open ? "window" : "back"}`, {});
   /** Hands notes on a page to the agent of a tile. */
   sendWeb = (project: string, tab: string, b: { to: string; text: string; picture: boolean }) =>
     this.call<{ to: string }>("POST", `/projects/${project}/browser/tabs/${tab}/send`, b);

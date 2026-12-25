@@ -38,6 +38,13 @@ fn site() -> u16 {
                 let path = head.split(' ').nth(1).unwrap_or("/").to_owned();
                 let (code, body) = match path.as_str() {
                     "/" => ("200 OK", PAGE.to_owned()),
+                    "/key" => (
+                        "200 OK",
+                        "<!doctype html><title>Key</title><script>document.cookie = 'who=ann; max-age=9000'</script>\
+                         <button onclick=\"navigator.credentials.get({publicKey: {challenge: new Uint8Array(16)}}).catch(() => {})\">Use a passkey</button>\
+                         <p id=known></p><script>known.textContent = 'directorPasskey' in window ? 'seen' : 'unseen'</script>"
+                            .to_owned(),
+                    ),
                     "/second" => (
                         "200 OK",
                         format!(
@@ -249,6 +256,22 @@ async fn an_agent_reads_and_uses_a_page() {
     b.end().await;
 }
 
+/// A question holds the page until it is answered. Says how long it took.
+async fn question(b: &Browser, t: &str) -> Duration {
+    let page = b.snapshot(t, true, false).await.expect("page");
+    let since = std::time::Instant::now();
+    b.click(t, &named(&page, "\"Ask\""), Click::Left)
+        .await
+        .expect("ask");
+    let q = b.info(t).expect("tab").question.expect("a question");
+    assert_eq!((q.kind.as_str(), q.text.as_str()), ("confirm", "Really?"));
+    b.answer(t, true, None).await.expect("answer");
+    b.wait(t, &Until::Text("yes".into()), SOON)
+        .await
+        .expect("yes");
+    since.elapsed()
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn tabs_belong_to_a_place_and_so_does_what_they_open() {
     let dir = tempfile::tempdir().expect("dir");
@@ -283,22 +306,21 @@ async fn tabs_belong_to_a_place_and_so_does_what_they_open() {
     b.close(&mine[1].id).await.expect("close");
     assert_eq!(b.tabs(Some("work-1")).len(), 1);
 
-    // A question holds the page until it is answered.
-    let since = std::time::Instant::now();
-    b.click(&t, &named(&page, "\"Ask\""), Click::Left)
+    // A tab behind another is as quick as the one in front. How quick that
+    // is depends on the computer, so the two are held against each other.
+    let front = b
+        .open("work-2", &format!("{base}/"))
         .await
-        .expect("ask");
-    let q = b.info(&t).expect("tab").question.expect("a question");
-    assert_eq!((q.kind.as_str(), q.text.as_str()), ("confirm", "Really?"));
-    b.answer(&t, true, None).await.expect("answer");
-    b.wait(&t, &Until::Text("yes".into()), SOON)
+        .expect("open")
+        .id;
+    b.wait(&front, &Until::Text("The end".into()), SOON)
         .await
-        .expect("yes");
-    // A tab behind another is as quick as the one in front.
+        .expect("loads");
+    let behind = question(&b, &t).await;
+    let front = question(&b, &front).await;
     assert!(
-        since.elapsed() < Duration::from_secs(4),
-        "{:?}",
-        since.elapsed()
+        behind < front * 3 + Duration::from_secs(2),
+        "{behind:?} behind, {front:?} in front"
     );
 
     // A server that is not there.
@@ -531,4 +553,69 @@ async fn a_sleeping_tab_comes_back_where_it_was() {
             .count(),
         0
     );
+}
+
+/// A profile goes into a window of its own and comes back. Here the window
+/// is one that nobody sees; with `DIRECTOR_TEST_WINDOW` it is a real one,
+/// which only GitHub's machines should open.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_that_asks_for_a_passkey_goes_on_in_a_window() {
+    if find::browser().is_err() {
+        return;
+    }
+    let real = std::env::var_os("DIRECTOR_TEST_WINDOW").is_some();
+    let dir = tempfile::tempdir().expect("dir");
+    let mut desk = Desk::new(dir.path(), Box::new(Home));
+    if !real {
+        desk = desk.with(&["--headless=new"]);
+    }
+    let url = format!("http://localhost:{}/key", site());
+    let open = desk.open("shop", None, &url, None, None).await;
+    let id = open.expect("open").tab.id;
+    let (b, live) = desk.live(&id).await.expect("live");
+    b.wait(&live, &Until::Text("unseen".into()), SOON)
+        .await
+        .expect("the page finds nothing of ours");
+    assert!(!desk.tab(&id).expect("tab").passkey);
+    b.click(&live, "button", Click::Left).await.expect("click");
+    let asked = async {
+        while !desk.tab(&id).expect("tab").passkey {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    tokio::time::timeout(SOON, asked).await.expect("it is told");
+
+    desk.window(&id).await.expect("a window");
+    let t = desk.tab(&id).expect("tab");
+    assert!(t.window && t.asleep, "{t:?}");
+    assert_eq!(t.tab.url, url);
+    // Nothing else gets at the profile meanwhile.
+    for e in [
+        desk.live(&id).await.map(drop),
+        desk.window(&id).await,
+        desk.sites(DEFAULT).await.map(drop),
+        desk.remove_profile(DEFAULT).await,
+    ] {
+        assert!(e.expect_err("refused").contains("window of its own"));
+    }
+    // Long enough to load the page.
+    tokio::time::sleep(Duration::from_secs(if real { 8 } else { 1 })).await;
+    let asked = std::time::Instant::now();
+    desk.back(&id).await.expect("back");
+    eprintln!("closed after {:?}", asked.elapsed());
+    assert!(!desk.tab(&id).expect("tab").window);
+    let (b, live) = desk.live(&id).await.expect("wakes");
+    b.go(&live, &url.replace("/key", "/second"))
+        .await
+        .expect("go");
+    // One that was ended and not closed may not have written it down.
+    if real {
+        b.wait(&live, &Until::Text("cookies: ann".into()), SOON)
+            .await
+            .expect("what the window kept is there");
+    }
+    // One left open closes with Director.
+    desk.window(&id).await.expect("again");
+    desk.end().await;
+    assert!(!desk.tab(&id).expect("tab").window);
 }

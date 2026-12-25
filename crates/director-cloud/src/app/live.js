@@ -6,6 +6,7 @@
 // frame that is lost, repeated or moved ends the connection.
 
 import { fromHex } from "./seal.js";
+import { tr } from "./say.js";
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -152,7 +153,7 @@ export class Live {
   #end(why) {
     if (this.#gone) return;
     this.#gone = true;
-    const lost = new Error("The connection to the computer ended.");
+    const lost = new Error(tr("The connection to the computer ended."));
     for (const w of this.#waits.values()) w.no(lost);
     this.#waits.clear();
     for (const s of this.#streams.values()) s.on.end?.("");
@@ -168,8 +169,8 @@ export class Live {
   /** Asks the computer; the bytes it answers. An error says why not. */
   async bytes(method, path, body) {
     const b = body instanceof Uint8Array ? body : enc.encode(body === undefined ? "" : JSON.stringify(body));
-    if (b.length > LARGEST) throw new Error("This is larger than a phone sends: 1 MB.");
-    if (this.#gone) throw new Error("The connection to the computer ended.");
+    if (b.length > LARGEST) throw new Error(tr("This is larger than a phone sends: 1 MB."));
+    if (this.#gone) throw new Error(tr("The connection to the computer ended."));
     const n = this.#next++;
     const head = enc.encode(JSON.stringify({ method, path }));
     const got = new Promise((ok, no) => this.#waits.set(n, { ok, no }));
@@ -180,7 +181,7 @@ export class Live {
     try {
       why = JSON.parse(why).error ?? why;
     } catch {}
-    throw Object.assign(new Error(why || `The computer said ${r.status}.`), { status: r.status });
+    throw Object.assign(new Error(why || tr("The computer said {0}.", r.status)), { status: r.status });
   }
 
   async json(method, path, body) {

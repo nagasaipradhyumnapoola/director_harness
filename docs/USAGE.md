@@ -293,7 +293,7 @@ Six or seven agents can work on one project at once, and you never get a merge c
 
 A page, an emulator or a simulator is a tile beside the agents, and the agents work with the same one (ADR-081 to ADR-083).
 
-- **Web pages** are shown by the Chrome, Edge, Brave or Chromium you have, without its window. Point at something on the page, write what should change, and an agent gets the element, its styles and a picture. Tabs belong to a workspace, profiles keep sign-ins apart, and a page can go through one of your machines, whose `localhost` it then is.
+- **Web pages** are shown by the Chrome, Edge, Brave or Chromium you have, without its window. Point at something on the page, write what should change, and an agent gets the element, its styles and a picture. Tabs belong to a workspace, profiles keep sign-ins apart, and a page can go through one of your machines, whose `localhost` it then is. Extensions, saved passwords, passkeys and files that a page asks for need a window: *Go on in a window* in the menu of a page opens its profile in one, and when you close it, the page goes on in its tile, signed in.
 - **Other apps**: agents read a window by its accessible names and press its buttons, on Windows, macOS and Linux, while your pointer and keyboard stay yours. You allow each app for each project the first time.
 - **Phones**: Android emulators and phones through `adb`, iOS simulators through Xcode's tools. Tap, swipe and type in the tile.
 

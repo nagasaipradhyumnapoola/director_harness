@@ -384,11 +384,12 @@ async fn make_hook(
     UrlPath((id, name)): UrlPath<(String, String)>,
 ) -> ApiResult {
     let p = project(&s, &id)?;
-    let mut all = automations::load(&p.state_dir).map_err(ApiError::internal)?;
-    let a = all
-        .iter_mut()
+    let gone = || ApiError::missing(format!("no automation `{name}`"));
+    let a = automations::load(&p.state_dir)
+        .map_err(ApiError::internal)?
+        .into_iter()
         .find(|a| a.name == name)
-        .ok_or_else(|| ApiError::missing(format!("no automation `{name}`")))?;
+        .ok_or_else(gone)?;
     if !a.when().is_ok_and(|w| w.is_webhook()) {
         return Err(ApiError::bad(
             "only an automation whose schedule is `webhook` is called",
@@ -407,11 +408,17 @@ async fn make_hook(
     s.0.keys
         .set(&hooks::entry(&p.id(), &name), &secret)
         .map_err(ApiError::internal)?;
-    a.hook = Some(Hook {
+    let hook = Hook {
         id: hook_id,
         url: url.clone(),
-    });
-    automations::save(&p.state_dir, &all).map_err(ApiError::internal)?;
+    };
+    automations::change(&p.state_dir, |all| {
+        let a = all.iter_mut().find(|a| a.name == name)?;
+        a.hook = Some(hook);
+        Some(())
+    })
+    .map_err(ApiError::internal)?
+    .ok_or_else(gone)?;
     let port = s.0.hosts.first().cloned().unwrap_or_default();
     Ok(Json(json!({
         "secret": secret, "url": url, "no_relay": no_relay,
@@ -427,8 +434,13 @@ async fn remove_hook(
     let mut all = automations::load(&p.state_dir).map_err(ApiError::internal)?;
     if let Some(a) = all.iter_mut().find(|a| a.name == name) {
         forget_hook(&s, &p, a).await?;
+        automations::change(&p.state_dir, |all| {
+            all.iter_mut()
+                .filter(|a| a.name == name)
+                .for_each(|a| a.hook = None);
+        })
+        .map_err(ApiError::internal)?;
     }
-    automations::save(&p.state_dir, &all).map_err(ApiError::internal)?;
     Ok(Json(json!({ "removed": name })))
 }
 

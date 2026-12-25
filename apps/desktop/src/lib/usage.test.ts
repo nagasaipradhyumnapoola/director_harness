@@ -17,14 +17,14 @@ const use = (day: string, model: string, input: number, cost: number | null = nu
 describe("limits", () => {
   it("are named and counted down", () => {
     expect([300, 10080, 1440, 45].map(windowName)).toEqual(["5 hours", "Week", "Day", "45 minutes"]);
-    expect([5, 65, 1500, 2880].map((m) => untilThen(at(m), NOW))).toEqual(["5 min", "1 h 5 min", "1 d 1 h", "2 d"]);
+    expect([5, 65, 1500, 2880].map((m) => untilThen(at(m), NOW))).toEqual(["5m", "1h 5m", "1d 1h", "2d"]);
   });
   it("warn before more work is given, and not for a window that is over", () => {
     const limits = (used: number, resets: number, account?: string) => [
       { agent: "claude", account, at: "", windows: [{ minutes: 300, used_percent: used, resets_at: at(resets) }] },
     ];
     expect(lowOn(limits(92, 30), "claude", undefined, NOW)).toBe(
-      "Claude Code has 8% left of its limit (5 hours). It starts anew in 30 min.",
+      "Claude Code has 8% left of its limit (5 hours). It starts anew in 30m.",
     );
     expect(lowOn(limits(100, 30), "claude", undefined, NOW)).toContain("nothing left");
     expect(lowOn(limits(92, -1), "claude", undefined, NOW)).toBeNull();

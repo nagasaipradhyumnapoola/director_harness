@@ -9,10 +9,18 @@ afterEach(() => use({}));
 describe("languages", () => {
   it("takes the first one that somebody reads and the app has", () => {
     expect(match(["es-MX", "en"])).toBe("es");
-    expect(match(["fr-FR", "es"])).toBe("es");
-    expect(match(["fr"])).toBe("en");
+    expect(match(["it-IT", "es"])).toBe("es");
+    expect(match(["it"])).toBe("en");
     expect(match([])).toBe("en");
     expect(match(["pt-BR", "pt"], ["en", "pt", "pt-BR"])).toBe("pt-BR");
+  });
+  it("goes by what somebody reads where the country is another", () => {
+    expect(["zh", "zh-CN", "zh-SG", "zh-Hans-HK"].map((w) => match([w]))).toEqual(Array(4).fill("zh-Hans"));
+    expect(["zh-TW", "zh-HK", "zh-Hant", "zh-Hant-CN"].map((w) => match([w]))).toEqual(Array(4).fill("zh-Hant"));
+    expect(["pt", "pt-PT", "de-AT", "ja-JP"].map((w) => match([w]))).toEqual(["pt-BR", "pt-BR", "de", "ja"]);
+    // Serbian is written in both; neither is Russian.
+    expect(match(["sr-Cyrl"])).toBe("en");
+    expect(match(["not a language", "ko"])).toBe("ko");
   });
   it("puts the parts where the language wants them", () => {
     use({ "{0} of {1}": "de {1}, {0}", "Open|state": "Abierto" });

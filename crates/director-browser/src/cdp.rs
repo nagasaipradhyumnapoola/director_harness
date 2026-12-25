@@ -203,6 +203,17 @@ pub async fn end_left(data: &Path) {
     let _ = std::fs::remove_file(&file);
 }
 
+/// With a window and without. Both have to keep cookies in the same way, or
+/// one could not read what the other kept.
+const BOTH: [&str; 6] = [
+    "--no-first-run",
+    "--no-default-browser-check",
+    "--disable-sync",
+    "--metrics-recording-only",
+    "--password-store=basic",
+    "--use-mock-keychain",
+];
+
 /// How it is started. `data` is a profile of Director's own, never one of
 /// the user's browser: a browser refuses to be driven over that anyway.
 fn arguments(data: &Path, more: &[String]) -> Vec<String> {
@@ -211,24 +222,90 @@ fn arguments(data: &Path, more: &[String]) -> Vec<String> {
         // The browser picks a free port and writes it into its folder. It
         // listens on this computer only, and refuses pages of the web.
         "--remote-debugging-port=0",
-        "--no-first-run",
-        "--no-default-browser-check",
         "--disable-background-networking",
         "--disable-component-update",
-        "--disable-sync",
-        "--metrics-recording-only",
-        "--password-store=basic",
-        "--use-mock-keychain",
         "--disable-features=Translate,MediaRouter,OptimizationHints",
         "--mute-audio",
         "--hide-scrollbars=false",
     ]
+    .into_iter()
+    .chain(BOTH)
     .map(str::to_owned)
-    .to_vec();
+    .collect();
     a.push(format!("--user-data-dir={}", data.display()));
     a.extend_from_slice(more);
     a.push("about:blank".into());
     a
+}
+
+/// With a window there is no port: nothing drives it, and a site sees a
+/// browser like any other.
+fn window_arguments(data: &Path, more: &[String], url: &str) -> Vec<String> {
+    let mut a: Vec<String> = BOTH.map(str::to_owned).to_vec();
+    a.push(format!("--user-data-dir={}", data.display()));
+    a.extend_from_slice(more);
+    a.push(url.to_owned());
+    a
+}
+
+/// How long a browser may take to close by itself.
+const CLOSES: Duration = Duration::from_secs(8);
+
+/// A browser in a window, for the user alone.
+pub struct Window {
+    child: tokio::process::Child,
+}
+
+impl Window {
+    pub fn open(program: &Path, data: &Path, more: &[String], url: &str) -> Result<Self, String> {
+        std::fs::create_dir_all(data).map_err(|e| format!("{}: {e}", data.display()))?;
+        let mut cmd = tokio::process::Command::new(program);
+        cmd.args(window_arguments(data, more, url))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        #[cfg(unix)]
+        cmd.process_group(0);
+        let child = cmd
+            .spawn()
+            .map_err(|e| format!("{} does not start: {e}", program.display()))?;
+        Ok(Self { child })
+    }
+
+    /// Waits until the user has closed it.
+    pub async fn closed(&mut self) {
+        let _ = self.child.wait().await;
+    }
+
+    /// Closes it as the user would, so that it can write down what it has,
+    /// and ends it if it does not follow.
+    pub async fn close(&mut self) {
+        let Some(pid) = self.child.id() else { return };
+        #[cfg(windows)]
+        let mut ask = {
+            let mut c = tokio::process::Command::new("taskkill");
+            c.args(["/PID", &pid.to_string()]);
+            c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+            c
+        };
+        #[cfg(not(windows))]
+        let mut ask = {
+            let mut c = tokio::process::Command::new("kill");
+            c.args(["-TERM", &pid.to_string()]);
+            c
+        };
+        ask.stdout(Stdio::null()).stderr(Stdio::null());
+        // One that has no window cannot be asked.
+        let asked = ask.status().await.is_ok_and(|s| s.success());
+        if !asked
+            || tokio::time::timeout(CLOSES, self.child.wait())
+                .await
+                .is_err()
+        {
+            director_tools::kill_tree(pid).await;
+            let _ = tokio::time::timeout(Duration::from_secs(5), self.child.wait()).await;
+        }
+    }
 }
 
 /// Starts `program` with its data in `data`, and connects to it.
@@ -315,5 +392,16 @@ mod tests {
         assert!(a.contains(&"--user-data-dir=/x/y".to_owned()));
         assert!(a.contains(&"--proxy-server=socks5://h".to_owned()));
         assert_eq!(a.last().map(String::as_str), Some("about:blank"));
+    }
+
+    #[test]
+    fn nothing_drives_one_with_a_window() {
+        let a = window_arguments(Path::new("/x/y"), &[], "https://shop.example/");
+        assert!(
+            !a.iter()
+                .any(|a| a.contains("remote") || a.contains("headless"))
+        );
+        assert!(BOTH.iter().all(|b| a.iter().any(|a| a == b)));
+        assert_eq!(a.last().map(String::as_str), Some("https://shop.example/"));
     }
 }

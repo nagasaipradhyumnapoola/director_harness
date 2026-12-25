@@ -110,8 +110,10 @@ async fn a_finished_agent_pings_the_phone_and_a_muted_project_does_not() {
     let repo = repo.canonicalize().expect("repo");
     let js = t.path().join("js");
     std::fs::create_dir_all(&js).expect("js");
-    let page = Path::new(env!("CARGO_MANIFEST_DIR")).join("../director-cloud/src/app/push.js");
-    std::fs::copy(page, js.join("push.mjs")).expect("copy");
+    let page = Path::new(env!("CARGO_MANIFEST_DIR")).join("../director-cloud/src/app");
+    let script = std::fs::read_to_string(page.join("push.js")).expect("push.js");
+    std::fs::write(js.join("push.mjs"), script.replace("./say.js", "./say.mjs")).expect("copy");
+    std::fs::copy(page.join("say.js"), js.join("say.mjs")).expect("copy");
 
     let service = Arc::new(Service::default());
     let (l, origin) = listen().await;

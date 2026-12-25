@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { fillsOf, missing } from "./catalogue.ts";
 import { all, sources, SRC } from "./list.ts";
 import { isSource, LANGUAGES } from "./plugin.ts";
+import { NAMES } from "../src/lib/language.ts";
 import { compared, textsOf, wrapped } from "./texts.ts";
 
 const keys = (source: string) =>
@@ -35,6 +36,13 @@ describe("texts of the interface", () => {
 
 const texts = all();
 const program = new Set(sources().flatMap((f) => [...compared(f, readFileSync(join(SRC, f), "utf8"))]));
+it("offers the languages there are", () => {
+  const files = readdirSync(LANGUAGES).map((f) => f.replace(".json", ""));
+  expect(Object.keys(NAMES).filter((n) => n !== "en").sort()).toEqual(files.sort());
+});
+
+/** Chinese and Japanese have marks of their own. */
+const marks = (s: string) => s.replace(/[。：？，、]/g, (m) => ({ "。": ".", "：": ":", "？": "?" })[m] ?? ",");
 describe.each(readdirSync(LANGUAGES))("%s", (file) => {
   const said = JSON.parse(readFileSync(join(LANGUAGES, file), "utf8")) as Record<string, string>;
   it("has every text and no other", () => {
@@ -42,15 +50,15 @@ describe.each(readdirSync(LANGUAGES))("%s", (file) => {
     expect(Object.keys(said).filter((k) => !texts.get(k)?.sure)).toEqual([]);
   });
   it("holds texts alone, not lines of a list they came from", () => {
-    expect(Object.entries(said).filter(([, v]) => !v.trim() || v.includes("=>"))).toEqual([]);
+    expect(Object.entries(said).filter(([, v]) => !v.trim() || /=>|\|/.test(v))).toEqual([]);
   });
   it("puts in what the source does", () => {
     const wrong = Object.entries(said).filter(([k, v]) => fillsOf(k, v) !== null);
     expect(wrong.map(([k, v]) => `${k} | ${v} | ${fillsOf(k, v)}`)).toEqual([]);
   });
   it("keeps the ends of a text that goes on", () => {
-    const end = (s: string) => /[.:…?]$/.exec(s.replace(/\|\w+$/, ""))?.[0];
-    const begin = (s: string) => /^[.,:·/+]/.exec(s)?.[0];
+    const end = (s: string) => /[.:…?]$/.exec(marks(s).replace(/\|\w+$/, ""))?.[0];
+    const begin = (s: string) => /^[.,:·/+]/.exec(marks(s))?.[0];
     expect(Object.entries(said).filter(([k, v]) => begin(k) !== begin(v) || end(k) !== end(v))).toEqual([]);
   });
 });
