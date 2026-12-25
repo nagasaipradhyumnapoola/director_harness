@@ -724,12 +724,13 @@ async fn send_comments(
 
 /// Which trackers are connected and where their keys are. Never a key.
 async fn connections(State(s): State<AppState>) -> ApiResult {
+    let signing_in = google::going_on(&s);
     let saved = accounts::load(&s.0.home).map_err(ApiError::internal)?;
     let env = |v: &str| std::env::var_os(v).is_some();
     Ok(Json(json!({
         "linear": saved.linear.is_some() || env("LINEAR_API_KEY"),
         "jira": saved.jira,
-        "google": google::state(&s, saved.google.as_ref()),
+        "google": google::state(&s, saved.google.as_ref(), signing_in),
         "keychain": s.0.keys.describe(),
     })))
 }

@@ -32,13 +32,20 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/google/sign-in/stop", post(stop))
 }
 
-/// What the page may know.
-pub(super) fn state(s: &AppState, saved: Option<&GoogleAt>) -> Value {
+/// The page of a sign-in that goes on. Ask before the connections are
+/// loaded: one that ends in between would look over with nothing saved.
+pub(super) fn going_on(s: &AppState) -> Option<String> {
+    let all = s.0.signing.lock().ok()?;
+    all.get(SIGNING).map(|x| x.url.clone())
+}
+
+/// What the page may know, with what [`going_on`] said before.
+pub(super) fn state(s: &AppState, saved: Option<&GoogleAt>, going_on: Option<String>) -> Value {
     json!({
         "connected": google::connected(&s.0.home),
         "client": saved.map(|a| &a.client),
         "drafts": saved.map_or_else(|| google::connected(&s.0.home), |a| a.drafts),
-        "url": s.0.signing.lock().ok().and_then(|l| l.get(SIGNING).map(|x| x.url.clone())),
+        "url": going_on,
         "why": s.0.google.lock().ok().and_then(|w| w.clone()),
     })
 }

@@ -250,7 +250,9 @@ impl World {
         // The browser follows Google back to this computer.
         let page = reqwest::get(url).await.expect("page");
         assert!(page.text().await.expect("text").contains("Signed in"));
-        for _ in 0..100 {
+        // Asked all the time, so also in the moment in which it ends.
+        let began = std::time::Instant::now();
+        while began.elapsed() < Duration::from_secs(20) {
             let g = self.get("/connections").await["google"].clone();
             if g["url"].is_null() {
                 assert_eq!(
@@ -260,7 +262,6 @@ impl World {
                 assert_eq!(g["why"], Value::Null);
                 return;
             }
-            tokio::time::sleep(Duration::from_millis(50)).await;
         }
         panic!("the sign-in did not end");
     }
