@@ -413,12 +413,7 @@ pub async fn run(args: BotsArgs) -> Result<()> {
             println!("Stopped.");
         }
         BotsCommand::Remember { name, item, no } => {
-            let mut i = bots::item(&state, &name, &item).map_err(e)?;
-            if !no {
-                bots::remember(&state, &name, &i.to_remember).map_err(e)?;
-            }
-            i.to_remember.clear();
-            bots::put(&state, &i).map_err(e)?;
+            bots::decide(&state, &name, &item, !no).map_err(e)?;
             println!("{}", if no { "Forgotten." } else { "Remembered." });
         }
         BotsCommand::Allow { name, who } => {

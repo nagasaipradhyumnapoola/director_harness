@@ -8,7 +8,7 @@ import { DropdownMenuItem } from "@/components/ui/menu";
 import { IconButton } from "@/components/ui/tip";
 import { WhoField, remember, useKnown } from "@/components/who";
 import type { BoardEvent, OrchestratorBoard, WorkItem, WorkerRow } from "@/lib/api";
-import { type Tone, ago, togglePlace, workLook, workTree } from "@/lib/format";
+import { type Tone, ago, endOf, togglePlace, workLook, workTree } from "@/lib/format";
 import { same, usePoll } from "@/lib/hooks";
 import { type Frame, TileFrame, useFault, useGrid } from "@/views/tile";
 
@@ -49,6 +49,8 @@ export function OrchestratorTile({ frame }: { frame: Frame }) {
         ? { tone: "idle", verb: "Paused" }
         : { tone: "creating", verb: working ? `${working} working` : "Planning" }
       : { tone: "idle", verb: b?.finished ? "Finished" : "Idle" };
+
+  const end = b && !busy && !b.finished ? endOf(b.events) : null;
 
   const does = (f: () => Promise<unknown>) =>
     act.run(async () => {
@@ -108,11 +110,17 @@ export function OrchestratorTile({ frame }: { frame: Frame }) {
           <div className="shrink-0 border-b border-line px-3 py-1.5 text-[12px] text-text-1">
             <span className="line-clamp-2">{b.goal}</span>
             {b.finished && <span className="line-clamp-2 text-success">{b.finished}</span>}
+            {end && (
+              <span className="line-clamp-2 text-warning" title={end.why}>
+                {end.why}
+              </span>
+            )}
           </div>
         )}
         <div className="flex min-h-0 flex-1">
           <div className="min-h-0 min-w-0 flex-1 overflow-y-auto p-1.5">
-            {b?.items.length === 0 && (
+            {end?.said && <div className="whitespace-pre-wrap p-2 text-[12px] leading-relaxed text-text-1">{end.said}</div>}
+            {b?.items.length === 0 && !end && (
               <div className="p-2 text-[12px] leading-relaxed text-text-3">
                 Give it a goal. It splits the work so that no two workers change the same files, and brings in what they
                 verified.

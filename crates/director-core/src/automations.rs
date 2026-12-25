@@ -13,6 +13,7 @@ use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::schedule::Schedule;
+use crate::turn::{self, Held};
 
 pub const FILE: &str = "automations.json";
 /// How many past runs are kept with each automation.
@@ -197,26 +198,10 @@ pub fn load(state: &Path) -> Result<Vec<Automation>, String> {
     }
 }
 
-/// Keeps all others, in this program and in others, from changing the file:
-/// the server notes how runs went while the user or a command edits. It is
-/// let go when the value is dropped, so not over anything that takes long.
-#[must_use = "it is let go when it is dropped"]
-pub struct Held {
-    _file: std::fs::File,
-}
-
-/// Waits for a turn. Whoever has it loads what there is then, and saves.
+/// Waits for a turn: the server notes how runs went while the user or a
+/// command edits. Whoever has it loads what there is then, and saves.
 pub fn hold(state: &Path) -> Result<Held, String> {
-    std::fs::create_dir_all(state).map_err(|e| e.to_string())?;
-    let at = state.join("automations.lock");
-    let f = std::fs::File::options()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(&at)
-        .map_err(|e| format!("{}: {e}", at.display()))?;
-    f.lock().map_err(|e| format!("{}: {e}", at.display()))?;
-    Ok(Held { _file: f })
+    turn::hold(state, "automations.lock")
 }
 
 /// Changes what there is, in one turn.

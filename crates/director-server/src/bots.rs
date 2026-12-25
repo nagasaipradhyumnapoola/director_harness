@@ -221,15 +221,7 @@ async fn item_do(
                 stop_run(&s, run);
             }
         }),
-        // What it proposed to remember is kept, or forgotten.
-        "remember" | "forget" => bots::item(st, &name, &item).and_then(|mut i| {
-            if action == "remember" {
-                bots::remember(st, &name, &i.to_remember)?;
-            }
-            i.to_remember.clear();
-            bots::put(st, &i)?;
-            Ok(i)
-        }),
+        "remember" | "forget" => bots::decide(st, &name, &item, action == "remember"),
         _ => return Err(ApiError::missing("no such action")),
     }
     .map_err(ApiError::bad)?;
@@ -300,25 +292,35 @@ pub(super) async fn work(s: AppState) {
         tick.tick().await;
         for p in projects(&s.0.home) {
             for b in bots::list(&p.state_dir) {
-                let mut items = bots::items(&p.state_dir, &b.name);
-                for i in items.iter_mut().filter(|i| i.post == Some(Post::Due)) {
-                    i.post = None;
-                    if bots::put(&p.state_dir, i).is_ok() {
-                        let (s, p, b, i) = (s.clone(), p.clone(), b.clone(), i.clone());
+                let items = bots::items(&p.state_dir, &b.name);
+                for i in items.iter().filter(|i| i.post == Some(Post::Due)) {
+                    let sent = bots::change(&p.state_dir, &b.name, &i.id, |i| {
+                        i.post = None;
+                        Ok(())
+                    });
+                    if let Ok(i) = sent {
+                        let (s, p, b) = (s.clone(), p.clone(), b.clone());
                         tokio::spawn(async move { channels::answer(&s, &p, &b, &i).await });
                     }
                 }
                 if !b.enabled || items.iter().any(|i| i.state == Stage::Active) {
                     continue;
                 }
-                let Some(mut i) = items.into_iter().find(|i| i.state == Stage::Pending) else {
+                let Some(i) = items.into_iter().find(|i| i.state == Stage::Pending) else {
                     continue;
                 };
                 // Marked before anything else, so the next tick leaves it.
-                i.state = Stage::Active;
-                i.updated_at = chrono::Utc::now();
-                i.run_id = None;
-                if bots::put(&p.state_dir, &i).is_ok() {
+                // Unless it was stopped since it was read.
+                let taken = bots::change(&p.state_dir, &b.name, &i.id, |i| {
+                    if i.state != Stage::Pending {
+                        return Err("it does not wait any more".into());
+                    }
+                    i.state = Stage::Active;
+                    i.updated_at = chrono::Utc::now();
+                    i.run_id = None;
+                    Ok(())
+                });
+                if let Ok(i) = taken {
                     tokio::spawn(one(s.clone(), p.clone(), b, i));
                 }
             }
@@ -467,13 +469,12 @@ async fn begin(s: &AppState, p: &Project, b: &Bot, i: &Item) -> Result<Option<Ru
     let checks: &[String] = if edits { &b.checks } else { &[] };
     let (model, agent) = (b.model.as_deref(), b.agent.as_deref());
     let run = spawn_run_with(s, &repo, &state, &task, model, agent, checks, &opts).await?;
-    // Read again: it may have been cancelled while the run started, and
-    // then stays so.
-    if let Ok(mut now) = bots::item(&p.state_dir, &b.name, &i.id) {
+    // It may have been cancelled while the run started, and then stays so.
+    let _ = bots::change(&p.state_dir, &b.name, &i.id, |now| {
         now.run_id = Some(run.id.clone());
         now.gathered = gathered;
-        let _ = bots::put(&p.state_dir, &now);
-    }
+        Ok(())
+    });
     Ok(Some(run))
 }
 

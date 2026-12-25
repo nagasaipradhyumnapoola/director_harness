@@ -45,6 +45,9 @@ export type Screen = {
   state: (s: LinkState, code?: number | null) => void;
 };
 
+/** The most that is kept of what is typed before a terminal is there. */
+const EARLY = 10_000;
+
 /** Keeps a screen attached to a terminal, reconnecting where it left off. */
 export class TerminalLink {
   private ws: WebSocket | null = null;
@@ -52,6 +55,10 @@ export class TerminalLink {
   private closed = false;
   private retry = 500;
   private size: { cols: number; rows: number } | null = null;
+  /** Whether the server has answered. Before that nothing was drawn, so the
+   *  terminal has nothing to answer, and all it sends is the user's. */
+  private met = false;
+  private early = "";
 
   constructor(
     private client: Pick<Client, "terminalSocket">,
@@ -71,7 +78,10 @@ export class TerminalLink {
       if (typeof m.data !== "string") {
         const bytes = new Uint8Array(m.data);
         const at = this.pos.got(bytes.length);
-        this.screen.write(bytes, () => this.pos.drew(at));
+        this.screen.write(bytes, () => {
+          this.pos.drew(at);
+          this.catchUp();
+        });
         return;
       }
       const told = JSON.parse(m.data) as Told;
@@ -80,6 +90,8 @@ export class TerminalLink {
         if (this.pos.start(told.at, told.live)) this.screen.clear();
         this.screen.state("open");
         if (this.size) this.resize(this.size.cols, this.size.rows);
+        this.met = true;
+        this.catchUp();
       } else if (told.type === "gap") {
         this.pos.at = told.at;
         this.screen.clear();
@@ -101,7 +113,15 @@ export class TerminalLink {
     return this.pos.current;
   }
   type(text: string) {
-    if (this.live) this.send(new TextEncoder().encode(text));
+    if (!this.met) this.early = (this.early + text).slice(0, EARLY);
+    else if (this.live) this.send(new TextEncoder().encode(text));
+  }
+  /** Sends what was typed early, once old output is drawn. */
+  private catchUp() {
+    if (!this.early || !this.live) return;
+    const text = this.early;
+    this.early = "";
+    this.type(text);
   }
   resize(cols: number, rows: number) {
     this.size = { cols, rows };

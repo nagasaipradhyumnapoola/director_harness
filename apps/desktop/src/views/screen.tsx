@@ -223,9 +223,11 @@ export default function Screen({
       });
       let waiting: ReturnType<typeof setTimeout> | undefined;
       let opened = false;
+      let away = false;
+      // Hidden or not laid out yet: there is nothing to fit.
+      const small = () => el.clientWidth <= 40 || el.clientHeight <= 40;
       const size = () => {
-        // Hidden or not laid out yet: there is nothing to fit.
-        if (el.clientWidth <= 40 || el.clientHeight <= 40) return;
+        if (small()) return;
         fit.fit();
         if (opened) return;
         // Only now: pictures drawn before anything has a size are lost.
@@ -234,6 +236,13 @@ export default function Screen({
         link.open();
       };
       const watch = new ResizeObserver(() => {
+        // What was drawn in the moment it was hidden found letters without a
+        // width, and stands spread out until it is drawn again.
+        if (small()) away = true;
+        else if (away) {
+          away = false;
+          t.refresh(0, t.rows - 1);
+        }
         // A tile being dragged wider would redraw the program each frame.
         clearTimeout(waiting);
         waiting = setTimeout(size, 60);

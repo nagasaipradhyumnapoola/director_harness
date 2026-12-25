@@ -1,4 +1,4 @@
-import type { Bucket, DirectorEvent } from "./api";
+import type { BoardEvent, Bucket, DirectorEvent } from "./api";
 
 /** Agent-state hues from the style brief: glyph and glow only. */
 export type Tone = "analyzing" | "thinking" | "creating" | "shipping" | "success" | "warning" | "danger" | "idle";
@@ -197,6 +197,16 @@ export function workLook(status: string): { tone: Tone; label: string } {
     default:
       return { tone: "idle", label: status.replaceAll("_", " ") };
   }
+}
+
+/** How the last goal ended when the Orchestrator did not finish it, and what
+ *  it said then. Nothing while a newer goal is there. */
+export function endOf(events: BoardEvent[]): { why: string; said: string } | null {
+  const e = events.filter((x) => ["goal", "finished", "ended"].includes(x.kind)).at(-1);
+  if (e?.kind !== "ended") return null;
+  const text = (v: unknown) => (typeof v === "string" ? v.trim() : "");
+  const why = text(e.detail.why);
+  return { why: why.slice(0, 1).toUpperCase() + why.slice(1), said: text(e.detail.said) };
 }
 
 /** Work items as a tree: each delegated item right after its parent, in

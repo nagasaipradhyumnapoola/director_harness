@@ -18,6 +18,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::prompt::clip;
+use crate::turn::{self, Held};
 
 pub const DIR: &str = "bots";
 /// Instructions and memory longer than this are refused, not cut.
@@ -587,6 +588,8 @@ fn item_file(state: &Path, bot: &str, id: &str) -> Result<PathBuf, String> {
     Ok(dir(state, bot)?.join("items").join(format!("{id}.json")))
 }
 
+/// Writes an item as it is given. One that is there already is changed with
+/// [`change`], or what others did to it meanwhile is lost.
 pub fn put(state: &Path, item: &Item) -> Result<(), String> {
     let bytes = serde_json::to_vec_pretty(item).map_err(|e| e.to_string())?;
     write(&item_file(state, &item.bot, &item.id)?, &bytes)
@@ -596,6 +599,25 @@ pub fn item(state: &Path, bot: &str, id: &str) -> Result<Item, String> {
     let b =
         std::fs::read(item_file(state, bot, id)?).map_err(|_| format!("{bot} has no item {id}"))?;
     serde_json::from_slice(&b).map_err(|e| format!("item {id}: {e}"))
+}
+
+fn hold(state: &Path) -> Result<Held, String> {
+    turn::hold(state, "bots.lock")
+}
+
+/// Changes an item as it is now, in one turn: the owner may stop it at the
+/// moment its run starts. Nothing is written when `f` fails.
+pub fn change(
+    state: &Path,
+    bot: &str,
+    id: &str,
+    f: impl FnOnce(&mut Item) -> Result<(), String>,
+) -> Result<Item, String> {
+    let _held = hold(state)?;
+    let mut i = item(state, bot, id)?;
+    f(&mut i)?;
+    put(state, &i)?;
+    Ok(i)
 }
 
 /// A bot's items, oldest first.
@@ -737,56 +759,67 @@ pub fn ask(state: &Path, bot: &Bot, r: Request) -> Result<Item, Refused> {
 /// The owner answers a bot's question, or asks it to go on. `approve` lets
 /// this item change files.
 pub fn reply(state: &Path, bot: &str, id: &str, text: &str, approve: bool) -> Result<Item, String> {
-    let mut i = item(state, bot, id)?;
-    if matches!(i.state, State::Pending | State::Active) {
-        return Err("it is still at work on this".into());
-    }
-    let text = text.trim();
-    if text.is_empty() && !approve {
-        return Err("the answer is empty".into());
-    }
-    i.notes.push(Note {
-        at: Utc::now(),
-        owner: true,
-        text: if text.is_empty() {
-            "Yes, go ahead.".into()
-        } else {
-            clip(text, MAX_TEXT)
-        },
-    });
-    // For the next run only: an answer to a later question is no yes.
-    i.approved = approve;
-    i.post = None;
-    i.state = State::Pending;
-    i.updated_at = Utc::now();
-    put(state, &i)?;
-    Ok(i)
+    change(state, bot, id, |i| {
+        if matches!(i.state, State::Pending | State::Active) {
+            return Err("it is still at work on this".into());
+        }
+        let text = text.trim();
+        if text.is_empty() && !approve {
+            return Err("the answer is empty".into());
+        }
+        i.notes.push(Note {
+            at: Utc::now(),
+            owner: true,
+            text: if text.is_empty() {
+                "Yes, go ahead.".into()
+            } else {
+                clip(text, MAX_TEXT)
+            },
+        });
+        // For the next run only: an answer to a later question is no yes.
+        i.approved = approve;
+        i.post = None;
+        i.state = State::Pending;
+        i.updated_at = Utc::now();
+        Ok(())
+    })
 }
 
 /// The owner read an answer that was held and lets it go to who asked. The
 /// server sends it.
 pub fn release(state: &Path, bot: &str, id: &str) -> Result<Item, String> {
-    let mut i = item(state, bot, id)?;
-    if i.state != State::NeedsYou || i.post != Some(Post::Held) {
-        return Err("no answer of it waits to be sent".into());
-    }
-    i.state = State::Completed;
-    i.post = Some(Post::Due);
-    i.updated_at = Utc::now();
-    put(state, &i)?;
-    Ok(i)
+    change(state, bot, id, |i| {
+        if i.state != State::NeedsYou || i.post != Some(Post::Held) {
+            return Err("no answer of it waits to be sent".into());
+        }
+        i.state = State::Completed;
+        i.post = Some(Post::Due);
+        i.updated_at = Utc::now();
+        Ok(())
+    })
 }
 
 /// Stops an item that is not over. The caller stops its run.
 pub fn cancel(state: &Path, bot: &str, id: &str) -> Result<Item, String> {
-    let mut i = item(state, bot, id)?;
-    if i.state.over() {
-        return Err("it is already over".into());
-    }
-    i.state = State::Cancelled;
-    i.updated_at = Utc::now();
-    put(state, &i)?;
-    Ok(i)
+    change(state, bot, id, |i| {
+        if i.state.over() {
+            return Err("it is already over".into());
+        }
+        i.state = State::Cancelled;
+        i.updated_at = Utc::now();
+        Ok(())
+    })
+}
+
+/// What it proposed to remember is kept, or forgotten.
+pub fn decide(state: &Path, bot: &str, id: &str, keep: bool) -> Result<Item, String> {
+    change(state, bot, id, |i| {
+        if keep {
+            remember(state, bot, &i.to_remember)?;
+        }
+        i.to_remember.clear();
+        Ok(())
+    })
 }
 
 /// Takes someone off the list, and what they asked for with them. The runs
@@ -1047,6 +1080,7 @@ pub fn settle(
     end: &Ended,
     mut hand_on: impl FnMut(&Item, &str, String) -> Result<(), String>,
 ) -> Result<Item, String> {
+    let _held = hold(state)?;
     let mut i = item(state, &bot.name, id)?;
     if i.state != State::Active {
         return Ok(i);
@@ -1429,6 +1463,34 @@ mod tests {
         // Its run ending later does not bring it back.
         let i = settle(t.path(), &b, &i.id, &Ended::default(), |_, _, _| Ok(())).expect("settle");
         assert_eq!(i.state, State::Cancelled);
+    }
+
+    #[test]
+    fn one_that_is_stopped_while_its_run_starts_stays_stopped() {
+        let t = tempfile::tempdir().expect("tmp");
+        let b = bot("scout");
+        let i = ask(t.path(), &b, Request::new(Asker::Owner, "look")).expect("ask");
+        let (at, begun) = (t.path(), std::sync::Barrier::new(2));
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                change(at, "scout", &i.id, |i| {
+                    begun.wait();
+                    // Long enough for the other to come in between.
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                    i.run_id = Some("r-1".into());
+                    Ok(())
+                })
+                .expect("change");
+            });
+            begun.wait();
+            let i = cancel(at, "scout", &i.id).expect("cancel");
+            assert_eq!(i.run_id.as_deref(), Some("r-1"), "what is to be stopped");
+        });
+        let i = item(at, "scout", &i.id).expect("item");
+        assert_eq!(
+            (i.state, i.run_id.as_deref()),
+            (State::Cancelled, Some("r-1"))
+        );
     }
 
     #[test]

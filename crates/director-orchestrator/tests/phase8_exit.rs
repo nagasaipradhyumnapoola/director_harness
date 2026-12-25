@@ -13,7 +13,8 @@ use std::{path::Path, sync::Arc, time::Duration};
 use director_contracts::Usage;
 use director_orchestrator::{Board, NativeExecutor, Settings, Status, Supervisor, agent};
 use director_providers::{
-    Block, ModelRequest, ModelResponse, ProviderToolCall, Role, StopReason, mock::FnProvider,
+    Block, ModelProvider, ModelRequest, ModelResponse, ProviderToolCall, Role, StopReason,
+    mock::{FnProvider, ScriptedProvider},
 };
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
@@ -582,6 +583,58 @@ async fn a_restarted_supervisor_recovers_lost_work() {
     let workers = board.workers().await.expect("workers");
     assert!(workers.iter().any(|w| w.status == "lost"));
     assert_eq!(read(&repo.join("a.txt")), "ALPHA\n");
+}
+
+/// A model that only talks, or cannot be reached, ends an orchestration with
+/// no work on the board. The board says so, or it looks as if nothing ran.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_end_without_work_is_told_with_its_reason() {
+    let root = tempfile::tempdir().expect("tmp");
+    let repo = root.path().join("repo");
+    std::fs::create_dir_all(&repo).expect("repo");
+    let talks: Arc<dyn ModelProvider> =
+        Arc::new(FnProvider::new(|_: &ModelRequest| say("Which shop?")));
+    // It has no answers left from the start, so each call fails.
+    let fails: Arc<dyn ModelProvider> = Arc::new(ScriptedProvider::new([]));
+    let cases = [
+        (talks, "planned nothing more", Some("Which shop?")),
+        (fails, "model call failed", None),
+    ];
+    for (n, (brain, why, said)) in cases.into_iter().enumerate() {
+        let state = root.path().join(format!("state{n}"));
+        let board = Board::open(&state).await.expect("board");
+        let settings = Settings {
+            enabled: true,
+            ..Settings::default()
+        };
+        board.save_settings(&settings).await.expect("settings");
+        let sup = Supervisor {
+            repo: repo.clone(),
+            state_dir: state,
+            board: board.clone(),
+            executor: Arc::new(NativeExecutor {
+                provider: brain.clone(),
+                secrets: Default::default(),
+            }),
+            brain: Some(brain),
+            tick: Duration::from_millis(50),
+            verified: None,
+            secrets: Default::default(),
+        };
+        let stop = CancellationToken::new();
+        let run = sup.run(Some("Tidy the shop"), &stop);
+        let report = tokio::time::timeout(Duration::from_secs(60), run)
+            .await
+            .expect("ends")
+            .expect("runs");
+        assert_eq!(report.said.as_deref(), said);
+        let events = board.events_since(0, 100).await.expect("events");
+        let last = events.last().expect("an event");
+        assert_eq!(last.kind, "ended", "{events:?}");
+        let told = last.detail["why"].as_str().expect("why");
+        assert!(told.contains(why), "{told}");
+        assert_eq!(last.detail["said"].as_str(), said);
+    }
 }
 
 /// Checks run as commands, so work nobody planned by hand runs only checks

@@ -344,10 +344,10 @@ pub(super) async fn answer(s: &AppState, p: &Project, b: &Bot, i: &Item) {
             tokio::time::sleep(Duration::from_secs(pause)).await;
         }
     }
-    if let Ok(mut i) = bots::item(&p.state_dir, &b.name, &i.id) {
+    let _ = bots::change(&p.state_dir, &b.name, &i.id, |i| {
         i.undelivered = Some(prompt::first_line(&why, 300));
-        let _ = bots::put(&p.state_dir, &i);
-    }
+        Ok(())
+    });
 }
 
 async fn say(

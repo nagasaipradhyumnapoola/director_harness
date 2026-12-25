@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { nextCursor } from "./api";
-import { ago, eventLine, islandLines, stateLook, togglePlace, verificationLook, workLook, workTree } from "./format";
+import { ago, endOf, eventLine, islandLines, stateLook, togglePlace, verificationLook, workLook, workTree } from "./format";
 
 describe("stateLook", () => {
   it("maps waiting states to the warning tone", () => {
@@ -87,6 +87,20 @@ describe("verificationLook", () => {
     expect(verificationLook("verified").tone).toBe("success");
     expect(verificationLook("stale").label).toBe("evidence stale");
     expect(verificationLook("something new").tone).toBe("idle");
+  });
+});
+
+describe("endOf", () => {
+  const e = (kind: string, detail = {}) => ({ seq: 1, at: "", kind, item: null, detail });
+  const ended = e("ended", { why: "model call failed: 401", said: null });
+  it("tells why a goal came to nothing", () => {
+    expect(endOf([e("goal"), e("idle"), ended])).toEqual({ why: "Model call failed: 401", said: "" });
+    expect(endOf([e("goal"), e("ended", { why: "planned nothing", said: " Which shop? " })])?.said).toBe("Which shop?");
+  });
+  it("leaves an old end out once there is a new goal, or it is finished", () => {
+    expect(endOf([])).toBeNull();
+    expect(endOf([ended, e("goal")])).toBeNull();
+    expect(endOf([ended, e("finished")])).toBeNull();
   });
 });
 

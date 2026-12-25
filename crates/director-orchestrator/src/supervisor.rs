@@ -51,6 +51,8 @@ pub struct Report {
     pub finished: Option<String>,
     /// Why it stopped, when not finished by the Orchestrator.
     pub stopped: Option<String>,
+    /// Its last words then: a question, or why there is nothing to do.
+    pub said: Option<String>,
     pub items: BTreeMap<String, usize>,
     pub invocations: u32,
     pub orchestrator_usage: Usage,
@@ -788,6 +790,7 @@ impl Supervisor {
         let mut report = Report {
             finished: None,
             stopped: None,
+            said: None,
             items: BTreeMap::new(),
             invocations: 0,
             orchestrator_usage: Usage::default(),
@@ -798,6 +801,8 @@ impl Supervisor {
         let mut set: JoinSet<(String, Outcome)> = JoinSet::new();
         let mut ids: BTreeMap<tokio::task::Id, String> = BTreeMap::new();
         let mut held: BTreeSet<(String, String)> = BTreeSet::new();
+        // Why its last call came to nothing, if it did.
+        let mut fault: Option<String> = None;
         let mut idle_reported = false;
         let mut deadlock_reported = false;
         loop {
@@ -905,6 +910,10 @@ impl Supervisor {
                     serde_json::to_vec_pretty(&json!({"invocation": report.invocations,
                         "text": turn.text, "refused": turn.refused, "stopped": turn.stopped}))?,
                 );
+                fault = turn.stopped;
+                if !turn.text.trim().is_empty() {
+                    report.said = Some(turn.text.trim().to_owned());
+                }
                 if let Some(f) = turn.finished {
                     self.board.set_finished(Some(&f)).await?;
                     self.board
@@ -953,7 +962,9 @@ impl Supervisor {
                         break;
                     }
                     if idle_reported {
-                        report.stopped = Some("the Orchestrator planned nothing more".into());
+                        report.stopped = fault
+                            .take()
+                            .or_else(|| Some("the Orchestrator planned nothing more".into()));
                         break;
                     }
                     idle_reported = true;
@@ -1028,6 +1039,17 @@ impl Supervisor {
         }
         for i in self.board.items().await? {
             *report.items.entry(i.status.to_string()).or_default() += 1;
+        }
+        if report.finished.is_none() {
+            let clip =
+                |s: &Option<String>| s.as_deref().map(|s| director_core::prompt::clip(s, 2_000));
+            self.board
+                .event(
+                    "ended",
+                    None,
+                    json!({"why": clip(&report.stopped), "said": clip(&report.said)}),
+                )
+                .await?;
         }
         Ok(report)
     }

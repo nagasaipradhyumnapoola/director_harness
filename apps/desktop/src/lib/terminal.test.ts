@@ -49,6 +49,23 @@ describe("a terminal's connection", () => {
     expect(typed(t.sockets[0]!)).toEqual(["ls\r"]);
   });
 
+  it("keeps what is typed before it is connected", () => {
+    const t = setup();
+    t.link.type("ls");
+    t.link.type("\r");
+    expect(typed(t.sockets[0]!)).toEqual([]);
+    t.say({ type: "start", at: 0, live: 10 });
+    t.print(10);
+    // An answer to old output, which is not the user's.
+    t.link.type("\x1b[1;1R");
+    expect(typed(t.sockets[0]!)).toEqual([]);
+    t.drawn.shift()!();
+    expect(typed(t.sockets[0]!)).toEqual(["ls\r"]);
+    t.print(1);
+    t.drawn.shift()!();
+    expect(typed(t.sockets[0]!)).toEqual(["ls\r"]);
+  });
+
   it("goes on where it left off, at its size", () => {
     vi.useFakeTimers();
     const t = setup();

@@ -397,6 +397,9 @@ pub async fn run(args: OrchestrateArgs) -> Result<std::process::ExitCode> {
                     (None, Some(s)) => say!("stopped: {s}"),
                     _ => {}
                 }
+                if let (None, Some(s)) = (&report.finished, &report.said) {
+                    say!("it said: {s}");
+                }
                 for (status, n) in &report.items {
                     say!("  {n} {status}");
                 }

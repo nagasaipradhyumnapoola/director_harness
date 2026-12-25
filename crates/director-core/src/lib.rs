@@ -42,6 +42,7 @@ pub mod status;
 pub mod support;
 pub mod together;
 pub mod trace;
+pub mod turn;
 pub mod twin;
 pub mod versions;
 pub mod workspace_machines;
