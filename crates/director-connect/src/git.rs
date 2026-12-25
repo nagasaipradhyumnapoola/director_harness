@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+use director_tools::diff::{GIT_AGAIN, git_met_another};
 use serde::Serialize;
 
 use crate::Programs;
@@ -313,16 +314,27 @@ impl Git<'_> {
         if !command.is_some_and(|c| REMOTE_ONES.contains(&c)) {
             env.push(("GIT_NO_LAZY_FETCH", "1"));
         }
-        run_with(
-            self.programs,
-            Which::Git,
-            self.repo,
-            &all,
-            input,
-            limit,
-            &env,
-        )
-        .await
+        // Agents that work side by side often write the same content at the
+        // same moment.
+        let mut again = GIT_AGAIN.into_iter();
+        loop {
+            let r = run_with(
+                self.programs,
+                Which::Git,
+                self.repo,
+                &all,
+                input,
+                limit,
+                &env,
+            )
+            .await?;
+            match again.next() {
+                Some(wait) if !r.ok && git_met_another(&r.stderr) => {
+                    tokio::time::sleep(wait).await;
+                }
+                _ => return Ok(r),
+            }
+        }
     }
 
     /// Looking at a folder must not run what is in it. A clone never brings

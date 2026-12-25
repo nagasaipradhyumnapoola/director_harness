@@ -120,9 +120,43 @@ async fn git(root: &Path, index: Option<&Path>, args: &[&str]) -> Result<String,
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// How often git is asked again after it met another git, and how long
+/// after each time.
+pub const GIT_AGAIN: [Duration; 3] = [
+    Duration::from_millis(60),
+    Duration::from_millis(250),
+    Duration::from_millis(900),
+];
+
+/// Whether git gave up because another git was writing the same object. On
+/// Windows the file cannot be replaced while the other one has it open.
+/// Git writes objects before it moves anything to them, so nothing was
+/// changed yet, and asked again it finds the object there.
+pub fn git_met_another(stderr: &str) -> bool {
+    stderr.contains("unable to write")
+        && stderr.contains("objects/")
+        && stderr.contains("Permission denied")
+}
+
 /// Runs git in `root` with the same safe environment as the agent's
 /// shell: no fsmonitor, no prompts, no optional locks, a time limit.
 pub async fn git_output(
+    root: &Path,
+    index: Option<&Path>,
+    args: &[&str],
+    limit: Duration,
+) -> Result<std::process::Output, String> {
+    for wait in GIT_AGAIN {
+        let out = git_once(root, index, args, limit).await?;
+        if out.status.success() || !git_met_another(&String::from_utf8_lossy(&out.stderr)) {
+            return Ok(out);
+        }
+        tokio::time::sleep(wait).await;
+    }
+    git_once(root, index, args, limit).await
+}
+
+async fn git_once(
     root: &Path,
     index: Option<&Path>,
     args: &[&str],
@@ -319,6 +353,20 @@ pub async fn workspace_diff(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_a_met_object_is_worth_asking_git_again() {
+        assert!(super::git_met_another(
+            "error: unable to write file app/.git/objects/7d/f01a: Permission denied"
+        ));
+        for other in [
+            "error: Permission denied",
+            "error: unable to write file src/a.rs: Permission denied",
+            "error: unable to write file app/.git/objects/7d/f01a: No space left on device",
+        ] {
+            assert!(!super::git_met_another(other), "{other}");
+        }
+    }
+
     use super::*;
 
     fn sh(dir: &Path, args: &[&str]) {
