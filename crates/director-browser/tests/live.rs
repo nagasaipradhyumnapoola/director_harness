@@ -316,12 +316,23 @@ async fn tabs_belong_to_a_place_and_so_does_what_they_open() {
     b.wait(&front, &Until::Text("The end".into()), SOON)
         .await
         .expect("loads");
-    let behind = question(&b, &t).await;
-    let front = question(&b, &front).await;
-    assert!(
-        behind < front * 3 + Duration::from_secs(2),
-        "{behind:?} behind, {front:?} in front"
-    );
+    // One that is held back is slow every time; a busy computer is not.
+    let mut took = Vec::new();
+    loop {
+        let (behind, ahead) = (question(&b, &t).await, question(&b, &front).await);
+        took.push((behind, ahead));
+        if behind < ahead * 3 + Duration::from_secs(2) {
+            break;
+        }
+        assert!(took.len() < 3, "behind and in front: {took:?}");
+        for tab in [&t, &front] {
+            b.go(tab, "about:blank").await.expect("leave");
+            b.go(tab, &format!("{base}/")).await.expect("again");
+            b.wait(tab, &Until::Text("The end".into()), SOON)
+                .await
+                .expect("loads again");
+        }
+    }
 
     // A server that is not there.
     let gone = TcpListener::bind("127.0.0.1:0")
