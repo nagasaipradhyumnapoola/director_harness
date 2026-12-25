@@ -3,8 +3,20 @@ import { useEffect, useState } from "react";
 import { Field, Lines, Segments, Shell, linesOf, useRequest } from "@/components/form";
 import { IconButton } from "@/components/ui/tip";
 import { WhoField, remember, selectLook, useKnown } from "@/components/who";
-import type { Bot, BotDetail, BotTemplate, BroughtBot, Client, Project, Room, RoomMember, Service } from "@/lib/api";
+import type {
+  Bot,
+  BotDetail,
+  BotTemplate,
+  BroughtBot,
+  Client,
+  GoogleUse,
+  Project,
+  Room,
+  RoomMember,
+  Service,
+} from "@/lib/api";
 import { whenText } from "@/lib/bots";
+import { GoogleDialog, GoogleFields, useGoogle } from "@/views/google";
 
 /** The services a bot can be asked on, and what each needs. */
 export const SERVICES: {
@@ -87,6 +99,9 @@ export function BotDialog({
   const [edits, setEdits] = useState(bot?.edits ?? false);
   const [checks, setChecks] = useState(bot?.checks?.join("\n") ?? "");
   const [gather, setGather] = useState(bot?.gather?.join("\n") ?? "");
+  const [use, setUse] = useState<GoogleUse>(bot?.google ?? {});
+  const [connecting, setConnecting] = useState(false);
+  const { google, look } = useGoogle(client);
   const [minutes, setMinutes] = useState(bot?.max_minutes?.toString() ?? "");
   const [cost, setCost] = useState(bot?.max_cost_usd?.toString() ?? "");
   const [timed, setTimed] = useState(true);
@@ -134,6 +149,7 @@ export function BotDialog({
           edits,
           checks: edits ? linesOf(checks) : [],
           gather: linesOf(gather),
+          google: use,
           max_minutes: count(minutes),
           max_cost_usd: count(cost),
           ...(bot ? {} : { new: true, template: from?.id, schedule: !!from?.schedule && timed }),
@@ -143,113 +159,133 @@ export function BotDialog({
       onSaved(name.trim());
     });
   const looking = bring && !found;
-  const ready = looking ? !!folder.trim() : !!name.trim() && !!who && !badCount(minutes) && !badCount(cost);
+  const badDays = use.days != null && !(use.days >= 1 && use.days <= 31);
+  const ready = looking
+    ? !!folder.trim()
+    : !!name.trim() && !!who && !badDays && !badCount(minutes) && !badCount(cost);
+  // Beside the form and not in it: it is a form too.
   return (
-    <Shell
-      title={bot ? `Settings of ${bot.name}` : "New bot"}
-      text="It waits until it is asked, answers one request at a time and never sees more than it needs."
-      error={error}
-      busy={busy}
-      disabled={!ready}
-      action={looking ? "Look" : bot ? "Save" : "Make it"}
-      onClose={onClose}
-      onAction={() => void save()}
-    >
-      {!bot && (
-        <label className="block text-[12px] text-text-2">
-          Start from
-          <select value={kit} onChange={(e) => choose(e.target.value)} className={`mt-1 ${selectLook}`}>
-            <option value={NONE}>Nothing</option>
-            <optgroup label="Templates">
-              {kits.map((k) => (
-                <option key={k.id} value={k.id}>
-                  {k.name}
-                </option>
-              ))}
-            </optgroup>
-            <option value={FOLDER}>A Hermes or OpenClaw folder…</option>
-          </select>
-        </label>
-      )}
-      {bring && (
-        <>
-          <Field
-            label="Folder"
-            autoFocus
-            value={folder}
-            onChange={(e) => {
-              setFolder(e.target.value);
-              setFound(null);
-            }}
-            placeholder="~/.hermes"
-            hint="Its instructions, memory and schedules come along. Keys and passwords do not."
-          />
-          {found && <WhatIsThere found={found} />}
-        </>
-      )}
-      {!looking && (
-        <div className="grid grid-cols-2 gap-3">
-          <Field
-            label="Name"
-            value={name}
-            disabled={!!bot}
-            onChange={(e) => setName(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, "-"))}
-            placeholder="helper"
-          />
-          <WhoField label="Who" known={{ ...known, agents }} value={who} onChange={setWho} />
-        </div>
-      )}
-      {!bring && (
-        <>
-          <Field label="What it is for" value={purpose} onChange={(e) => setPurpose(e.target.value)} className="font-sans text-[13px]" />
-          <Lines label="Instructions" value={soul} onChange={setSoul} rows={5} />
-          <Lines
-            label="Show it the output of"
-            value={gather}
-            onChange={setGather}
-            placeholder="git log --oneline -20"
-            hint="A command a line, run before each request. {n} is the first number in the request."
-          />
-          <label className="flex items-start gap-2 text-text-1">
-            <input type="checkbox" className="mt-0.5" checked={edits} onChange={(e) => setEdits(e.target.checked)} />
-            <span>
-              It may change files
-              <span className="block text-[11px] text-text-3">
-                In a workspace of its own, which you land. A request with other people's words in it only looks until
-                you approve.
-              </span>
-            </span>
+    <>
+      <Shell
+        title={bot ? `Settings of ${bot.name}` : "New bot"}
+        text="It waits until it is asked, answers one request at a time and never sees more than it needs."
+        error={error}
+        busy={busy}
+        disabled={!ready}
+        action={looking ? "Look" : bot ? "Save" : "Make it"}
+        onClose={onClose}
+        onAction={() => void save()}
+      >
+        {!bot && (
+          <label className="block text-[12px] text-text-2">
+            Start from
+            <select value={kit} onChange={(e) => choose(e.target.value)} className={`mt-1 ${selectLook}`}>
+              <option value={NONE}>Nothing</option>
+              <optgroup label="Templates">
+                {kits.map((k) => (
+                  <option key={k.id} value={k.id}>
+                    {k.name}
+                  </option>
+                ))}
+              </optgroup>
+              <option value={FOLDER}>A Hermes or OpenClaw folder…</option>
+            </select>
           </label>
-          {edits && (
-            <Lines label="Checks that prove its work" value={checks} onChange={setChecks} placeholder="npm test" />
-          )}
+        )}
+        {bring && (
+          <>
+            <Field
+              label="Folder"
+              autoFocus
+              value={folder}
+              onChange={(e) => {
+                setFolder(e.target.value);
+                setFound(null);
+              }}
+              placeholder="~/.hermes"
+              hint="Its instructions, memory and schedules come along. Keys and passwords do not."
+            />
+            {found && <WhatIsThere found={found} />}
+          </>
+        )}
+        {!looking && (
           <div className="grid grid-cols-2 gap-3">
             <Field
-              label="Most minutes a request"
-              inputMode="numeric"
-              value={minutes}
-              onChange={(e) => setMinutes(e.target.value)}
-              placeholder="No limit"
+              label="Name"
+              value={name}
+              disabled={!!bot}
+              onChange={(e) => setName(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, "-"))}
+              placeholder="helper"
             />
-            <Field
-              label="Most cost a request, US$"
-              inputMode="decimal"
-              value={cost}
-              onChange={(e) => setCost(e.target.value)}
-              placeholder="No limit"
-            />
+            <WhoField label="Who" known={{ ...known, agents }} value={who} onChange={setWho} />
           </div>
-          {from?.schedule && (
+        )}
+        {!bring && (
+          <>
+            <Field label="What it is for" value={purpose} onChange={(e) => setPurpose(e.target.value)} className="font-sans text-[13px]" />
+            <Lines label="Instructions" value={soul} onChange={setSoul} rows={5} />
+            <Lines
+              label="Show it the output of"
+              value={gather}
+              onChange={setGather}
+              placeholder="git log --oneline -20"
+              hint="A command a line, run before each request. {n} is the first number in the request."
+            />
+            <GoogleFields
+              google={google}
+              use={use}
+              onChange={setUse}
+              onConnect={() => setConnecting(true)}
+              onForget={() =>
+                void run(async () => {
+                  await client.disconnect("google").finally(look);
+                })
+              }
+            />
             <label className="flex items-start gap-2 text-text-1">
-              <input type="checkbox" className="mt-0.5" checked={timed} onChange={(e) => setTimed(e.target.checked)} />
+              <input type="checkbox" className="mt-0.5" checked={edits} onChange={(e) => setEdits(e.target.checked)} />
               <span>
-                {whenText(from.schedule[0])}, ask it: {from.schedule[1]}
+                It may change files
+                <span className="block text-[11px] text-text-3">
+                  In a workspace of its own, which you land. A request with other people's words in it only looks until
+                  you approve.
+                </span>
               </span>
             </label>
-          )}
-        </>
+            {edits && (
+              <Lines label="Checks that prove its work" value={checks} onChange={setChecks} placeholder="npm test" />
+            )}
+            <div className="grid grid-cols-2 gap-3">
+              <Field
+                label="Most minutes a request"
+                inputMode="numeric"
+                value={minutes}
+                onChange={(e) => setMinutes(e.target.value)}
+                placeholder="No limit"
+              />
+              <Field
+                label="Most cost a request, US$"
+                inputMode="decimal"
+                value={cost}
+                onChange={(e) => setCost(e.target.value)}
+                placeholder="No limit"
+              />
+            </div>
+            {from?.schedule && (
+              <label className="flex items-start gap-2 text-text-1">
+                <input type="checkbox" className="mt-0.5" checked={timed} onChange={(e) => setTimed(e.target.checked)} />
+                <span>
+                  {whenText(from.schedule[0])}, ask it: {from.schedule[1]}
+                </span>
+              </label>
+            )}
+          </>
+        )}
+      </Shell>
+      {connecting && (
+        <GoogleDialog client={client} google={google} look={look} write={use.drafts} onClose={() => setConnecting(false)} />
       )}
-    </Shell>
+    </>
   );
 }
 

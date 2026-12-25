@@ -2,7 +2,9 @@
 // carries the per-install token; the stream passes it as a WebSocket
 // subprotocol because browsers cannot set headers on one.
 
+import type { WebDo, WebOpen, WebState, WebTab } from "./browser";
 import type { ChatAct, ChatHead } from "./chat";
+import type { Answer, ComputerState, Grant, Phone, PhoneDo } from "./computer";
 
 export type Bucket = "needs_you" | "problem" | "done" | "working";
 
@@ -120,8 +122,8 @@ export interface InboxEntry {
   project: string;
   project_name: string;
   kind: "needs_you" | "problem" | "done";
-  source: "task" | "bot" | "automation" | "terminal" | "chat" | "workspace";
-  /** The task, bot, automation, terminal, chat or workspace it is about. */
+  source: "task" | "bot" | "automation" | "terminal" | "chat" | "workspace" | "computer";
+  /** The task, bot, automation, terminal, chat, workspace or question it is about. */
   of: string;
   bot: string | null;
   title: string;
@@ -609,7 +611,7 @@ export type CatalogEntry = {
   read_on: string;
 };
 export type HostReach =
-  | { kind: "ssh"; target: string; port?: number | null }
+  | { kind: "ssh"; target: string; port?: number | null; windows?: boolean }
   | { kind: "wsl"; distro: string };
 export type HostRow = { name: string } & HostReach;
 export type HostList = { hosts: HostRow[]; wsl: string[]; ssh_aliases: string[] };
@@ -741,6 +743,7 @@ export type Managed = {
     hosts: boolean | null;
     chat_services: boolean | null;
     plugins?: boolean | null;
+    computer?: boolean | null;
     contact: string | null;
   };
   /** Why the policy cannot be used; nothing works until it can. */
@@ -1029,6 +1032,24 @@ export type BotTemplate = {
   example: string;
 };
 
+/** What a bot has of its owner's Google account. */
+export type GoogleUse = {
+  /** A Gmail search; empty for the inbox. */
+  mail?: string | null;
+  days?: number | null;
+  drafts?: boolean;
+};
+
+export type GoogleState = {
+  connected: boolean;
+  client: string | null;
+  drafts: boolean;
+  /** Set while a sign-in waits for the browser. */
+  url: string | null;
+  /** Why the last one did not work. */
+  why: string | null;
+};
+
 export type BotFields = {
   name: string;
   purpose: string;
@@ -1038,6 +1059,7 @@ export type BotFields = {
   checks?: string[];
   /** Commands whose output it is shown. */
   gather?: string[];
+  google?: GoogleUse;
   who_can_ask: string[];
   max_minutes?: number | null;
   max_cost_usd?: number | null;
@@ -1066,6 +1088,8 @@ export type BotItem = {
   /** Its answer waits for the user before it goes to who asked. */
   post?: "held" | "due";
   to_remember?: string[];
+  /** Mails it wrote. `why` says why one is not in Gmail. */
+  drafts?: { to?: string; subject?: string; text: string; why?: string }[];
 };
 
 export type Bot = BotFields & {
@@ -1372,13 +1396,19 @@ export class Client {
   blame = (project: string, path: string) =>
     this.call<BlameLine[]>("GET", `/projects/${project}/blame${this.at({ path })}`);
   connections = () =>
-    this.call<{ linear: boolean; jira: { url: string; email?: string } | null; keychain: string }>(
-      "GET",
-      "/connections",
-    );
+    this.call<{
+      linear: boolean;
+      jira: { url: string; email?: string } | null;
+      google: GoogleState;
+      keychain: string;
+    }>("GET", "/connections");
+  signInGoogle = (b: { client: string; secret: string; drafts: boolean }) =>
+    this.call<{ url: string }>("POST", "/google/sign-in", b);
+  answerGoogle = (url: string) => this.call<unknown>("POST", "/google/sign-in/answer", { url });
+  stopGoogle = () => this.call<unknown>("POST", "/google/sign-in/stop", {});
   connectTracker = (b: { tracker: "linear" | "jira"; url?: string; email?: string; key: string }) =>
     this.call<unknown>("POST", "/connections", b);
-  disconnectTracker = (name: "linear" | "jira") => this.call<unknown>("POST", `/connections/${name}/remove`, {});
+  disconnect = (name: "linear" | "jira" | "google") => this.call<unknown>("POST", `/connections/${name}/remove`, {});
 
   status = () => this.call<Island>("GET", "/status");
   projects = () => this.call<Project[]>("GET", "/projects");
@@ -1582,7 +1612,7 @@ export class Client {
   openLink = (url: string) => this.call<{ opened: string }>("POST", "/open-link", { url });
   openCatalogPage = (id: string) => this.call<{ opened: string }>("POST", `/cloud/catalog/${id}/open`, {});
   hosts = () => this.call<HostList>("GET", "/hosts");
-  addHost = (h: { kind: "ssh"; name: string; target: string; port?: number } | { kind: "wsl"; name: string; distro: string }) =>
+  addHost = (h: { kind: "ssh"; name: string; target: string; port?: number; windows?: boolean } | { kind: "wsl"; name: string; distro: string }) =>
     this.call<unknown>("POST", "/hosts", h);
   probeHost = (name: string) => this.call<HostProbe>("POST", `/hosts/${name}/probe`, {});
   removeHost = (name: string) => this.call<unknown>("POST", `/hosts/${name}/remove`, {});
@@ -1777,6 +1807,60 @@ export class Client {
     if (!r.ok || !json.text) throw new ApiError(r.status, json.error ?? r.statusText);
     return json.text;
   };
+  webState = () => this.call<WebState>("GET", "/browser");
+  setWeb = (b: { idle?: number; profile?: string; project?: string }) => this.call<unknown>("POST", "/browser/settings", b);
+  webTabs = (project: string) =>
+    this.call<{ tabs: WebTab[]; usual: string }>("GET", `/projects/${project}/browser/tabs`);
+  openWeb = (project: string, b: WebOpen) => this.call<WebTab>("POST", `/projects/${project}/browser/tabs`, b);
+  web = <T>(project: string, tab: string, b: WebDo) =>
+    this.call<T>("POST", `/projects/${project}/browser/tabs/${tab}`, b);
+  /** Hands notes on a page to the agent of a tile. */
+  sendWeb = (project: string, tab: string, b: { to: string; text: string; picture: boolean }) =>
+    this.call<{ to: string }>("POST", `/projects/${project}/browser/tabs/${tab}/send`, b);
+  /** Opens the page that was closed last. */
+  webAgain = (project: string) => this.call<WebTab>("POST", `/projects/${project}/browser/again`, {});
+  keepWebFile = (project: string, file: string, place: string | null) =>
+    this.call<{ path: string }>("POST", `/projects/${project}/browser/downloads/${file}/keep`, { place });
+  dropWebFile = (file: string) => this.call<unknown>("POST", `/browser/downloads/${file}/drop`, {});
+  addWebProfile = (name: string) => this.call<{ name: string }>("POST", "/browser/profiles", { name });
+  removeWebProfile = (name: string) =>
+    this.call<unknown>("POST", `/browser/profiles/${encodeURIComponent(name)}/remove`, {});
+  webSites = (profile: string) =>
+    this.call<Record<string, number>>("GET", `/browser/profiles/${encodeURIComponent(profile)}/sites`);
+  forgetWebSite = (profile: string, site: string) =>
+    this.call<{ cookies: number }>("POST", `/browser/profiles/${encodeURIComponent(profile)}/forget`, { site });
+  importWebCookies = (profile: string, text: string) =>
+    this.call<{ cookies: number; sites: number }>("POST", `/browser/profiles/${encodeURIComponent(profile)}/cookies`, {
+      text,
+    });
+  computer = () => this.call<ComputerState>("GET", "/computer");
+  answerComputer = (id: string, answer: Answer) => this.call<unknown>("POST", "/computer/answer", { id, answer });
+  forgetComputer = ({ project, what, id, front }: Grant) =>
+    this.call<unknown>("POST", "/computer/forget", { project, what, id, front });
+  /** Fails with what is missing. */
+  checkComputer = () => this.call<unknown>("POST", "/computer/check", {});
+  /** All phones there are. It asks Android's and Apple's tools, so only when
+   *  somebody wants to choose one. */
+  phones = () => this.call<Phone[]>("GET", "/phones");
+  phonesOf = (project: string) => this.call<Phone[]>("GET", `/projects/${project}/phones`);
+  /** Shows it in the project, and switches it on. */
+  showPhone = (project: string, phone: string) => this.call<Phone>("POST", `/projects/${project}/phones`, { phone });
+  hidePhone = (project: string, phone: string) => this.call<unknown>("POST", `/projects/${project}/phones/hide`, { phone });
+  phoneAct = (phone: string, b: "stop" | { do: PhoneDo } | { start: { window: boolean } }) =>
+    this.call<unknown>("POST", `/phones/${encodeURIComponent(phone)}/act`, b);
+  phonePicture = async (phone: string): Promise<Blob> => {
+    const r = await fetch(`${this.conn.base}/phones/${encodeURIComponent(phone)}/picture`, {
+      headers: { Authorization: `Bearer ${this.conn.token}` },
+    });
+    if (r.ok) return r.blob();
+    const json = (await r.json().catch(() => ({}))) as { error?: string };
+    throw new ApiError(r.status, json.error ?? r.statusText);
+  };
+  /** The live picture of a page, which takes what is done to it. */
+  webSocket(project: string, tab: string): WebSocket {
+    const url = `${this.conn.base.replace(/^http/, "ws")}/projects/${project}/browser/tabs/${tab}/watch`;
+    return new WebSocket(url, ["director.v1", `director-token.${this.conn.token}`]);
+  }
   /** Takes the terminal over, from its output after position `after`. */
   terminalSocket(project: string, id: string, after: number): WebSocket {
     const url = `${this.conn.base.replace(/^http/, "ws")}/projects/${project}/terminals/${id}/attach?after=${after}`;
@@ -1793,6 +1877,10 @@ export class Client {
       open?: (up: boolean) => void;
       inbox?: (c: InboxCounts) => void;
       notify?: (e: InboxEntry, sound: boolean) => void;
+      /** Pages of the built-in browser changed. */
+      browser?: () => void;
+      /** An agent asks for an app, was answered, or a phone is shown. */
+      computer?: () => void;
     },
   ): () => void {
     let cursor = 0;
@@ -1814,6 +1902,8 @@ export class Client {
           | { type: "event"; cursor: number; event: DirectorEvent }
           | { type: "status"; status: Island }
           | { type: "inbox"; inbox: InboxCounts }
+          | { type: "browser" }
+          | { type: "computer" }
           | { type: "notify"; entry: InboxEntry; sound: boolean };
         if (v.type === "event") {
           cursor = nextCursor(cursor, v.cursor);
@@ -1824,6 +1914,10 @@ export class Client {
           on.inbox?.(v.inbox);
         } else if (v.type === "notify") {
           on.notify?.(v.entry, v.sound);
+        } else if (v.type === "browser") {
+          on.browser?.();
+        } else if (v.type === "computer") {
+          on.computer?.();
         }
       };
       ws.onclose = () => {

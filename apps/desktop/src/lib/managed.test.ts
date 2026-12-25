@@ -29,6 +29,11 @@ describe("limits", () => {
     expect(limits(m, "bots")).toBeNull();
     expect(limits(m, "providers")).toContain("agents other than codex");
   });
+  it("says that agents stay out of other apps", () => {
+    const m = { active: true, policy: { ...none, computer: false } };
+    expect(limits(m, "computer")).toContain("agents in other apps and on phones");
+    expect(limits(m, "plugins")).toBeNull();
+  });
   it("says why nothing works", () => {
     expect(limits({ active: true, policy: none, broken: "cannot be used" }, "bots")).toBe("cannot be used");
   });

@@ -68,6 +68,9 @@ pub struct Automation {
     /// Where it is called, when its schedule is `webhook`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hook: Option<crate::hooks::Hook>,
+    /// The mails and events it ran for last, when it waits for those.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub seen: Vec<String>,
     /// How the last ones went, newest last.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub history: Vec<Outcome>,
@@ -231,6 +234,21 @@ pub fn record(
     save(state, &all)
 }
 
+/// Remembers the mails and events an automation runs for now, so that it does
+/// so once.
+pub fn notice(state: &Path, name: &str, ids: Vec<String>) -> Result<(), String> {
+    let _one = ONE.lock().map_err(|e| e.to_string())?;
+    let mut all = load(state)?;
+    let a = all
+        .iter_mut()
+        .find(|a| a.name == name)
+        .ok_or_else(|| format!("there is no automation called {name}"))?;
+    a.seen.extend(ids);
+    let over = a.seen.len().saturating_sub(200);
+    a.seen.drain(..over);
+    save(state, &all)
+}
+
 /// Records how the run `run_id` ended. A session that did not work out is
 /// not gone on with.
 pub fn finish(state: &Path, name: &str, run_id: &str, end: RunEnd) -> Result<(), String> {
@@ -283,6 +301,7 @@ mod tests {
             handled: None,
             last: None,
             hook: None,
+            seen: vec![],
             history: vec![],
         };
         a.check().expect("valid");

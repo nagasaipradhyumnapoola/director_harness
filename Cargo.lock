@@ -759,6 +759,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "director-browser"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "director-tools",
+ "futures-util",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite 0.28.0",
+]
+
+[[package]]
 name = "director-cli"
 version = "0.1.0"
 dependencies = [
@@ -768,6 +782,7 @@ dependencies = [
  "chrono",
  "clap",
  "director-agents",
+ "director-browser",
  "director-cloud",
  "director-connect",
  "director-contracts",
@@ -801,6 +816,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "axum",
+ "base64 0.22.1",
  "blake3",
  "chrono",
  "director-contracts",
@@ -818,6 +834,16 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "url",
+]
+
+[[package]]
+name = "director-computer"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]
@@ -946,8 +972,11 @@ name = "director-server"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "base64 0.22.1",
  "chrono",
  "director-agents",
+ "director-browser",
+ "director-computer",
  "director-connect",
  "director-contracts",
  "director-core",

@@ -16,6 +16,7 @@
 
 use director_contracts::managed::{self, Ability};
 use std::{
+    io::IsTerminal as _,
     path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
@@ -67,6 +68,9 @@ pub enum Reach {
         /// The host keys to accept instead of the user's `known_hosts`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         known_hosts: Option<PathBuf>,
+        /// It runs Windows, whose SSH server starts no POSIX shell.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        windows: bool,
     },
     Wsl {
         distro: String,
@@ -130,8 +134,12 @@ pub struct Port {
 
 /// Lists listening TCP sockets, one a line, the local address fourth.
 /// macOS's `netstat` has no `-l` or `-t`: all TCP sockets, kept when the
-/// state (sixth) is LISTEN.
-pub const LISTENING: &str = "if command -v ss >/dev/null 2>&1; then ss -ltnH; \
+/// state (sixth) is LISTEN. That of Windows says the state in the user's
+/// language: one that listens has no port at the other end. It comes first,
+/// as an `ss` there is somebody's own program.
+pub const LISTENING: &str = "if command -v cygpath >/dev/null 2>&1; then \
+netstat.exe -ano </dev/null | awk '$1 == \"TCP\" && $3 ~ /:0$/ {print 0, 0, 0, $2}'; \
+elif command -v ss >/dev/null 2>&1; then ss -ltnH; \
 elif [ \"$(uname)\" = Darwin ]; then netstat -anp tcp | awk '$6 == \"LISTEN\"'; \
 else netstat -ltn 2>/dev/null | tail -n +3; fi";
 
@@ -166,6 +174,7 @@ pub struct Output {
 
 /// Where Director keeps its binary on a host, under the user's home.
 const BIN: &str = ".director/bin/director";
+const BIN_WINDOWS: &str = ".director/bin/director.exe";
 /// Runtimes on a host: one folder per project copy, with its settings,
 /// secrets, log and process id.
 const RUNTIMES: &str = ".director/runtimes";
@@ -180,9 +189,79 @@ fn ssh_program() -> String {
         .unwrap_or_else(|| "ssh".to_owned())
 }
 
+/// The most that `cmd`, which the SSH server of Windows starts, takes in
+/// one line.
+const LONGEST_LINE: usize = 8000;
+const UNPACK: &str =
+    "git -c alias.d=!/usr/bin/perl.ex[e] d -MMIME::Base64 -e exec+decode_base64+shift ";
+
+/// Goes before each script on a Windows machine. The scripts run in the
+/// shell that Git for Windows brings; this gives it what differs there: the
+/// paths that Windows programs understand, arguments and variables passed on
+/// as they are, and the programs of Windows itself.
+const ON_WINDOWS: &str = r#"
+unset GIT_PREFIX GIT_EXEC_PATH GIT_CONFIG_PARAMETERS
+export MSYS_NO_PATHCONV=1 MSYS2_ENV_CONV_EXCL='*'
+HOME=$(cygpath -m "$HOME") TMP=$(cygpath -m "${TMP:-/tmp}")
+TEMP=$TMP
+export HOME TMP TEMP
+windows=1
+pwd() { command pwd -W; }
+ps() {
+  q='Get-CimInstance Win32_Process'
+  while [ $# -gt 0 ]; do
+    [ "$1" != -p ] || q="$q -Filter 'ProcessId=$(($2))'"
+    shift
+  done
+  powershell.exe -NoProfile -NonInteractive -Command "$q | ForEach-Object CommandLine" </dev/null | tr -d '"\r' | tr '\\' /
+}
+kill() {
+  for p; do :; done
+  taskkill.exe /T /F /PID "$p" >/dev/null 2>&1
+}
+cd || exit 1
+"#;
+
+/// The line that runs `script` on a Windows machine. Its SSH server hands
+/// it to `cmd` or PowerShell, whichever the owner chose. Git is on the PATH
+/// there, and an alias of it that begins with `!` runs in its shell, which
+/// starts the Perl that Git brings. Its path is a pattern, as Git starts by
+/// itself what needs no shell, and does not know the shell's folders. The
+/// line needs no quotes: with a terminal, the server loses them on the way
+/// to PowerShell. Packed as base64, nothing in the script means anything to
+/// anyone, and the standard input stays free. PowerShell passes on only
+/// whether a command failed, not its exit code.
+fn windows_line(script: &str, args: &[&str]) -> Result<String, HostError> {
+    use base64::Engine as _;
+    let mut all = ON_WINDOWS.to_owned();
+    if !args.is_empty() {
+        all.push_str("set --");
+        for a in args {
+            all.push(' ');
+            all.push_str(&quote(a));
+        }
+        all.push('\n');
+    }
+    all.push_str(script);
+    let packed = base64::engine::general_purpose::STANDARD.encode(all);
+    let line = format!("{UNPACK}{packed}");
+    if line.len() > LONGEST_LINE {
+        return Err(HostError::Invalid(
+            "that is longer than a Windows machine takes over SSH; put it in a file there".into(),
+        ));
+    }
+    Ok(line)
+}
+
 /// Lists the folder `$1`. NUL between fields: names may hold anything else.
 const LIST: &str = r#"
 cd -- "$1" || exit 1
+if [ -n "${windows:-}" ]; then
+  find . -mindepth 1 -maxdepth 1 \( -type f -printf 'file\0%s\0%f\0' \
+    -o -type d -printf 'dir\0000\0%f\0' -o -type l -printf 'link\0000\0%f\0' \
+    -o -printf 'other\0000\0%f\0' \)
+  exit 0
+fi
 for f in .* *; do
   [ "$f" = . ] || [ "$f" = .. ] && continue
   if [ -L "$f" ]; then k=link; s=0
@@ -230,7 +309,11 @@ const INSIDE: &str = r#"
 no() { echo "there is no folder $1" >&2; exit 1; }
 root=$(cd -P -- "$1" 2>/dev/null && pwd -P) || no "$1"
 out() { echo "$1 is outside the project's folder" >&2; exit 1; }
+# Windows takes a backslash for a slash, and what follows a colon for a part
+# of the file that nothing shows.
+odd() { [ -n "${windows:-}" ] && case "$1" in *[\\:]*) return 0 ;; esac; return 1; }
 case "/$2/" in */../*) out "$2" ;; esac
+! odd "$2" || out "$2"
 within() { case "$2/" in "${root%/}"/*) ;; *) out "$1" ;; esac; }
 "#;
 const INSIDE_FOLDER: &str = r#"
@@ -314,6 +397,7 @@ exit 0
 /// Moves the entry `$1` to `$2`, a path in the project that is not there.
 const RENAME: &str = r#"
 case "/$2/" in */../*) out "$2" ;; esac
+! odd "$2" || out "$2"
 d=$(cd -P -- "$(dirname -- "$root/$2")" 2>/dev/null && pwd -P) || no "$(dirname -- "$2")"
 within "$2" "$d"
 b=$(basename -- "$2")
@@ -417,6 +501,15 @@ impl Host {
         Ok(())
     }
 
+    /// A Windows machine with an SSH server. WSL on one is not.
+    pub fn is_windows(&self) -> bool {
+        matches!(self.reach, Reach::Ssh { windows: true, .. })
+    }
+
+    fn bin(&self) -> &'static str {
+        if self.is_windows() { BIN_WINDOWS } else { BIN }
+    }
+
     /// How the host is reached, for people.
     pub fn describe(&self) -> String {
         match &self.reach {
@@ -473,8 +566,8 @@ impl Host {
     }
 
     /// The local command that runs `script` with `args` in a POSIX shell on
-    /// the host. `terminal` asks for one and leaves prompts to the user;
-    /// otherwise a prompt is an error.
+    /// the host. `terminal` leaves prompts to the user, and asks for a
+    /// terminal there when there is one here; otherwise a prompt is an error.
     fn command(
         &self,
         script: &str,
@@ -487,17 +580,25 @@ impl Host {
                 let mut c = tokio::process::Command::new(ssh_program());
                 c.args(self.ssh_options());
                 if terminal {
-                    c.arg("-t");
+                    // One that nobody looks at would only change what a
+                    // command prints, and Windows loses its exit code.
+                    let here = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+                    c.arg(if here { "-t" } else { "-T" });
                 } else {
                     c.args(["-T", "-oBatchMode=yes", "-oClearAllForwardings=yes"]);
                 }
                 // ssh joins its arguments with spaces and hands them to the
                 // user's login shell, so every word is quoted here.
-                let mut line = format!("sh -c {} sh", quote(script));
-                for a in args {
-                    line.push(' ');
-                    line.push_str(&quote(a));
-                }
+                let line = if self.is_windows() {
+                    windows_line(script, args)?
+                } else {
+                    let mut line = format!("sh -c {} sh", quote(script));
+                    for a in args {
+                        line.push(' ');
+                        line.push_str(&quote(a));
+                    }
+                    line
+                };
                 c.arg("--").arg(target).arg(line);
                 c
             }
@@ -589,7 +690,8 @@ impl Host {
                 {
                     return Err(HostError::UnknownHostKey { target });
                 }
-                let mut why = out.stderr.lines().last().unwrap_or("ssh failed").to_owned();
+                let why = out.stderr.lines().last().unwrap_or("ssh failed");
+                let mut why = why.trim_end_matches('.').to_owned();
                 if out.stderr.contains("Permission denied") {
                     why.push_str(
                         ". Director cannot answer password or code prompts: add the key to \
@@ -687,10 +789,21 @@ if [ -n "$2" ]; then
   set -a; . "$2"; set +a
   rm -f -- "$2"
 fi
-m=$3
-[ -z "$4" ] || export DIRECTOR_TERMINAL="$4"
+m=$3 k=$4
+[ -z "$k" ] || export DIRECTOR_TERMINAL="$k"
 shift 4
+[ $# -gt 0 ] || [ -z "$windows" ] || set -- powershell.exe -NoLogo
 [ $# -gt 0 ] || set -- "${SHELL:-/bin/sh}" -l
+if [ -n "${windows:-}" ] && [ -z "$m" ]; then
+  # Nobody can ask a program there for its variables, so the number of this
+  # shell, which all that runs here comes from, is kept under the mark.
+  case "$k" in *[!0-9a-zA-Z-]*) k= ;; esac
+  f="$HOME/.director/terminals/$k"
+  [ -z "$k" ] || { mkdir -p "${f%/*}"; cat /proc/$$/winpid > "$f"; }
+  "$@"; c=$?
+  [ -z "$k" ] || rm -f "$f"
+  exit $c
+fi
 [ -n "$m" ] || exec "$@"
 cannot() { echo "this machine cannot limit a terminal's memory: $1" >&2; exit 1; }
 command -v systemd-run >/dev/null 2>&1 || cannot "it has no systemd-run"
@@ -710,9 +823,12 @@ exec systemd-run --user --scope --quiet -p MemoryMax="$m" -p MemorySwapMax=0 -- 
     /// What the terminals opened there use, and the machine's memory. It
     /// looks twice, a second apart, for the processor.
     pub async fn load(&self) -> Result<crate::load::Load, HostError> {
-        let out = self
-            .ok(crate::load::LOOK, &[], b"", Duration::from_secs(30))
-            .await?;
+        let look = if self.is_windows() {
+            crate::load::LOOK_ON_WINDOWS
+        } else {
+            crate::load::LOOK
+        };
+        let out = self.ok(look, &[], b"", Duration::from_secs(60)).await?;
         Ok(crate::load::parse(&String::from_utf8_lossy(&out)))
     }
 
@@ -733,6 +849,26 @@ exec systemd-run --user --scope --quiet -p MemoryMax="$m" -p MemorySwapMax=0 -- 
             // Bound to loopback here too: a preview is for this machine.
             .arg("-L")
             .arg(format!("127.0.0.1:{local}:127.0.0.1:{port}"))
+            .arg("--")
+            .arg(target)
+            .stdin(Stdio::null())
+            .kill_on_drop(true);
+        Ok(Some(c))
+    }
+
+    /// A SOCKS proxy at `local` on this machine whose far end is the host:
+    /// what goes through it sees the host's network, and its loopback. For
+    /// WSL, which shares the loopback, there is nothing to run.
+    pub fn proxy(&self, local: u16) -> Result<Option<tokio::process::Command>, HostError> {
+        self.check()?;
+        let Reach::Ssh { target, .. } = &self.reach else {
+            return Ok(None);
+        };
+        let mut c = tokio::process::Command::new(ssh_program());
+        c.args(self.ssh_options())
+            .args(["-N", "-oBatchMode=yes", "-oExitOnForwardFailure=yes"])
+            .arg("-D")
+            .arg(format!("127.0.0.1:{local}"))
             .arg("--")
             .arg(target)
             .stdin(Stdio::null())
@@ -767,9 +903,29 @@ fi
 if systemctl --user show-environment >/dev/null 2>&1; then echo systemd=1; fi
 exit 0
 "#;
-        let out = self
-            .ok(SCRIPT, &[TOOLS, BIN], b"", Duration::from_secs(60))
-            .await?;
+        let asked = self
+            .ok(SCRIPT, &[TOOLS, self.bin()], b"", Duration::from_secs(60))
+            .await;
+        let mut said = String::new();
+        let out = match asked {
+            // It answered, and had no such shell.
+            Err(HostError::Failed { why, .. })
+                if matches!(self.reach, Reach::Ssh { windows: false, .. }) =>
+            {
+                if let Some(l) = why.lines().next() {
+                    said = format!(" It said: {l}");
+                }
+                Vec::new()
+            }
+            Err(HostError::Failed { .. }) if self.is_windows() => {
+                return Err(HostError::Invalid(format!(
+                    "{} answers, but Git for Windows is not on its PATH; Director works through \
+                     the shell that comes with it",
+                    self.name
+                )));
+            }
+            o => o?,
+        };
         let mut p = Probe::default();
         for (k, v) in String::from_utf8_lossy(&out)
             .lines()
@@ -777,6 +933,9 @@ exit 0
         {
             let n = || v.trim().parse::<u64>().unwrap_or(0);
             match k {
+                "os" if v.starts_with("MINGW") || v.starts_with("MSYS") => {
+                    p.os = "Windows".to_owned();
+                }
                 "os" => p.os = v.to_owned(),
                 "arch" => p.arch = normal_arch(v).to_owned(),
                 "user" => p.user = v.to_owned(),
@@ -791,10 +950,11 @@ exit 0
                 _ => {}
             }
         }
-        if p.os.is_empty() || p.home.is_empty() {
+        let other = p.os == "Windows" && !self.is_windows();
+        if p.os.is_empty() || p.home.is_empty() || other {
             return Err(HostError::Invalid(format!(
-                "{} did not answer like a Linux or macOS machine; Windows machines work through \
-                 WSL on them",
+                "{0} did not answer like a Linux or macOS machine. If it runs Windows, add it \
+                 again with `director host add {0} ssh <user@host> --windows`.{said}",
                 self.name
             )));
         }
@@ -868,10 +1028,20 @@ got=$( (sha256sum "$t" 2>/dev/null || shasum -a 256 "$t") | cut -d' ' -f1)
 [ "$got" = "$2" ] || { echo "the upload arrived damaged" >&2; exit 1; }
 chmod 755 "$t"
 "$t" --version >/dev/null || { echo "this director does not run here" >&2; exit 1; }
+if [ -n "${windows:-}" ] && [ -e "$b" ]; then
+  # Windows replaces no program that runs, but lets it be renamed.
+  rm -f "$b".old.* 2>/dev/null || true
+  mv -f "$b" "$b.old.$$"
+fi
 mv -f "$t" "$b"
 "#;
-        self.ok(SCRIPT, &[BIN, &sum], binary, Duration::from_secs(900))
-            .await?;
+        self.ok(
+            SCRIPT,
+            &[self.bin(), &sum],
+            binary,
+            Duration::from_secs(900),
+        )
+        .await?;
         Ok(true)
     }
 
@@ -901,14 +1071,19 @@ mv -f "$t" "$b"
             .await?;
         let text = String::from_utf8_lossy(&out);
         let f: Vec<&str> = text.split('\0').collect();
-        Ok(f.chunks_exact(3)
+        let mut all: Vec<RemoteFile> = f
+            .chunks_exact(3)
             .map(|c| RemoteFile {
                 kind: c[0].to_owned(),
                 size: c[1].parse().unwrap_or(0),
                 name: c[2].to_owned(),
                 git: None,
             })
-            .collect())
+            .collect();
+        if self.is_windows() {
+            all.sort_by(|a, b| a.name.cmp(&b.name));
+        }
+        Ok(all)
     }
 
     /// The contents of a file on the host, refused when larger than `max`.
@@ -1019,8 +1194,6 @@ mv -f "$t" "$b"
         )))
     }
 
-    /// Moves an entry in the folder `root` to a new path there, which must
-    /// not be taken.
     /// TCP ports something on the host listens on.
     pub async fn ports(&self) -> Result<Vec<Port>, HostError> {
         let out = self
@@ -1029,6 +1202,8 @@ mv -f "$t" "$b"
         Ok(listening(&String::from_utf8_lossy(&out)))
     }
 
+    /// Moves an entry in the folder `root` to a new path there, which must
+    /// not be taken.
     pub async fn rename(&self, root: &str, from: &str, to: &str) -> Result<(), HostError> {
         self.files((RENAME, INSIDE_ENTRY), Some(root), &[from, to], b"")
             .await?;
@@ -1075,7 +1250,7 @@ shift
 [ -x "$b" ] || { echo "Director is not installed there (director host install)" >&2; exit 127; }
 exec "$b" "$@"
 "#;
-        let mut a = vec![BIN];
+        let mut a = vec![self.bin()];
         a.extend(args);
         self.ok(SCRIPT, &a, b"", limit).await
     }
@@ -1096,7 +1271,7 @@ shift 3
 [ ! -f "$e" ] || { set -a; . "$e"; set +a; }
 exec "$b" "$@"
 "#;
-        let mut a = vec![RUNTIMES, id, BIN];
+        let mut a = vec![RUNTIMES, id, self.bin()];
         a.extend(args);
         self.run(SCRIPT, &a, stdin, limit).await
     }
@@ -1125,7 +1300,7 @@ done
 done
 "#;
         let out = self
-            .ok(SCRIPT, &[BIN], b"", Duration::from_secs(60))
+            .ok(SCRIPT, &[self.bin()], b"", Duration::from_secs(60))
             .await?;
         let text = String::from_utf8_lossy(&out);
         let n = |w: &str| text.lines().filter(|l| l.trim() == w).count();
@@ -1153,7 +1328,7 @@ unset IFS; set +f
 PATH="${p#:}"
 exec "$b" worker
 "#;
-        let mut c = self.command(SCRIPT, &[BIN], false)?;
+        let mut c = self.command(SCRIPT, &[self.bin()], false)?;
         c.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -1194,7 +1369,8 @@ mv -f "$d/env.new" "$d/env"
         service_id(&s.id)?;
         self.stop(&s.id).await?;
         let mut line = format!(
-            "exec \"$HOME/{BIN}\" runtime serve --repo {}",
+            "exec \"$HOME/{}\" runtime serve --repo {}",
+            self.bin(),
             quote(&s.dir)
         );
         for a in &s.args {
@@ -1205,12 +1381,21 @@ mv -f "$d/env.new" "$d/env"
         let run = format!(
             "#!/bin/sh\n\
              # Written by `director host deploy`; deploying again replaces it.\n\
+             {home}\
              d=\"$HOME/{RUNTIMES}/{id}\"\n\
              {pid}\
              [ ! -f \"$d/env\" ] || {{ set -a; . \"$d/env\"; set +a; }}\n\
              cd \"$HOME\" || exit 1\n\
              {line} >> \"$d/log\" 2>&1\n",
             id = s.id,
+            // Windows starts it with an environment that has no home.
+            home = if self.is_windows() {
+                "PATH=\"/usr/bin:$PATH\"\n\
+                 HOME=$(cd \"$(dirname \"$0\")/../../..\" && pwd -W)\n\
+                 export PATH HOME MSYS_NO_PATHCONV=1 MSYS2_ENV_CONV_EXCL='*'\n"
+            } else {
+                ""
+            },
             // Nothing there starts it, so nothing else knows its number.
             pid = if wsl { "echo $$ > \"$d/pid\"\n" } else { "" },
         );
@@ -1220,6 +1405,20 @@ d="$HOME/$1/$2"; u="director-runtime-$2"
 mkdir -p "$d"
 cat > "$d/run.sh"
 chmod 700 "$d/run.sh"
+if [ "$3" = windows ]; then
+  # What the SSH server started ends with the connection, so another part of
+  # Windows starts it. The last words are how `ps` finds it again.
+  RUN="\"$(cygpath -w /usr/bin/sh.exe)\" \"$d/run.sh\" runtime serve"
+  export RUN
+  powershell.exe -NoProfile -NonInteractive -Command '
+    $ErrorActionPreference = "Stop"
+    $s = New-CimInstance -ClientOnly -ClassName Win32_ProcessStartup -Property @{ ShowWindow = [uint16]0 }
+    $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $env:RUN; ProcessStartupInformation = $s }
+    if ($r.ReturnValue) { throw "Windows did not start it ($($r.ReturnValue))" }
+    $r.ProcessId' </dev/null | tr -d '\r' > "$d/pid"
+  [ -s "$d/pid" ]
+  exit
+fi
 [ "$3" = detach ] || exit 0
 # A user service ends with the user's last session unless lingering is on.
 if systemctl --user show-environment >/dev/null 2>&1; then
@@ -1253,7 +1452,15 @@ fi
 "#;
         self.ok(
             SCRIPT,
-            &[RUNTIMES, &s.id, if wsl { "hold" } else { "detach" }],
+            &[
+                RUNTIMES,
+                &s.id,
+                match () {
+                    () if wsl => "hold",
+                    () if self.is_windows() => "windows",
+                    () => "detach",
+                },
+            ],
             run.as_bytes(),
             Duration::from_secs(90),
         )
@@ -1426,7 +1633,15 @@ fn check_binary(b: &[u8], p: &Probe) -> Result<(), HostError> {
                 _ => "another processor",
             },
         ),
-        [b'M', b'Z', ..] => ("Windows", "any"),
+        [b'M', b'Z', ..] if b.len() > 64 => {
+            let at = u32::from_le_bytes([b[60], b[61], b[62], b[63]]) as usize;
+            let machine = match b.get(at + 4..at + 6) {
+                Some([0x64, 0x86]) => "x86_64",
+                Some([0x64, 0xaa]) => "aarch64",
+                _ => "another processor",
+            };
+            ("Windows", machine)
+        }
         _ => return Err(HostError::Invalid("that file is not a program".into())),
     };
     if os != p.os || arch != p.arch {
@@ -1583,6 +1798,7 @@ mod tests {
             port: None,
             identity: None,
             known_hosts: None,
+            windows: false,
         }
     }
 
@@ -1676,6 +1892,63 @@ mod tests {
         assert!(check_binary(&elf, &p).is_err());
         assert!(check_binary(b"MZ......", &p).is_err());
         assert!(check_binary(b"#!/bin/sh", &p).is_err());
+
+        let mut exe = vec![0; 256];
+        exe[..2].copy_from_slice(b"MZ");
+        exe[60] = 128;
+        exe[128..134].copy_from_slice(b"PE\0\0\x64\x86");
+        assert!(check_binary(&exe, &p).is_err());
+        let w = Probe {
+            os: "Windows".into(),
+            ..p
+        };
+        assert!(check_binary(&exe, &w).is_ok());
+        exe[133] = 0xaa;
+        assert!(check_binary(&exe, &w).is_err(), "for another processor");
+    }
+
+    /// Whichever shell the SSH server of Windows starts, it sees nothing of
+    /// the script: the line holds no character that means something there.
+    #[test]
+    fn a_line_for_windows_hides_what_it_carries() {
+        let args = ["it's 100% \"mine\" & $HOME\nand `more`"];
+        let l = windows_line("printf %s \"$1\"", &args).expect("line");
+        let packed = l.strip_prefix(UNPACK).expect("the line");
+        assert!(!UNPACK.contains(['"', '\'', '(', '<', '|', '&', '%', '$', '{', ',']));
+        assert!(
+            packed
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b))
+        );
+        use base64::Engine as _;
+        let script = base64::engine::general_purpose::STANDARD
+            .decode(packed)
+            .expect("base64");
+        let script = String::from_utf8(script).expect("text");
+        assert!(script.ends_with(&format!("set -- {}\nprintf %s \"$1\"", quote(args[0]))));
+        // More than `cmd` takes is refused here and not cut off there.
+        assert!(windows_line("true", &["x".repeat(7000).as_str()]).is_err());
+
+        let h = Host::new(
+            "pc",
+            Reach::Ssh {
+                target: "me@pc".into(),
+                port: None,
+                identity: None,
+                known_hosts: None,
+                windows: true,
+            },
+        )
+        .expect("host");
+        for s in [
+            crate::load::LOOK_ON_WINDOWS,
+            &format!("{INSIDE}{INSIDE_NEW_FILE}{INSIDE_FILE}{WRITE}"),
+        ] {
+            assert!(
+                h.command(s, &["C:/Users/me/a project", "a/file"], false)
+                    .is_ok()
+            );
+        }
     }
 
     #[test]

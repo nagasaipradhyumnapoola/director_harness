@@ -1,0 +1,102 @@
+name: other-apps
+
+# What agents do with other apps and phones, with real windows and emulators.
+# Only here: nobody's own screen is used for it.
+on:
+  push:
+    branches: [main, "batch*"]
+    paths: &paths
+      - "crates/director-computer/**"
+      - ".github/workflows/other-apps.yml"
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: other-apps-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: "0"
+
+jobs:
+  screen:
+    strategy:
+      fail-fast: false
+      matrix:
+        # GitHub often has no Mac with Apple's processor free for a quarter of
+        # an hour, and then gives up.
+        os: [windows-latest, macos-15-intel, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.97.0"
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p director-computer --test screen --no-run
+      - name: A window on Windows or macOS
+        if: runner.os != 'Linux'
+        env:
+          DIRECTOR_TEST_SCREEN: "1"
+        run: cargo test -p director-computer --test screen window -- --nocapture
+      - name: A window on Linux
+        if: runner.os == 'Linux'
+        env:
+          DIRECTOR_TEST_SCREEN: "1"
+          GDK_BACKEND: x11
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy xvfb openbox at-spi2-core dbus-x11 python3-gi gir1.2-atspi-2.0 gir1.2-gtk-3.0
+          xvfb-run -a dbus-run-session -- sh -c '
+            openbox & sleep 1
+            cargo test -p director-computer --test screen window -- --nocapture'
+      # In the same job: Macs are few.
+      - if: runner.os == 'macOS' && !cancelled()
+        name: A simulator of Xcode's
+        timeout-minutes: 25
+        env:
+          DIRECTOR_TEST_IPHONE: "1"
+        run: cargo test -p director-computer --test screen simulator -- --nocapture
+
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.97.0"
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p director-computer --test screen --no-run
+      - name: Let the emulator use the processor
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: An emulator of Android's
+        env:
+          DIRECTOR_TEST_ANDROID: "1"
+          # Where one tool puts the device and the other looks for it.
+          ANDROID_AVD_HOME: ${{ runner.temp }}/avd
+        run: |
+          mkdir -p "$ANDROID_AVD_HOME"
+          kit="$ANDROID_HOME/cmdline-tools/latest/bin"
+          image="system-images;android-34;default;x86_64"
+          (yes || true) | timeout 60 "$kit/sdkmanager" --licenses >/dev/null || true
+          (yes || true) | timeout 400 "$kit/sdkmanager" --install emulator platform-tools "$image" | tail -3
+          echo no | "$kit/avdmanager" create avd -n Pixel -k "$image" -d pixel_6
+          echo "The emulator starts"
+          "$ANDROID_HOME/emulator/emulator" -avd Pixel -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect >emulator.log 2>&1 &
+          timeout 200 "$ANDROID_HOME/platform-tools/adb" wait-for-device
+          timeout 600 sh -c 'until [ "$("$ANDROID_HOME/platform-tools/adb" shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 3; done'
+          echo "It is on"
+          timeout 600 cargo test -p director-computer --test screen emulator -- --nocapture
+      - if: failure()
+        run: tail -50 emulator.log
+

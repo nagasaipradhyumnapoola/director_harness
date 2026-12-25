@@ -734,6 +734,7 @@ impl Keys {
                 port: None,
                 identity: Some(self.identity()),
                 known_hosts: Some(self.known_hosts()),
+                windows: false,
             },
         )?)
     }

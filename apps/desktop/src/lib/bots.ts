@@ -7,6 +7,8 @@ export type When =
   | { every: "day" | "weekday"; at: string }
   | { every: "week"; at: string; day: number }
   | { every: "call" }
+  | { every: "mail"; search: string }
+  | { every: "event"; minutes: number }
   | { every: "other"; text: string };
 
 export const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
@@ -17,6 +19,8 @@ const two = (n: string) => n.padStart(2, "0");
 export function scheduleOf(w: When): string {
   if (w.every === "hour") return "0 * * * *";
   if (w.every === "call") return "webhook";
+  if (w.every === "mail") return w.search.trim() ? `mail: ${w.search.trim()}` : "mail";
+  if (w.every === "event") return `event: ${w.minutes}`;
   if (w.every === "other") return w.text.trim();
   const [h = "9", m = "0"] = w.at.split(":");
   const day = w.every === "week" ? String(w.day) : w.every === "day" ? "*" : "1-5";
@@ -26,6 +30,9 @@ export function scheduleOf(w: When): string {
 export function whenOf(schedule: string): When {
   const s = schedule.trim();
   if (s === "webhook") return { every: "call" };
+  const g = /^(mail|event)\s*(?::\s*(.*))?$/i.exec(s);
+  if (g?.[1]?.toLowerCase() === "mail") return { every: "mail", search: g[2] ?? "" };
+  if (g && /^\d*$/.test(g[2] ?? "")) return { every: "event", minutes: Number(g[2] || 10) };
   if (s === "0 * * * *") return { every: "hour" };
   const m = /^(\d{1,2}) (\d{1,2}) \* \* (\*|1-5|[0-7])$/.exec(s);
   if (!m) return { every: "other", text: s };
@@ -48,6 +55,10 @@ export function whenText(schedule: string): string {
       return `${DAYS[w.day]}s at ${w.at}`;
     case "call":
       return "When its webhook is called";
+    case "mail":
+      return w.search ? `When mail comes: ${w.search}` : "When mail comes";
+    case "event":
+      return `${w.minutes} min before an event`;
     case "other":
       return w.text;
   }

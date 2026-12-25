@@ -346,12 +346,17 @@ async fn one(s: AppState, p: Project, b: Bot, i: Item) {
                 }
             };
             let e = run_end(&run.log, info.as_ref());
-            Ended {
+            let mut end = Ended {
                 ok: e.ok,
                 verified: e.verified,
                 task_id: e.task_id,
                 text: e.text,
+                drafts: Vec::new(),
+            };
+            if !cancelled(&p, &i) {
+                end.drafts = google::write(&s, bots::drafts(&b, &i, &end)).await;
             }
+            end
         }
         Ok(None) => return,
         Err(e) => Ended {
@@ -395,7 +400,7 @@ fn hand_on(
     r.room.clone_from(&from.room);
     r.hops = from.hops + 1;
     // What others wrote stays theirs through every bot it passes.
-    r.outside = from.outside || !b.gather.is_empty();
+    r.outside = from.outside || b.reads_others();
     bots::ask(&q.state_dir, &other, r)
         .map(|_| ())
         .map_err(|e| e.to_string())
@@ -428,6 +433,11 @@ async fn begin(s: &AppState, p: &Project, b: &Bot, i: &Item) -> Result<Option<Ru
             Err(e) => format!("(it did not start: {e})"),
         };
         gathered.push((c, director_tools::bound(&printed, GATHER_BYTES).0));
+    }
+    if !again && bots::has_google(b, i) {
+        for (what, text) in google::gather(s, &b.google).await {
+            gathered.push((what, director_tools::bound(&text, GATHER_BYTES).0));
+        }
     }
     let others: Vec<String> = bots::neighbours(&s.0.home, &p.id(), &b.name, i.room.as_deref())
         .into_iter()

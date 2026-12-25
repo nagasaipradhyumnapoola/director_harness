@@ -451,7 +451,7 @@ function Connect(p: {
           disabled={req.busy}
           onClick={() =>
             void req.run(async () => {
-              await p.client.disconnectTracker(p.tracker);
+              await p.client.disconnect(p.tracker);
               await p.onDone();
             })
           }

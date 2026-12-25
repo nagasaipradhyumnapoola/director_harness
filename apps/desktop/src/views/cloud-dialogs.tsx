@@ -229,15 +229,22 @@ export function HostDialog({
   const [distro, setDistro] = useState(wsl[0] ?? "");
   const { busy, error, run } = useRequest();
   const list = useId();
+  const ask = async (windows: boolean) => {
+    await client.addHost(
+      kind === "ssh"
+        ? { kind, name, target: target.trim(), port: port ? Number(port) : undefined, windows }
+        : { kind, name, distro },
+    );
+    await client.probeHost(name);
+  };
   const add = () =>
     run(async () => {
-      await client.addHost(
-        kind === "ssh"
-          ? { kind, name, target: target.trim(), port: port ? Number(port) : undefined }
-          : { kind, name, distro },
-      );
       try {
-        await client.probeHost(name);
+        await ask(false).catch((e: unknown) => {
+          // It was reached, and answered as a Windows machine does.
+          if (kind === "ssh" && String(e).includes("--windows")) return ask(true);
+          throw e;
+        });
       } catch (e) {
         // Not kept: a machine that never answered is only clutter.
         await client.removeHost(name).catch(() => undefined);
@@ -248,7 +255,7 @@ export function HostDialog({
   return (
     <Shell
       title="Connect a machine"
-      text="Any Linux or macOS machine you can reach with SSH, or a WSL distribution on this computer. Nothing is installed until you run a project there."
+      text="Any Linux, macOS or Windows machine you can reach with SSH (Windows needs Git on it), or a WSL distribution on this computer. Nothing is installed until you run a project there."
       action={busy ? "Checking it answers" : "Connect"}
       busy={busy}
       error={error}

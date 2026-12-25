@@ -4,8 +4,10 @@ mod advisor_cmd;
 mod agents_cmd;
 mod automations_cmd;
 mod bots_cmd;
+mod browser_cmd;
 mod cloud_cmd;
 mod commands_cmd;
+mod computer_cmd;
 mod costs_cmd;
 mod dictation_cmd;
 mod environment_cmd;
@@ -18,6 +20,7 @@ mod machine_ends;
 mod mcp_cmd;
 mod memory_cmd;
 mod orchestrate_cmd;
+mod phone_cmd;
 mod plugins_cmd;
 mod profiles_cmd;
 mod providers_cmd;
@@ -170,6 +173,15 @@ enum Command {
         /// The line; without it, the one that is there goes.
         text: Vec<String>,
     },
+    /// The built-in browser, for agents and scripts: the tabs of the folder
+    /// this is run in, the same that the app shows.
+    Browser(browser_cmd::BrowserArgs),
+    /// Other apps of this computer, for agents and scripts: read a window and
+    /// use what is in it. You allow each app the first time.
+    Computer(computer_cmd::ComputerArgs),
+    /// Android emulators and iOS simulators, for agents and scripts: see the
+    /// screen, tap, type and install.
+    Phone(phone_cmd::PhoneArgs),
     /// What the hooks of an agent in a terminal of Director's call
     /// (ADR-068).
     #[command(hide = true, disable_help_flag = true)]
@@ -213,7 +225,7 @@ enum Command {
     Pr(review_cmd::PrArgs),
     /// Issues on GitHub, GitLab, Linear and Jira, and workspaces for them.
     Issues(review_cmd::IssuesArgs),
-    /// Connects Linear and Jira with your own keys.
+    /// Connects Linear, Jira, and Google for your bots, with your own keys.
     Connect(review_cmd::ConnectArgs),
     /// Comments on lines of a change, sent to an agent as one task.
     Comments(review_cmd::CommentsArgs),
@@ -552,6 +564,9 @@ async fn run_command() -> ExitCode {
             Ok(ExitCode::SUCCESS)
         }
         Command::Tmux { args } => team_cmd::run(args).await,
+        Command::Browser(args) => browser_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
+        Command::Computer(args) => computer_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
+        Command::Phone(args) => phone_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
         Command::Note { text } => note(&text.join(" ")).map(|()| ExitCode::SUCCESS),
         Command::Terminal(args) => files_cmd::terminal(args).await.map(|()| ExitCode::SUCCESS),
         Command::Ports(args) => files_cmd::ports(args).await.map(|()| ExitCode::SUCCESS),
@@ -567,7 +582,7 @@ async fn run_command() -> ExitCode {
         Command::Git(args) => review_cmd::git(args).await.map(|()| ExitCode::SUCCESS),
         Command::Pr(args) => review_cmd::pr(args).await.map(|()| ExitCode::SUCCESS),
         Command::Issues(args) => review_cmd::issues(args).await.map(|()| ExitCode::SUCCESS),
-        Command::Connect(args) => review_cmd::connect(args).map(|()| ExitCode::SUCCESS),
+        Command::Connect(args) => review_cmd::connect(args).await.map(|()| ExitCode::SUCCESS),
         Command::Comments(args) => review_cmd::comments(args).await.map(|()| ExitCode::SUCCESS),
         Command::Workspace(args) => workspace_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
         Command::Service(args) => service_cmd::run(args).await.map(|()| ExitCode::SUCCESS),

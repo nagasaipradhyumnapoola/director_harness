@@ -17,7 +17,7 @@ import { Button } from "@/components/ui/button";
 import { Input, Textarea } from "@/components/ui/input";
 import { IconButton } from "@/components/ui/tip";
 import type { LineComment } from "@/lib/api";
-import { openPage } from "@/lib/app";
+import { openLink } from "@/lib/app";
 import { diagram, svgUrl } from "@/lib/diagram";
 import { type Page, read, save, step, target, wikiFile } from "@/lib/markdown";
 import { type Act, type Asked, M, N, asked, choose, copied, link, mark, matching, pasted, plugins, withEnd } from "@/lib/page";
@@ -92,7 +92,7 @@ export default function LookMarkdown(p: LookProps) {
         const file = target(path, href);
         if (file) return onOpen?.(file);
         if (!/^https?:/i.test(href)) return setNote("Only web pages and files of the project are opened.");
-        await openPage(client, href);
+        await openLink(client, href);
       } catch (e) {
         setNote((e as Error).message);
       }

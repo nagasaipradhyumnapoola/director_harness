@@ -6,6 +6,8 @@
 //!   Director keeps no GitHub or GitLab token and reads none.
 //! - Linear and Jira keys are the user's, in the OS keychain or the
 //!   environment, never in a file.
+//! - Google is signed in to with the user's own app there, for the bots they
+//!   switch it on for. Director reads and drafts; it sends no mail.
 //! - Everything here that reaches other people (push, open, merge, comment,
 //!   move) happens only when the user asks for exactly that. A bot answers
 //!   on its own, but only people its owner listed, and only where they asked.
@@ -17,6 +19,7 @@ pub mod channels;
 pub mod draft;
 pub mod forge;
 pub mod git;
+pub mod google;
 pub mod issues;
 mod jira;
 pub mod landing;

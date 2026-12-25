@@ -38,6 +38,8 @@ pub enum Source {
     Terminal,
     Chat,
     Workspace,
+    /// An agent wants to use an app or a phone.
+    Computer,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

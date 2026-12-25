@@ -48,8 +48,17 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 [lints]
 workspace = true
 
+[[test]]
+name = "computer"
+harness = false
+
+[[test]]
+name = "windows_host"
+harness = false
+
 [dev-dependencies]
-axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+director-browser = { version = "0.1.0", path = "../director-browser" }
+axum = { version = "0.8", default-features = false, features = ["form", "http1", "json", "query", "tokio"] }
 reqwest = { version = "0.13.5", features = ["json"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "handshake"] }

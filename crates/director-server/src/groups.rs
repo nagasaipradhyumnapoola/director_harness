@@ -72,7 +72,7 @@ pub(super) fn members(s: &AppState, p: &Project, name: &str) -> Result<Vec<Value
     .collect()
 }
 
-enum Agent {
+pub(super) enum Agent {
     Terminal(Box<director_terminal::Info>),
     Chat(String, Arc<director_agents::chat::Chat>),
 }
@@ -89,6 +89,53 @@ fn agent_in(s: &AppState, p: &Project, name: &str) -> Option<Agent> {
     its.map(|t| Agent::Terminal(Box::new(t))).or_else(|| {
         chats::last_in(s, &id, name).map(|c| Agent::Chat(c.head().about.name.clone(), c))
     })
+}
+
+/// The agent a tile of the grid shows: `terminal:<id>` or `chat:<id>`.
+pub(super) fn agent_at(s: &AppState, project: &str, tile: &str) -> Result<Agent, ApiError> {
+    if let Some(id) = tile.strip_prefix("chat:") {
+        let c = chats::one(s, project, id)?;
+        return Ok(Agent::Chat(c.head().about.name.clone(), c));
+    }
+    let id = tile.strip_prefix("terminal:").unwrap_or(tile);
+    terminal::owned(s, project, id)?;
+    let t = s.0.terminals.info(id)?;
+    if t.kind != "agent" || !(t.running || t.asleep) {
+        return Err(ApiError::bad(format!("no agent works in {}", t.title)));
+    }
+    Ok(Agent::Terminal(Box::new(t)))
+}
+
+/// Gives it something to do, waking it for that. Its name.
+pub(super) async fn hand(s: &AppState, to: Agent, text: String) -> Result<String, ApiError> {
+    match to {
+        Agent::Terminal(t) => {
+            let first = t.attention.as_ref();
+            if first.is_some_and(|a| a.text == director_terminal::UNSENT) {
+                return Err(ApiError(
+                    StatusCode::CONFLICT,
+                    format!("{} still waits for you to send its first task", t.title),
+                ));
+            }
+            if t.asleep {
+                let size = director_terminal::Size::default();
+                asleep::wake(s, &t.id, size, Some(&text)).await?;
+            } else {
+                let said = s.0.terminals.say(&t.id, &text).await;
+                said.map_err(|e| ApiError::bad(e.to_string()))?;
+            }
+            Ok(t.title)
+        }
+        Agent::Chat(n, c) => {
+            // One at work takes it next.
+            let m = director_agents::chat::Message {
+                text,
+                ..Default::default()
+            };
+            c.say(m, false).map_err(ApiError::bad)?;
+            Ok(n)
+        }
+    }
 }
 
 /// What it is called, for the button that sends it something.
@@ -129,32 +176,7 @@ async fn send_comments(
         .collect();
     let text = annotations::task_over(&over).map_err(ApiError::bad)?;
     let to = match agent_in(&s, &p, &name) {
-        Some(Agent::Terminal(t)) => {
-            let first = t.attention.as_ref();
-            if first.is_some_and(|a| a.text == director_terminal::UNSENT) {
-                return Err(ApiError(
-                    StatusCode::CONFLICT,
-                    format!("{} still waits for you to send its first task", t.title),
-                ));
-            }
-            if t.asleep {
-                let size = director_terminal::Size::default();
-                asleep::wake(&s, &t.id, size, Some(&text)).await?;
-            } else {
-                let said = s.0.terminals.say(&t.id, &text).await;
-                said.map_err(|e| ApiError::bad(e.to_string()))?;
-            }
-            t.title
-        }
-        Some(Agent::Chat(n, c)) => {
-            // One at work takes it next.
-            let m = director_agents::chat::Message {
-                text,
-                ..Default::default()
-            };
-            c.say(m, false).map_err(ApiError::bad)?;
-            n
-        }
+        Some(a) => hand(&s, a, text).await?,
         None => {
             return Err(ApiError::bad(format!(
                 "no agent works in {name}; start one there, then send them"

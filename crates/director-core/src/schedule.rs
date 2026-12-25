@@ -85,7 +85,8 @@ impl Cron {
         if f.len() != 5 {
             return Err(format!(
                 "{line:?}: a schedule is five cron fields (minute hour day-of-month month \
-                 day-of-week), `RRULE:...`, `at 2026-12-24 09:00`, or `{WEBHOOK}`"
+                 day-of-week), `RRULE:...`, `at 2026-12-24 09:00`, `{WEBHOOK}`, \
+                 `mail: is:unread` or `event: 10`"
             ));
         }
         let (minute, _) = field(f[0], 0, 59, "minute")?;
@@ -453,6 +454,56 @@ enum Kind {
     Rule(Rule),
     Once(Civil),
     Webhook,
+    Mail(String),
+    Event(u16),
+}
+
+/// What an automation waits for in its owner's Google account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Watch<'a> {
+    /// New mail that this finds, as one would type it in Gmail. Empty for
+    /// the inbox.
+    Mail(&'a str),
+    /// An event that starts within so many minutes.
+    Event(u16),
+}
+
+/// A search has one line, and no parenthesis that could end the one it is
+/// put into.
+pub fn check_search(s: &str) -> Result<(), String> {
+    let mut open = 0i32;
+    for c in s.chars() {
+        open += match c {
+            '(' => 1,
+            ')' => -1,
+            _ => 0,
+        };
+        if open < 0 || c.is_control() {
+            break;
+        }
+    }
+    if open != 0 || s.len() > 500 || s.chars().any(char::is_control) {
+        return Err(format!("{s:?} is not a search for mail such as is:unread"));
+    }
+    Ok(())
+}
+
+/// `mail`, `mail: is:unread`, `event` or `event: 15`.
+fn watched(text: &str) -> Option<Result<Kind, String>> {
+    let (what, rest) = text.split_once(':').unwrap_or((text, ""));
+    let rest = rest.trim();
+    match what.trim().to_ascii_lowercase().as_str() {
+        "mail" => Some(check_search(rest).map(|()| Kind::Mail(rest.to_owned()))),
+        "event" if rest.is_empty() => Some(Ok(Kind::Event(10))),
+        "event" => Some(
+            rest.parse()
+                .ok()
+                .filter(|n| (1..=1440).contains(n))
+                .map(Kind::Event)
+                .ok_or_else(|| format!("{rest:?} is not the minutes before an event, 1 to 1440")),
+        ),
+        _ => None,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -484,6 +535,8 @@ impl Schedule {
         let low = text.to_ascii_lowercase();
         let kind = if low == WEBHOOK {
             Kind::Webhook
+        } else if let Some(k) = watched(text) {
+            k?
         } else if let Some(at) = low.strip_prefix("at ") {
             let at = at.trim().replace(' ', "T").to_ascii_uppercase();
             Kind::Once(
@@ -503,13 +556,26 @@ impl Schedule {
         self.kind == Kind::Webhook
     }
 
+    pub fn watches(&self) -> Option<Watch<'_>> {
+        match &self.kind {
+            Kind::Mail(s) => Some(Watch::Mail(s)),
+            Kind::Event(n) => Some(Watch::Event(*n)),
+            _ => None,
+        }
+    }
+
+    /// It comes at times that are known, and not when something happens.
+    fn is_timed(&self) -> bool {
+        !self.is_webhook() && self.watches().is_none()
+    }
+
     /// The times on one day, in order.
     fn on(&self, d: Date) -> Vec<DateTime<Utc>> {
         let times = match &self.kind {
             Kind::Cron(c) => c.on(d),
             Kind::Rule(r) => r.on(d),
             Kind::Once(c) if c.date() == d => vec![c.time()],
-            Kind::Once(_) | Kind::Webhook => Vec::new(),
+            Kind::Once(_) | Kind::Webhook | Kind::Mail(_) | Kind::Event(_) => Vec::new(),
         };
         let mut out: Vec<_> = times
             .into_iter()
@@ -527,7 +593,7 @@ impl Schedule {
 
     /// The latest time in `(after, until]`.
     pub fn latest(&self, after: DateTime<Utc>, until: DateTime<Utc>) -> Option<DateTime<Utc>> {
-        if after >= until || self.is_webhook() {
+        if after >= until || !self.is_timed() {
             return None;
         }
         let mut d = to_jiff(until).to_zoned_datetime(self.tz.clone()).date();
@@ -548,7 +614,7 @@ impl Schedule {
     pub fn next(&self, from: DateTime<Utc>) -> Option<DateTime<Utc>> {
         let after = |d: Date| self.on(d).into_iter().find(|t| *t > from);
         match &self.kind {
-            Kind::Webhook => return None,
+            Kind::Webhook | Kind::Mail(_) | Kind::Event(_) => return None,
             Kind::Once(c) => return after(c.date()),
             Kind::Cron(_) | Kind::Rule(_) => {}
         }
@@ -587,6 +653,36 @@ mod tests {
             at = t;
         }
         out
+    }
+
+    #[test]
+    fn mail_and_events_come_when_they_come() {
+        let s = sched("Mail: from:Ann (is:unread OR has:attachment)", "UTC");
+        assert_eq!(
+            s.watches(),
+            Some(Watch::Mail("from:Ann (is:unread OR has:attachment)"))
+        );
+        assert_eq!(s.next(utc("2026-12-01 09:30")), None);
+        assert_eq!(
+            s.latest(utc("2026-12-01 09:30"), utc("2026-12-09 09:30")),
+            None
+        );
+        assert_eq!(sched("mail", "UTC").watches(), Some(Watch::Mail("")));
+        assert_eq!(sched("event", "UTC").watches(), Some(Watch::Event(10)));
+        assert_eq!(sched("event: 30", "UTC").watches(), Some(Watch::Event(30)));
+        assert_eq!(sched("webhook", "UTC").watches(), None);
+        for bad in [
+            "event: 0",
+            "event: soon",
+            "mail: a) OR (b",
+            "mail: (a",
+            "mails",
+        ] {
+            assert!(
+                Schedule::parse(bad, None, utc("2026-12-01 00:00")).is_err(),
+                "{bad}"
+            );
+        }
     }
 
     #[test]

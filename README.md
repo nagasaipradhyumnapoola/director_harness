@@ -293,6 +293,16 @@ Six or seven agents can work on one project at once, and you never get a merge c
 - **Windows**: put one agent, or the whole project, in a window of its own, for a second screen. An agent is in one window at a time, closing the window brings it back, and the windows open again where they were.
 - An agent can say where it is with `director note "tests pass, now the docs"`.
 
+### Web pages, other apps and phones
+
+A page, an emulator or a simulator is a tile beside the agents, and the agents work with the same one (ADR-081 to ADR-083).
+
+- **Web pages** are shown by the Chrome, Edge, Brave or Chromium you have, without its window. Point at something on the page, write what should change, and an agent gets the element, its styles and a picture. Tabs belong to a workspace, profiles keep sign-ins apart, and a page can go through one of your machines, whose `localhost` it then is.
+- **Other apps**: agents read a window by its accessible names and press its buttons, on Windows, macOS and Linux, while your pointer and keyboard stay yours. You allow each app for each project the first time.
+- **Phones**: Android emulators and phones through `adb`, iOS simulators through Xcode's tools. Tap, swipe and type in the tile.
+
+Agents do it with `director browser`, `director computer` and `director phone`. [`skills/director`](skills/director/SKILL.md) teaches them these commands. Any installer of Agent Skills can take it from this repository, and `director skills import skills/director` gives it to Director's own agents.
+
 On a company's computer, an administrator can limit providers, agents, the cloud, chat services and plugins with a policy (ADR-057). When something goes wrong, `director report` prints versions and Director's own errors, without your tasks, files or keys, to send to whoever helps.
 
 ### Bots, schedules and webhooks
@@ -310,6 +320,15 @@ director inbox
 ```
 
 What other people write is only looked at: a bot changes nothing on their word until you have read what it would do and said yes. A schedule `webhook` gets an address and a secret with `director automations hook NAME`; calls must be signed with it. Through your own relay the address works from outside, and the relay can read what a call says.
+
+A bot can also be shown your newest Gmail and your Google Calendar, and leave its mails as drafts there (ADR-085). You sign in to a Google app of your own, a "Desktop app" client with the Gmail and Calendar APIs switched on; the app's form says how. Director sends no mail. Only what you ask a bot yourself gets any of it, never somebody on a chat.
+
+```powershell
+director connect google --client <client id> --drafts
+director bots add mate --agent claude --google-mail "is:unread" --google-days 2 --google-drafts
+director automations add replies --schedule "mail: from:ann is:unread" --bot mate --task "Draft an answer."
+director automations add before --schedule "event: 10" --bot mate --task "What should I know for this meeting?"
+```
 
 A paired phone can be told when an agent needs you or is done: open its page from `director cloud pair` and turn notifications on.
 
@@ -341,6 +360,7 @@ Let another machine do the work while this one is off. `director host` reaches i
 ```bash
 director service install                            # optional: the API at login, so terminals outlive the app
 director host add box ssh me@192.168.1.20           # or: host add ubuntu wsl Ubuntu
+director host add pc ssh me@192.168.1.30 --windows  # a Windows machine with its OpenSSH server and Git
 director host deploy box --model <preset/model> --env ANTHROPIC_API_KEY --allow-check "cargo test"
 director files ls --host box                        # its files there: also get, put, find, mv, rm
 director terminal --host box -- cargo test          # or a shell, in the project's folder there

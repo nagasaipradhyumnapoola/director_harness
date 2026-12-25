@@ -699,6 +699,8 @@ enum NewHost {
         name: String,
         target: String,
         port: Option<u16>,
+        #[serde(default)]
+        windows: bool,
     },
     Wsl {
         name: String,
@@ -719,10 +721,18 @@ async fn add_host(State(s): State<AppState>, Json(b): Json<NewHost>) -> ApiResul
         }
     };
     match &b {
-        NewHost::Ssh { name, target, port } => {
+        NewHost::Ssh {
+            name,
+            target,
+            port,
+            windows,
+        } => {
             args.extend([plain(name.trim())?, "ssh".into()]);
             if let Some(p) = port {
                 args.push(format!("--port={p}"));
+            }
+            if *windows {
+                args.push("--windows".into());
             }
             args.extend(words(["--", target.trim()]));
         }

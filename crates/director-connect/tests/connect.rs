@@ -797,6 +797,7 @@ async fn linear_and_jira_issues_are_listed_moved_and_commented() {
                 url: base.clone(),
                 email: Some("me@example.invalid".into()),
             }),
+            google: None,
         },
         keys: &keys,
     };

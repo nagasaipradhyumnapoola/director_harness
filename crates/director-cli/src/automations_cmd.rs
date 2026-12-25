@@ -31,8 +31,10 @@ enum AutomationsCommand {
         /// When: five cron fields ("0 2 * * *" is 02:00 every day,
         /// "*/30 9-17 * * 1-5" every half hour of a working day), a
         /// recurrence rule ("RRULE:FREQ=MONTHLY;BYDAY=-1FR;BYHOUR=9"), one
-        /// time ("at 2026-12-24 09:00"), or "webhook" for only when its
-        /// webhook is called.
+        /// time ("at 2026-12-24 09:00"), "webhook" for only when its
+        /// webhook is called, "mail: is:unread" for when mail comes that
+        /// this finds in Gmail, or "event: 10" for 10 minutes before each
+        /// event in Google Calendar.
         #[arg(long)]
         schedule: String,
         /// The timezone of the schedule, such as Europe/Paris, instead of
@@ -157,6 +159,7 @@ pub async fn run(args: AutomationsArgs) -> Result<()> {
                 handled: old.map_or(Some(now), |i| all[i].handled.or(Some(now))),
                 last: old.and_then(|i| all[i].last.clone()),
                 hook: old.and_then(|i| all[i].hook.clone()),
+                seen: old.map(|i| all[i].seen.clone()).unwrap_or_default(),
                 history: old.map(|i| all[i].history.clone()).unwrap_or_default(),
             };
             let when = a.check().map_err(e)?;
@@ -179,6 +182,9 @@ pub async fn run(args: AutomationsArgs) -> Result<()> {
                 None if when.is_webhook() => {
                     println!("{name} was saved; it runs when its webhook is called.");
                 }
+                None if when.watches().is_some() => {
+                    println!("{name} was saved; it runs when that comes, while Director does.");
+                }
                 None => println!("{name} was saved; its schedule never comes round."),
             }
         }
@@ -196,6 +202,12 @@ pub async fn run(args: AutomationsArgs) -> Result<()> {
                             .with_timezone(&chrono::Local)
                             .format("next %Y-%m-%d %H:%M")
                             .to_string(),
+                        (true, None)
+                            if a.when()
+                                .is_ok_and(|w| w.is_webhook() || w.watches().is_some()) =>
+                        {
+                            "when it comes".to_owned()
+                        }
                         (true, None) => "never".to_owned(),
                     };
                     let last = a.last.as_ref().map_or(String::new(), |o| {

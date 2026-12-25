@@ -72,6 +72,7 @@ async fn look(s: &AppState) -> Result<(Vec<Entry>, Settings), ApiError> {
     let mut more = terminals(s, &all);
     more.extend(lanes::ended(s, &all));
     more.extend(chats::news(s, &all));
+    more.extend(computer::asking(s, &all));
     let mut rows = Vec::new();
     for (p, own) in families {
         let mut tasks = Vec::new();

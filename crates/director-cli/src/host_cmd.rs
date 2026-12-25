@@ -184,6 +184,10 @@ pub enum HostCommand {
         #[arg(long)]
         local: Option<u16>,
     },
+    /// The way of the built-in browser to a machine: a proxy that is there
+    /// until its input ends (ADR-081).
+    #[command(hide = true)]
+    Proxy { name: String },
 }
 
 #[derive(Subcommand)]
@@ -196,6 +200,9 @@ pub enum AddTarget {
         port: Option<u16>,
         #[arg(long)]
         identity: Option<PathBuf>,
+        /// It runs Windows. Git for Windows has to be on it.
+        #[arg(long)]
+        windows: bool,
     },
     /// A WSL distribution on this machine.
     Wsl { distro: String },
@@ -637,6 +644,7 @@ pub async fn run(args: HostArgs) -> Result<()> {
             Ok(())
         }
         HostCommand::Forward { name, port, local } => forward(&name, port, local).await,
+        HostCommand::Proxy { name } => proxy(&name).await,
     }
 }
 
@@ -656,9 +664,11 @@ fn add(name: &str, to: AddTarget, json: bool) -> Result<()> {
             target,
             port,
             identity,
+            windows,
         } => Reach::Ssh {
             target,
             port,
+            windows,
             identity: identity
                 .map(|i| i.canonicalize().map(|p| director_core::home::plain(&p)))
                 .transpose()
@@ -831,12 +841,89 @@ pub(crate) async fn forward(name: &str, port: u16, local: Option<u16>) -> Result
     }
 }
 
+/// Prints the port as JSON once the way is open.
+async fn proxy(name: &str) -> Result<()> {
+    let h = find(name)?;
+    // Free a moment ago, and ssh says so when it no longer is.
+    let port = std::net::TcpListener::bind(("127.0.0.1", 0))?
+        .local_addr()?
+        .port();
+    let Some(mut c) = h.proxy(port)? else {
+        println!("{}", serde_json::json!({ "port": null }));
+        return until_input_ends().await;
+    };
+    let mut child = c.stderr(std::process::Stdio::piped()).spawn()?;
+    let why = child.stderr.take().map(|e| {
+        tokio::spawn(async move {
+            let mut last = String::new();
+            let mut all = tokio::io::AsyncBufReadExt::lines(tokio::io::BufReader::new(e));
+            while let Ok(Some(l)) = all.next_line().await {
+                last = l;
+            }
+            last
+        })
+    });
+    let open = async {
+        while tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .is_err()
+        {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    tokio::select! {
+        () = open => println!("{}", serde_json::json!({ "port": port })),
+        _ = child.wait() => {
+            let why = match why {
+                Some(w) => w.await.unwrap_or_default(),
+                None => String::new(),
+            };
+            bail!("{name}: {}", if why.is_empty() { "ssh ended" } else { &why })
+        }
+        () = tokio::time::sleep(Duration::from_secs(30)) => {
+            let _ = child.kill().await;
+            bail!("{name} did not answer")
+        }
+    }
+    let lost = tokio::select! {
+        _ = child.wait() => true,
+        () = input_ends() => false,
+    };
+    // Leaving by `exit` would leave ssh behind, with its port open.
+    let _ = child.kill().await;
+    if lost {
+        eprintln!("The connection to {name} ended.");
+    }
+    leave(i32::from(lost))
+}
+
+async fn until_input_ends() -> Result<()> {
+    input_ends().await;
+    leave(0)
+}
+
+/// Whoever started this is gone, or needs it no longer.
+async fn input_ends() {
+    let mut rest = [0u8; 64];
+    let mut input = tokio::io::stdin();
+    while tokio::io::AsyncReadExt::read(&mut input, &mut rest)
+        .await
+        .is_ok_and(|n| n > 0)
+    {}
+}
+
+/// Reading the input holds a thread that the program would wait for.
+fn leave(code: i32) -> ! {
+    std::process::exit(code)
+}
+
 /// Installs `binary`, or this program when the host can run it, or keeps
 /// what the host has.
 async fn install(h: &Host, p: &Probe, binary: Option<&Path>) -> Result<bool> {
     let os = match std::env::consts::OS {
         "linux" => "Linux",
         "macos" => "Darwin",
+        "windows" => "Windows",
         _ => "",
     };
     let path = match binary {
@@ -845,12 +932,17 @@ async fn install(h: &Host, p: &Probe, binary: Option<&Path>) -> Result<bool> {
         None if p.director.is_some() => return Ok(false),
         None => bail!(
             "{} is {} {}; this director cannot run there. Build one for it (`cargo build \
-             --release --target {}-unknown-linux-musl -p director-cli --no-default-features`) or \
+             --release --target {}-{} -p director-cli --no-default-features`) or \
              take the one CI builds, and pass it with --binary",
             h.name,
             p.os,
             p.arch,
-            p.arch
+            p.arch,
+            match p.os.as_str() {
+                "Windows" => "pc-windows-msvc",
+                "Darwin" => "apple-darwin",
+                _ => "unknown-linux-musl",
+            }
         ),
     };
     let bytes = std::fs::read(&path).with_context(|| format!("{}", path.display()))?;
@@ -939,6 +1031,7 @@ async fn deploy(a: DeployArgs, json: bool) -> Result<()> {
     let id = format!("{}-{}", slug(&hand.name, 28), slug(&hand.project, 8));
     let dir = match &a.dir {
         Some(d) if d.starts_with('/') => d.clone(),
+        Some(d) if p.os == "Windows" && d.as_bytes().get(1) == Some(&b':') => d.replace('\\', "/"),
         Some(d) => format!("{}/{}", p.home, d.trim_start_matches("~/")),
         None => format!("{}/director/{}", p.home, slug(&hand.name, 40)),
     };
@@ -989,6 +1082,15 @@ async fn deploy(a: DeployArgs, json: bool) -> Result<()> {
             Duration::from_secs(1800),
         )
         .await?;
+    if out
+        .stderr
+        .contains(&director_vcs::VcsError::KeyMismatch.to_string())
+    {
+        bail!(
+            "{dir} on {} holds another project. Give this one a folder of its own with `--dir`.",
+            h.name
+        );
+    }
     if out.code != 0 {
         bail!("joining the project on {}: {}", h.name, out.stderr);
     }

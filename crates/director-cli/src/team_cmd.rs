@@ -18,6 +18,15 @@ struct Said {
 /// Posts to the API of the Director that runs on this computer, and returns
 /// its answer. An error is what it refused.
 pub(crate) async fn tell(path: &str, body: &serde_json::Value) -> Result<String> {
+    tell_for(path, body, Duration::from_secs(30)).await
+}
+
+/// The same for what may take longer, such as an answer of the user's.
+pub(crate) async fn tell_for(
+    path: &str,
+    body: &serde_json::Value,
+    patience: Duration,
+) -> Result<String> {
     let home = director_core::home::director_home().context("no home folder")?;
     let dir = director_server::server_dir(&home);
     let info: serde_json::Value = serde_json::from_slice(
@@ -27,7 +36,7 @@ pub(crate) async fn tell(path: &str, body: &serde_json::Value) -> Result<String>
     let token = std::fs::read_to_string(dir.join("token"))?;
     let r = reqwest::Client::builder()
         .no_proxy()
-        .timeout(Duration::from_secs(30))
+        .timeout(patience)
         .build()?
         .post(format!("http://127.0.0.1:{port}/api/v1{path}"))
         .bearer_auth(token.trim())

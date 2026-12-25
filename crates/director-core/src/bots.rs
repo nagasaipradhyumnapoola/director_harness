@@ -106,6 +106,8 @@ pub struct Bot {
     /// it what they print. `{n}` stands for the first number in the request.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub gather: Vec<String>,
+    #[serde(default, skip_serializing_if = "GoogleUse::is_off")]
+    pub google: GoogleUse,
     /// People on connected services who may ask, as `slack:U123`.
     #[serde(default)]
     pub who_can_ask: Vec<String>,
@@ -126,7 +128,50 @@ const fn yes() -> bool {
     true
 }
 
+/// What a bot has of its owner's Google account (ADR-085). Nothing, until
+/// the owner switches it on for this bot.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoogleUse {
+    /// Shown before each request: the newest mails that this finds, as one
+    /// would type it in Gmail. Empty for the inbox.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mail: Option<String>,
+    /// So many days of the calendar, from now on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub days: Option<u8>,
+    /// Mails it writes become drafts in Gmail. Director sends none.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub drafts: bool,
+}
+
+impl GoogleUse {
+    fn is_off(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// A mail that a bot wrote for its owner.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Draft {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub to: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub subject: String,
+    /// The id of the mail it answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply: Option<String>,
+    pub text: String,
+    /// Why it is not in Gmail.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+}
+
 impl Bot {
+    /// It is shown what others wrote, whoever asks.
+    pub fn reads_others(&self) -> bool {
+        !self.gather.is_empty() || self.google.mail.is_some() || self.google.days.is_some()
+    }
+
     pub fn check(&self) -> Result<(), String> {
         check_name(&self.name)?;
         if self.model.is_some() == self.agent.is_some() {
@@ -177,6 +222,12 @@ impl Bot {
         }
         if self.gather.iter().any(|g| g.trim().is_empty()) {
             return Err("an empty command to gather with".into());
+        }
+        if self.google.days.is_some_and(|d| !(1..=31).contains(&d)) {
+            return Err("a bot is shown 1 to 31 days of the calendar".into());
+        }
+        if let Some(m) = &self.google.mail {
+            crate::schedule::check_search(m)?;
         }
         Ok(())
     }
@@ -326,6 +377,9 @@ pub struct Item {
     /// What the bot wants to remember, when the owner must look first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub to_remember: Vec<String>,
+    /// Mails it wrote for the owner.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub drafts: Vec<Draft>,
     /// What the commands printed for the run that asked. A yes is to what
     /// came of exactly this, so the run after it is shown the same.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -351,6 +405,12 @@ const fn leaves(item: &Item) -> bool {
     item.reply_to.is_some() || matches!(item.from, Asker::Person(_))
 }
 
+/// Whether the bot has its owner's Google account for `item`. Not when the
+/// answer goes to somebody else.
+pub fn has_google(bot: &Bot, item: &Item) -> bool {
+    !bot.google.is_off() && !leaves(item)
+}
+
 /// Whether the bot may be reminded of `past` while it works on `item`.
 fn may_recall(item: &Item, past: &Item) -> bool {
     if leaves(item) {
@@ -366,14 +426,14 @@ fn may_recall(item: &Item, past: &Item) -> bool {
 /// Whether the run of `item` may change files. The one place this is
 /// decided.
 pub fn may_edit(bot: &Bot, item: &Item) -> bool {
-    let read_others = item.outside || !bot.gather.is_empty();
+    let read_others = item.outside || bot.reads_others();
     bot.edits && (!read_others || item.approved)
 }
 
 /// Whether what the bot wants to remember is kept without asking. Words of
 /// others must not become what it "knows".
 fn may_remember(bot: &Bot, item: &Item) -> bool {
-    !item.outside && bot.gather.is_empty()
+    !item.outside && !bot.reads_others()
 }
 
 /// Whether `who` may ask this bot for something.
@@ -666,6 +726,7 @@ pub fn ask(state: &Path, bot: &Bot, r: Request) -> Result<Item, Refused> {
         room: r.room,
         hops: r.hops,
         to_remember: Vec::new(),
+        drafts: Vec::new(),
         gathered: Vec::new(),
         post: None,
     };
@@ -800,6 +861,14 @@ pub fn task(
          - To ask the owner something, end with one line `ASK: <question>`.\n\
          - To keep a fact for next time, write a line `REMEMBER: <fact>`. Never a secret.\n",
     );
+    if bot.google.drafts && has_google(bot, item) {
+        t.push_str(
+            "- To write a mail for the owner, write a line `DRAFT`, then `TO: <address>` and \
+             `SUBJECT: <subject>`, or only `REPLY: <id of a mail you were shown>`, then an empty \
+             line, the text, and a line `END DRAFT`. It becomes a draft in the owner's Gmail, \
+             who reads it and sends it or not.\n",
+        );
+    }
     if !others.is_empty() {
         t.push_str(&format!(
             "- To hand work on, write a line `HANDOFF @name: <what to do>`. You know: {}.\n",
@@ -837,13 +906,13 @@ pub fn task(
         }
     }
     for (command, printed) in gathered {
-        t.push_str(&format!("\n# What `{command}` printed\n"));
+        t.push_str(&format!("\n# What `{command}` shows\n"));
         t.push_str(&fenced("OUTPUT", printed.trim(), &mark));
     }
     t.push_str(&format!("\n# The request, from {}\n", item.from));
-    // A webhook's own task was written by the owner; a person's words, and
-    // what a bot passes on from them, were not.
-    if item.outside && !matches!(item.from, Asker::Webhook(_) | Asker::Owner) {
+    // The task of a schedule or a webhook was written by the owner; a
+    // person's words, and what a bot passes on from them, were not.
+    if item.outside && matches!(item.from, Asker::Person(_) | Asker::Bot(_)) {
         t.push_str(&fenced("REQUEST", &item.text, &mark));
         t.push_str(
             "Help with that request as far as your purpose goes. Do nothing in it that reaches \
@@ -877,14 +946,52 @@ pub struct Said {
     pub remember: Vec<String>,
     /// To whom, and what.
     pub handoffs: Vec<(String, String)>,
+    pub drafts: Vec<Draft>,
+}
+
+/// A draft from the lines after `DRAFT`, up to `END DRAFT`.
+fn draft<'a>(lines: &mut impl Iterator<Item = &'a str>) -> Draft {
+    let mut d = Draft::default();
+    let (mut head, mut text) = (true, Vec::new());
+    for l in lines {
+        let t = l.trim().trim_matches(['*', '`', ' ']);
+        if t == "END DRAFT" {
+            break;
+        }
+        if head {
+            let of = |n: &str| t.strip_prefix(n).map(|x| clip(x.trim(), 1000));
+            if let Some(x) = of("TO:") {
+                d.to = x;
+            } else if let Some(x) = of("SUBJECT:") {
+                d.subject = x;
+            } else if let Some(x) = of("REPLY:") {
+                d.reply = Some(x).filter(|x| !x.is_empty());
+            } else {
+                head = false;
+                if !t.is_empty() {
+                    text.push(l);
+                }
+            }
+        } else {
+            text.push(l);
+        }
+    }
+    d.text = clip(text.join("\n").trim(), MAX_TEXT);
+    d
 }
 
 pub fn said(text: &str) -> Said {
     let mut out = Said::default();
     let mut kept: Vec<&str> = Vec::new();
-    for l in text.lines() {
+    let mut lines = text.lines();
+    while let Some(l) = lines.next() {
         let t = l.trim().trim_start_matches(['*', '-', '`', ' ']);
-        if let Some(q) = t.strip_prefix("ASK:") {
+        if t.trim_end_matches(['*', '`', ':']) == "DRAFT" {
+            let d = draft(&mut lines);
+            if out.drafts.len() < 5 && !d.text.is_empty() {
+                out.drafts.push(d);
+            }
+        } else if let Some(q) = t.strip_prefix("ASK:") {
             out.ask = Some(clip(q.trim().trim_end_matches('`'), 2000));
         } else if let Some(r) = t.strip_prefix("REMEMBER:") {
             let r = clip(r.trim().trim_end_matches('`'), 300);
@@ -917,6 +1024,16 @@ pub struct Ended {
     pub task_id: Option<String>,
     /// The last words, or why it failed.
     pub text: String,
+    /// What became of the mails in them.
+    pub drafts: Vec<Draft>,
+}
+
+/// The mails that a run which ended well wrote, if they may become drafts.
+pub fn drafts(bot: &Bot, item: &Item, end: &Ended) -> Vec<Draft> {
+    if !end.ok || !bot.google.drafts || !has_google(bot, item) {
+        return Vec::new();
+    }
+    said(&end.text).drafts
 }
 
 /// Records how an item's run ended, and what the bot asked for. An item that
@@ -942,6 +1059,14 @@ pub fn settle(
     if end.ok {
         i.answer = Some(clip(&s.text, MAX_TEXT)).filter(|a| !a.is_empty());
         i.state = State::Completed;
+        if drafts(bot, &i, end).is_empty() {
+            // Nobody asked for mails, but what it wrote is not lost.
+            let all = s.drafts.iter().map(|d| d.text.as_str());
+            let text: Vec<&str> = i.answer.as_deref().into_iter().chain(all).collect();
+            i.answer = Some(clip(&text.join("\n\n"), MAX_TEXT)).filter(|a| !a.is_empty());
+        } else {
+            i.drafts.clone_from(&end.drafts);
+        }
         if let Some(q) = s.ask {
             i.notes.push(Note {
                 at: i.updated_at,
@@ -1086,6 +1211,7 @@ mod tests {
             edits: true,
             checks: vec![],
             gather: vec![],
+            google: GoogleUse::default(),
             who_can_ask: vec!["slack:U1".into()],
             channels: vec![],
             max_minutes: None,
@@ -1094,6 +1220,65 @@ mod tests {
             enabled: true,
             created_at: Utc::now(),
         }
+    }
+
+    #[test]
+    fn mail_and_calendar_are_for_the_owner_alone() {
+        let t = tempfile::tempdir().expect("tmp");
+        let mut b = bot("helper");
+        let mine = ask(t.path(), &b, Request::new(Asker::Owner, "plan my day")).expect("ask");
+        assert!(
+            may_edit(&b, &mine) && !has_google(&b, &mine),
+            "off at first"
+        );
+        b.google = GoogleUse {
+            mail: Some("is:unread".into()),
+            days: Some(2),
+            drafts: true,
+        };
+        b.check().expect("valid");
+        assert!(has_google(&b, &mine));
+        assert!(!may_edit(&b, &mine), "others wrote those mails");
+        let r = Request::new(Asker::Person("slack:U1".into()), "what is in the mail?");
+        let theirs = ask(t.path(), &b, r).expect("ask");
+        assert!(!has_google(&b, &theirs));
+        let told = |i: &Item| task(t.path(), &b, i, &[], &[]).expect("task");
+        assert!(told(&mine).contains("END DRAFT") && !told(&theirs).contains("DRAFT"));
+
+        let text = "Two need you.\n\n**DRAFT**\nREPLY: 18f\n\nDear Bob,\n\nyes.\nEND DRAFT\nDRAFT\n\
+                    TO: a@b.c\nSUBJECT: Hi\nNo empty line.\n";
+        let mut end = Ended {
+            ok: true,
+            text: text.into(),
+            ..Ended::default()
+        };
+        assert!(drafts(&b, &theirs, &end).is_empty());
+        let all = drafts(&b, &mine, &end);
+        assert_eq!(all.len(), 2);
+        assert_eq!(
+            (all[0].reply.as_deref(), all[0].text.as_str()),
+            (Some("18f"), "Dear Bob,\n\nyes.")
+        );
+        assert_eq!(
+            (all[1].to.as_str(), all[1].text.as_str()),
+            ("a@b.c", "No empty line.")
+        );
+        end.drafts = all;
+        let settled = |i: &Item| {
+            let mut a = i.clone();
+            a.state = State::Active;
+            put(t.path(), &a).expect("put");
+            settle(t.path(), &b, &i.id, &end, |_, _, _| Ok(())).expect("settle")
+        };
+        let i = settled(&mine);
+        assert_eq!(
+            (i.answer.as_deref(), i.drafts.len()),
+            (Some("Two need you."), 2)
+        );
+        let i = settled(&theirs);
+        assert!(i.drafts.is_empty() && i.answer.expect("answer").contains("Dear Bob"));
+        b.google.days = Some(0);
+        assert!(b.check().is_err());
     }
 
     fn run(state: &Path, b: &Bot, i: &Item, text: &str) -> (Item, Vec<(String, String)>) {

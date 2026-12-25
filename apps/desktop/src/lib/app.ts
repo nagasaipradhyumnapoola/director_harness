@@ -1,4 +1,5 @@
 import type { Client } from "./api";
+import { LINKS_KEY, isNear, readLinks, staysHere } from "./browser";
 
 /** Whether this runs in the desktop app; else it is a page in a browser. */
 export const inApp = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -7,6 +8,24 @@ export const inApp = typeof window !== "undefined" && "__TAURI_INTERNALS__" in w
 export function openPage(client: Pick<Client, "openLink">, url: string): Promise<unknown> {
   if (inApp) return client.openLink(url);
   window.open(url, "_blank", "noopener,noreferrer");
+  return Promise.resolve();
+}
+
+type Where = { place?: string; machine?: string };
+let opener: ((url: string, at: Where) => void) | null = null;
+/** Says who opens links in a tile; the grid does while there is one. */
+export function setOpener(f: typeof opener) {
+  opener = f;
+}
+
+/** Whether a link opens in a tile, as the user wants links. */
+export const opensHere = (url: string) => !!opener && staysHere(url, readLinks(localStorage.getItem(LINKS_KEY)));
+
+/** Opens a link where the user wants links: in a tile, or in their own
+ *  browser. One from a machine with an address of its own is only there. */
+export function openLink(client: Pick<Client, "openLink">, url: string, at: Where = {}): Promise<unknown> {
+  if (!opener || !opensHere(url)) return openPage(client, url);
+  opener(url, isNear(url) ? at : { place: at.place });
   return Promise.resolve();
 }
 

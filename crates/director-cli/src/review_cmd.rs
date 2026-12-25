@@ -8,10 +8,11 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand, ValueEnum};
 use director_connect::Programs;
-use director_connect::accounts::{self, JiraAt, Trackers};
+use director_connect::accounts::{self, GoogleAt, JiraAt, Trackers};
 use director_connect::draft::{self, Writer};
 use director_connect::forge::{Forge, Host, Method, Pull, stack};
 use director_connect::git::{Git, Side};
+use director_connect::google;
 use director_connect::issues::{Issue, Issues, Tracker};
 use director_connect::links::{self, Link};
 use director_core::{annotations, worktrees};
@@ -691,11 +692,26 @@ enum ConnectCommand {
         #[arg(long)]
         email: Option<String>,
     },
+    /// Signs in to Gmail and Google Calendar, for the bots you switch it on
+    /// for. It needs an app of your own at Google, of the kind "Desktop app";
+    /// its secret is asked for, or read from DIRECTOR_GOOGLE_SECRET.
+    Google {
+        /// The client id of your app.
+        #[arg(long)]
+        client: String,
+        /// Bots may write drafts. Google has no permission for drafts alone,
+        /// so its page speaks of sending; Director sends nothing.
+        #[arg(long)]
+        drafts: bool,
+        /// Only print the address.
+        #[arg(long)]
+        no_browser: bool,
+    },
     /// What is connected, and where its key is. Never the key.
     List,
     /// Forgets a connection and its key.
     Remove {
-        #[arg(value_parser = ["linear", "jira"])]
+        #[arg(value_parser = ["linear", "jira", "google"])]
         name: String,
     },
 }
@@ -715,7 +731,40 @@ fn read_key(what: &str) -> Result<String> {
     Ok(k)
 }
 
-pub fn connect(args: ConnectArgs) -> Result<()> {
+async fn sign_in_to_google(
+    home: &Path,
+    store: &dyn keys::KeyStore,
+    client: String,
+    drafts: bool,
+    no_browser: bool,
+) -> Result<()> {
+    let secret = match std::env::var("DIRECTOR_GOOGLE_SECRET") {
+        Ok(s) => s,
+        Err(_) if std::io::stdin().is_terminal() => {
+            rpassword::prompt_password("The app's client secret (hidden): ")?
+        }
+        Err(_) => String::new(),
+    };
+    let saved = accounts::load(home).map_err(words)?;
+    let at = GoogleAt {
+        client: client.trim().to_owned(),
+        drafts,
+        url: saved.google.and_then(|g| g.url),
+    };
+    let begun = google::begin(&at, Some(secret)).await.map_err(words)?;
+    let session = crate::mcp_cmd::in_the_browser("Google", begun, no_browser)
+        .await
+        .map_err(words)?;
+    google::keep(home, store, at, &session).map_err(words)?;
+    println!(
+        "Google is connected; the sign-in is in {}. No bot sees anything of it until you say so: \
+         director bots add NAME --google-mail is:unread --google-days 2",
+        store.describe()
+    );
+    Ok(())
+}
+
+pub async fn connect(args: ConnectArgs) -> Result<()> {
     let home = home()?;
     let store = keys::default_store();
     let mut saved = accounts::load(&home).map_err(words)?;
@@ -735,10 +784,16 @@ pub fn connect(args: ConnectArgs) -> Result<()> {
             accounts::save(&home, &saved).map_err(words)?;
             println!("Jira is connected; its key is in {}.", store.describe());
         }
+        ConnectCommand::Google {
+            client,
+            drafts,
+            no_browser,
+        } => sign_in_to_google(&home, store.as_ref(), client, drafts, no_browser).await?,
         ConnectCommand::List => {
             for (name, var, on) in [
                 ("linear", "LINEAR_API_KEY", saved.linear.is_some()),
                 ("jira", "JIRA_API_TOKEN", saved.jira.is_some()),
+                ("google", google::TOKEN, saved.google.is_some()),
             ] {
                 let how = if std::env::var_os(var).is_some() {
                     format!("key from {var}")
@@ -754,6 +809,10 @@ pub fn connect(args: ConnectArgs) -> Result<()> {
                 println!("{name:<8} {how}{at}");
             }
             println!("GitHub and GitLab use `gh` and `glab` with their own logins.");
+        }
+        ConnectCommand::Remove { name } if name == "google" => {
+            google::forget(&home, store.as_ref()).await?;
+            println!("{name} was removed, and Google was told to end the sign-in.");
         }
         ConnectCommand::Remove { name } => {
             store.delete(&accounts::entry(&name)).map_err(words)?;

@@ -16,16 +16,19 @@
 mod asleep;
 mod automations;
 mod bots;
+mod browser;
 mod channels;
 mod chats;
 mod choices;
 mod cloud;
+mod computer;
 mod dashboard;
 mod dictation;
 mod dropped;
 mod editor;
 mod environment;
 mod files;
+mod google;
 mod groups;
 mod handoff;
 mod inbox;
@@ -140,10 +143,16 @@ struct Inner {
     chats: chats::Chats,
     /// Sign-ins to MCP servers that wait for the user, by server.
     signing: std::sync::Mutex<HashMap<String, mcp::Signing>>,
+    /// Why the last sign-in at Google did not work.
+    google: std::sync::Mutex<Option<String>>,
+    /// An automation was saved, which may wait for Google.
+    watching: tokio::sync::Notify,
     /// Why what dictation needs could not be fetched.
     dictation: std::sync::Mutex<Option<String>>,
     /// The key in the address of each plugin's pages.
     plugins: std::sync::Mutex<HashMap<String, String>>,
+    browsers: director_browser::desk::Desk,
+    computer: computer::Computer,
     /// Held while the list of MCP servers is changed.
     servers: std::sync::Mutex<()>,
 }
@@ -276,6 +285,8 @@ pub async fn bind(cfg: Config) -> std::io::Result<(TcpListener, AppState)> {
         format!("[::1]:{port}"),
     ];
     let token = token(&cfg.home)?;
+    let browsers = browser::desk(&cfg.home, &cfg.exe);
+    let computer = computer::Computer::new(&cfg.home);
     let state = AppState(Arc::new(Inner {
         home: cfg.home,
         exe: cfg.exe,
@@ -300,8 +311,12 @@ pub async fn bind(cfg: Config) -> std::io::Result<(TcpListener, AppState)> {
         asleep: std::sync::Mutex::default(),
         chats: chats::Chats::default(),
         signing: std::sync::Mutex::default(),
+        google: std::sync::Mutex::default(),
+        watching: tokio::sync::Notify::new(),
         dictation: std::sync::Mutex::default(),
         plugins: std::sync::Mutex::default(),
+        browsers,
+        computer,
         servers: std::sync::Mutex::default(),
     }));
     asleep::restore(&state);
@@ -331,12 +346,15 @@ pub async fn serve(
     )?;
     let auto = tokio::spawn(cloud::auto_sync(state.clone()));
     let scheduled = tokio::spawn(automations::run_due(state.clone()));
+    let watched = tokio::spawn(google::work(state.clone()));
     let ends = tokio::spawn(cloud::end_machines(state.clone()));
     let bots = tokio::spawn(bots::work(state.clone()));
     let lines = tokio::spawn(channels::listen(state.clone()));
     let calls = tokio::spawn(channels::fetch_calls(state.clone()));
     let news = tokio::spawn(inbox::tell(state.clone()));
     let rest = tokio::spawn(asleep::work(state.clone()));
+    let pages = tokio::spawn(browser::tell(state.clone()));
+    let apps = tokio::spawn(computer::rest(state.clone()));
     let terminals = state.0.terminals.clone();
     let ending = state.clone();
     let shutdown = async move {
@@ -344,6 +362,7 @@ pub async fn serve(
         // They are asleep when Director is back.
         let _ = asleep::keep(&ending);
         chats::end_all(&ending).await;
+        ending.0.browsers.end().await;
         // An open terminal is an open connection, which is waited for.
         ending.0.terminals.close_all();
     };
@@ -351,13 +370,16 @@ pub async fn serve(
         .with_graceful_shutdown(shutdown)
         .await;
     auto.abort();
+    apps.abort();
     scheduled.abort();
+    watched.abort();
     ends.abort();
     bots.abort();
     lines.abort();
     calls.abort();
     news.abort();
     rest.abort();
+    pages.abort();
     terminals.close_all();
     support::log(
         &home,
@@ -457,11 +479,14 @@ pub fn router(state: AppState) -> Router {
         .route("/stream", get(stream))
         .merge(automations::routes())
         .merge(bots::routes())
+        .merge(browser::routes())
+        .merge(computer::routes())
         .merge(channels::routes())
         .merge(choices::routes())
         .merge(inbox::routes())
         .merge(lanes::routes())
         .merge(mcp::routes())
+        .merge(google::routes())
         .merge(panes::routes())
         .merge(plugins::routes())
         .merge(races::routes())

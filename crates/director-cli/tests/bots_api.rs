@@ -449,9 +449,18 @@ async fn chat(
         let all = json!([
             m("9999999999.000003", "UBOT", "<@UBOT> me"),
             m("9999999999.000002", "U9", "<@UBOT> how is it?"),
-            m("9999999999.000001", "U9", "not to the bot")
+            {"type": "message", "ts": "9999999999.000001", "user": "U9", "text": "not to the bot",
+                "thread_ts": "9999999999.000001", "latest_reply": "9999999999.000009"}
         ]);
         json!({"ok": true, "messages": if talk { all } else { json!([]) }})
+    } else if path.ends_with("/conversations.replies") {
+        let m = |ts: &str, text: &str| json!({"type": "message", "ts": ts, "user": "U9", "text": text, "thread_ts": "9999999999.000001"});
+        assert!(body.contains("ts=9999999999.000001"), "{body}");
+        json!({"ok": true, "messages": [
+            m("9999999999.000001", "not to the bot"),
+            m("9999999999.000008", "<@UBOT> and in here?"),
+            m("9999999999.000009", "not to the bot either"),
+        ]})
     } else if path.ends_with("/users/@me") {
         json!({"id": "42", "username": "helper"})
     } else if path.ends_with("/channels/5/messages") && body.is_empty() {
@@ -474,7 +483,7 @@ async fn chat(
         json!({"ok": true, "result": {}})
     };
     // Reading is not worth noting.
-    if !path.ends_with("getUpdates") && !path.ends_with("history") {
+    if !path.ends_with("getUpdates") && !path.ends_with("history") && !path.ends_with("replies") {
         let path = if body.is_empty() {
             format!("{path} read")
         } else {
@@ -538,8 +547,16 @@ async fn a_bot_answers_those_on_its_list_on_telegram_slack_and_discord() {
 
     let v = w.get(&format!("{}/bots/helper", w.at)).await;
     let items = v["items"].as_array().expect("items");
-    assert_eq!(items.len(), 3, "each asked once: {items:?}");
+    assert_eq!(items.len(), 4, "each asked once: {items:?}");
     assert!(items.iter().all(|i| i["outside"] == true));
+    let inside = |i: &&Value| i["reply_to"]["thread"] == "9999999999.000001";
+    let inside: Vec<&Value> = items.iter().filter(inside).collect();
+    assert_eq!(
+        inside.len(),
+        1,
+        "one reply in a thread was for it: {items:?}"
+    );
+    assert!(inside[0].to_string().contains("and in here?"), "{inside:?}");
     // Telegram's 8 was not on the list: no item, no answer, and the owner
     // can see who it was.
     let telegram = &v["lines"][0];

@@ -18,6 +18,20 @@ pub struct Saved {
     pub linear: Option<LinearAt>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub jira: Option<JiraAt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub google: Option<GoogleAt>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoogleAt {
+    /// The id of the user's own app at Google.
+    pub client: String,
+    /// The user allowed drafts too.
+    #[serde(default)]
+    pub drafts: bool,
+    /// Another address than Google's own, such as a proxy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

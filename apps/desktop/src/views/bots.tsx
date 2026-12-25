@@ -549,6 +549,16 @@ function ItemCard({
               <Check className="size-3.5" /> The checks prove it
             </p>
           )}
+          {i.drafts?.map((d, n) => (
+            <details key={n} className="rounded-[8px] border border-line p-2">
+              <summary className="cursor-pointer text-[12px] text-text-2">
+                {d.why ? "A mail that is not in Gmail" : "A draft in Gmail, not sent"}
+                <span className="ml-2 text-text-3">{[d.to, d.subject].filter(Boolean).join(", ")}</span>
+              </summary>
+              {d.why && <p className="mt-1 text-[12px] text-danger">{d.why}</p>}
+              <p className="mt-1 whitespace-pre-wrap text-text-1">{d.text}</p>
+            </details>
+          ))}
           {i.undelivered && <p className="text-[12px] text-danger">The answer did not arrive: {i.undelivered}</p>}
           {!!i.to_remember?.length && (
             <div className="rounded-[8px] border border-line p-2">

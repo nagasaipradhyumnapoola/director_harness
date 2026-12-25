@@ -729,6 +729,7 @@ async fn connections(State(s): State<AppState>) -> ApiResult {
     Ok(Json(json!({
         "linear": saved.linear.is_some() || env("LINEAR_API_KEY"),
         "jira": saved.jira,
+        "google": google::state(&s, saved.google.as_ref()),
         "keychain": s.0.keys.describe(),
     })))
 }
@@ -774,6 +775,10 @@ async fn disconnect_tracker(
     State(s): State<AppState>,
     UrlPath(name): UrlPath<String>,
 ) -> ApiResult {
+    if name == "google" {
+        google::forget(&s).await?;
+        return Ok(Json(json!({ "removed": name })));
+    }
     let mut saved = accounts::load(&s.0.home).map_err(ApiError::internal)?;
     match name.as_str() {
         "linear" => saved.linear = None,

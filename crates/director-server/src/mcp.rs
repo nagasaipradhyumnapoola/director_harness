@@ -14,10 +14,10 @@ use super::*;
 
 /// A sign-in that waits for the user.
 pub(super) struct Signing {
-    url: String,
+    pub url: String,
     /// Takes the address a browser on another device ended at.
-    answer: mpsc::Sender<String>,
-    task: tokio::task::AbortHandle,
+    pub answer: mpsc::Sender<String>,
+    pub task: tokio::task::AbortHandle,
 }
 
 pub(super) fn routes() -> Router<AppState> {
@@ -249,7 +249,7 @@ async fn begin(State(s): State<AppState>, UrlPath(name): UrlPath<String>) -> Api
 }
 
 /// Ends a sign-in that waits.
-fn end(s: &AppState, name: &str) -> Result<(), ApiError> {
+pub(super) fn end(s: &AppState, name: &str) -> Result<(), ApiError> {
     if let Some(x) = s.0.signing.lock().map_err(ApiError::internal)?.remove(name) {
         x.task.abort();
     }
@@ -257,7 +257,7 @@ fn end(s: &AppState, name: &str) -> Result<(), ApiError> {
 }
 
 #[derive(Deserialize)]
-struct Answer {
+pub(super) struct Answer {
     url: String,
 }
 
@@ -266,9 +266,13 @@ async fn answer(
     UrlPath(name): UrlPath<String>,
     Json(b): Json<Answer>,
 ) -> ApiResult {
+    take_answer(&s, &name, b)
+}
+
+pub(super) fn take_answer(s: &AppState, name: &str, b: Answer) -> ApiResult {
     let to = {
         let l = s.0.signing.lock().map_err(ApiError::internal)?;
-        l.get(&name).map(|x| x.answer.clone())
+        l.get(name).map(|x| x.answer.clone())
     };
     let to = to.ok_or_else(|| ApiError::missing("no sign-in waits for an answer"))?;
     to.try_send(b.url)

@@ -47,16 +47,20 @@ Every agent CLI in Orca's catalogue is in the registry (`director agents`), 46 l
 | A folder (external drive, network share) | Tested |
 | S3-compatible storage (Amazon S3, R2, B2, Wasabi, MinIO, GCS interoperability) | Stand-in implementing Signature V4 and conditional writes |
 | Director's relay | Tested (real relay in-process) |
-| SSH hosts | Stand-in; key-based login only |
+| SSH hosts with Linux or macOS | Stand-in; key-based login only |
+| SSH hosts with Windows | The real OpenSSH server of Windows on GitHub's machine, with `cmd` and with PowerShell as its shell, in the workflow `windows-host`; key-based login only |
 | WSL | Tested where WSL exists |
 | Hetzner Cloud, DigitalOcean | Stand-ins of their APIs; no machine was created |
+| Gmail, Google Calendar | A stand-in of Google's sign-in and APIs; no real account was used |
 
 ## Editors, terminals and browsers
 
 | What | Checked |
 |---|---|
 | Terminal: PowerShell, cmd, bash, zsh through a pseudo-terminal | Tested on Windows and Linux |
-| In-app browser preview | Desktop web view; checked by hand |
+| Built-in browser: Chrome, Edge, Brave or Chromium of the computer | Tested with Chrome and Edge on Windows, and with what GitHub's Linux and macOS machines have |
+| Other apps: UI Automation (Windows), accessibility (macOS), AT-SPI (Linux with X11) | A real window on each, in the workflow `other-apps`. Wayland: names only, not checked |
+| Phones: Android emulator, iOS simulator | Android 14 and the simulator of GitHub's Xcode, in the same workflow. A real phone on a cable: not checked |
 
 ## Known gaps
 

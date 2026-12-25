@@ -45,6 +45,8 @@ import {
 import type { Work } from "@/lib/hooks";
 import { endLine, runLines } from "@/lib/run";
 import { cn } from "@/lib/utils";
+import { BrowserTile } from "@/views/browser";
+import { PhoneTile } from "@/views/phone";
 import { Compare } from "@/views/compare";
 import { FileShown } from "@/views/files";
 import { OrchestratorTile } from "@/views/orchestrator";
@@ -85,6 +87,7 @@ export function AgentGrid({
   onFloat,
   onFile,
   windowed,
+  seen,
 }: {
   client: Client;
   project: Project;
@@ -104,6 +107,8 @@ export function AgentGrid({
   onShow: Grid["onShow"];
   onFloat: Grid["onFloat"];
   onFile: Grid["onFile"];
+  /** The grid is what is shown, and not another view. */
+  seen: boolean;
   /** Which other window a tile can go to. */
   windowed: (t: Tile) => { label: string; run: () => void };
 }) {
@@ -146,6 +151,15 @@ export function AgentGrid({
     if (filled) onBig(key);
   };
 
+  const agents = useMemo(
+    () => [
+      ...work.terminals
+        .filter((t) => t.kind === "agent" && (t.running || t.asleep))
+        .map((t) => ({ key: `terminal:${t.id}`, name: t.title, place: t.place })),
+      ...work.chats.map((c) => ({ key: `chat:${c.id}`, name: c.title ?? c.name, place: c.place ?? undefined })),
+    ],
+    [work.terminals, work.chats],
+  );
   const grid = useMemo<Grid>(
     () => ({
       client,
@@ -161,10 +175,11 @@ export function AgentGrid({
       onCompare: setComparing,
       onShow,
       talks,
+      agents,
       onFloat,
       onFile,
     }),
-    [client, project, work.lanes, work.runs, work.refresh, onNew, onReview, onProject, onAsk, onShow, talks, onFloat, onFile],
+    [client, project, work.lanes, work.runs, work.refresh, onNew, onReview, onProject, onAsk, onShow, talks, agents, onFloat, onFile],
   );
 
   /** Moves a tile with the pointer, with the tabs beside it when `whole`: it
@@ -275,6 +290,7 @@ export function AgentGrid({
                       tile={t}
                       frame={{
                         active: active === t.key,
+                        seen: seen && t.key === s.key && (!filled || isBig),
                         big: isBig,
                         onBig: () => onBig(isBig ? null : t.key),
                         onGrab: grab(t.key, true),
@@ -498,6 +514,10 @@ function TileKind({ tile: t, frame, onHide, onAway }: TileProps) {
       return <RunTile tile={t} run={t.run} frame={frame} onHide={onHide} />;
     case "work":
       return <WorkTile tile={t} frame={frame} />;
+    case "web":
+      return <BrowserTile key={t.tab.id} tile={t} frame={frame} />;
+    case "phone":
+      return <PhoneTile key={t.phone.id} tile={t} frame={frame} />;
     case "file":
       return <FileTile key={t.path} tile={t} frame={frame} onAway={onAway} />;
   }

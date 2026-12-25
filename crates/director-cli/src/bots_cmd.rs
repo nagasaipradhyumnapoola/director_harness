@@ -10,7 +10,7 @@ use clap::{Args, Subcommand};
 use director_connect::Programs;
 use director_connect::channels::{self, Line};
 use director_core::bots::{
-    self, Asker, Bot, Channel, Item, Member, Paper, Request, Room, Service, State,
+    self, Asker, Bot, Channel, GoogleUse, Item, Member, Paper, Request, Room, Service, State,
 };
 use director_core::{bot_kit, home};
 use director_providers::keys::default_store;
@@ -190,6 +190,20 @@ struct AddArgs {
     /// is the first number in the request.
     #[arg(long)]
     gather: Vec<String>,
+    /// Before each request it is shown the newest mails this finds, as you
+    /// would type it in Gmail (needs `director connect google`). "" is the
+    /// inbox. Only you get such answers, and the bot then only looks.
+    #[arg(long, value_name = "SEARCH")]
+    google_mail: Option<String>,
+    /// It is shown so many days of your calendar, 1 to 31.
+    #[arg(long, value_name = "DAYS")]
+    google_days: Option<u8>,
+    /// Mails it writes become drafts in your Gmail. None is sent.
+    #[arg(long)]
+    google_drafts: bool,
+    /// It has nothing of your Google account any more.
+    #[arg(long, conflicts_with_all = ["google_mail", "google_days", "google_drafts"])]
+    no_google: bool,
     #[arg(long)]
     max_minutes: Option<u32>,
     #[arg(long)]
@@ -260,6 +274,15 @@ pub async fn run(args: BotsArgs) -> Result<()> {
             put("gather", json!(a.gather));
             put("max_minutes", json!(a.max_minutes));
             put("max_cost_usd", json!(a.max_cost_usd));
+            // The three belong together: what is not named is off.
+            if a.no_google || a.google_mail.is_some() || a.google_days.is_some() || a.google_drafts
+            {
+                v["google"] = json!(GoogleUse {
+                    mail: a.google_mail,
+                    days: a.google_days,
+                    drafts: a.google_drafts,
+                });
+            }
             // One replaces the other.
             if a.who.model.is_some() || a.who.agent.is_some() {
                 v["model"] = json!(a.who.model);
@@ -331,6 +354,12 @@ pub async fn run(args: BotsArgs) -> Result<()> {
                     && let Some(q) = i.notes.iter().rev().find(|n| !n.owner)
                 {
                     say!("It asks: {}", q.text);
+                }
+                for d in &i.drafts {
+                    match &d.why {
+                        None => say!("Draft in Gmail, not sent, to {}: {}", d.to, d.subject),
+                        Some(why) => say!("Not in Gmail ({why}):\n{}", d.text),
+                    }
                 }
                 for r in &i.to_remember {
                     say!("It wants to remember: {r}");

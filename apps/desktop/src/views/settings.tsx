@@ -7,11 +7,14 @@ import type { Client } from "@/lib/api";
 import { ISLAND_MODE_KEY, type IslandMode, readIslandMode } from "@/lib/format";
 import { type Action, SHORTCUTS, chord, keysOf, refused, setKeys, useKeys } from "@/lib/keys";
 import { type Place, SECTIONS, type Setting, findSettings } from "@/lib/settings";
+import { LINKS_KEY, readLinks } from "@/lib/browser";
 import { cn } from "@/lib/utils";
 import { selectLook } from "@/components/who";
 import { onUnsaved, unsaved } from "@/lib/doc";
 import { choose, chosen, NAMES } from "@/lib/language";
 import { unsavedElsewhere } from "@/lib/windows";
+import { ProfileFields, useWeb } from "@/views/browser";
+import { AppsSetting } from "@/views/computer";
 import { DictationSetting } from "@/views/dictation";
 import { LookFields } from "@/views/look";
 import { PluginsSetting } from "@/views/plugins";
@@ -24,6 +27,10 @@ const CONTROLS: Record<string, { control: React.ComponentType<{ client: Client }
   updates: { control: UpdatesSetting, below: true },
   look: { control: LookFields, below: true },
   dictation: { control: DictationSetting, below: true },
+  links: { control: LinksSetting },
+  pages: { control: PagesSetting },
+  profiles: { control: ProfileFields, below: true },
+  apps: { control: AppsSetting, below: true },
   plugins: { control: PluginsSetting, below: true },
   keys: { control: KeysSetting, below: true },
 };
@@ -183,6 +190,58 @@ function IslandSetting() {
         ["off", "Never"],
       ]}
     />
+  );
+}
+
+function LinksSetting() {
+  const [links, setLinks] = useState(() => readLinks(localStorage.getItem(LINKS_KEY)));
+  return (
+    <select
+      aria-label="Links in terminals, chats and files"
+      className={selectLook}
+      value={links}
+      onChange={(e) => {
+        localStorage.setItem(LINKS_KEY, e.target.value);
+        setLinks(readLinks(e.target.value));
+      }}
+    >
+      <option value="near">Pages of this computer in a tile</option>
+      <option value="all">All in a tile</option>
+      <option value="none">All in your own browser</option>
+    </select>
+  );
+}
+
+function PagesSetting({ client }: { client: Client }) {
+  const web = useWeb(client);
+  const [idle, setIdle] = useState<number | null>(null);
+  if (!web) return null;
+  const now = idle ?? web.idle;
+  const after: [number, string][] = [
+    [30, "After 30 minutes"],
+    [120, "After 2 hours"],
+    [240, "After 4 hours"],
+    [720, "After 12 hours"],
+    [0, "Never"],
+  ];
+  return (
+    <select
+      aria-label="Put unused pages to sleep"
+      className={selectLook}
+      value={now}
+      onChange={(e) => {
+        const next = Number(e.target.value);
+        setIdle(next);
+        void client.setWeb({ idle: next }).catch(() => setIdle(null));
+      }}
+    >
+      {!after.some(([n]) => n === now) && <option value={now}>{`After ${now} minutes`}</option>}
+      {after.map(([n, name]) => (
+        <option key={n} value={n}>
+          {name}
+        </option>
+      ))}
+    </select>
   );
 }
 

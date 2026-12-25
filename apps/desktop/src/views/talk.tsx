@@ -29,7 +29,7 @@ import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuChoice, DropdownMenuContent, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/menu";
 import { IconButton, Tip } from "@/components/ui/tip";
 import type { Client } from "@/lib/api";
-import { openPage } from "@/lib/app";
+import { openLink, openPage, opensHere } from "@/lib/app";
 import {
   type ChatAct,
   type ChatNow,
@@ -196,7 +196,16 @@ export default function Talk({
               <p className="py-6 text-center text-text-3">Say what {now.name} should do.</p>
             )}
             {rows.slice(-drawn).map((r) => (
-              <RowView key={r.key} row={r} onPage={setPage} />
+              <RowView
+                key={r.key}
+                row={r}
+                // One that leaves for the user's browser is shown to them first.
+                onPage={(url) =>
+                  opensHere(url)
+                    ? void openLink(client, url, { place: now.place ?? undefined }).catch((e: Error) => setError(e.message))
+                    : setPage(url)
+                }
+              />
             ))}
             {now.asks.map((a) => (
               <AskCard

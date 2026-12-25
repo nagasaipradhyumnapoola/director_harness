@@ -59,6 +59,12 @@ pub fn entry(project: &str, bot: &str, service: Service) -> String {
     format!("bot:{project}:{bot}:{}", service.as_str())
 }
 
+/// Where the next page of one of Slack's lists begins; empty after the last.
+fn more(v: &Value) -> String {
+    let next = &v["response_metadata"]["next_cursor"];
+    next.as_str().unwrap_or_default().to_owned()
+}
+
 /// The environment variable that holds it instead, for a computer without
 /// a keychain.
 pub fn variable(bot: &str, service: Service) -> String {
@@ -388,7 +394,6 @@ impl<'a> Line<'a> {
 
     async fn read_slack(&self, at: &mut Cursor) -> Result<Vec<Message>, Trouble> {
         let me = self.me(at).await?;
-        let call = format!("<@{me}>");
         let mut out = Vec::new();
         for chat in &self.channel.chats {
             let Some(from) = at.read.get(chat).cloned() else {
@@ -399,26 +404,21 @@ impl<'a> Line<'a> {
                 );
                 continue;
             };
+            // The latest without a start: that tells of old threads too in
+            // which somebody wrote since.
             let mut all: Vec<Value> = Vec::new();
             let mut page = String::new();
             for _ in 0..PAGES {
-                let v = self
-                    .slack(
-                        "conversations.history",
-                        &[
-                            ("channel", chat),
-                            ("oldest", &from),
-                            ("limit", "100"),
-                            ("cursor", &page),
-                        ],
-                    )
-                    .await?;
+                let ask = [
+                    ("channel", chat.as_str()),
+                    ("limit", "100"),
+                    ("cursor", &page),
+                ];
+                let v = self.slack("conversations.history", &ask).await?;
                 all.extend(v["messages"].as_array().into_iter().flatten().cloned());
-                page = v["response_metadata"]["next_cursor"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_owned();
-                if page.is_empty() {
+                page = more(&v);
+                let read = |m: &Value| m["ts"].as_str().is_some_and(|t| t <= from.as_str());
+                if page.is_empty() || all.iter().any(read) {
                     break;
                 }
             }
@@ -428,20 +428,63 @@ impl<'a> Line<'a> {
                     continue;
                 };
                 at.read.insert(chat.clone(), ts.to_owned());
-                let (Some(who), Some(text)) = (m["user"].as_str(), m["text"].as_str()) else {
-                    continue;
-                };
-                // A direct message (D…) is meant for the bot as it is.
-                let called = text.contains(&call) || chat.starts_with('D');
-                if !called || who == me || !m["bot_id"].is_null() || !m["subtype"].is_null() {
-                    continue;
-                }
-                let text = text.replace(&call, "").trim().to_owned();
-                let thread = m["thread_ts"].as_str().unwrap_or(ts);
-                out.push(self.message(who, who, unescape(&text), chat, thread));
+                out.extend(self.said_on_slack(m, &me, chat));
             }
+
+            let mark = format!("{chat}/threads");
+            let from = at.read.get(&mark).cloned().unwrap_or(from);
+            let threads: Vec<(&str, &str)> = all
+                .iter()
+                .filter_map(|m| Some((m["ts"].as_str()?, m["latest_reply"].as_str()?)))
+                .filter(|(_, last)| *last > from.as_str())
+                .collect();
+            // Only up to here: what comes while they are read is for the
+            // next time, or a thread read before would lose it.
+            let Some(until) = threads.iter().map(|(_, last)| *last).max() else {
+                continue;
+            };
+            let mut new: Vec<Value> = Vec::new();
+            for (thread, _) in &threads {
+                let mut page = String::new();
+                for _ in 0..PAGES {
+                    let ask = [
+                        ("channel", chat.as_str()),
+                        ("ts", thread),
+                        ("oldest", &from),
+                        ("limit", "100"),
+                        ("cursor", &page),
+                    ];
+                    let v = self.slack("conversations.replies", &ask).await?;
+                    new.extend(v["messages"].as_array().into_iter().flatten().cloned());
+                    page = more(&v);
+                    if page.is_empty() {
+                        break;
+                    }
+                }
+            }
+            new.retain(|m| {
+                let ts = m["ts"].as_str().unwrap_or_default();
+                // The first message of a thread comes with its replies.
+                ts > from.as_str() && ts <= until && m["thread_ts"] != m["ts"]
+            });
+            new.sort_by(|a, b| a["ts"].as_str().cmp(&b["ts"].as_str()));
+            out.extend(new.iter().filter_map(|m| self.said_on_slack(m, &me, chat)));
+            at.read.insert(mark, until.to_owned());
         }
         Ok(out)
+    }
+
+    /// A message if it is for the bot: it calls it, or is a direct one (D…).
+    fn said_on_slack(&self, m: &Value, me: &str, chat: &str) -> Option<Message> {
+        let (who, text) = (m["user"].as_str()?, m["text"].as_str()?);
+        let call = format!("<@{me}>");
+        let called = text.contains(&call) || chat.starts_with('D');
+        if !called || who == me || !m["bot_id"].is_null() || !m["subtype"].is_null() {
+            return None;
+        }
+        let text = text.replace(&call, "").trim().to_owned();
+        let thread = m["thread_ts"].as_str().or(m["ts"].as_str())?;
+        Some(self.message(who, who, unescape(&text), chat, thread))
     }
 
     async fn read_discord(&self, at: &mut Cursor) -> Result<Vec<Message>, Trouble> {

@@ -61,6 +61,52 @@ else
 fi
 "#;
 
+/// The same for Windows, where the time a process had is in units of 100 ns.
+/// A terminal's shell wrote its number into a file named after the mark; one
+/// that is left over names a process that is gone, or began after it.
+///
+/// A program of Git's own shell is started by a copy of the shell that ends
+/// at once, so Windows names a parent that is gone. The shell knows the real
+/// one, and says so in `up`.
+pub const LOOK_ON_WINDOWS: &str = r#"
+up=
+for d in /proc/[0-9]*; do
+  { read -r w <"$d/winpid" && read -r p <"$d/ppid" && read -r p <"/proc/$p/winpid"; } 2>/dev/null &&
+    up="$up $w:$p"
+done
+UP=$up powershell.exe -NoProfile -NonInteractive -Command '
+$o = Get-CimInstance Win32_OperatingSystem
+"machine 10000000 1024 $env:NUMBER_OF_PROCESSORS $($o.TotalVisibleMemorySize) $($o.FreePhysicalMemory)"
+$marks = @(Get-ChildItem "$env:HOME/.director/terminals" -File -ErrorAction SilentlyContinue)
+if (-not $marks) { exit 0 }
+$up = @{}
+foreach ($x in -split $env:UP) { $w, $p = $x -split ":"; $up[[uint32]$w] = [uint32]$p }
+foreach ($n in 1, 2) {
+  $all = @(Get-CimInstance Win32_Process)
+  "at $((Get-Date).Ticks / 1e7)"
+  foreach ($m in $marks) {
+    $in = @{}
+    $first = [uint32](Get-Content -LiteralPath $m.FullName -TotalCount 1 -ErrorAction SilentlyContinue)
+    foreach ($p in $all) {
+      if ($p.ProcessId -eq $first -and $p.Name -match "^(ba)?sh\.exe" -and
+        $p.CreationDate -le $m.LastWriteTime.AddSeconds(2)) { $in[$first] = 1 }
+    }
+    do {
+      $more = $false
+      foreach ($p in $all) {
+        if (-not $in[$p.ProcessId] -and ($in[$p.ParentProcessId] -or $in[[uint32]$up[$p.ProcessId]])) { $in[$p.ProcessId] = 1; $more = $true }
+      }
+    } while ($more)
+    foreach ($p in $all) {
+      if ($in[$p.ProcessId]) {
+        "t $($m.Name) $($p.ProcessId) $([math]::Floor($p.WorkingSetSize / 1024)) $($p.KernelModeTime + $p.UserModeTime)"
+      }
+    }
+  }
+  if ($n -eq 1) { Start-Sleep 1 }
+}' </dev/null | tr -d '\r'
+"#;
+
 /// Reads what [`LOOK`] printed. What cannot be read is left out.
 pub fn parse(text: &str) -> Load {
     let mut out = Load::default();

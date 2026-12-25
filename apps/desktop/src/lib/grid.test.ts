@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Lane, RunInfo, TerminalInfo } from "./api";
+import type { WebTab } from "./browser";
 import type { ChatHead } from "./chat";
 import {
   EMPTY,
@@ -7,6 +8,8 @@ import {
   asTab,
   dropped,
   filesOf,
+  pagesOf,
+  pagesTogether,
   inFront,
   slotsOf,
   alongside,
@@ -37,6 +40,24 @@ const terminal = (id: string, more: Partial<TerminalInfo> = {}): TerminalInfo =>
   here: true,
   ...more,
 });
+const web = (id: string, place: string | null = null) =>
+  pagesOf([{ id, place, title: "", url: "http://localhost:1/", asleep: false } as WebTab])[0]!;
+
+describe("pages of the web in the grid", () => {
+  it("come as tabs beside those of the same workspace, in front", () => {
+    const l = pagesTogether(EMPTY, [web("t1"), web("t2", "fix"), web("t3")]);
+    expect(l.tabs).toEqual([["web:t1", "web:t3"]]);
+    expect(l.front).toEqual(["web:t3"]);
+    expect(pagesTogether(EMPTY, [web("t1"), web("t2", "fix")])).toBe(EMPTY);
+  });
+  it("stay where the user put them", () => {
+    const apart = { ...EMPTY, order: ["web:t1", "web:t3"] };
+    expect(pagesTogether(apart, [web("t1"), web("t3")])).toBe(apart);
+    // One more joins the first of them.
+    expect(pagesTogether(apart, [web("t1"), web("t3"), web("t4")]).tabs).toEqual([["web:t1", "web:t4"]]);
+  });
+});
+
 const run = (id: string, more: Partial<RunInfo> = {}): RunInfo => ({
   id,
   project: "p",

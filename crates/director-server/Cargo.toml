@@ -8,8 +8,11 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+base64 = "0.22"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "matched-path", "query", "tokio", "ws"] }
 chrono = { version = "0.4.45", features = ["serde"] }
+director-browser = { version = "0.1.0", path = "../director-browser" }
+director-computer = { version = "0.1.0", path = "../director-computer" }
 director-agents = { version = "0.1.0", path = "../director-agents" }
 director-connect = { version = "0.1.0", path = "../director-connect" }
 director-contracts = { version = "0.1.0", path = "../director-contracts" }
@@ -26,7 +29,7 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 tempfile = "3.27.0"
 url = "2"
-tokio = { version = "1.54.1", features = ["fs", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
+tokio = { version = "1.54.1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
 tokio-util = { version = "0.7", default-features = false, features = ["io"] }
 tower-http = { version = "0.6", default-features = false, features = ["cors"] }
 

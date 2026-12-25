@@ -1351,6 +1351,59 @@ mod linux {
         assert!(ok);
     }
 
+    /// The built-in browser reaches what a machine reaches (O-E01): through
+    /// a proxy that is there while somebody holds its input.
+    async fn the_browsers_way(laptop: &Laptop, there: u16) {
+        use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _};
+        let mut child = laptop
+            .command(&["host", "proxy", "box"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .expect("proxy");
+        let mut said = String::new();
+        tokio::io::BufReader::new(child.stdout.take().expect("stdout"))
+            .read_line(&mut said)
+            .await
+            .expect("a line");
+        let port = serde_json::from_str::<Value>(&said).expect("json")["port"].clone();
+        let port = u16::try_from(port.as_u64().expect("a port")).expect("a port");
+        // As a browser asks: SOCKS 5, and the name is looked up over there.
+        let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .expect("connect");
+        s.write_all(&[5, 1, 0]).await.expect("hello");
+        let mut r = [0u8; 2];
+        s.read_exact(&mut r).await.expect("hello");
+        assert_eq!(r, [5, 0]);
+        let mut ask = vec![5, 1, 0, 3, 9];
+        ask.extend(b"127.0.0.1");
+        ask.extend(there.to_be_bytes());
+        s.write_all(&ask).await.expect("ask");
+        let mut r = [0u8; 10];
+        s.read_exact(&mut r).await.expect("answer");
+        assert_eq!(r[1], 0, "it is open: {r:?}");
+        s.write_all(b"GET / HTTP/1.0\r\n\r\n").await.expect("get");
+        let mut page = String::new();
+        s.read_to_string(&mut page).await.expect("page");
+        assert!(page.ends_with("preview"), "{page}");
+
+        drop(child.stdin.take());
+        let limit = std::time::Duration::from_secs(10);
+        let end = tokio::time::timeout(limit, child.wait()).await;
+        assert!(end.expect("it ends").expect("wait").success());
+        let mut gone = false;
+        for _ in 0..50 {
+            gone = std::net::TcpStream::connect(("127.0.0.1", port)).is_err();
+            if gone {
+                break;
+            }
+            tokio::time::sleep(limit / 100).await;
+        }
+        assert!(gone, "ssh ends with it");
+    }
+
     /// Through real OpenSSH: an unknown host key is refused until the user
     /// has accepted it, a changed one is refused, and a preview of a server
     /// on the machine's loopback opens here.
@@ -1450,6 +1503,7 @@ mod linux {
         let (t, l) = (there.to_string(), here.to_string());
         let mut child = laptop
             .command(&["host", "forward", "box", &t, "--local", &l])
+            .process_group(0)
             .kill_on_drop(true)
             .spawn()
             .expect("forward");
@@ -1461,8 +1515,11 @@ mod linux {
             }
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
-        child.kill().await.expect("stop");
+        // As a terminal that closes does: its `ssh` ends as well.
+        director_tools::kill_tree(child.id().expect("it runs")).await;
+        child.wait().await.expect("stop");
         assert_eq!(body, "preview");
+        the_browsers_way(&laptop, there).await;
 
         // Another key for the same address is refused, not accepted.
         keygen(&root.join("other"));

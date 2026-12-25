@@ -17,6 +17,7 @@ import type { Automation, AutomationFields, Bot, Client, NewHook, Outcome, Proje
 import { DAYS, type When, outcomeTone, scheduleOf, until, whenOf, whenText } from "@/lib/bots";
 import { ago } from "@/lib/format";
 import { whoOf } from "@/views/bot-dialogs";
+import { GoogleDialog, NeedsGoogle, useGoogle } from "@/views/google";
 
 /** What the server is told of a schedule that changes: all of it. */
 function fieldsOf(a: Automation): AutomationFields {
@@ -267,6 +268,8 @@ const EVERY: [When["every"], string][] = [
   ["day", "Every day"],
   ["weekday", "Every weekday"],
   ["week", "Every week"],
+  ["mail", "When mail comes"],
+  ["event", "Before an event"],
   ["call", "When its webhook is called"],
   ["other", "Another schedule"],
 ];
@@ -303,21 +306,31 @@ export function ScheduleDialog({
   const [again, setAgain] = useState(plan?.reuse_session ?? false);
   const [precheck, setPrecheck] = useState(plan?.precheck ?? "");
   const { busy, error, run } = useRequest();
+  const { google, look } = useGoogle(client);
+  const [connecting, setConnecting] = useState(false);
 
   const at = "at" in when ? when.at : "09:00";
-  const pick = (every: When["every"]) =>
-    setWhen(
-      every === "hour" || every === "call"
-        ? { every }
-        : every === "other"
-          ? { every, text: when.every === "other" ? when.text : scheduleOf(when) }
-          : every === "week"
-            ? { every, at, day: 1 }
-            : { every, at },
-    );
+  const first = (every: When["every"]): When => {
+    switch (every) {
+      case "hour":
+      case "call":
+        return { every };
+      case "mail":
+        return { every, search: "is:unread" };
+      case "event":
+        return { every, minutes: 10 };
+      case "other":
+        return { every, text: scheduleOf(when) };
+      case "week":
+        return { every, at, day: 1 };
+      default:
+        return { every, at };
+    }
+  };
   const schedule = scheduleOf(when);
+  const soon = when.every !== "event" || (when.minutes >= 1 && when.minutes <= 1440);
   const ready =
-    !!name.trim() && !!schedule && (by === "rsi" || (!!task.trim() && (by === "bot" ? !!helper : !!who)));
+    !!name.trim() && !!schedule && soon && (by === "rsi" || (!!task.trim() && (by === "bot" ? !!helper : !!who)));
   const save = () =>
     run(async () => {
       await client.saveAutomation(project.id, {
@@ -339,135 +352,163 @@ export function ScheduleDialog({
       onSaved(name.trim());
     });
   return (
-    <Shell
-      title={plan ? `Settings of ${plan.name}` : "New schedule"}
-      text="It runs while Director does, in the background too. One it slept through runs once when Director is back within the hour."
-      error={error}
-      busy={busy}
-      disabled={!ready}
-      action={plan ? "Save" : "Schedule it"}
-      onClose={onClose}
-      onAction={() => void save()}
-    >
-      <Field
-        label="Name"
-        autoFocus={!plan}
-        disabled={!!plan}
-        value={name}
-        onChange={(e) => setName(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, "-"))}
-        placeholder="morning-triage"
-      />
-      <div className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-end gap-3">
-        <label className="block text-[12px] text-text-2">
-          When
-          <select
-            value={when.every}
-            onChange={(e) => pick(e.target.value as When["every"])}
-            className={`mt-1 ${selectLook}`}
-          >
-            {EVERY.map(([v, label]) => (
-              <option key={v} value={v}>
-                {label}
-              </option>
-            ))}
-          </select>
-        </label>
-        {when.every === "week" && (
-          <select
-            aria-label="Day"
-            value={when.day}
-            onChange={(e) => setWhen({ ...when, day: Number(e.target.value) })}
-            className={selectLook}
-          >
-            {DAYS.map((d, i) => (
-              <option key={d} value={i}>
-                {d}
-              </option>
-            ))}
-          </select>
-        )}
-        {"at" in when && (
-          <input
-            type="time"
-            aria-label="Time"
-            required
-            value={when.at}
-            onChange={(e) => e.target.value && setWhen({ ...when, at: e.target.value })}
-            className={selectLook}
-          />
-        )}
-      </div>
-      {when.every === "other" && (
+    <>
+      <Shell
+        title={plan ? `Settings of ${plan.name}` : "New schedule"}
+        text="It runs while Director does, in the background too. One it slept through runs once when Director is back within the hour."
+        error={error}
+        busy={busy}
+        disabled={!ready}
+        action={plan ? "Save" : "Schedule it"}
+        onClose={onClose}
+        onAction={() => void save()}
+      >
         <Field
-          label="Schedule"
-          value={when.text}
-          onChange={(e) => setWhen({ every: "other", text: e.target.value })}
-          placeholder="*/30 9-17 * * 1-5"
-          hint="A cron line, a recurrence rule that starts with RRULE:, or a date and time."
+          label="Name"
+          autoFocus={!plan}
+          disabled={!!plan}
+          value={name}
+          onChange={(e) => setName(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, "-"))}
+          placeholder="morning-triage"
         />
-      )}
-      {when.every !== "call" && when.every !== "hour" && (
-        <Field label="Timezone" value={tz} onChange={(e) => setTz(e.target.value)} placeholder="This computer's" />
-      )}
-      <Segments
-        label="Who does it"
-        value={by}
-        onChange={setBy}
-        options={[
-          ["bot", "A bot"],
-          ["agent", "An agent"],
-          ["rsi", "RSI"],
-        ]}
-      />
-      {by === "bot" &&
-        (bots.length ? (
+        <div className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-end gap-3">
           <label className="block text-[12px] text-text-2">
-            Bot
-            <select value={helper} onChange={(e) => setHelper(e.target.value)} className={`mt-1 ${selectLook}`}>
-              {bots.map((b) => (
-                <option key={b.name}>{b.name}</option>
+            When
+            <select
+              value={when.every}
+              onChange={(e) => setWhen(first(e.target.value as When["every"]))}
+              className={`mt-1 ${selectLook}`}
+            >
+              {EVERY.map(([v, label]) => (
+                <option key={v} value={v}>
+                  {label}
+                </option>
               ))}
             </select>
           </label>
-        ) : (
-          <p className="text-[12px] text-text-3">There is no bot yet. Make one first, or let an agent do it.</p>
-        ))}
-      {by === "agent" && <WhoField label="Who" known={known} value={who} onChange={setWho} />}
-      {by === "rsi" ? (
-        <p className="text-[12px] text-text-2">One round of improving the project, with the goal set on RSI's tile.</p>
-      ) : (
-        <Textarea
-          rows={3}
-          value={task}
-          aria-label="Task"
-          placeholder="What should it do?"
-          onChange={(e) => setTask(e.target.value)}
-        />
-      )}
-      {by === "agent" && (
-        <>
-          <Lines
-            label="Checks that prove it (optional)"
-            value={checks}
-            onChange={setChecks}
-            placeholder="npm test"
-            hint="One command a line."
+          {when.every === "week" && (
+            <select
+              aria-label="Day"
+              value={when.day}
+              onChange={(e) => setWhen({ ...when, day: Number(e.target.value) })}
+              className={selectLook}
+            >
+              {DAYS.map((d, i) => (
+                <option key={d} value={i}>
+                  {d}
+                </option>
+              ))}
+            </select>
+          )}
+          {"at" in when && (
+            <input
+              type="time"
+              aria-label="Time"
+              required
+              value={when.at}
+              onChange={(e) => e.target.value && setWhen({ ...when, at: e.target.value })}
+              className={selectLook}
+            />
+          )}
+        </div>
+        {when.every === "mail" && (
+          <Field
+            label="Only mail that this finds"
+            value={when.search}
+            onChange={(e) => setWhen({ every: "mail", search: e.target.value })}
+            placeholder="in:inbox"
+            hint="As you would type it in Gmail's search. It gets the new mails, and only looks."
           />
-          <label className="flex items-start gap-2 text-text-1">
-            <input type="checkbox" className="mt-0.5" checked={again} onChange={(e) => setAgain(e.target.checked)} />
-            <span>
-              Go on in the same conversation
-              <span className="block text-[11px] text-text-3">It remembers what it did the time before.</span>
-            </span>
-          </label>
-        </>
+        )}
+        {when.every === "event" && (
+          <Field
+            label="Minutes before it starts"
+            inputMode="numeric"
+            value={String(when.minutes || "")}
+            onChange={(e) =>
+              setWhen({ every: "event", minutes: Number(e.target.value.replace(/\D/g, "").slice(0, 4)) })
+            }
+            hint="Events you declined, and those of a whole day, are left out."
+          />
+        )}
+        {(when.every === "mail" || when.every === "event") && (
+          <NeedsGoogle google={google} onConnect={() => setConnecting(true)} />
+        )}
+        {when.every === "other" && (
+          <Field
+            label="Schedule"
+            value={when.text}
+            onChange={(e) => setWhen({ every: "other", text: e.target.value })}
+            placeholder="*/30 9-17 * * 1-5"
+            hint="A cron line, a recurrence rule that starts with RRULE:, or a date and time."
+          />
+        )}
+        {("at" in when || when.every === "other") && (
+          <Field label="Timezone" value={tz} onChange={(e) => setTz(e.target.value)} placeholder="This computer's" />
+        )}
+        <Segments
+          label="Who does it"
+          value={by}
+          onChange={setBy}
+          options={[
+            ["bot", "A bot"],
+            ["agent", "An agent"],
+            ["rsi", "RSI"],
+          ]}
+        />
+        {by === "bot" &&
+          (bots.length ? (
+            <label className="block text-[12px] text-text-2">
+              Bot
+              <select value={helper} onChange={(e) => setHelper(e.target.value)} className={`mt-1 ${selectLook}`}>
+                {bots.map((b) => (
+                  <option key={b.name}>{b.name}</option>
+                ))}
+              </select>
+            </label>
+          ) : (
+            <p className="text-[12px] text-text-3">There is no bot yet. Make one first, or let an agent do it.</p>
+          ))}
+        {by === "agent" && <WhoField label="Who" known={known} value={who} onChange={setWho} />}
+        {by === "rsi" ? (
+          <p className="text-[12px] text-text-2">One round of improving the project, with the goal set on RSI's tile.</p>
+        ) : (
+          <Textarea
+            rows={3}
+            value={task}
+            aria-label="Task"
+            placeholder="What should it do?"
+            onChange={(e) => setTask(e.target.value)}
+          />
+        )}
+        {by === "agent" && (
+          <>
+            <Lines
+              label="Checks that prove it (optional)"
+              value={checks}
+              onChange={setChecks}
+              placeholder="npm test"
+              hint="One command a line."
+            />
+            <label className="flex items-start gap-2 text-text-1">
+              <input type="checkbox" className="mt-0.5" checked={again} onChange={(e) => setAgain(e.target.checked)} />
+              <span>
+                Go on in the same conversation
+                <span className="block text-[11px] text-text-3">It remembers what it did the time before.</span>
+              </span>
+            </label>
+          </>
+        )}
+        <Field
+          label="Only when this command succeeds (optional)"
+          value={precheck}
+          onChange={(e) => setPrecheck(e.target.value)}
+          placeholder="git fetch && git diff --quiet HEAD origin/main"
+        />
+      </Shell>
+      {connecting && (
+        <GoogleDialog client={client} google={google} look={look} onClose={() => setConnecting(false)} />
       )}
-      <Field
-        label="Only when this command succeeds (optional)"
-        value={precheck}
-        onChange={(e) => setPrecheck(e.target.value)}
-        placeholder="git fetch && git diff --quiet HEAD origin/main"
-      />
-    </Shell>
+    </>
   );
 }

@@ -86,6 +86,30 @@ export const SECTIONS: Section[] = [
     ],
   },
   {
+    id: "browser",
+    name: "Browser",
+    settings: [
+      {
+        id: "links",
+        name: "Links in terminals, chats and files",
+        about: "Where they open. A page of this computer is most often one you are working on.",
+        words: "url web page open localhost external system default",
+      },
+      {
+        id: "pages",
+        name: "Put unused pages to sleep",
+        about: "They give their memory back and come again where they were.",
+        words: "memory saver ram tabs hibernate idle",
+      },
+      {
+        id: "profiles",
+        name: "Profiles and cookies",
+        about: "Each has its own sign-ins. New pages get one of them.",
+        words: "accounts login sign in session import chrome edge firefox",
+      },
+    ],
+  },
+  {
     id: "agents",
     name: "Agents",
     settings: [
@@ -95,6 +119,12 @@ export const SECTIONS: Section[] = [
         about: "Chosen as an agent is started, and kept for the next one of its kind.",
         words: "permissions yolo sandbox default codex claude gemini server wsl team",
         at: "new",
+      },
+      {
+        id: "apps",
+        name: "Other apps and phones",
+        about: "What agents may use on this computer, by project.",
+        words: "computer use permission accessibility allow windows emulator android iphone simulator",
       },
       {
         id: "providers",

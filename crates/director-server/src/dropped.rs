@@ -43,32 +43,62 @@ async fn take(
     if !info.running {
         return Err(ApiError::bad("nothing runs in that terminal any more"));
     }
-    let mut raw = [0u8; 4];
-    getrandom::fill(&mut raw).map_err(ApiError::internal)?;
-    let name = format!("{:08x}-{}", u32::from_ne_bytes(raw), safe(&q.name));
+    let (path, windows) = keep(&s, &info, &q.name, body).await?;
     let shell = info.kind != "agent";
-    let path = if let Some(h) = &info.host {
-        let to = format!(".director/dropped/{term}/{name}");
-        files::store_there(&s, h, None, &to, false, body).await?.0
-    } else {
-        let root = s.0.home.join("dropped");
-        std::fs::create_dir_all(&root).map_err(ApiError::internal)?;
-        let there: Vec<String> = s.0.terminals.list().into_iter().map(|t| t.id).collect();
-        sweep(&root, &there);
-        let to = format!("{term}/{name}");
-        files::store_here(&root, &to, false, None, body, files::MAX_THERE).await?;
-        terminal::plain(&root.join(&term).join(&name))
-            .to_string_lossy()
-            .into_owned()
-    };
-    let inside = info.kind == terminal::WSL || info.inside.is_some();
-    let (path, windows) = match terminal::in_wsl(&path).filter(|_| inside) {
-        Some(there) => (there, false),
-        None => (path, cfg!(windows) && info.host.is_none()),
-    };
     Ok(Json(
         json!({ "text": typed(&path, windows, shell), "path": path }),
     ))
+}
+
+/// Keeps a file where the program of a terminal finds it. Its path there,
+/// and whether that is one of Windows.
+pub(super) async fn keep(
+    s: &AppState,
+    info: &director_terminal::Info,
+    name: &str,
+    body: Body,
+) -> Result<(String, bool), ApiError> {
+    let term = &info.id;
+    let name = named(name)?;
+    let path = if let Some(h) = &info.host {
+        let to = format!(".director/dropped/{term}/{name}");
+        files::store_there(s, h, None, &to, false, body).await?.0
+    } else {
+        here(s, term, &name, body).await?
+    };
+    let inside = info.kind == terminal::WSL || info.inside.is_some();
+    Ok(match terminal::in_wsl(&path).filter(|_| inside) {
+        Some(there) => (there, false),
+        None => (path, cfg!(windows) && info.host.is_none()),
+    })
+}
+
+/// The same for a chat, whose agent runs on this computer.
+pub(super) async fn keep_for(
+    s: &AppState,
+    chat: &str,
+    name: &str,
+    body: Body,
+) -> Result<String, ApiError> {
+    here(s, chat, &named(name)?, body).await
+}
+
+fn named(name: &str) -> Result<String, ApiError> {
+    let mut raw = [0u8; 4];
+    getrandom::fill(&mut raw).map_err(ApiError::internal)?;
+    Ok(format!("{:08x}-{}", u32::from_ne_bytes(raw), safe(name)))
+}
+
+async fn here(s: &AppState, whose: &str, name: &str, body: Body) -> Result<String, ApiError> {
+    let root = s.0.home.join("dropped");
+    std::fs::create_dir_all(&root).map_err(ApiError::internal)?;
+    let there: Vec<String> = s.0.terminals.list().into_iter().map(|t| t.id).collect();
+    sweep(&root, &there);
+    let to = format!("{whose}/{name}");
+    files::store_here(&root, &to, false, None, body, files::MAX_THERE).await?;
+    Ok(terminal::plain(&root.join(whose).join(name))
+        .to_string_lossy()
+        .into_owned())
 }
 
 /// The file's own name, without what a shell or a system reads something

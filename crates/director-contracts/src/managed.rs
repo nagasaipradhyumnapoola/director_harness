@@ -17,6 +17,8 @@
 //!   "hosts": false,
 //!   "chat_services": false,
 //!   "plugins": false,
+//!   "browser": false,
+//!   "computer": false,
 //!   "contact": "it@example.com"
 //! }
 //! ```
@@ -62,6 +64,12 @@ pub struct Managed {
     /// Whether plugins may be installed and used.
     #[serde(default)]
     pub plugins: Option<bool>,
+    /// Whether the built-in browser may be used, by the user and by agents.
+    #[serde(default)]
+    pub browser: Option<bool>,
+    /// Whether agents may use other apps of the computer, and phones.
+    #[serde(default)]
+    pub computer: Option<bool>,
     /// Whom to ask, shown with each refusal.
     #[serde(default)]
     pub contact: Option<String>,
@@ -76,6 +84,8 @@ pub enum Ability {
     Hosts,
     ChatServices,
     Plugins,
+    Browser,
+    Computer,
 }
 
 impl Ability {
@@ -87,6 +97,8 @@ impl Ability {
             Self::Hosts => "working on other machines",
             Self::ChatServices => "bots on chat services",
             Self::Plugins => "plugins",
+            Self::Browser => "the built-in browser",
+            Self::Computer => "agents using other apps and phones",
         }
     }
 }
@@ -135,6 +147,8 @@ impl Managed {
             hosts: both(self.hosts, other.hosts),
             chat_services: both(self.chat_services, other.chat_services),
             plugins: both(self.plugins, other.plugins),
+            browser: both(self.browser, other.browser),
+            computer: both(self.computer, other.computer),
             contact: self.contact.or(other.contact),
         }
     }
@@ -151,6 +165,8 @@ impl Managed {
             Ability::Hosts => self.hosts,
             Ability::ChatServices => self.chat_services,
             Ability::Plugins => self.plugins,
+            Ability::Browser => self.browser,
+            Ability::Computer => self.computer,
         }
         .unwrap_or(true)
     }

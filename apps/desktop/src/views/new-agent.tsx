@@ -11,7 +11,9 @@ import type { AccountLimits, AgentHow, Client, Group, HostRow, Launcher, Launche
 import { SHELL_KEY } from "@/lib/floating";
 import { IN_WSL, agentsThere, modeNow, modes, toKeep } from "@/lib/how";
 import { memoryLimit } from "@/lib/terminal";
+import { useWeb } from "@/views/browser";
 import { MicButton } from "@/views/dictation";
+import { PhoneField } from "@/views/phone";
 import type { Asked } from "@/views/tile";
 
 /** The choice that adds a quick command instead of opening a saved one. */
@@ -48,7 +50,14 @@ export function NewAgent({
   onStarted: (keys: string[]) => void;
 }) {
   const here = useKnown(client);
-  const [kind, setKind] = useState<"agent" | "shell" | "saved">(asked.command ? "saved" : "agent");
+  const [kind, setKind] = useState<"agent" | "shell" | "saved" | "page" | "phone">(
+    asked.command ? "saved" : asked.page ? "page" : asked.phone ? "phone" : "agent",
+  );
+  const [address, setAddress] = useState("");
+  const [phone, setPhone] = useState("");
+  const [profile, setProfile] = useState("");
+  const [via, setVia] = useState("");
+  const web = useWeb(client);
   const [target, setTarget] = useState(() => localStorage.getItem(TARGET_KEY) ?? "");
   const say = useRef<HTMLTextAreaElement>(null);
   const [task, setTask] = useState(asked.task ?? "");
@@ -168,12 +177,14 @@ export function NewAgent({
   const canTeam =
     kind === "agent" && chosen === "claude" && many === 1 && !watched && !away && linux === null && sideOf(chosen) !== "app";
   const shares = kind === "agent" && !watched && !away && !!launcherOf(chosen)?.can.shared;
-  const anyOpen = kind !== "agent" || !all.every((who) => isWatched(who) || sideOf(who) === "app");
+  const anyOpen = kind !== "page" && kind !== "phone" && (kind !== "agent" || !all.every((who) => isWatched(who) || sideOf(who) === "app"));
   const lacking = all.find((who) => sideOf(who) === "app" && !launcherOf(who)?.chat?.ready);
   const savedName = pick === NEW || saved.some((q) => q.name === pick) ? pick : (saved[0]?.name ?? NEW);
   const adding = kind === "saved" && savedName === NEW;
   const capped = memoryLimit(limit);
   /** An agent can be started in one; for a shell, that is a kind of shell. */
+  /** Neither works on the project itself. */
+  const isShown = kind === "page" || kind === "phone";
   const wsls = kind === "agent" ? (found?.shells.filter((s) => s.id.startsWith(IN_WSL)) ?? []) : [];
   // A workspace is on this computer.
   const machines = asked.workspace || after ? [] : hosts;
@@ -184,10 +195,21 @@ export function NewAgent({
     kind === "agent"
       ? all.every(Boolean) &&
         !lacking && (found !== null || !host.startsWith(IN_WSL)) && ((!anyWatched && many === 1) || !!task.trim() || (!!after && along))
-      : kind === "shell" || !adding || (!!name.trim() && !!command.trim());
+      : kind === "phone"
+        ? !!phone
+        : kind === "shell" || !adding || (!!name.trim() && !!command.trim());
 
   const start = () =>
     run(async () => {
+      if (kind === "page") {
+        const place = asked.workspace;
+        const t = await client.openWeb(project.id, { url: address.trim() || "about:blank", place, profile, machine: via });
+        return onStarted([`web:${t.id}`]);
+      }
+      if (kind === "phone") {
+        const p = await client.showPhone(project.id, phone);
+        return onStarted([`phone:${p.id}`]);
+      }
       const said = after && along ? after.text + (task.trim() || "Go on from there.") : task.trim();
       const where = asked.workspace ? { workspace: asked.workspace } : makes ? { new_workspace: true } : {};
       if (adding) await client.saveQuickCommand(project.id, { name: name.trim(), command: command.trim() });
@@ -341,7 +363,9 @@ export function NewAgent({
       text={
         after
           ? `Another agent takes over in ${asked.workspace ?? "the project's folder"}.${after.terminal || after.chat ? ` ${after.from} ends once it is there.` : ""}`
-          : `It works on ${project.name} beside the others and keeps going while you look elsewhere.`
+          : isShown
+            ? `It is shown beside those who work on ${project.name}, and agents there can use it too.`
+            : `It works on ${project.name} beside the others and keeps going while you look elsewhere.`
       }
       error={error ?? capped.why}
       busy={busy}
@@ -359,6 +383,8 @@ export function NewAgent({
             ["agent", "Agent"],
             ["shell", "Terminal"],
             ["saved", "Saved command"],
+            ["page", "Web page"],
+            ["phone", "Phone"],
           ]}
         />
       )}
@@ -635,7 +661,46 @@ export function NewAgent({
           )}
         </>
       )}
-      {!asked.workspace && !after && (
+      {kind === "phone" && <PhoneField client={client} value={phone} onChange={setPhone} />}
+      {kind === "page" && (
+        <>
+          <Field
+            label="Address"
+            value={address}
+            autoFocus
+            onChange={(e) => setAddress(e.target.value)}
+            placeholder="localhost:5173"
+            hint={web?.why ?? (web ? `Shown by ${web.name}, without its window. Agents of the project can use it too.` : undefined)}
+          />
+          {(web?.profiles.length ?? 0) > 1 && (
+            <label className="block text-[12px] text-text-2">
+              Profile, with its cookies and sign-ins
+              <select value={profile} onChange={(e) => setProfile(e.target.value)} className={`mt-1 ${selectLook}`}>
+                <option value="">The usual one</option>
+                {web?.profiles.map((p) => (
+                  <option key={p} value={p}>
+                    {p === "default" ? "Default" : p}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {hosts.length > 0 && (
+            <label className="block text-[12px] text-text-2">
+              Go through
+              <select value={via} onChange={(e) => setVia(e.target.value)} className={`mt-1 ${selectLook}`}>
+                <option value="">This computer</option>
+                {hosts.map((h) => (
+                  <option key={h.name} value={h.name}>
+                    {`${h.name}, whose localhost it then is`}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+        </>
+      )}
+      {!asked.workspace && !after && !isShown && (
         <label className="flex items-start gap-2 text-text-1">
           <input
             type="checkbox"
@@ -657,7 +722,7 @@ export function NewAgent({
           </span>
         </label>
       )}
-      {makes && file?.acts && !file.trusted && (
+      {makes && !isShown && file?.acts && !file.trusted && (
         <Unread
           file={file}
           busy={busy}

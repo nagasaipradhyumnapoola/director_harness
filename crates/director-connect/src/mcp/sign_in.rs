@@ -34,6 +34,7 @@ pub struct Session {
     pub client_id: String,
     #[serde(default)]
     pub client_secret: Option<String>,
+    /// The server it is for. Empty where the sign-in knows of none.
     pub resource: String,
 }
 
@@ -239,6 +240,48 @@ pub struct Begun {
     client: reqwest::Client,
 }
 
+/// A place to sign in at that is known, and an app that is known there.
+pub(crate) struct Way {
+    pub authorize: Url,
+    pub token: Url,
+    pub issuer: String,
+    pub scope: String,
+    pub client_id: String,
+    pub client_secret: Option<String>,
+    pub more: &'static [(&'static str, &'static str)],
+}
+
+pub(crate) async fn begin_at(w: Way) -> Result<Begun, String> {
+    let (listener, back) = listen().await?;
+    let desk = Desk {
+        authorize: w.authorize,
+        token: w.token,
+        register: None,
+        issuer: w.issuer,
+        resource: String::new(),
+        scope: Some(w.scope),
+    };
+    let mut b = send_off(
+        client()?,
+        desk,
+        (listener, back),
+        (w.client_id, w.client_secret),
+    )?;
+    let mut u = Url::parse(&b.url).map_err(|e| e.to_string())?;
+    u.query_pairs_mut().extend_pairs(w.more);
+    b.url = u.into();
+    Ok(b)
+}
+
+/// Where the answer comes back to.
+async fn listen() -> Result<(TcpListener, String), String> {
+    let listener = TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .map_err(|e| format!("nothing can listen for the answer: {e}"))?;
+    let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+    Ok((listener, format!("http://127.0.0.1:{port}")))
+}
+
 pub async fn begin(s: &McpServer) -> Result<Begun, String> {
     let raw = s
         .url
@@ -247,11 +290,8 @@ pub async fn begin(s: &McpServer) -> Result<Begun, String> {
     let server = Url::parse(raw).map_err(|e| e.to_string())?;
     let c = client()?;
     let desk = desk(&c, &server).await?;
-    let listener = TcpListener::bind(("127.0.0.1", 0))
-        .await
-        .map_err(|e| format!("nothing can listen for the answer: {e}"))?;
-    let port = listener.local_addr().map_err(|e| e.to_string())?.port();
-    let back = format!("http://127.0.0.1:{port}/callback");
+    let (listener, back) = listen().await?;
+    let back = format!("{back}/callback");
     let (client_id, client_secret) = match (&s.client, &desk.register) {
         (Some(id), _) => (id.clone(), None),
         (None, Some(at)) => register(&c, at.clone(), &back).await?,
@@ -261,6 +301,15 @@ pub async fn begin(s: &McpServer) -> Result<Begun, String> {
             );
         }
     };
+    send_off(c, desk, (listener, back), (client_id, client_secret))
+}
+
+fn send_off(
+    c: reqwest::Client,
+    desk: Desk,
+    (listener, back): (TcpListener, String),
+    (client_id, client_secret): (String, Option<String>),
+) -> Result<Begun, String> {
     let (state, verifier) = (random()?, random()?);
     let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
     let mut url = desk.authorize.clone();
@@ -271,8 +320,10 @@ pub async fn begin(s: &McpServer) -> Result<Begun, String> {
             .append_pair("redirect_uri", &back)
             .append_pair("state", &state)
             .append_pair("code_challenge", &challenge)
-            .append_pair("code_challenge_method", "S256")
-            .append_pair("resource", &desk.resource);
+            .append_pair("code_challenge_method", "S256");
+        if !desk.resource.is_empty() {
+            q.append_pair("resource", &desk.resource);
+        }
         if let Some(x) = &desk.scope {
             q.append_pair("scope", x);
         }
@@ -397,7 +448,8 @@ impl Begun {
         let text = String::from_utf8_lossy(&got);
         let path = text.strip_prefix("GET ")?.split(' ').next()?;
         let u = Url::parse(&format!("http://127.0.0.1{path}")).ok()?;
-        let r = (u.path() == "/callback").then(|| self.code(&u)).flatten();
+        let back = Url::parse(&self.back).ok()?;
+        let r = (u.path() == back.path()).then(|| self.code(&u)).flatten();
         let (status, says) = match &r {
             Some(Ok(_)) => ("200 OK", "Signed in. You can close this page."),
             Some(Err(_)) => ("400 Bad Request", "That did not work. Director says why."),
@@ -449,7 +501,9 @@ async fn token(
 ) -> Result<Session, String> {
     let mut form = form.to_vec();
     form.push(("client_id", &was.client_id));
-    form.push(("resource", &was.resource));
+    if !was.resource.is_empty() {
+        form.push(("resource", &was.resource));
+    }
     if let Some(s) = &was.client_secret {
         form.push(("client_secret", s));
     }
@@ -480,7 +534,7 @@ async fn token(
     })
 }
 
-pub(super) async fn renew(c: &reqwest::Client, was: &Session) -> Result<Session, String> {
+pub(crate) async fn renew(c: &reqwest::Client, was: &Session) -> Result<Session, String> {
     let r = was.refresh.as_deref().ok_or("the sign-in has ended")?;
     token(
         c,

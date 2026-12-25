@@ -26,7 +26,9 @@ import {
   Puzzle,
   Search,
   Settings2,
+  Smartphone,
   SquareActivity,
+  Globe,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { LiveDot, PixelGlyph } from "@/components/glyph";
@@ -54,7 +56,9 @@ import {
   connect,
   saveManualConnection,
 } from "@/lib/api";
-import { tell } from "@/lib/app";
+import { setOpener, tell } from "@/lib/app";
+import { webChanged } from "@/lib/browser";
+import { computerChanged } from "@/lib/computer";
 import { type Tone, bucketLook } from "@/lib/format";
 import {
   EMPTY,
@@ -72,6 +76,9 @@ import {
   tileTitle,
   tilesOf,
   withoutFloating,
+  pagesOf,
+  pagesTogether,
+  phonesOf,
 } from "@/lib/grid";
 import { NONE, type Work, usePoll, useWork } from "@/lib/hooks";
 import { pressed } from "@/lib/dictation";
@@ -107,6 +114,7 @@ import { AgentGrid } from "@/views/agents";
 import { BotsView, type Picked } from "@/views/bots";
 import { ChatView } from "@/views/chat";
 import { CloudView } from "@/views/cloud";
+import { PermissionCard } from "@/views/computer";
 import { ListeningPill } from "@/views/dictation";
 import { EnvironmentView } from "@/views/environment";
 import { FilesView } from "@/views/files";
@@ -281,6 +289,9 @@ function Workbench({ conn }: { conn: Connection }) {
   const [adding, setAdding] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [asked, setAsked] = useState<Asked | null>(null);
+  /** Tiles that were just started, to be shown as soon as they are there. */
+  const [started, setStarted] = useState<string[]>([]);
+  const [again, setAgain] = useState(0);
   const [finding, setFinding] = useState<"all" | "files" | null>(null);
   const [dialog, setDialog] = useState<"report" | "resources" | "secrets" | null>(null);
   const [setting, setSetting] = useState<{ id?: string; n: number }>({ n: 0 });
@@ -310,6 +321,8 @@ function Workbench({ conn }: { conn: Connection }) {
     return client.stream(null, {
       status: setIsland,
       inbox: setInbox,
+      browser: webChanged,
+      computer: computerChanged,
       notify: (e, sound) => {
         // Said once, however many windows there are.
         if (here !== MAIN) return;
@@ -351,15 +364,19 @@ function Workbench({ conn }: { conn: Connection }) {
   }, [id, tab, active, big]);
 
   const work = useWork(client, id);
-  const [layout, setLayout, bringFiles] = useLayout(id);
+  const [arranged, setLayout, bringFiles] = useLayout(id);
+  const pages = useMemo(() => pagesOf(work.pages), [work.pages]);
+  const layout = useMemo(() => pagesTogether(arranged, pages), [arranged, pages]);
   const windows = useWindows();
   /** The project's tiles in all windows; the files are this one's. */
   const every = useMemo(
     () => [
       ...tilesOf(work.terminals, work.runs, work.lanes.lanes, layout.hidden, work.chats),
+      ...pages,
+      ...phonesOf(work.phones),
       ...filesOf(layout.files),
     ],
-    [work.terminals, work.chats, work.runs, work.lanes.lanes, layout.hidden, layout.files],
+    [pages, work.phones, work.terminals, work.chats, work.runs, work.lanes.lanes, layout.hidden, layout.files],
   );
   const ownerOf = useCallback(
     (t: { key: string; place?: string }) => (id && !t.key.startsWith("file:") ? windowOf(windows, id, t) : here),
@@ -493,6 +510,22 @@ function Workbench({ conn }: { conn: Connection }) {
     },
     [focus],
   );
+  // A link of an agent opens a page beside it.
+  const openWeb = useRef<(url: string, at: { place?: string; machine?: string }) => void>(() => {});
+  openWeb.current = (url, at) => {
+    if (!id) return;
+    void client.openWeb(id, { url, ...at }).then(
+      (t) => {
+        setStarted([`web:${t.id}`]);
+        void work.refresh();
+      },
+      (e: Error) => setError(e.message),
+    );
+  };
+  useEffect(() => {
+    setOpener((url, at) => openWeb.current(url, at));
+    return () => setOpener(null);
+  }, []);
   const onNew = useCallback((o?: Asked) => setAsked(o ?? {}), []);
   const onReview = useCallback((workspace: string, saved: boolean, of?: string) => {
     if (of && here !== MAIN && of !== latest.current.id) return askWindow(MAIN, { project: of });
@@ -523,6 +556,8 @@ function Workbench({ conn }: { conn: Connection }) {
     go("files");
   };
   const openEntry = (e: InboxEntry) => {
+    // The question is where it always is.
+    if (e.source === "computer") return setAgain((n) => n + 1);
     choose(e.project);
     if (e.source === "automation" || e.bot) {
       const picked: Picked = e.bot ? { kind: "bot", name: e.bot, item: e.of } : { kind: "schedule", name: e.of };
@@ -560,8 +595,20 @@ function Workbench({ conn }: { conn: Connection }) {
       (e) => setError(e.message),
     );
   }, [listed, bringFiles]);
-  // One whose tiles went back, or ended, has nothing to show.
   const own = here === MAIN ? null : windows[here];
+  // The lists come one by one, and the slowest is not waited for.
+  useEffect(() => {
+    const [first] = started;
+    if (!first || !started.every((key) => every.some((t) => t.key === key))) return;
+    setStarted([]);
+    // Started in this window, so it stays in it.
+    if (own && !own.whole && id)
+      setWindows((w) =>
+        started.reduce((all, key) => moved(all, id, every.find((t) => t.key === key) ?? { key }, here), w),
+      );
+    focus(first);
+  }, [started, every, own, id, focus]);
+  // One whose tiles went back, or ended, has nothing to show.
   const empty = here !== MAIN && (!own || (!own.whole && work.seen && work.lanes !== NONE && all.length === 0));
   useEffect(() => {
     if (!empty) return;
@@ -684,6 +731,8 @@ function Workbench({ conn }: { conn: Connection }) {
     ...(project
       ? [
           { group: "Do", name: "New agent", icon: <Plus />, keys: shortcut("new"), run: () => setAsked({}) },
+          { group: "Do", name: "Open a web page", icon: <Globe />, run: () => setAsked({ page: true }) },
+          { group: "Do", name: "Show a phone", icon: <Smartphone />, run: () => setAsked({ phone: true }) },
           ...(here === MAIN
             ? [
                 { group: "Do", name: "Floating terminal", icon: <PictureInPicture2 />, keys: shortcut("float"), run: () => void float() },
@@ -1003,6 +1052,7 @@ function Workbench({ conn }: { conn: Connection }) {
                   onShow={focus}
                   onFile={besideAgents}
                   windowed={windowed}
+                  seen={shown && tab === "agents"}
                   onFloat={(key) => {
                     setLayout({ ...layout, floating: key });
                     setFloats(true);
@@ -1087,9 +1137,8 @@ function Workbench({ conn }: { conn: Connection }) {
             project={id}
             onChat={(c) => {
               choose(c.owner);
-              const show = () => focus(`chat:${c.id}`);
-              if (c.owner === id) void work.refresh().then(show);
-              else show();
+              setStarted([`chat:${c.id}`]);
+              void work.refresh();
             }}
             onSideChat={(ref) => {
               setAttach(ref);
@@ -1097,10 +1146,8 @@ function Workbench({ conn }: { conn: Connection }) {
             }}
             onOpened={(t) => {
               choose(t.owner);
-              const show = () => focus(`terminal:${t.id}`);
-              // Its tile has to be there to be scrolled to.
-              if (t.owner === id) void work.refresh().then(show);
-              else show();
+              setStarted([`terminal:${t.id}`]);
+              void work.refresh();
             }}
           />
         )}
@@ -1148,17 +1195,8 @@ function Workbench({ conn }: { conn: Connection }) {
           }}
           onStarted={(keys) => {
             setAsked(null);
-            void work.refresh().then(() => {
-              // Started in this window, so it stays in it.
-              if (own && !own.whole && id)
-                setWindows((w) =>
-                  keys.reduce(
-                    (all, key) => moved(all, id, latest.current.every.find((t) => t.key === key) ?? { key }, here),
-                    w,
-                  ),
-                );
-              if (keys[0]) focus(keys[0]);
-            });
+            setStarted(keys);
+            void work.refresh();
           }}
         />
       )}
@@ -1186,6 +1224,7 @@ function Workbench({ conn }: { conn: Connection }) {
       {dialog === "secrets" && project && (
         <SecretsDialog client={client} project={project} onClose={() => setDialog(null)} />
       )}
+      {here === MAIN && <PermissionCard client={client} projects={projects ?? []} again={again} />}
       {here === MAIN && <UpdateDialog client={client} />}
       {here === MAIN ? <LeaveReminder client={client} /> : <CloseReminder />}
     </div>

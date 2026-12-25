@@ -24,6 +24,10 @@ export type Asked = {
   task?: string;
   /** A command line for a terminal instead, which is saved with its name. */
   command?: { name: string; line: string };
+  /** A web page instead of an agent. */
+  page?: boolean;
+  /** A phone instead of an agent. */
+  phone?: boolean;
   /** Another agent's work it goes on with. */
   after?: Handoff & {
     /** Its terminal or chat, which ends once the new one is there. */
@@ -57,6 +61,8 @@ export type Grid = {
   talks: ReadonlySet<string>;
   /** Takes a terminal out of the grid, to be over everything. */
   onFloat: (key: string) => void;
+  /** Those who can be given something to do. */
+  agents: { key: string; name: string; place?: string }[];
   /** Shows a file of the project as a tab of the tile `by`. */
   onFile: (path: string, by: string) => void;
 };
@@ -95,6 +101,8 @@ export function useFault(what: "orchestrator" | "rsi"): string | null {
 /** Where a tile is and what the grid does with it. */
 export type Frame = {
   active: boolean;
+  /** Somebody can see it: it is in front, and so is the grid. */
+  seen: boolean;
   big: boolean;
   onBig: () => void;
   onGrab: (e: React.PointerEvent) => void;

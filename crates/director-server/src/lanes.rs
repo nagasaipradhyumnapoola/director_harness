@@ -385,6 +385,7 @@ async fn remove(
         forget(&s, p, &name);
         asleep::forget_in(&s, &p.id(), &name);
         chats::close_in(&s, &p.id(), &name).await;
+        s.0.browsers.forget(&p.id(), Some(&name)).await;
     }
     Ok(Json(json!(r)))
 }

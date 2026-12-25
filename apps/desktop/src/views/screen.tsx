@@ -17,7 +17,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/menu";
 import type { Client, TerminalInfo } from "@/lib/api";
-import { openPage } from "@/lib/app";
+import { openLink } from "@/lib/app";
 import { Keyboard, keysOf, lineKey } from "@/lib/keyboard";
 import { appKey } from "@/lib/keys";
 import { type LinkState, TerminalLink, copied, filesIn, quoted } from "@/lib/terminal";
@@ -128,7 +128,8 @@ export default function Screen({
     void document.fonts.load('12px "Geist Mono Variable"').finally(() => {
       if (gone) return;
       const follow = (e: MouseEvent, url: string) => {
-        if ((e.ctrlKey || e.metaKey) && /^https?:/i.test(url)) void openPage(client, url).catch(now.current.onFail);
+        if ((e.ctrlKey || e.metaKey) && /^https?:/i.test(url)) 
+          void openLink(client, url, { place: terminal.place, machine: host }).catch(now.current.onFail);
       };
       const hover = {
         hover: (e: MouseEvent, url: string) => {

@@ -562,7 +562,7 @@ Format: context → decision → consequences. Status `accepted` unless noted. D
   - **Schedules** are cron lines, iCalendar recurrence rules, one time, or a webhook, each in its own timezone. A schedule asks a bot, starts an agent or a model, or runs an RSI cycle, and can go on in the agent's last session.
   - **A webhook is signed** with a secret made for that one schedule, in the way GitHub signs, or Director's own way with a time in it. The check is made on the user's computer, also for calls that came through the project's relay: a relay can lose a call but not make one up. A call counts once. What it says is data, so what it starts only looks.
   - **An import** of a Hermes or OpenClaw folder reads instructions, memory and schedules. Files that hold logins are never opened, lines that look like a secret are left out, and its schedules arrive paused.
-- **Consequences:** bots work while `director serve`, the service or the app runs. The relay sees the text of a webhook call, which the sender did not encrypt; use a relay of your own. A reply inside a Slack thread is not heard, only a message that starts one. Google mail and calendar are not connected. The services were tested against stand-ins (backlog R-09).
+- **Consequences:** bots work while `director serve`, the service or the app runs. The relay sees the text of a webhook call, which the sender did not encrypt; use a relay of your own. Replies inside a Slack thread are heard, in threads that the channel's latest messages started. Google mail and calendar are not connected. The services were tested against stand-ins (backlog R-09).
 
 ## ADR-053 The inbox, and news outside the window
 
@@ -861,3 +861,58 @@ Format: context → decision → consequences. Status `accepted` unless noted. D
   - **A gap fails the tests.** Each language must have every text and no other, with the same places in it. What is the same everywhere, such as names and code, is in a list of its own.
   - **It follows the computer**, or is chosen in the settings; every window starts again with it. That is refused while files are not saved.
 - **Consequences:** There is English and Spanish. The Spanish was written by the model that wrote the app, and nobody who speaks it has read it yet. What Director's server, the command line, agents and other programs say stays in English, and so does the page for phones. Another language is one file.
+
+## ADR-081 The built-in browser is the user's own Chromium without its window
+
+- **Date:** 2026-12-24. **Context:** rows O-E01 to O-E05: a browser that agents and the user share. A web view of the system differs on each platform, cannot be driven alike, and does not exist without the desktop app.
+- **Decision:**
+  - **Chrome, Edge, Brave or Chromium of the computer, started by the server without a window**, with a folder of its own for each profile, and driven through its debugging protocol on a loopback port that it picks itself. The app gets the picture of a tab and sends pointer and keys. So a tab is the same on every platform, outlives the app's window, and agents need no second browser. Nothing is shipped and nothing downloaded; without such a browser the app says which ones will do.
+  - **A tab belongs to a project or to one workspace.** `director browser` finds it by the folder it runs in, and reaches no tab of another project.
+  - **Read by names, used by names.** A snapshot is the page's accessibility tree with a name for each thing that can be used. A name that went away is refused and not guessed. `--expect-url` does something only while the page is the one that was meant.
+  - **Pointing** sends an agent the element, its styles, where it comes from in the source when the page says so, a picture, and what the user wrote.
+  - **Through a machine:** `director host proxy` opens a SOCKS proxy of `ssh` that lives as long as somebody holds its input. A browser of its own goes through it, so that `localhost` is that machine's and its cookies stay apart.
+  - **Sleep:** a tab nobody looks at for four hours gives its memory back and comes again where it was.
+  - **Cookies come from a file the user exported.** Director does not read the stores of other browsers: that would need their keys, and the same code would serve somebody who should not have them.
+- **Consequences:** The debugging port has no password; programs that run as the user could use it, as they could read the browser's folder. `navigator.webdriver` stays true, so some sites refuse to sign a user in. Extensions, the password manager, passkeys and choosing a file for a page do not work: they need the browser's own window. A site that needs them is opened in the user's own browser from the menu of the tile. Sound is off. A picture every few milliseconds costs more than a web view would, so only tiles that can be seen get one.
+
+## ADR-082 Other apps: read by their accessible names, allowed one by one
+
+- **Date:** 2026-12-24. **Context:** row O-G04. An agent sometimes needs an app that has no command and no web page.
+- **Decision:**
+  - **Accessibility first.** UI Automation on Windows, the accessibility of macOS, AT-SPI on Linux. A window is read as text in which everything usable has a name; pressing and filling goes by these names and works behind other windows. A picture of the window can be taken too. The user keeps the pointer and the keyboard.
+  - **The real pointer and keyboard only with `--front`**, for what has no names. The user is asked for that apart from the app itself.
+  - **A small helper in what the system has:** C# in Windows PowerShell, JavaScript for Automation, Python with the desktop's bindings. It gets one JSON line for each question and ends after five idle minutes. So Director stays free of `unsafe` code and ships no second program.
+  - **Asked for each app and each project the first time**, in a card that takes no focus and whose buttons cannot be pressed for the first moment, so that nobody answers it by typing on. A yes holds until Director closes, or always. The user sees and takes back every answer in the settings. Terminals, password managers and system settings carry a warning that says what an agent could do there.
+  - **Never:** Director itself, and keys that close or leave an app or lock the computer.
+  - An administrator can switch it off for all (`computer` in the policy of ADR-057).
+- **Consequences:** This keeps an honest agent within what it was allowed. It is no wall: an agent runs as the user, and whoever can read the server's token can answer for the user. macOS asks the user for its own two permissions. Under Wayland there are names but no pointer, keys or pictures. Apps that draw everything themselves show little to read.
+
+## ADR-083 Phones through the tools that make their apps
+
+- **Date:** 2026-12-24. **Context:** row O-G05: try an app on an emulator, and let an agent do it.
+- **Decision:** `adb` and `emulator` of Android's kit, and `simctl` of Xcode, as they are on the computer. A phone is a tile with its picture, in which one taps, swipes and types; agents use the same phone with `director phone`, by names from its accessibility tree or by places from 0 to 1. An emulator needs no permission. A real phone on a cable is somebody's own, so the user is asked as for an app.
+- **Consequences:** Pictures come one by one, a few in a second: enough to try an app, not to judge an animation. Apple's tools neither tap nor read, so a simulator is started, seen and given apps and addresses here, and tapped in its own window, by an agent through ADR-082. Android's reading waits until the screen is at rest.
+
+## ADR-084 Windows machines over SSH: the shell that Git brings, in a line without quotes
+
+- **Date:** 2026-12-25. **Context:** the rest of row O-I02. Everything `director host` does on a machine is a script for `sh`, and a Windows machine has none of its own.
+- **Decision:**
+  - **Git for Windows is what the machine needs**, besides the SSH server that Windows brings. Agents need Git anyway, and it comes with a shell and Perl. The scripts stay the same for every system; a part that goes before them gives Windows what differs: paths with a drive letter, arguments passed on untranslated, `ps`, and an end for a whole process tree.
+  - **The user says that it is Windows:** `director host add NAME ssh user@host --windows`. A probe of a machine added without it says so. Guessing would cost each command another connection.
+  - **One line, without quotes.** The server hands a line to `cmd` or to PowerShell, whichever the owner of the machine chose, and with a terminal it loses quotes on the way. So the script travels as base64 behind a Git alias that unpacks it, and nothing in it means anything to either shell. A line can have 8000 characters; a longer one is refused with that reason.
+  - **A runtime is started by Windows, not by the connection.** What the SSH server starts ends with the connection, so WMI (`Win32_Process`) starts it.
+  - **A terminal only where somebody looks.** `ssh` gets one only when the command here has one. With a terminal, the server of Windows reports success for a command that failed.
+- **Consequences:** With PowerShell as the shell of the server, a command's failure is passed on, but not its exit code. A runtime there does not start again by itself after the machine restarts. In a path inside a project, a backslash or a colon is refused, as Windows takes one for a separator and the other for a hidden stream. Tested on GitHub's Windows machine with its real SSH server, with `cmd` and with PowerShell (workflow `windows-host`).
+
+## ADR-085 Gmail and Google Calendar: the user's own app at Google, shown to a bot and not handed to it
+
+- **Date:** 2026-12-24. **Context:** the rest of row O-H02. A bot that prepares the day needs mail and calendar, which are the most private things a user has.
+- **Decision:**
+  - **An app of the user's own at Google.** An app of Director's would need Google's yearly security assessment for reading mail, and would put its maker between the user and their mail. So the user makes a "Desktop app" client and signs in to it in the browser, with PKCE and an answer on a loopback address or pasted from another device.
+  - **The narrowest permissions there are:** reading mail, reading events of calendars the user owns, and writing drafts only when the user ticks it. Google has no permission for drafts alone; the one for drafts can also send. Director says so before the sign-in and has no code that sends.
+  - **Shown, not handed over.** Director reads the ten newest mails that the user's search finds and the events of the next days, and puts their text before the request. The bot gets no tool, no token and no search of its own, so words in a mail cannot make it look for other mails.
+  - **Only for the owner.** Nothing of it is in a request whose answer goes to a chat, an issue or another person.
+  - **Other people's words.** A run that was shown mail or events only looks until the owner approves, as for every request with words of others (ADR-052).
+  - **Drafts** are parts of the bot's answer that Director finds and writes to Gmail itself. One that cannot be written stays in the answer with the reason.
+  - **Two more schedules:** `mail: SEARCH` starts when mail comes that the search finds, `event: MINUTES` before an event starts. Director asks Google each minute while one of them is on. Each mail, and each event at its time, starts it once.
+- **Consequences:** The user has some steps to do at Google once. While that app is in "Testing", Google ends each sign-in after 7 days; the form says so. Attachments and pictures are not shown. A mail is noticed within about a minute, while Director runs. Tested with a stand-in of Google; no real account was used.

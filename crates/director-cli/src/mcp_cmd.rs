@@ -366,6 +366,22 @@ async fn sign_in_to(m: &Servers<'_>, name: &str, no_browser: bool) -> Result<()>
     let s = m.get(name).map_err(e)?;
     let begun = sign_in::begin(&s).await.map_err(e)?;
     m.signs_in(name).map_err(e)?;
+    let done = in_the_browser(name, begun, no_browser)
+        .await
+        .and_then(|session| vault::set_session(m.keys, name, &session));
+    note(m.home, name, &done.clone().map(|()| None));
+    done.map_err(e)?;
+    println!("Signed in. Every agent can use {name} from its next run.");
+    Ok(())
+}
+
+/// Shows the page to sign in at and waits for it, or for the address that a
+/// browser elsewhere ended at.
+pub async fn in_the_browser(
+    name: &str,
+    begun: sign_in::Begun,
+    no_browser: bool,
+) -> Result<sign_in::Session, String> {
     println!("Sign in to {name} in your browser:\n\n  {}\n", begun.url);
     if !no_browser && director_server::show_page(&begun.url).is_err() {
         println!("No browser could be opened here: open the address yourself.");
@@ -386,12 +402,5 @@ async fn sign_in_to(m: &Servers<'_>, name: &str, no_browser: bool) -> Result<()>
             l.clear();
         }
     });
-    let done = match begun.wait(rx).await {
-        Ok(session) => vault::set_session(m.keys, name, &session),
-        Err(why) => Err(why),
-    };
-    note(m.home, name, &done.clone().map(|()| None));
-    done.map_err(e)?;
-    println!("Signed in. Every agent can use {name} from its next run.");
-    Ok(())
+    begun.wait(rx).await
 }

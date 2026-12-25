@@ -113,6 +113,25 @@ pub fn set_session(keys: &dyn KeyStore, server: &str, s: &Session) -> Result<(),
     put_long(keys, &entry(server, "session"), &t)
 }
 
+/// A sign-in to something that is no MCP server, such as Google.
+fn own_entry(name: &str) -> String {
+    format!("{}:session", crate::accounts::entry(name))
+}
+
+pub(crate) fn own(keys: &dyn KeyStore, name: &str) -> Result<Option<Session>, String> {
+    let t = get_long(keys, &own_entry(name))?;
+    Ok(t.and_then(|t| serde_json::from_str(&t).ok()))
+}
+
+pub(crate) fn set_own(keys: &dyn KeyStore, name: &str, s: &Session) -> Result<(), String> {
+    let t = serde_json::to_string(s).map_err(|e| e.to_string())?;
+    put_long(keys, &own_entry(name), &t)
+}
+
+pub(crate) fn end_own(keys: &dyn KeyStore, name: &str) -> Result<(), String> {
+    delete_long(keys, &own_entry(name))
+}
+
 pub fn end_session(keys: &dyn KeyStore, server: &str) -> Result<(), String> {
     delete_long(keys, &entry(server, "session"))
 }
@@ -127,10 +146,10 @@ pub fn clear(keys: &dyn KeyStore, server: &str, s: &McpServer) -> Result<(), Str
 
 /// Held while a sign-in is renewed. Each agent has a bridge of its own, and
 /// a server may take back both tokens when an old one is used twice.
-pub(super) struct Turn(std::path::PathBuf);
+pub(crate) struct Turn(std::path::PathBuf);
 
 impl Turn {
-    pub(super) async fn take(home: &Path, server: &str) -> Result<Self, String> {
+    pub(crate) async fn take(home: &Path, server: &str) -> Result<Self, String> {
         let dir = home.join("mcp");
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let f = dir.join(format!("{server}.renews"));

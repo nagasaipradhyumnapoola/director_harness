@@ -54,18 +54,11 @@ Sources: the Orca parity matrix (`docs/ORCA_PARITY_MATRIX.md`, generated from it
 |---|---|---|
 | O-I08 | Store distribution of mobile apps | Web client meanwhile |
 
-### Missing (8)
+### Missing (1)
 
 | ID | Orca feature | Gap and plan |
 |---|---|---|
 | O-A06 | Antigravity accounts, per-account usage | Accounts once Antigravity documents a way to choose its folder |
-| O-E01 | Built-in Chromium per workspace: scoped tabs, devtools, downloads, viewport emulation, link routing | Tauri webview tabs per workspace; previews of remote ports through the runtime |
-| O-E02 | Browser automation for agents | Browser tool through the runtime (CDP) |
-| O-E03 | Profiles, cookie import, identity, passkeys, password manager, extensions | Isolated profiles; cookie import from installed browsers with consent |
-| O-E04 | Design Mode: click or annotate an element, send DOM, CSS, screenshot and notes to the agent | Element picker feeding the chat |
-| O-E05 | Memory Saver, share page as artifact | Tab sleep; export snapshot |
-| O-G04 | Desktop computer use via accessibility trees and screenshots | Computer-use tool on Windows (UI Automation), macOS (AX), Linux (AT-SPI) |
-| O-G05 | Mobile emulator control | Android emulator via `adb`; iOS simulator via `simctl` on macOS |
 
 ### Partial (12)
 
@@ -75,9 +68,9 @@ Sources: the Orca parity matrix (`docs/ORCA_PARITY_MATRIX.md`, generated from it
 | O-A02 | Claude Agent Teams launch with native panes | Windows, where Claude Code keeps teammates in its own terminal; a run with the real Claude Code |
 | O-A08 | Cursor CLI model selection and plan usage | Plan usage: the CLI shows it with `/usage` in its own terminal and documents no interface for other programs |
 | O-A11 | Hibernation of idle agent terminals with auto-resume | OpenCode, Antigravity, Grok and Devin in terminals: they document no dependable way to learn which conversation a terminal is in |
-| O-H02 | Connectors: Slack, GitHub, Linear, Google, webhooks | Google mail and calendar; replies inside a Slack thread |
+| O-E03 | Profiles, cookie import, identity, passkeys, password manager, extensions | Extensions, password manager and passkeys need the browser's own window; cookies are not taken out of other browsers' stores on purpose |
 | O-I01 | Four ways to run: local, SSH, Remote Server, per-workspace Cloud VM | A machine per workspace; a run on a real account |
-| O-I02 | SSH targets: host-key check, passphrases, MFA, Kerberos, FIDO2, port forwarding, managed server, Windows hosts | Windows as an SSH host; MFA and hardware keys are left to `ssh` and untested |
+| O-I02 | SSH targets: host-key check, passphrases, MFA, Kerberos, FIDO2, port forwarding, managed server, Windows hosts | The app does not show what `ssh` asks (a passphrase, a code, a touch of a key): these work in a terminal or through the user's `ssh-agent`, and none of them was tested |
 | O-I03 | Sessions survive app close; reconnect and restart | Reconnecting a terminal to a phone |
 | O-I04 | Remote Orca Server, `orca serve`, as a service, GPU, machine images | GPU; machine images |
 | O-I07 | iOS and Android apps: chat, files, diffs, source control, terminal, browser view, account switcher | Terminal in the web client (needs a live connection); store apps |

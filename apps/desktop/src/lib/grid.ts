@@ -1,5 +1,7 @@
 import type { Lane, LandingStep, Lanes, RunInfo, TerminalInfo } from "./api";
+import { type WebTab, pageName } from "./browser";
 import { type ChatHead, chatLook } from "./chat";
+import type { Phone } from "./computer";
 import type { Tone } from "./format";
 
 /** Where the user was in a project (row O-B07). */
@@ -25,9 +27,14 @@ export type Tile =
   | { key: string; kind: "run"; run: RunInfo; place?: string }
   | { key: string; kind: "work"; place: string }
   /** A file of the project the user wants beside them. */
-  | { key: string; kind: "file"; path: string; place?: undefined };
+  | { key: string; kind: "file"; path: string; place?: undefined }
+  /** A page of the web. Its workspace is its agents' tile. */
+  | { key: string; kind: "web"; tab: WebTab; place?: undefined }
+  | { key: string; kind: "phone"; phone: Phone; place?: undefined };
 
 export const fileKey = (path: string) => `file:${path}`;
+export const pagesOf = (tabs: WebTab[]): Tile[] => tabs.map((tab) => ({ key: `web:${tab.id}`, kind: "web", tab }));
+export const phonesOf = (all: Phone[]): Tile[] => all.map((phone) => ({ key: `phone:${phone.id}`, kind: "phone", phone }));
 export const filesOf = (paths: string[]): Tile[] => paths.map((path) => ({ key: fileKey(path), kind: "file", path }));
 
 /** A bot's workspace. Bots have their own view, so they are here only while
@@ -155,6 +162,13 @@ export function tileLook(t: Tile, lanes: Lanes): { tone: Tone; verb: string } {
       const l = lanes.lanes.find((x) => x.name === t.place);
       return l && holdsWork(l) ? { tone: "analyzing", verb: "Not landed" } : { tone: "idle", verb: "Empty" };
     }
+    case "web":
+      if (t.tab.question) return { tone: "warning", verb: "Needs you" };
+      if (t.tab.asleep) return { tone: "idle", verb: "Asleep" };
+      if (t.tab.failed) return { tone: "danger", verb: "Did not load" };
+      return t.tab.loading ? { tone: "thinking", verb: "Loading" } : { tone: "success", verb: /* as state */ "Open" };
+    case "phone":
+      return { tone: "success", verb: "Phone" };
     default:
       return { tone: "idle", verb: "" };
   }
@@ -176,6 +190,10 @@ export function tileTitle(t: Tile): string {
       return t.place;
     case "file":
       return t.path.split("/").pop() ?? t.path;
+    case "web":
+      return pageName(t.tab);
+    case "phone":
+      return t.phone.name;
   }
 }
 
@@ -218,6 +236,24 @@ export function readLayout(text: string | null): Layout {
   } catch {
     return EMPTY;
   }
+}
+
+/** New pages come as tabs beside those of the same workspace, so ten pages
+ *  do not take ten places. Once the user arranged them, they stay so. */
+export function pagesTogether(l: Layout, tiles: Tile[]): Layout {
+  const its = tiles.filter((t) => t.kind === "web");
+  let tabs = l.tabs;
+  let last: string | null = null;
+  for (const t of its) {
+    if (l.order.includes(t.key) || tabs.some((g) => g.includes(t.key))) continue;
+    const by = its.find((x) => x !== t && x.tab.place === t.tab.place && (its.indexOf(x) < its.indexOf(t) || l.order.includes(x.key)));
+    if (!by) continue;
+    tabs = tabs.some((g) => g.includes(by.key))
+      ? tabs.map((g) => (g.includes(by.key) ? [...g, t.key] : g))
+      : [...tabs, [by.key, t.key]];
+    last = t.key;
+  }
+  return last ? inFront({ ...l, tabs }, last) : l;
 }
 
 export function withoutFloating(tiles: Tile[], floating: string | undefined): Tile[] {
