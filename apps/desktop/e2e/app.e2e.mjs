@@ -158,7 +158,9 @@ try {
   // O-J07: the update.
   await c.click(s, "This computer");
   await c.click(s, "Settings");
-  await c.click(s, "Look now");
+  // It looks by itself some time after it started, so it may know already.
+  const seen = "[...document.querySelectorAll('button')].map((b) => b.textContent).find((t) => /^(Look now|See what is new)$/.test(t))";
+  if ((await c.until(s, seen, "the setting for updates")) === "Look now") await c.click(s, "Look now").catch(() => {});
   await c.click(s, "See what is new");
   await c.until(s, "document.querySelector('[role=dialog]')?.innerText.includes('What is new in it')", "what is new");
   await c.shot(s, join(shots, "4-update.png"));

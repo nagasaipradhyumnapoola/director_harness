@@ -122,7 +122,10 @@ mod windows {
     pub async fn a_windows_machine_does_the_work() {
         let real = std::env::var("DIRECTOR_TEST_WINDOWS_SSH").ok();
         let tmp = tempfile::tempdir().expect("tmp");
-        let there = tmp.path().join("there");
+        // Its long name, which the machine tells: a runner's is `RUNNER~1`.
+        let long = std::fs::canonicalize(tmp.path()).expect("long");
+        let long = long.to_str().expect("path");
+        let there = Path::new(long.trim_start_matches(r"\\?\")).join("there");
         std::fs::create_dir_all(&there).expect("there");
         // The owner of a machine can choose either as the shell of SSH.
         let shells: &[&str] = match &real {
