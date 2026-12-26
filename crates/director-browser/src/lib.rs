@@ -441,6 +441,48 @@ impl Browser {
         Ok(())
     }
 
+    /// A part of the page in words: what is in `of`, a name of a snapshot or
+    /// a CSS selector, so many levels deep.
+    pub async fn part(
+        &self,
+        id: &str,
+        of: Option<&str>,
+        depth: Option<usize>,
+        usable: bool,
+    ) -> Done<Vec<String>> {
+        let t = self.tab(id)?;
+        let within = match of {
+            Some(what) => {
+                let mut p = self.node(&t, what).await?;
+                p["depth"] = json!(-1);
+                p["pierce"] = json!(true);
+                let r = self.ask(&t, "DOM.describeNode", p).await?;
+                Some(nodes_in(&r["node"]))
+            }
+            None => None,
+        };
+        let tree = self
+            .ask(&t, "Accessibility.getFullAXTree", json!({}))
+            .await?;
+        let part = read::Part {
+            usable,
+            depth,
+            within,
+        };
+        let mut s = lock(&t.state);
+        Ok(read::lines(&tree, &mut s.names, &part))
+    }
+
+    /// How wide the page is and how wide it would like to be.
+    pub async fn widths(&self, id: &str) -> Done<Value> {
+        let t = self.tab(id)?;
+        self.eval(
+            &t,
+            "({ has: innerWidth, wants: Math.max(document.documentElement?.scrollWidth ?? 0, document.body?.scrollWidth ?? 0) })",
+        )
+        .await
+    }
+
     /// The page in words. With `delta`, only what changed since the last one.
     pub async fn snapshot(&self, id: &str, usable: bool, delta: bool) -> Done<Vec<String>> {
         let t = self.tab(id)?;
@@ -448,7 +490,11 @@ impl Browser {
             .ask(&t, "Accessibility.getFullAXTree", json!({}))
             .await?;
         let mut s = lock(&t.state);
-        let now = read::lines(&tree, &mut s.names, usable);
+        let part = read::Part {
+            usable,
+            ..read::Part::default()
+        };
+        let now = read::lines(&tree, &mut s.names, &part);
         if usable {
             return Ok(now);
         }
@@ -1044,6 +1090,21 @@ const UNDER: &str = r#"(x, y) => {
 }"#;
 
 const PICK: &str = include_str!("pick.js");
+
+/// All nodes of a described part of a document, by their numbers.
+fn nodes_in(top: &Value) -> std::collections::HashSet<i64> {
+    let mut out = std::collections::HashSet::new();
+    // By hand and not by recursion, as a page can be nested as it likes.
+    let mut todo = vec![top];
+    while let Some(n) = todo.pop() {
+        out.extend(n["backendNodeId"].as_i64());
+        for k in ["children", "shadowRoots", "pseudoElements"] {
+            todo.extend(n[k].as_array().into_iter().flatten());
+        }
+        todo.extend(n.get("contentDocument"));
+    }
+    out
+}
 
 const RENAMED: &str = "directorRenamed";
 /// Tells when a page is called something else, as many are long after they

@@ -20,7 +20,7 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Segments } from "@/components/form";
+import { Segments, Shell } from "@/components/form";
 import { PixelGlyph } from "@/components/glyph";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
@@ -34,32 +34,38 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/menu";
 import { IconButton } from "@/components/ui/tip";
-import { selectLook } from "@/components/who";
 import type { Client } from "@/lib/api";
 import { openPage } from "@/lib/app";
 import {
   DEVICES,
+  type Drawn,
+  type Mark,
   type Picked,
   type WebDo,
   type WebFile,
-  type WebNote,
   type WebState,
   type WebTab,
   WebView,
   ZOOMS,
   filling,
+  fitted,
   heldBy,
+  isFit,
   keyFor,
   notesText,
   onWeb,
   pageName,
   pickedName,
+  setFit,
+  siteOf,
   within,
+  zoomed,
 } from "@/lib/browser";
 import type { Tile } from "@/lib/grid";
 import { usePoll } from "@/lib/hooks";
 import { appKey } from "@/lib/keys";
 import { cn } from "@/lib/utils";
+import { Board, Marks, Notes, useNotes } from "@/views/browser-marks";
 import { type Frame, TileFrame, useGrid } from "@/views/tile";
 
 const BUTTONS = ["left", "middle", "right"] as const;
@@ -84,10 +90,14 @@ export function BrowserTile({ tile, frame }: { tile: Extract<Tile, { kind: "web"
   const t = tile.tab;
   const [rested, setRested] = useState(false);
   const [panel, setPanel] = useState<Panel | null>(null);
-  const [picking, setPicking] = useState(false);
+  const [mark, setMark] = useState<Mark | null>(null);
   const [finding, setFinding] = useState(false);
-  const [notes, setNotes] = useState<WebNote[]>([]);
+  const [notes, setNotes] = useNotes(client, project.id, t.id);
+  const [drawn, setDrawn] = useState<Drawn | null>(null);
+  const [copied, setCopied] = useState<string | null>(null);
+  const [leaving, setLeaving] = useState(false);
   const [zoom, setZoom] = useState(1);
+  const [wide, setWide] = useState(0);
   const [cookies, setCookies] = useState(false);
   const [asking, setAsking] = useState(false);
   const act = useCallback(
@@ -118,6 +128,47 @@ export function BrowserTile({ tile, frame }: { tile: Extract<Tile, { kind: "web"
     if (away.current && !t.window) setRested(false);
     away.current = t.window;
   }, [t.window]);
+  const site = siteOf(t);
+  const [fit, setFits] = useState(() => isFit(site));
+  useEffect(() => setFits(isFit(site)), [site]);
+  const chooseFit = (on: boolean) => {
+    if (!site) return;
+    setFit(site, on);
+    setFits(on);
+    if (!on) setZoom(1);
+  };
+  // The page says how wide it wants to be only once it is there, and some
+  // want more the narrower they are, so it is asked a few times.
+  useEffect(() => {
+    if (!fit || !live || t.fixed || t.loading || !wide) return;
+    let over = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const look = async (now: number, left: number) => {
+      const next = fitted(now, await act<{ has: number; wants: number }>({ do: "widths" }));
+      if (over || next === now) return;
+      setZoom(next);
+      if (left) timer = setTimeout(() => void look(next, left - 1).catch(() => {}), 500);
+    };
+    setZoom(1);
+    timer = setTimeout(() => void look(1, 2).catch(() => {}), 500);
+    return () => {
+      over = true;
+      clearTimeout(timer);
+    };
+  }, [fit, live, t.fixed, t.loading, t.url, wide, act]);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(null), 1800);
+    return () => clearTimeout(timer);
+  }, [copied]);
+  const picked = (p: Picked) => {
+    if (mark !== "copy")
+      return setNotes((all) => [...all, { id: (all.at(-1)?.id ?? 0) + 1, picked: p, text: "" }].slice(-20));
+    navigator.clipboard.writeText(notesText([{ id: 1, picked: p, text: "" }], true)).then(
+      () => setCopied(pickedName(p)),
+      g.fail,
+    );
+  };
   const name = pageName(t);
   const file = name.replace(/[^\p{L}\p{N}.-]+/gu, "-").slice(0, 60) || "page";
   const where = [t.place, t.via && `through ${t.via}`, t.profile !== "default" && t.profile].filter(Boolean).join(" · ");
@@ -144,7 +195,10 @@ export function BrowserTile({ tile, frame }: { tile: Extract<Tile, { kind: "web"
       title={name}
       verb={t.window ? "In a window" : t.asleep ? "Asleep" : where || undefined}
       asks={t.question ? "The page asks something" : undefined}
-      close={{ label: "Close the page", run: () => go({ do: "close" }) }}
+      close={{
+        label: "Close the page",
+        run: () => (notes.length || drawn ? setLeaving(true) : go({ do: "close" })),
+      }}
       menu={
         <>
           <DropdownMenuItem disabled={!/^https?:/.test(t.url)} onSelect={() => void openPage(client, t.url).catch(g.fail)}>
@@ -221,7 +275,7 @@ export function BrowserTile({ tile, frame }: { tile: Extract<Tile, { kind: "web"
               )}
             >
               <MonitorSmartphone className="size-3.5" />
-              {t.fixed ? t.size.width : zoom !== 1 && `${Math.round(zoom * 100)}%`}
+              {t.fixed ? t.size.width : (fit || zoom !== 1) && `${Math.round(zoom * 100)}%`}
             </button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="max-h-[60vh] overflow-y-auto">
@@ -246,8 +300,18 @@ export function BrowserTile({ tile, frame }: { tile: Extract<Tile, { kind: "web"
             {!t.fixed && (
               <>
                 <DropdownMenuLabel>Zoom</DropdownMenuLabel>
+                <DropdownMenuChoice chosen={fit} disabled={!site} onSelect={() => chooseFit(!fit)}>
+                  Fit this site to the width
+                </DropdownMenuChoice>
                 {ZOOMS.map((z) => (
-                  <DropdownMenuChoice key={z} chosen={z === zoom} onSelect={() => setZoom(z)}>
+                  <DropdownMenuChoice
+                    key={z}
+                    chosen={!fit && z === zoom}
+                    onSelect={() => {
+                      chooseFit(false);
+                      setZoom(z);
+                    }}
+                  >
                     {`${Math.round(z * 100)}%`}
                   </DropdownMenuChoice>
                 ))}
@@ -256,10 +320,10 @@ export function BrowserTile({ tile, frame }: { tile: Extract<Tile, { kind: "web"
           </DropdownMenuContent>
         </DropdownMenu>
         <IconButton
-          label={picking ? "Stop pointing" : "Point at something for an agent"}
-          aria-pressed={picking}
-          className={cn(picking && "bg-surface-3 text-info")}
-          onClick={() => setPicking(!picking)}
+          label={mark ? "Stop marking" : "Mark something for an agent"}
+          aria-pressed={!!mark}
+          className={cn(mark && "bg-surface-3 text-info")}
+          onClick={() => setMark(mark ? null : "note")}
         >
           <SquareDashedMousePointer />
         </IconButton>
@@ -284,16 +348,26 @@ export function BrowserTile({ tile, frame }: { tile: Extract<Tile, { kind: "web"
             tab={t}
             active={frame.active}
             zoom={zoom}
-            picking={picking}
+            mark={mark}
             act={act}
             onDo={go}
-            onZoom={(by) => setZoom((z) => ZOOMS[Math.max(0, Math.min(ZOOMS.length - 1, ZOOMS.indexOf(z) + by))] ?? 1)}
-            onUnzoom={() => setZoom(1)}
+            onZoom={(by) => {
+              const next = zoomed(zoom, by);
+              chooseFit(false);
+              setZoom(next);
+            }}
+            onUnzoom={() => {
+              chooseFit(false);
+              setZoom(1);
+            }}
+            onWide={setWide}
             onFind={() => setFinding(true)}
-            onStopPicking={() => setPicking(false)}
-            onPicked={(picked) =>
-              setNotes((all) => [...all, { id: (all.at(-1)?.id ?? 0) + 1, picked, text: "" }].slice(-20))
-            }
+            onMark={setMark}
+            onPicked={picked}
+            onDrawn={(png) => {
+              if (png) setDrawn({ png, url: t.url, text: drawn?.text ?? "" });
+              setMark(null);
+            }}
           />
         ) : t.window ? (
           <InWindow onBack={() => client.webWindow(project.id, t.id, false).then(g.refresh, g.fail)} />
@@ -311,6 +385,11 @@ export function BrowserTile({ tile, frame }: { tile: Extract<Tile, { kind: "web"
             </button>
           )
         )}
+        {copied && (
+          <div role="status" className="absolute inset-x-3 bottom-3 mx-auto w-fit max-w-full truncate rounded-full bg-surface-3 px-3 py-1 text-[12px] text-text-1">
+            {`Copied: ${copied}`}
+          </div>
+        )}
         {t.question && <Asked key={t.question.text} question={t.question} onAnswer={(yes, text) => go({ do: "answer", yes, text })} />}
         {t.passkey && !t.question && !t.window && (
           <div role="alert" className="absolute inset-x-3 top-3 flex items-center gap-3 rounded-[10px] border border-line bg-surface-2 p-3 text-[13px] text-text-2">
@@ -326,9 +405,28 @@ export function BrowserTile({ tile, frame }: { tile: Extract<Tile, { kind: "web"
           </div>
         )}
       </div>
-      {notes.length > 0 && <Notes tab={t} notes={notes} onNotes={setNotes} onDone={() => setPicking(false)} />}
+      {(notes.length > 0 || drawn) && (
+        <Notes
+          tab={t}
+          notes={notes}
+          drawn={drawn}
+          onNotes={setNotes}
+          onDrawn={setDrawn}
+          onDone={() => setMark(null)}
+        />
+      )}
       {panel && <PanelView panel={panel} onPanel={setPanel} tab={t} act={act} />}
       </div>
+      {leaving && (
+        <Shell
+          title="Close this page?"
+          text="What you noted on it was not sent to an agent. It goes with the page."
+          action="Close the page"
+          danger
+          onAction={() => go({ do: "close" })}
+          onClose={() => setLeaving(false)}
+        />
+      )}
       {asking && (
         <WindowDialog
           onOpen={() => client.webWindow(project.id, t.id, true).then(g.refresh)}
@@ -538,28 +636,38 @@ function PageView({
   tab,
   active,
   zoom,
-  picking,
+  mark,
   act,
   onDo,
   onZoom,
   onUnzoom,
+  onWide,
   onFind,
-  onStopPicking,
+  onMark,
   onPicked,
+  onDrawn,
 }: {
   client: Client;
   tab: WebTab;
   active: boolean;
   zoom: number;
-  picking: boolean;
+  mark: Mark | null;
   act: <T>(w: WebDo) => Promise<T>;
   onDo: (w: WebDo) => void;
   onZoom: (by: 1 | -1) => void;
   onUnzoom: () => void;
+  /** The width it has in the app changed. */
+  onWide: (width: number) => void;
   onFind: () => void;
-  onStopPicking: () => void;
+  onMark: (m: Mark | null) => void;
   onPicked: (p: Picked) => void;
+  /** The picture with a drawing on it. */
+  onDrawn: (png: string | null) => void;
 }) {
+  const picking = mark === "note" || mark === "copy";
+  // What is drawn on stands still.
+  const still = useRef(false);
+  still.current = mark === "draw";
   const box = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const keys = useRef<HTMLTextAreaElement>(null);
@@ -592,7 +700,7 @@ function PageView({
           (b) => {
             const c = canvas.current;
             // One that took longer to read is older than what is shown.
-            if (c && n > shown) {
+            if (c && n > shown && !still.current) {
               shown = n;
               if (c.width !== b.width) c.width = b.width;
               if (c.height !== b.height) c.height = b.height;
@@ -625,7 +733,12 @@ function PageView({
   }, [active, tab.url]);
   useEffect(() => {
     if (!picking) setOver(null);
-  }, [picking]);
+    // The keys that change the tool are heard where the page's keys are.
+    if (mark) keys.current?.focus({ preventScroll: true });
+  }, [picking, mark]);
+  useEffect(() => {
+    if (room) onWide(room.width);
+  }, [room, onWide]);
 
   const at = room && (tab.fixed ? within(room, tab.size) : { left: 0, top: 0, ...room });
   /** Where on the page the pointer is. */
@@ -691,7 +804,13 @@ function PageView({
     if (cut) view.current?.key("Delete");
   };
   const down = (e: React.KeyboardEvent) => {
-    if (picking && e.key === "Escape") return onStopPicking();
+    if (mark && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      const tool = ({ a: "note", g: "copy", d: "draw" } as const)[e.key.toLowerCase()];
+      if (tool || e.key === "Escape") {
+        e.preventDefault();
+        return onMark(tool ?? null);
+      }
+    }
     // The app's own, which it hears after this.
     if (appKey(e.nativeEvent, false)) return;
     const mod = (e.ctrlKey || e.metaKey) && !e.nativeEvent.getModifierState("AltGraph");
@@ -742,10 +861,10 @@ function PageView({
           if (e.button === 0) void act<Picked | null>({ do: "at", ...spot(e) }).then((p) => p && onPicked(p), () => {});
           return;
         }
-        mouse("down", e);
+        if (!mark) mouse("down", e);
       }}
-      onMouseUp={(e) => !picking && mouse("up", e)}
-      onMouseMove={(e) => (picking ? void point(e) : mouse("move", e))}
+      onMouseUp={(e) => !mark && mouse("up", e)}
+      onMouseMove={(e) => (picking ? void point(e) : !mark && mouse("move", e))}
       onMouseLeave={() => {
         setUnder({ cursor: "default", link: null });
         setOver(null);
@@ -783,7 +902,11 @@ function PageView({
           </span>
         </div>
       )}
-      {!picking && under.link && (
+      {mark && state.s === "open" && <Marks mark={mark} onMark={onMark} />}
+      {mark === "draw" && at && state.s === "open" && (
+        <Board at={at} page={() => canvas.current} onDone={onDrawn} />
+      )}
+      {!mark && under.link && (
         <div className="pointer-events-none absolute bottom-1.5 left-1.5 max-w-[80%] truncate rounded-[6px] bg-surface-3 px-2 py-0.5 font-mono text-[11px] text-text-2">
           {under.link}
         </div>
@@ -811,101 +934,6 @@ function PageView({
     </div>
   );
 }
-
-/** What was pointed at, with what is to be done about it, for an agent. */
-function Notes({
-  tab,
-  notes,
-  onNotes,
-  onDone,
-}: {
-  tab: WebTab;
-  notes: WebNote[];
-  onNotes: (n: WebNote[]) => void;
-  onDone: () => void;
-}) {
-  const g = useGrid();
-  const [to, setTo] = useState("");
-  const [picture, setPicture] = useState(true);
-  const [busy, setBusy] = useState(false);
-  const usual = g.agents.find((a) => (a.place ?? null) === tab.place) ?? g.agents[0];
-  const chosen = g.agents.find((a) => a.key === to) ?? (to === NEW ? undefined : usual);
-  const send = async () => {
-    const text = notesText(notes);
-    if (!chosen) {
-      g.onNew({ workspace: tab.place ?? undefined, task: text });
-      onNotes([]);
-      return onDone();
-    }
-    setBusy(true);
-    try {
-      await g.client.sendWeb(g.project.id, tab.id, { to: chosen.key, text, picture });
-      onNotes([]);
-      onDone();
-      g.onShow(chosen.key);
-    } catch (e) {
-      g.fail(e as Error);
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <form
-      aria-label="Notes for an agent"
-      className="shrink-0 border-t border-line bg-surface-2"
-      onSubmit={(e) => {
-        e.preventDefault();
-        if (!busy) void send();
-      }}
-    >
-      <ul className="max-h-36 overflow-y-auto px-2 pt-2">
-        {notes.map((n) => (
-          <li key={n.id} className="flex items-center gap-2 pb-1.5">
-            <span className="w-2/5 min-w-0 shrink-0 truncate text-[12px] text-text-2" title={n.picked.source ?? n.picked.selector}>
-              {pickedName(n.picked)}
-            </span>
-            <Input
-              autoFocus
-              aria-label={`What to do with ${pickedName(n.picked)}`}
-              placeholder="What to change"
-              value={n.text}
-              onChange={(e) => onNotes(notes.map((x) => (x.id === n.id ? { ...x, text: e.target.value } : x)))}
-              className="h-7 min-w-0 flex-1 text-[12px]"
-            />
-            <IconButton label="Remove this note" onClick={() => onNotes(notes.filter((x) => x.id !== n.id))}>
-              <X />
-            </IconButton>
-          </li>
-        ))}
-      </ul>
-      <div className="flex items-center gap-2 px-2 pb-2">
-        <select
-          aria-label="Who gets the notes"
-          value={chosen?.key ?? NEW}
-          onChange={(e) => setTo(e.target.value)}
-          className={cn(selectLook, "min-w-0 flex-1")}
-        >
-          {g.agents.map((a) => (
-            <option key={a.key} value={a.key}>
-              {a.place ? `${a.name}, ${a.place}` : a.name}
-            </option>
-          ))}
-          <option value={NEW}>A new agent</option>
-        </select>
-        {chosen && (
-          <label className="flex shrink-0 items-center gap-1.5 text-[12px] text-text-2">
-            <input type="checkbox" className="accent-white" checked={picture} onChange={(e) => setPicture(e.target.checked)} />
-            With a picture
-          </label>
-        )}
-        <Button type="submit" size="sm" disabled={busy}>
-          Send
-        </Button>
-      </div>
-    </form>
-  );
-}
-const NEW = "new";
 
 type Panel = "console" | "network" | "files";
 type Line = { kind: string; text: string; at?: string | null };

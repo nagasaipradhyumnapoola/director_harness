@@ -99,6 +99,17 @@ export function useWork(client: Client, project: string | null): Work {
   return { ...w, lanes, refresh };
 }
 
+/** Tells when `key` was chosen in another window, or in the settings file. */
+export function useChosenElsewhere(key: string, f: () => void) {
+  const last = useRef(f);
+  last.current = f;
+  useEffect(() => {
+    const hear = (e: StorageEvent) => e.key === key && last.current();
+    window.addEventListener("storage", hear);
+    return () => window.removeEventListener("storage", hear);
+  }, [key]);
+}
+
 /** A value kept in this window's storage. */
 export function useStored(key: string, first: string): [string, (v: string) => void] {
   const [v, set] = useState(() => localStorage.getItem(key) ?? first);

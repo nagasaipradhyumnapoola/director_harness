@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronRight, MessageSquarePlus, Minus, Plus, Send, Sparkles, X } from "lucide-react";
+import { ChevronDown, ChevronRight, Minus, Plus, Send, Sparkles, X } from "lucide-react";
 import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import { Segments, useRequest } from "@/components/form";
 import { PixelGlyph } from "@/components/glyph";
@@ -8,6 +8,7 @@ import type { BlameLine, Client, GitChange, LineComment } from "@/lib/api";
 import { ago } from "@/lib/format";
 import { type FileDiff, fileTree, parseDiff, preview } from "@/lib/review";
 import { cn } from "@/lib/utils";
+import { DiffLines, Said } from "@/views/diff-lines";
 import { type Part, type Repo, useTarget } from "@/views/review";
 
 type Picked = { path: string; staged: boolean };
@@ -346,7 +347,6 @@ function DiffPane(p: {
   const [error, setError] = useState<string | null>(null);
   const [noSpace, setNoSpace] = useState(false);
   const [mode, setMode] = useState<Mode>("lines");
-  const [writing, setWriting] = useState<string | null>(null);
   useEffect(() => {
     let gone = false;
     client.gitDiff(project, workspace, path, staged, noSpace).then(
@@ -410,107 +410,32 @@ function DiffPane(p: {
                   {f.path}
                 </div>
               )}
-              {f.binary && <div className="p-4 text-text-3">Not a text file.</div>}
-              {!f.binary && !f.hunks.length && <div className="p-4 text-text-3">No lines changed.</div>}
-              {f.hunks.map((h, i) => (
-                <div key={i} className="min-w-fit font-mono text-[12px] leading-5">
-                  <div className="bg-surface-1 px-4 py-0.5 text-text-3">⋯ {h.head}</div>
-                  {h.lines.map((l, n) => {
-                    const at = `${f.path}:${l.new}`;
-                    const here = l.new ? p.comments.filter((c) => c.path === f.path && c.line === l.new) : [];
-                    return (
-                      <Fragment key={n}>
-                        <div
-                          className={cn(
-                            "group flex",
-                            l.kind === "add" && "bg-success/10",
-                            l.kind === "del" && "bg-danger/10",
-                          )}
+              <DiffLines
+                file={f}
+                canComment={(l) => !!l.new && canComment && !f.path.startsWith("../")}
+                onComment={(l, body) => p.onComment({ path: f.path, line: l.new ?? 0, body })}
+                under={(l) =>
+                  l.new &&
+                  p.comments
+                    .filter((c) => c.path === f.path && c.line === l.new)
+                    .map((c) => (
+                      <Said key={c.id} body={c.body}>
+                        <button
+                          className="text-text-3 hover:text-text-1"
+                          aria-label="Remove comment"
+                          onClick={() => p.onRemove(c.id)}
                         >
-                          <span className="w-10 shrink-0 select-none pr-2 text-right text-text-3">{l.old ?? ""}</span>
-                          <span className="w-10 shrink-0 select-none pr-2 text-right text-text-3">{l.new ?? ""}</span>
-                          <span className="w-6 shrink-0">
-                            {l.new && canComment && !f.path.startsWith("../") && (
-                              <button
-                                className="text-info opacity-0 focus-visible:opacity-100 group-hover:opacity-100"
-                                aria-label={`Comment on line ${l.new} of ${f.path}`}
-                                onClick={() => setWriting(at)}
-                              >
-                                <MessageSquarePlus className="mt-0.5 size-4" />
-                              </button>
-                            )}
-                          </span>
-                          <span className={cn("w-3 shrink-0 select-none", l.kind === "add" ? "text-success" : "text-danger")}>
-                            {l.kind === "add" ? "+" : l.kind === "del" ? "-" : ""}
-                          </span>
-                          <span className={cn("whitespace-pre pr-4", l.kind === "note" ? "text-text-3" : "text-text-1")}>
-                            {l.text}
-                          </span>
-                        </div>
-                        {here.map((c) => (
-                          <div key={c.id} className="flex items-start gap-2 border-y border-line bg-surface-2 py-2 pl-28 pr-4 font-sans">
-                            <span className="flex-1 whitespace-pre-wrap text-text-1">{c.body}</span>
-                            <button
-                              className="text-text-3 hover:text-text-1"
-                              aria-label="Remove comment"
-                              onClick={() => p.onRemove(c.id)}
-                            >
-                              <X className="size-4" />
-                            </button>
-                          </div>
-                        ))}
-                        {writing === at && l.new && (
-                          <CommentBox
-                            onClose={() => setWriting(null)}
-                            onSave={async (body) => {
-                              await p.onComment({ path: f.path, line: l.new ?? 0, body });
-                              setWriting(null);
-                            }}
-                          />
-                        )}
-                      </Fragment>
-                    );
-                  })}
-                </div>
-              ))}
+                          <X className="size-4" />
+                        </button>
+                      </Said>
+                    ))
+                }
+              />
             </div>
           ))
         )}
       </div>
     </>
-  );
-}
-
-function CommentBox({ onSave, onClose }: { onSave: (body: string) => Promise<void>; onClose: () => void }) {
-  const [body, setBody] = useState("");
-  const req = useRequest();
-  const save = () => {
-    if (body.trim() && !req.busy) void req.run(() => onSave(body));
-  };
-  return (
-    <div className="border-y border-line bg-surface-2 py-2 pl-28 pr-4 font-sans">
-      <Textarea
-        autoFocus
-        rows={2}
-        value={body}
-        placeholder="What should change here?"
-        aria-label="Comment"
-        onChange={(e) => setBody(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === "Escape") onClose();
-          if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) save();
-        }}
-      />
-      {req.error && <div className="mt-1 text-[12px] text-danger">{req.error}</div>}
-      <div className="mt-2 flex justify-end gap-2">
-        <Button size="sm" variant="ghost" onClick={onClose}>
-          Cancel
-        </Button>
-        <Button size="sm" variant="default" disabled={!body.trim() || req.busy} onClick={save}>
-          Add comment
-        </Button>
-      </div>
-    </div>
   );
 }
 

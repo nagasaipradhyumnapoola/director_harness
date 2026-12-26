@@ -222,6 +222,7 @@ pub(super) async fn work(s: AppState) {
             }
             chats::rest(&s, after).await;
         }
+        chats::anew(&s);
         if let Err(e) = keep(&s) {
             support::log(&s.0.home, &format!("asleep.json: {e}"));
         }

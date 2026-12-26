@@ -9,11 +9,27 @@ use crate::trouble::Trouble;
 
 const FIELDS: &str = "summary,description,status,assignee,labels";
 
+/// The language for names and messages where the account has none of its own.
+/// Without one a server would answer in the language of who runs it.
+fn language(chosen: Option<&str>) -> &str {
+    let fine = |l: &&str| {
+        !l.is_empty()
+            && l.len() <= 100
+            && l.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-,;=.* ".contains(&b))
+    };
+    chosen.map(str::trim).filter(fine).unwrap_or("en")
+}
+
 fn request(at: &Jira, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
     let r = at
         .client
         .request(method, format!("{}/rest/api/2/{path}", at.url))
-        .header("Accept", "application/json");
+        .header("Accept", "application/json")
+        .header(
+            "Accept-Language",
+            language(std::env::var("DIRECTOR_JIRA_LANGUAGE").ok().as_deref()),
+        );
     match &at.email {
         Some(e) => r.basic_auth(e, Some(&at.key)),
         None => r.bearer_auth(&at.key),
@@ -185,6 +201,18 @@ pub(crate) async fn comment(at: &Jira, key: &str, body: &str) -> Result<(), Trou
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn jira_answers_in_the_language_that_was_asked_for() {
+        assert_eq!(language(None), "en");
+        assert_eq!(language(Some(" de ")), "de");
+        assert_eq!(language(Some("fr-CH, fr;q=0.9")), "fr-CH, fr;q=0.9");
+        for bad in ["", "de\r\nX: y", "日本"] {
+            assert_eq!(language(Some(bad)), "en", "{bad:?}");
+        }
+    }
+
     #[test]
     fn a_search_cannot_leave_its_quotes() {
         assert_eq!(

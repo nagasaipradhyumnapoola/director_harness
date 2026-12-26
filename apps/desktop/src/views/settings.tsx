@@ -1,10 +1,12 @@
 import { ArrowRight, RotateCcw, Search, X } from "lucide-react";
 import { useEffect, useState, useSyncExternalStore } from "react";
+import { useChosenElsewhere } from "@/lib/hooks";
+import { useSettingsFile } from "@/lib/portable";
 import { Segments } from "@/components/form";
 import { Button } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/tip";
 import type { Client } from "@/lib/api";
-import { AWAKE, CLOSING, type Choice, FIRST, GUESS } from "@/lib/choice";
+import { AWAKE, CLOSING, type Choice, FIRST, GUESS, LINKS_AS } from "@/lib/choice";
 import { SENDS, type SendKeys, chooseSendKeys, onSendKeys, sendKeys } from "@/lib/chat";
 import { ISLAND_MODE_KEY, type IslandMode, readIslandMode } from "@/lib/format";
 import { type Action, SHORTCUTS, chord, keysOf, refused, setKeys, useKeys } from "@/lib/keys";
@@ -40,6 +42,7 @@ const CONTROLS: Record<string, { control: React.ComponentType<{ client: Client }
   apps: { control: AppsSetting, below: true },
   plugins: { control: PluginsSetting, below: true },
   keys: { control: KeysSetting, below: true },
+  file: { control: FileSetting, below: true },
 };
 
 /** Every window starts again in the new language, so nothing may be
@@ -177,6 +180,7 @@ function Row({ client, setting: s, onPlace }: { client: Client; setting: Setting
 const AWAKE_NAMES = { never: "No", work: "While agents work", screen: "The screen too" };
 const CLOSING_NAMES = { end: "End Director", stay: "Agents go on" };
 const FIRST_NAMES = { app: "Director first", terminal: "Terminal first" };
+const AS_NAMES = { tile: "Beside it", tab: "As a tab of it" };
 const GUESS_NAMES = { never: "Never", slow: "When it is slow", always: "Always" };
 
 function Pick<T extends string>({ of, label, names }: { of: Choice<T>; label: string; names: Record<T, string> }) {
@@ -195,11 +199,7 @@ function IslandSetting() {
   const read = () => readIslandMode(localStorage.getItem(ISLAND_MODE_KEY));
   const [mode, setMode] = useState<IslandMode>(read);
   // The island has the same choice, in a window of its own.
-  useEffect(() => {
-    const heard = (e: StorageEvent) => e.key === ISLAND_MODE_KEY && setMode(read());
-    window.addEventListener("storage", heard);
-    return () => window.removeEventListener("storage", heard);
-  }, []);
+  useChosenElsewhere(ISLAND_MODE_KEY, () => setMode(read()));
   return (
     <Segments
       label="Status island over other apps"
@@ -229,22 +229,52 @@ function SendSetting() {
   );
 }
 
+/** Where the file is and what is wrong with it. It is changed with any
+ *  editor; what is chosen on this page is written into it by itself. */
+function FileSetting() {
+  const f = useSettingsFile();
+  if (!f) return null;
+  const not = [...f.wrong, ...f.unknown];
+  return (
+    <div className="flex flex-col gap-1.5 text-[12px]">
+      <div className="select-text break-all rounded-[8px] bg-surface-2 px-3 py-2 font-mono text-text-2">{f.path}</div>
+      {f.problem ? (
+        <p role="alert" className="text-warning">
+          {`${f.problem}. Your choices stay as they are on this computer until it is mended.`}
+        </p>
+      ) : (
+        <p className="text-text-3">
+          {f.exists
+            ? "Changes go both ways, within seconds. A line that is missing means the usual."
+            : "It is written with the first choice that is not the usual."}
+        </p>
+      )}
+      {not.length > 0 && <p className="text-warning">{`Not used: ${not.join(", ")}`}</p>}
+      <p className="text-text-3">Accounts, keys, folders and what agents may do stay on this computer.</p>
+    </div>
+  );
+}
+
 function LinksSetting() {
   const [links, setLinks] = useState(() => readLinks(localStorage.getItem(LINKS_KEY)));
+  useChosenElsewhere(LINKS_KEY, () => setLinks(readLinks(localStorage.getItem(LINKS_KEY))));
   return (
-    <select
-      aria-label="Links in terminals, chats and files"
-      className={selectLook}
-      value={links}
-      onChange={(e) => {
-        localStorage.setItem(LINKS_KEY, e.target.value);
-        setLinks(readLinks(e.target.value));
-      }}
-    >
-      <option value="near">Pages of this computer in a tile</option>
-      <option value="all">All in a tile</option>
-      <option value="none">All in your own browser</option>
-    </select>
+    <div className="flex flex-col items-end gap-2">
+      <select
+        aria-label="Links in terminals, chats and files"
+        className={selectLook}
+        value={links}
+        onChange={(e) => {
+          localStorage.setItem(LINKS_KEY, e.target.value);
+          setLinks(readLinks(e.target.value));
+        }}
+      >
+        <option value="near">Pages of this computer in a tile</option>
+        <option value="all">All in a tile</option>
+        <option value="none">All in your own browser</option>
+      </select>
+      {links !== "none" && <Pick of={LINKS_AS} label="Where the tile of a link goes" names={AS_NAMES} />}
+    </div>
   );
 }
 

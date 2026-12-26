@@ -92,6 +92,9 @@ pub struct Origin {
     pub from: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit: Option<String>,
+    /// The catalog that lists it, where newer versions come from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalog: Option<String>,
     /// Of all its files.
     pub digest: String,
 }
@@ -104,6 +107,10 @@ struct Kept {
     /// The one before it, to go back to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     before: Option<Origin>,
+    /// The digest of the one the user went back from. It is not offered
+    /// again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    left: Option<String>,
 }
 
 /// What [`look`] found.
@@ -136,6 +143,8 @@ pub struct Installed {
     /// Why it cannot be used.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub broken: Option<String>,
+    #[serde(skip)]
+    pub(crate) left: Option<String>,
 }
 
 fn root(home: &Path) -> PathBuf {
@@ -167,7 +176,7 @@ fn keep(home: &Path, all: &BTreeMap<String, Kept>) -> Result<(), String> {
     write(&root(home).join(INDEX), all)
 }
 
-fn write(to: &Path, v: &impl Serialize) -> Result<(), String> {
+pub(crate) fn write(to: &Path, v: &impl Serialize) -> Result<(), String> {
     let part = to.with_extension("part");
     let text = serde_json::to_vec_pretty(v).map_err(|e| e.to_string())?;
     std::fs::write(&part, text)
@@ -175,7 +184,7 @@ fn write(to: &Path, v: &impl Serialize) -> Result<(), String> {
         .map_err(|e| format!("{}: {e}", to.display()))
 }
 
-fn is_id(s: &str) -> bool {
+pub(crate) fn is_id(s: &str) -> bool {
     (1..=40).contains(&s.len())
         && s.bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
@@ -183,7 +192,7 @@ fn is_id(s: &str) -> bool {
 
 /// Shown to the user, so it holds nothing that would look like something
 /// else there.
-fn is_plain(s: &str, most: usize) -> bool {
+pub(crate) fn is_plain(s: &str, most: usize) -> bool {
     !s.trim().is_empty() && s.chars().count() <= most && !s.chars().any(hides)
 }
 
@@ -311,15 +320,15 @@ fn digest(files: &BTreeMap<String, PathBuf>) -> Result<String, String> {
 
 /// A Git address with what is wanted of it: `address#ref:folder`.
 #[derive(Debug, PartialEq, Eq)]
-struct Address {
-    url: String,
+pub(crate) struct Address {
+    pub(crate) url: String,
     /// A tag, a branch or a commit; else what is newest.
     at: String,
     within: String,
 }
 
 /// `from` as an address, when it is one and not a folder.
-fn address(from: &str) -> Option<Address> {
+pub(crate) fn address(from: &str) -> Option<Address> {
     let (url, rest) = from.split_once('#').unwrap_or((from, ""));
     let (at, within) = rest.split_once(':').unwrap_or((rest, ""));
     let (mut url, mut at) = (url.trim_end_matches('/').to_owned(), at.to_owned());
@@ -351,6 +360,10 @@ fn address(from: &str) -> Option<Address> {
 }
 
 fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
+    git_by(dir, PROTOCOLS, args)
+}
+
+fn git_by(dir: &Path, protocols: &[&str], args: &[&str]) -> Result<String, String> {
     let mut c = Command::new("git");
     c.arg("-C").arg(dir);
     // Nothing of a repository runs here, and nothing asks.
@@ -358,7 +371,7 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     c.args(["-c", &format!("core.hooksPath={nowhere}")]);
     c.args(["-c", "core.symlinks=false", "-c", "core.autocrlf=false"]);
     c.args(["-c", "protocol.allow=never"]);
-    for p in PROTOCOLS {
+    for p in protocols {
         c.args(["-c", &format!("protocol.{p}.allow=always")]);
     }
     c.args(args)
@@ -383,28 +396,80 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
 /// Fetches the plugin at `from`, a folder or a Git address, and says what
 /// it is. Nothing of it is used yet.
 pub fn look(home: &Path, from: &str) -> Result<Looked, String> {
+    look_from(home, from, None)
+}
+
+/// [`look`], for a plugin that a catalog lists.
+pub(crate) fn look_from(home: &Path, from: &str, catalog: Option<&str>) -> Result<Looked, String> {
     managed::check(Ability::Plugins)?;
-    let from = from.trim();
-    let root = root(home);
-    std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
-    sweep(&root);
+    in_a_folder(&root(home), |work| {
+        look_in(home, from.trim(), catalog, work)
+    })
+}
+
+/// What was looked at and is not to be installed.
+pub(crate) fn forget_look(home: &Path, digest: &str) {
+    let _ = remove_all(&staged(home, digest));
+}
+
+/// Does something in a new folder of `root`, which goes afterwards.
+fn in_a_folder<T>(root: &Path, f: impl FnOnce(&Path) -> Result<T, String>) -> Result<T, String> {
+    std::fs::create_dir_all(root).map_err(|e| e.to_string())?;
+    sweep(root);
     let mut raw = [0u8; 8];
     getrandom::fill(&mut raw).map_err(|e| e.to_string())?;
     let work = root.join(format!("work-{:016x}", u64::from_ne_bytes(raw)));
     std::fs::create_dir(&work).map_err(|e| e.to_string())?;
-    let done = look_in(home, from, &work);
+    let done = f(&work);
     let _ = remove_all(&work);
     done
 }
 
-fn look_in(home: &Path, from: &str, work: &Path) -> Result<Looked, String> {
+/// Puts the files of a repository into `work`, as they are at `at`, and says
+/// which commit that is.
+fn check_out(work: &Path, protocols: &[&str], url: &str, at: &str) -> Result<String, String> {
+    git(work, &["init", "--quiet"])?;
+    let fetch = ["fetch", "--quiet", "--depth", "1", "--no-tags", "--"];
+    git_by(work, protocols, &[&fetch[..], &[url, at]].concat())?;
+    git(work, &["checkout", "--quiet", "--detach", "FETCH_HEAD"])?;
+    git(work, &["rev-parse", "HEAD"])
+}
+
+/// Reads something in a repository, at `address#ref`, and says at which
+/// commit that was.
+pub(crate) fn fetched<T>(
+    home: &Path,
+    from: &str,
+    f: impl FnOnce(&Path) -> Result<T, String>,
+) -> Result<(String, T), String> {
+    let a = address(from).ok_or("a Git address begins with https:// or ssh://")?;
+    in_a_folder(&root(home), |work| {
+        let commit = check_out(work, PROTOCOLS, &a.url, &a.at)?;
+        Ok((commit, f(work)?))
+    })
+}
+
+/// The plugin in `dir` as it is in the last commit there: the folder in its
+/// repository, the commit, and the digest that whoever installs it gets.
+pub(crate) fn committed(dir: &Path) -> Result<(String, String, Manifest, String), String> {
+    let top = git(dir, &["rev-parse", "--show-toplevel"])?;
+    let within = git(dir, &["rev-parse", "--show-prefix"])?;
+    let within = within.trim_end_matches('/').to_owned();
+    // In a folder of its own: what is old there is swept away.
+    let own = std::env::temp_dir().join("director-releases");
+    in_a_folder(&own, |work| {
+        let commit = check_out(work, &["file"], &top, "HEAD")?;
+        let dir = work.join(&within);
+        let m = manifest(&dir).map_err(|e| format!("in the last commit, {e}"))?;
+        let digest = digest(&files(&dir)?)?;
+        Ok((within.clone(), commit, m, digest))
+    })
+}
+
+fn look_in(home: &Path, from: &str, catalog: Option<&str>, work: &Path) -> Result<Looked, String> {
     let (dir, commit, from) = match address(from) {
         Some(a) => {
-            git(work, &["init", "--quiet"])?;
-            let fetch = ["fetch", "--quiet", "--depth", "1", "--no-tags", "--"];
-            git(work, &[&fetch[..], &[&a.url, &a.at]].concat())?;
-            git(work, &["checkout", "--quiet", "--detach", "FETCH_HEAD"])?;
-            let commit = git(work, &["rev-parse", "HEAD"])?;
+            let commit = check_out(work, PROTOCOLS, &a.url, &a.at)?;
             let within = Path::new(&a.within);
             let plain = within
                 .components()
@@ -431,6 +496,7 @@ fn look_in(home: &Path, from: &str, work: &Path) -> Result<Looked, String> {
     let origin = Origin {
         from,
         commit,
+        catalog: catalog.map(str::to_owned),
         digest: digest(&all)?,
     };
     let to = staged(home, &origin.digest);
@@ -531,6 +597,7 @@ pub fn add(home: &Path, digest_seen: &str) -> Result<Installed, String> {
         on: true,
         origin,
         before: last,
+        left: None,
     };
     all.insert(id.clone(), k.clone());
     keep(home, &all)?;
@@ -546,6 +613,7 @@ fn shown(home: &Path, id: String, k: Kept) -> Installed {
         before: old.and_then(|m| Some(m.ok()?.version)),
         broken: m.as_ref().err().cloned(),
         manifest: m.ok(),
+        left: k.left,
         id,
     }
 }
@@ -600,6 +668,7 @@ pub fn back(home: &Path, id: &str) -> Result<Installed, String> {
             .and_then(|()| std::fs::rename(&old, &now))
             .and_then(|()| std::fs::rename(&aside, &old))
             .map_err(|e| e.to_string())?;
+        k.left = Some(k.origin.digest.clone());
         k.before = Some(std::mem::replace(&mut k.origin, last));
         Ok(())
     })

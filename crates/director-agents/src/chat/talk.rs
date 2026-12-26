@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::limited::{self, Limited};
 use crate::settings::Mode;
 
 /// The most entries that are kept, and how many go when there are more.
@@ -230,6 +231,9 @@ pub struct Message {
     pub files: Vec<String>,
     #[serde(default)]
     pub images: Vec<Image>,
+    /// It was said before, and the agent could not take it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub again: bool,
 }
 
 /// Which agent talks, where and for whom.
@@ -285,6 +289,9 @@ pub struct Head {
     /// has something to do.
     #[serde(default)]
     pub done_at: Option<u64>,
+    /// Its account has nothing left of its plan.
+    #[serde(default)]
+    pub limited: Option<Limited>,
 }
 
 /// What the file of a chat holds, and the app is told.
@@ -299,6 +306,10 @@ pub struct Talk {
     /// The conversation this one is to branch off.
     #[serde(default)]
     pub from: Option<String>,
+    /// The agent does not know what was said, and is told with the next
+    /// message.
+    #[serde(default)]
+    pub retell: bool,
     pub entries: Vec<Kept>,
     #[serde(skip)]
     pub rev: u64,
@@ -332,10 +343,12 @@ impl Talk {
                 session: None,
                 at,
                 done_at: None,
+                limited: None,
             },
             queue: Vec::new(),
             chosen: BTreeMap::new(),
             from: None,
+            retell: false,
             entries: Vec::new(),
             rev: 1,
             next: 1,
@@ -389,8 +402,37 @@ impl Talk {
         t.from = t.head.session.take();
         t.queue.clear();
         t.head.paused = false;
+        t.head.limited = None;
         t.settle();
         t
+    }
+
+    /// What came since the user's last message.
+    fn since(&self) -> impl Iterator<Item = &Entry> {
+        let all = self.entries.iter().rev().map(|e| &e.entry);
+        all.take_while(|e| !matches!(e, Entry::User { .. }))
+    }
+
+    /// Whether the turn ended because the plan has nothing left, by its
+    /// `fault` or its last words; and when that ends.
+    pub(super) fn limit(&self, fault: Option<&str>) -> Option<Option<u64>> {
+        fault.and_then(limited::said).or_else(|| {
+            let last = self.since().find_map(|e| match e {
+                Entry::Agent { text } => Some(text),
+                _ => None,
+            });
+            limited::said(last?)
+        })
+    }
+
+    /// Whether the agent did or said something for the last message, apart
+    /// from that its plan has nothing left.
+    pub(super) fn began(&self) -> bool {
+        self.since().any(|e| match e {
+            Entry::Agent { text } => limited::said(text).is_none(),
+            Entry::Tool { .. } | Entry::Asked { .. } => true,
+            _ => false,
+        })
     }
 
     pub(super) fn id(&mut self) -> u64 {

@@ -574,7 +574,7 @@ async fn run_command() -> ExitCode {
         Command::Environment(args) => environment_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
         Command::Costs(args) => costs_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
         Command::Files(args) => files_cmd::files(args).await.map(|()| ExitCode::SUCCESS),
-        Command::Usage(args) => usage_cmd::run(&args).map(|()| ExitCode::SUCCESS),
+        Command::Usage(args) => usage_cmd::run(&args).await.map(|()| ExitCode::SUCCESS),
         Command::AgentSaid { args } => {
             said_cmd::run(args).await;
             Ok(ExitCode::SUCCESS)

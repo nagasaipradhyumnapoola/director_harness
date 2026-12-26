@@ -62,6 +62,10 @@ pub struct AgentSettings {
     /// has such. Without it each has its own.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shared_server: bool,
+    /// Chats go on as the user's next account when this one's plan has
+    /// nothing left (ADR-094).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub switch_at_limit: bool,
 }
 
 pub type Settings = BTreeMap<String, AgentSettings>;
@@ -139,7 +143,16 @@ pub fn make_account(home: &Path, agent: &str, account: &str) -> Result<PathBuf, 
 /// silent launch as the default account.
 pub fn launch_env(home: &Path, agent: &str) -> Result<Vec<(String, OsString)>, String> {
     let s = load(home)?;
-    let Some(name) = s.get(agent).and_then(|a| a.account.as_deref()) else {
+    env_as(home, agent, s.get(agent).and_then(|a| a.account.as_deref()))
+}
+
+/// The same for this account, whichever is chosen.
+pub fn env_as(
+    home: &Path,
+    agent: &str,
+    account: Option<&str>,
+) -> Result<Vec<(String, OsString)>, String> {
+    let Some(name) = account else {
         return Ok(Vec::new());
     };
     let var = account_var(agent).ok_or_else(|| format!("{agent} has no accounts"))?;

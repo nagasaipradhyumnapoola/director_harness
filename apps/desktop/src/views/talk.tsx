@@ -59,6 +59,7 @@ import {
 } from "@/lib/chat";
 import { cn } from "@/lib/utils";
 import { MicButton } from "@/views/dictation";
+import { AtLimit } from "@/views/accounts";
 import { LimitCard } from "@/views/limits";
 import { AskCard, Changed, Folder } from "@/views/talk-ask";
 
@@ -235,6 +236,7 @@ export default function Talk({
               </div>
             )}
             {now.status === "needs_sign_in" && <SignIn now={now} act={act} onSignIn={onSignIn} />}
+            {now.limited && !busy && <AtLimit client={client} project={project} now={now} act={act} />}
             {now.status === "failed" && (
               <Card>
                 <p className="whitespace-pre-wrap break-words text-danger">{now.problem ?? `${now.name} did not start.`}</p>

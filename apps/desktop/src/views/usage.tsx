@@ -5,9 +5,10 @@ import { locale } from "@/lib/language";
 import { agentName, byDay, byModel, type ModelSum, short } from "@/lib/usage";
 import { cn } from "@/lib/utils";
 import { PriceDialog } from "@/views/cloud-dialogs";
-import { LimitCard } from "@/views/limits";
+import { AccountCards, Balances } from "@/views/accounts";
 
 const SPANS = [
+  [1, "Today"],
   [7, "7 days"],
   [30, "30 days"],
   [90, "90 days"],
@@ -17,7 +18,16 @@ const dayName = (day: string) =>
 
 /** What the agent CLIs on this computer used, and how much of their
  *  accounts' limits is left (ADR-068). */
-export function UsageView({ client }: { client: Client }) {
+export function UsageView({
+  client,
+  project,
+  onTerminal,
+}: {
+  client: Client;
+  /** Where a terminal to sign in is opened. */
+  project: string | null;
+  onTerminal: (id: string) => void;
+}) {
   const [days, setDays] = useState(30);
   const [r, setR] = useState<UsageReport | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -63,24 +73,11 @@ export function UsageView({ client }: { client: Client }) {
       {!r && !error && <div className="p-5 text-text-3">Counting…</div>}
       {r && (
         <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto p-5">
-          <section aria-label="Limits" className="flex flex-col gap-2">
-            <h2 className="text-[12px] font-medium text-text-2">Limits</h2>
-            {r.limits.length ? (
-              <div className="grid grid-cols-[repeat(auto-fill,minmax(280px,1fr))] gap-3">
-                {r.limits.map((l) => (
-                  <LimitCard key={`${l.agent}@${l.account ?? ""}`} l={l} />
-                ))}
-              </div>
-            ) : (
-              <p className="text-[12px] text-text-3">
-                Nothing is known yet. Codex notes its limits as it works; Claude Code tells them to agents started here, on
-                plans that have them.
-              </p>
-            )}
-          </section>
+          <AccountCards client={client} project={project} limits={r.limits} onTerminal={onTerminal} />
+          <Balances client={client} />
           {sums.length ? (
             <>
-              <DayBars days={byDay(r.used, r.since, r.now)} />
+              {days > 1 && <DayBars days={byDay(r.used, r.since, r.now)} />}
               <section aria-label="By model" className="flex flex-col gap-2">
                 <h2 className="text-[12px] font-medium text-text-2">By model</h2>
                 <table className="w-full text-left text-[12px] tabular-nums">

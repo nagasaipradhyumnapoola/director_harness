@@ -5,6 +5,8 @@
 use std::pin::Pin;
 use std::time::Duration;
 
+use axum::extract::DefaultBodyLimit;
+use base64::Engine as _;
 use director_browser::desk::{Desk, Led, Shown, Way};
 use director_browser::{Click, Pass, Size, Until, find, input};
 use director_contracts::managed::{self, Ability};
@@ -17,6 +19,10 @@ use super::*;
 /// What a page may answer an agent with, in characters.
 const LONGEST: usize = 200_000;
 const PICTURES: usize = 64 * 1024;
+/// A picture of a page that the user drew on, as text.
+const DRAWN: usize = 24 * 1024 * 1024;
+/// Notes on one page that are kept.
+const NOTES: usize = 20;
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
@@ -36,7 +42,14 @@ pub(super) fn routes() -> Router<AppState> {
             post(keep_file),
         )
         .route("/projects/{id}/browser/tabs/{tab}", post(one))
-        .route("/projects/{id}/browser/tabs/{tab}/send", post(send))
+        .route(
+            "/projects/{id}/browser/tabs/{tab}/send",
+            post(send).layer(DefaultBodyLimit::max(DRAWN)),
+        )
+        .route(
+            "/projects/{id}/browser/tabs/{tab}/notes",
+            get(notes).post(keep_notes),
+        )
         .route("/projects/{id}/browser/tabs/{tab}/watch", get(watch))
         .route("/projects/{id}/browser/tabs/{tab}/window", post(window))
         .route("/projects/{id}/browser/tabs/{tab}/back", post(back))
@@ -424,7 +437,17 @@ enum Do {
         /// Only what is new since the last one.
         #[serde(default)]
         delta: bool,
+        /// Only what is in this part of the page.
+        #[serde(default)]
+        of: Option<String>,
+        /// Only so many levels deep.
+        #[serde(default)]
+        depth: Option<usize>,
     },
+    /// What the user noted on the page and has not sent yet.
+    Notes,
+    /// How wide the page is and how wide it would like to be.
+    Widths,
     Click {
         what: String,
         #[serde(default)]
@@ -506,12 +529,14 @@ async fn act(s: &AppState, tab: &str, what: Do) -> Result<Value, ApiError> {
     match what {
         Do::Info => return Ok(json!(d.tab(tab).map_err(ApiError::missing)?)),
         Do::Close => return done(d.close(tab).await),
+        Do::Notes => return Ok(json!({ "notes": d.notes(tab) })),
         Do::Sleep => return done(d.sleep(tab, true).await),
         _ => {}
     }
     let (b, id) = d.live(tab).await.map_err(ApiError::bad)?;
     let r = match what {
-        Do::Info | Do::Close | Do::Sleep => Ok(()),
+        Do::Info | Do::Close | Do::Sleep | Do::Notes => Ok(()),
+        Do::Widths => return b.widths(&id).await.map_err(ApiError::bad),
         Do::Go { url } => {
             let url = input::address(&url).map_err(ApiError::bad)?;
             b.go(&id, &url).await
@@ -521,11 +546,18 @@ async fn act(s: &AppState, tab: &str, what: Do) -> Result<Value, ApiError> {
         Do::Reload { hard } => b.reload(&id, hard).await,
         Do::Stop => b.stop(&id).await,
         Do::Size { size, fixed } => b.resize(&id, size, fixed).await,
-        Do::Snapshot { usable, delta } => {
-            let lines = b
-                .snapshot(&id, usable, delta)
-                .await
-                .map_err(ApiError::bad)?;
+        Do::Snapshot {
+            usable,
+            delta,
+            of,
+            depth,
+        } => {
+            let lines = if of.is_some() || depth.is_some() {
+                b.part(&id, of.as_deref(), depth, usable).await
+            } else {
+                b.snapshot(&id, usable, delta).await
+            };
+            let lines = lines.map_err(ApiError::bad)?;
             let i = b.info(&id).map_err(ApiError::bad)?;
             return Ok(json!({
                 "url": i.url, "title": i.title, "question": i.question, "failed": i.failed,
@@ -616,6 +648,38 @@ struct Hand {
     /// Whether it gets a picture of what is shown too.
     #[serde(default)]
     picture: bool,
+    /// That picture as the user drew on it, a PNG in base64.
+    #[serde(default)]
+    drawn: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Noted {
+    notes: Vec<Value>,
+}
+
+async fn notes(
+    State(s): State<AppState>,
+    UrlPath((id, tab)): UrlPath<(String, String)>,
+) -> ApiResult {
+    project(&s, &id)?;
+    its(&s, &id, &tab)?;
+    Ok(Json(json!({ "notes": s.0.browsers.notes(&tab) })))
+}
+
+/// Keeps what the user noted, so that it is there after a restart and an
+/// agent can read it.
+async fn keep_notes(
+    State(s): State<AppState>,
+    UrlPath((id, tab)): UrlPath<(String, String)>,
+    Json(b): Json<Noted>,
+) -> ApiResult {
+    project(&s, &id)?;
+    its(&s, &id, &tab)?;
+    if b.notes.len() > NOTES || json!(b.notes).to_string().len() > LONGEST {
+        return Err(ApiError::bad("these are more notes than are kept"));
+    }
+    done(s.0.browsers.set_notes(&tab, b.notes)).map(Json)
 }
 
 /// Hands what the user noted on a page to an agent (row O-E04).
@@ -631,11 +695,21 @@ async fn send(
     }
     let to = groups::agent_at(&s, &id, &b.to)?;
     let mut text = b.text;
-    if b.picture {
+    if b.picture || b.drawn.is_some() {
         allowed()?;
-        let (page, at) = s.0.browsers.live(&tab).await.map_err(ApiError::bad)?;
-        let png = page.picture(&at, false, None).await;
-        let png = director_browser::bytes(&png.map_err(ApiError::bad)?).map_err(ApiError::bad)?;
+        let png = if let Some(d) = &b.drawn {
+            let png = base64::engine::general_purpose::STANDARD
+                .decode(d)
+                .map_err(|_| ApiError::bad("that is no picture"))?;
+            if !png.starts_with(b"\x89PNG") {
+                return Err(ApiError::bad("that is no picture"));
+            }
+            png
+        } else {
+            let (page, at) = s.0.browsers.live(&tab).await.map_err(ApiError::bad)?;
+            let png = page.picture(&at, false, None).await;
+            director_browser::bytes(&png.map_err(ApiError::bad)?).map_err(ApiError::bad)?
+        };
         let path = match &to {
             // Asleep it has the same files as awake.
             groups::Agent::Terminal(t) => dropped::keep(&s, t, "page.png", png.into()).await?.0,
@@ -644,7 +718,12 @@ async fn send(
                 dropped::keep_for(&s, &head.about.id, "page.png", png.into()).await?
             }
         };
-        text.push_str(&format!("\n\nA picture of the page as I see it: {path}"));
+        let what = if b.drawn.is_some() {
+            "A picture of the page with what I drew on it"
+        } else {
+            "A picture of the page as I see it"
+        };
+        text.push_str(&format!("\n\n{what}: {path}"));
     }
     let name = groups::hand(&s, to, text).await?;
     Ok(Json(json!({ "to": name })))

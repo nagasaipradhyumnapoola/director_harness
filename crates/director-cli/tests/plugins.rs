@@ -32,6 +32,64 @@ fn run(home: &Path, args: &[&str]) -> Result<Value, String> {
     Ok(serde_json::from_slice(&o.stdout).expect("json"))
 }
 
+#[test]
+fn a_plugin_is_begun_released_and_listed() {
+    let t = tempfile::tempdir().expect("tmp");
+    let (home, repo) = (t.path().join("home"), t.path().join("repo"));
+    let git = |args: &[&str]| {
+        let o = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(["-c", "user.name=a", "-c", "user.email=a@example.com"])
+            .args(args)
+            .output()
+            .expect("git");
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    };
+    std::fs::create_dir_all(&repo).expect("dir");
+    git(&["init", "--quiet"]);
+    let at = |p: &str| repo.join(p).to_str().expect("utf-8").to_owned();
+    for kind in ["view", "command", "theme"] {
+        let dir = at(&format!("plugins/{kind}"));
+        let m = run(&home, &["create", &dir, "--kind", kind, "--name", "Dusk"]).expect("create");
+        assert_eq!((&m["id"], &m["name"]), (&json!(kind), &json!("Dusk")));
+        run(&home, &["check", &dir]).expect("it is fine");
+        run(&home, &["create", &dir]).expect_err("something is there");
+    }
+    let theme = at("plugins/theme");
+    run(&home, &["release", &theme]).expect_err("nothing is committed");
+    git(&["add", "."]);
+    git(&["commit", "--quiet", "-m", "one"]);
+    let r = run(&home, &["release", &theme]).expect("release");
+    assert_eq!(r["source"]["folder"], "plugins/theme");
+    let added = run(&home, &["add", &theme, "--yes"]).expect("add");
+    assert_eq!(added["digest"], r["release"]["digest"], "the same files");
+
+    let file = at("director-catalog.json");
+    let list = |more: Value| {
+        let mut all = vec![json!({"id": "theme", "name": "Dusk", "source": r["source"],
+            "description": "Violet accents", "releases": [r["release"]]})];
+        all.extend(more.as_array().cloned().unwrap_or_default());
+        json!({"name": "Acme", "plugins": all}).to_string()
+    };
+    std::fs::write(&file, list(json!([]))).expect("write");
+    assert_eq!(run(&home, &["check", &at("")]).expect("fine")["plugins"], 1);
+    std::fs::write(&file, list(json!([{"id": "x"}]))).expect("write");
+    let e = run(&home, &["check", &file]).expect_err("a bad entry");
+    assert!(e.contains("x: "), "{e}");
+
+    let e = run(&home, &["catalog", "add", "http://x.example/a"]).expect_err("not encrypted");
+    assert!(e.contains("https://"), "{e}");
+    assert_eq!(run(&home, &["catalog"]).expect("none"), json!([]));
+    let e = run(&home, &["add", "dusk", "--yes"]).expect_err("nobody lists it");
+    assert!(e.contains("no catalog lists dusk"), "{e}");
+    assert_eq!(run(&home, &["update"]).expect("nothing"), json!([]));
+    assert_eq!(run(&home, &["newer"]).expect("newer")["newer"], "say");
+    let n = run(&home, &["newer", "install"]).expect("choose");
+    assert_eq!(n["newer"], "install");
+    assert_eq!(run(&home, &["find", "violet"]).expect("find"), json!([]));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_plugin_adds_a_view_that_can_do_nothing_by_itself() {
     let t = tempfile::tempdir().expect("tmp");

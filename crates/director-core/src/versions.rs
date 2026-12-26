@@ -164,7 +164,17 @@ pub async fn snapshot_state(state_dir: &Path) -> Result<StateSnapshot, VersionsE
             } else if meta.len() > MAX_STATE_FILE {
                 snap.skipped.push(rel);
             } else if name.ends_with(".db") {
-                match copy_db(&e.path(), &scratch).await {
+                let mut copied = copy_db(&e.path(), &scratch).await;
+                // Another program holds a new file for a moment now and then,
+                // such as a virus scanner. That must not cost the state.
+                for _ in 0..5 {
+                    if copied.is_ok() {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                    copied = copy_db(&e.path(), &scratch).await;
+                }
+                match copied {
                     Ok(b) => {
                         snap.files.insert(rel, b);
                     }

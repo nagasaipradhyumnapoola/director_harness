@@ -1007,3 +1007,46 @@ Format: context → decision → consequences. Status `accepted` unless noted. D
   - **Typing is guessed only where it is sure.** On another machine a letter is shown before the machine says it only at the end of a line that has already shown what was typed, on the normal screen, with a cursor. What is wrong goes away with the next answer. A line that shows nothing, such as one for a password, never begins to guess.
   - **Closing the window need not end the work.** On Windows Director stays in the tray. Linux may have none, and a window that cannot be found again is worse than a small one, so there it is minimized.
 - **Consequences:** A definition that is written in an unusual way is missed, and two things of one name are both shown. The pattern search on another machine uses the `grep` there; one without Perl's patterns takes them as its own kind.
+
+## ADR-094 At a limit another account goes on, and money that is left
+
+- **Date:** 2026-12-27. **Context:** an account could be chosen for the next start (ADR-044), but a chat whose plan had nothing left stopped, and going on elsewhere meant telling it all again.
+- **Decision:**
+  - **The limit is read from what the agent says.** A notice of at most two lines that has the words of Claude Code or Codex for it counts. Longer texts do not, since an agent may quote such a line. The time in the notice is used when there is one, otherwise the account is left alone for an hour.
+  - **The message is not lost.** It goes back to the front of the queue and the chat waits. If work had begun, the next account is asked to go on where it stopped, and not to do it all once more.
+  - **The new account is told, not given.** A conversation belongs to the account it was held with. The next one gets what was said in the chat, from Director's own record. The files of the agents are never read or copied from one account to the other.
+  - **Switching by itself is a choice, off at first.** Two plans of one person are theirs to use, but which account pays is the user's to say. Accounts that have nothing left are passed over, and when none is left the chat waits.
+  - **Signing in stays with the agent.** The app opens a terminal with the command in it, and Enter is the user's. Director sees neither the password nor the token.
+  - **Balances are asked for where a provider documents it.** DeepSeek, Moonshot and OpenRouter have an address for a key to ask what is left. Others have only pages behind a sign-in, or addresses that are not documented, and are left out. Nothing is asked in the background.
+- **Consequences:** A notice in other words is not recognised, and the chat then stops as before. Agents in a terminal and Director's own runs do not switch by themselves. What another account is told is the talk, not the output of every tool. Tested with stand-ins; no real account was used.
+
+## ADR-095 A pull request is judged in the app, and notes stay with a page
+
+- **Date:** 2026-12-27. **Context:** a pull request could be opened and merged, but reading and judging somebody else's meant the forge's page. Notes on a web page were gone when the view changed.
+- **Decision:**
+  - **A review is one act.** Comments on lines are gathered and sent together with the verdict, bound to the commit that was read. If the branch moved since, the forge decides what still fits; nothing is guessed here.
+  - **Approving needs no words, asking for changes does.** That is what GitHub asks for, and Director says it before anything is sent.
+  - **It goes through `gh` and `glab`.** Director holds no login of a forge.
+  - **Notes on a page belong to its tab.** They are kept by the server, so every window and an agent (`director browser notes`) see the same ones, and they go with the tab.
+  - **A drawing is a picture beside the notes.** It is put on a picture of the page in the app, and the page itself is never changed.
+- **Consequences:** Tested with stand-ins for `gh`; no review was sent to a real forge.
+
+## ADR-096 The app's choices are a text file too
+
+- **Date:** 2026-12-27. **Context:** choices were in the storage of the app's window. They could be neither kept with dotfiles nor shared between computers.
+- **Decision:**
+  - **`settings.json` in Director's home, one name a line,** with comments and trailing commas. A change replaces one value in the text and leaves all else as it is, so no comment is lost. The parser is small and our own: what is needed is where a value stands, which a reader of JSON does not tell.
+  - **Three sides are compared:** the file, this window, and what both said the last time. So a change on either side is followed, and the file wins where both changed.
+  - **The storage stays.** Every window reads it at once, and a file with a mistake, or none, takes nothing away. What could not be written is written later.
+  - **The server keeps the text, the app knows the names.** Accounts, keys, folders, commands and permissions have no name there, so a shared file cannot loosen what an agent may do.
+- **Consequences:** Custom terminal themes are not in the file, only the name of the chosen one. A change is seen within three seconds, not at once.
+
+## ADR-097 Plugins are found in catalogs, and a release is exact
+
+- **Date:** 2026-12-27. **Context:** a plugin was installed from an address one had to know, and its newer versions were found one by one.
+- **Decision:**
+  - **A catalog is a Git repository with one JSON file.** There is no service to run, and private ones use the Git access a computer has. None is there from the start: Director does not vouch for plugins it did not see.
+  - **A release is a commit and the digest of the files.** Who can write to a plugin's repository, but not to the catalog, changes nothing for those who install from it.
+  - **Newer versions are said, installed or ignored,** as the user chooses; the usual is to say so. One that wants to do more than the installed one always waits for the user, and one the user went back from is not offered again.
+  - **One bad entry hides only itself,** and is named. A catalog out of reach keeps the list it had.
+- **Consequences:** Whoever keeps a catalog is trusted with what it lists. Looking for news asks the hosts of the catalogs once a day.

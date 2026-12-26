@@ -8,6 +8,7 @@ use director_connect::forge::{Forge, Host, Method, stack};
 use director_connect::git::{Git, Side};
 use director_connect::issues::{Issues, Tracker};
 use director_connect::links::{self, Link};
+use director_connect::look::{OnLine, Verdict};
 use director_connect::{Programs, Trouble, TroubleKind};
 use director_core::{annotations, home, worktrees};
 use director_tools::Workspace;
@@ -29,6 +30,7 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/projects/{id}/pulls/current", get(current_pull))
         .route("/projects/{id}/pulls/places", get(pulls_by_place))
         .route("/projects/{id}/pulls/draft", post(draft_pull))
+        .route("/projects/{id}/pulls/{number}/look", get(pull_look))
         .route("/projects/{id}/pulls/{number}/{action}", post(pull_do))
         .route("/projects/{id}/boards", get(boards))
         .route("/projects/{id}/boards/{number}", get(board).post(move_card))
@@ -329,15 +331,26 @@ async fn draft_pull(
     Ok(Json(json!({ "title": title, "body": body })))
 }
 
+#[derive(Deserialize)]
+struct Pulls {
+    workspace: Option<String>,
+    /// Then those the service finds, open or not.
+    search: Option<String>,
+}
+
 async fn pulls(
     State(s): State<AppState>,
     UrlPath(id): UrlPath<String>,
-    Query(q): Query<At>,
+    Query(q): Query<Pulls>,
 ) -> ApiResult {
     let p = project(&s, &id)?;
     let repo = folder(&s, &p, q.workspace.as_deref()).await?;
     let programs = Programs::on_path();
     let forge = Forge::of(&programs, &repo, None).await?;
+    if let Some(q) = q.search.filter(|q| !q.trim().is_empty()) {
+        let found = forge.search(&q).await?;
+        return Ok(Json(json!({ "stack": [], "pulls": found })));
+    }
     let all = forge.pulls().await?;
     let branch = Git {
         programs: &programs,
@@ -422,9 +435,32 @@ async fn open_pull(
     Ok(Json(json!(made)))
 }
 
+/// One with its files and their changes, to look through.
+async fn pull_look(
+    State(s): State<AppState>,
+    UrlPath((id, number)): UrlPath<(String, u64)>,
+) -> ApiResult {
+    let p = project(&s, &id)?;
+    let programs = Programs::on_path();
+    let f = Forge::of(&programs, &p.repo, None).await?;
+    Ok(Json(json!(f.look(number).await?)))
+}
+
 #[derive(Deserialize, Default)]
 struct PullDo {
     base: Option<String>,
+    /// Of a review: what it says, of which commit, and of which lines.
+    verdict: Option<Verdict>,
+    #[serde(default)]
+    body: String,
+    #[serde(default)]
+    commit: String,
+    #[serde(default)]
+    lines: Vec<OnLine>,
+    /// A file the user has viewed, or not.
+    path: Option<String>,
+    #[serde(default)]
+    on: bool,
     method: Option<String>,
     #[serde(default)]
     when_ready: bool,
@@ -445,6 +481,16 @@ async fn pull_do(
             f.merge(number, m, b.when_ready).await?;
         }
         "hold" => f.hold(number).await?,
+        "review" => {
+            let v = b.verdict.ok_or_else(|| ApiError::bad("give `verdict`"))?;
+            f.review(number, &b.commit, v, &b.body, &b.lines).await?;
+            return Ok(Json(json!({})));
+        }
+        "viewed" => {
+            let path = b.path.ok_or_else(|| ApiError::bad("give `path`"))?;
+            f.viewed(number, &path, b.on).await?;
+            return Ok(Json(json!({})));
+        }
         "retarget" => {
             let base = b.base.ok_or_else(|| ApiError::bad("give `base`"))?;
             f.retarget(number, &base).await?;

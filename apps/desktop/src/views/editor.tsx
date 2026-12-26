@@ -70,6 +70,13 @@ const habits = {
   },
 };
 
+// Chosen in another window, or in the settings file.
+window.addEventListener("storage", (e) => {
+  if (e.key !== HABITS_KEY) return;
+  habits.now = readHabits(localStorage.getItem(HABITS_KEY));
+  for (const f of habits.all) f();
+});
+
 /** How many views show a file. */
 const inUse = new Map<string, number>();
 const drop = (key: string) => {

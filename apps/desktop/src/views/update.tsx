@@ -1,5 +1,6 @@
 import { ArrowDownToLine } from "lucide-react";
 import { useEffect, useState } from "react";
+import { useChosenElsewhere } from "@/lib/hooks";
 import { Segments } from "@/components/form";
 import { PixelGlyph } from "@/components/glyph";
 import { Button } from "@/components/ui/button";
@@ -8,6 +9,7 @@ import type { Client } from "@/lib/api";
 import { inApp, openPage } from "@/lib/app";
 import {
   type Choice,
+  CHOICE,
   choiceNow,
   choose,
   installUpdate,
@@ -96,6 +98,7 @@ export function UpdateDialog({ client }: { client: Client }) {
 export function UpdatesSetting() {
   const { look, busy, error } = useUpdate();
   const [choice, setChoice] = useState<Choice>(choiceNow);
+  useChosenElsewhere(CHOICE, () => setChoice(choiceNow()));
   if (!inApp)
     return (
       <p className="text-[12px] text-text-3">

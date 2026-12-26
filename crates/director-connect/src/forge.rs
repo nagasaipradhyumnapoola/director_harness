@@ -258,7 +258,7 @@ fn github_pull(v: &Value) -> Pull {
     }
 }
 
-fn gitlab_pull(v: &Value) -> Pull {
+pub(crate) fn gitlab_pull(v: &Value) -> Pull {
     let state = match v["state"].as_str() {
         Some("opened") => "open",
         Some(s) => s,
@@ -378,14 +378,14 @@ impl<'a> Forge<'a> {
         })
     }
 
-    fn which(&self) -> Which {
+    pub(crate) fn which(&self) -> Which {
         match self.host {
             Host::GitHub => Which::Gh,
             Host::GitLab => Which::Glab,
         }
     }
 
-    async fn ask(&self, args: &[&str], input: Option<&str>) -> Result<String, Trouble> {
+    pub(crate) async fn ask(&self, args: &[&str], input: Option<&str>) -> Result<String, Trouble> {
         let r = run(self.programs, self.which(), self.repo, args, input, LIMIT).await?;
         if r.ok {
             return Ok(r.text());
@@ -408,7 +408,15 @@ impl<'a> Forge<'a> {
     }
 
     async fn json(&self, args: &[&str]) -> Result<Value, Trouble> {
-        let out = self.ask(args, None).await?;
+        self.answer(args, None).await
+    }
+
+    pub(crate) async fn answer(
+        &self,
+        args: &[&str],
+        input: Option<&str>,
+    ) -> Result<Value, Trouble> {
+        let out = self.ask(args, input).await?;
         serde_json::from_str(out.trim()).map_err(|e| {
             Trouble::other(
                 self.which().name(),
@@ -500,25 +508,37 @@ impl<'a> Forge<'a> {
 
     /// The open ones.
     pub async fn pulls(&self) -> Result<Vec<Pull>, Trouble> {
-        self.list(false).await
+        self.list(&[]).await
+    }
+
+    /// Those the service finds for `query`, open or not.
+    pub async fn search(&self, query: &str) -> Result<Vec<Pull>, Trouble> {
+        let q = query.trim();
+        if let Ok(n) = number(q) {
+            return Ok(vec![self.pull(Some(&n)).await?]);
+        }
+        self.list(&[self.all(), &format!("--search={q}")]).await
+    }
+
+    /// Also what is merged or closed.
+    fn all(&self) -> &'static str {
+        match self.host {
+            Host::GitHub => "--state=all",
+            Host::GitLab => "--all",
+        }
     }
 
     /// The newest ones, also those that are merged or closed.
     pub async fn latest(&self) -> Result<Vec<Pull>, Trouble> {
-        self.list(true).await
+        self.list(&[self.all()]).await
     }
 
-    async fn list(&self, all: bool) -> Result<Vec<Pull>, Trouble> {
+    async fn list(&self, more: &[&str]) -> Result<Vec<Pull>, Trouble> {
         let mut args = match self.host {
             Host::GitHub => vec!["pr", "list", "--limit", "100", "--json", LIST_FIELDS],
             Host::GitLab => vec!["mr", "list", "--per-page", "100", "--output", "json"],
         };
-        if all {
-            args.push(match self.host {
-                Host::GitHub => "--state=all",
-                Host::GitLab => "--all",
-            });
-        }
+        args.extend(more);
         let v = self.json(&args).await?;
         let read = match self.host {
             Host::GitHub => github_pull,
@@ -646,17 +666,21 @@ impl<'a> Forge<'a> {
         .map(drop)
     }
 
-    pub async fn issues(&self) -> Result<Vec<Issue>, Trouble> {
-        let v = match self.host {
-            Host::GitHub => {
-                self.json(&["issue", "list", "--limit", "100", "--json", ISSUE_FIELDS])
-                    .await?
-            }
-            Host::GitLab => {
-                self.json(&["issue", "list", "--per-page", "100", "--output", "json"])
-                    .await?
-            }
+    /// The open ones; with `query`, those the service finds, closed ones
+    /// too.
+    pub async fn issues(&self, query: Option<&str>) -> Result<Vec<Issue>, Trouble> {
+        if let Some(n) = query.and_then(|q| number(q).ok()) {
+            return Ok(vec![self.issue(&n).await?]);
+        }
+        let mut args = match self.host {
+            Host::GitHub => vec!["issue", "list", "--limit", "100", "--json", ISSUE_FIELDS],
+            Host::GitLab => vec!["issue", "list", "--per-page", "100", "--output", "json"],
         };
+        let search = query.map(|q| format!("--search={q}"));
+        if let Some(s) = &search {
+            args.extend([self.all(), s]);
+        }
+        let v = self.json(&args).await?;
         let read = match self.host {
             Host::GitHub => github_issue,
             Host::GitLab => gitlab_issue,
@@ -862,7 +886,7 @@ impl<'a> Forge<'a> {
         self.ask(&args, None).await.map(drop)
     }
 
-    fn only_github(&self, what: &str) -> Result<(), Trouble> {
+    pub(crate) fn only_github(&self, what: &str) -> Result<(), Trouble> {
         if self.host == Host::GitHub {
             Ok(())
         } else {

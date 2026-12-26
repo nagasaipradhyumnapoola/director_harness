@@ -57,12 +57,20 @@ enum Action {
     #[command(visible_alias = "read")]
     Snapshot {
         /// Only links, buttons and fields.
-        #[arg(long)]
+        #[arg(long, visible_alias = "interactive")]
         usable: bool,
         /// Only what is new since the last time.
-        #[arg(long, conflicts_with = "usable")]
+        #[arg(long, conflicts_with_all = ["usable", "of", "depth"])]
         delta: bool,
+        /// Only this part of the page: a name such as e12, or a CSS selector.
+        #[arg(long, visible_alias = "selector", value_name = "PART")]
+        of: Option<String>,
+        /// Only so many levels deep.
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+        depth: Option<u32>,
     },
+    /// What the user noted on the page and has not sent yet.
+    Notes,
     /// Clicks what a snapshot named, or the first that a CSS selector finds.
     Click {
         what: String,
@@ -190,9 +198,15 @@ fn act(a: &Action) -> Result<Value> {
         Action::Forward => json!({"do": "forward"}),
         Action::Reload { hard } => json!({"do": "reload", "hard": hard}),
         Action::Close => json!({"do": "close"}),
-        Action::Snapshot { usable, delta } => {
-            json!({"do": "snapshot", "usable": usable, "delta": delta})
+        Action::Snapshot {
+            usable,
+            delta,
+            of,
+            depth,
+        } => {
+            json!({"do": "snapshot", "usable": usable, "delta": delta, "of": of, "depth": depth})
         }
+        Action::Notes => json!({"do": "notes"}),
         Action::Click { what, how } => json!({"do": "click", "what": what, "how": match how {
             How::Left => "left",
             How::Right => "right",
@@ -388,6 +402,21 @@ fn words(a: &Action, v: &Value) -> String {
                 x => writeln!(out, "{x}"),
             };
         }
+        Action::Notes => {
+            let notes = v["notes"].as_array().unwrap_or(&empty);
+            if notes.is_empty() {
+                out.push_str("Nothing is noted here.\n");
+            }
+            for (i, n) in notes.iter().enumerate() {
+                let p = &n["picked"];
+                let _ = writeln!(out, "{}. {}", i + 1, text(n, "text"));
+                let _ = writeln!(out, "   <{}> at {}", text(p, "tag"), text(p, "selector"));
+                if let Some(s) = p["source"].as_str() {
+                    let _ = writeln!(out, "   Source: {s}");
+                }
+                let _ = writeln!(out, "   On {}", text(p, "url"));
+            }
+        }
         Action::Close => out.push_str("Closed.\n"),
         _ => {
             let _ = writeln!(out, "Done. The page is {}", text(v, "url"));
@@ -434,6 +463,11 @@ mod tests {
         );
         assert!(parsed(&["size", "big"]).is_err());
         assert_eq!(parsed(&["read", "--delta"]).unwrap()["delta"], true);
+        let part = parsed(&["read", "--selector", "#cart", "--depth", "2"]).unwrap();
+        assert_eq!((&part["of"], &part["depth"]), (&json!("#cart"), &json!(2)));
+        assert!(parsed(&["read", "--delta", "--of", "e1"]).is_err());
+        assert!(parsed(&["read", "--depth", "0"]).is_err());
+        assert_eq!(parsed(&["read", "--interactive"]).unwrap()["usable"], true);
     }
 
     #[test]
@@ -441,6 +475,8 @@ mod tests {
         let a = Action::Snapshot {
             usable: false,
             delta: false,
+            of: None,
+            depth: None,
         };
         let v = json!({"url": "http://x", "title": "T", "question": {"kind": "confirm", "text": "Sure?"},
                        "failed": null, "lines": ["- button \"Go\" [e1]"]});

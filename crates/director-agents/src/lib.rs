@@ -9,6 +9,7 @@ pub mod choices;
 pub mod detect;
 mod gemini;
 pub mod headless;
+pub mod limited;
 pub mod login;
 pub mod mcp;
 pub mod mcp_from;

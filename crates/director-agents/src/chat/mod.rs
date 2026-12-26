@@ -31,6 +31,7 @@ pub use talk::{
     Setting, Status, Step, Talk,
 };
 
+use crate::limited::Limited;
 use crate::mcp::McpServer;
 use crate::settings::Mode;
 use crate::{AgentPermissions, acp};
@@ -221,6 +222,7 @@ impl Chat {
             }
             let mut m = m;
             m.id = t.id();
+            m.again = false;
             if now {
                 t.queue.insert(0, m);
                 n.steer = t.head.status == Status::Working;
@@ -311,6 +313,59 @@ impl Chat {
             n.begin = true;
         });
         self.todo.notify_one();
+    }
+
+    /// Goes on as another of the user's accounts, `name` to them. The
+    /// agent has no record of the conversation there, so it is told.
+    pub async fn go_as(
+        &self,
+        account: Option<(String, PathBuf)>,
+        name: &str,
+    ) -> Result<(), String> {
+        let ready = self.with(|t, _| {
+            let ok = !t.head.status.is_busy();
+            if ok {
+                t.head.status = Status::Asleep;
+            }
+            ok
+        });
+        if !ready {
+            return Err("it is at work: stop it first".into());
+        }
+        self.end().await;
+        self.with(|t, _| {
+            t.head.about.account = account;
+            t.head.session = None;
+            t.from = None;
+            t.retell = !t.entries.is_empty();
+            t.head.limited = None;
+            t.head.logins.clear();
+            t.head.problem = None;
+            t.notice(format!("It goes on as {name}"), false);
+        });
+        self.go_on();
+        Ok(())
+    }
+
+    /// Whether it goes on by itself once its account begins anew.
+    pub fn at_new_limit(&self, goes_on: bool) -> Result<(), String> {
+        self.with(|t, _| {
+            let l = t.head.limited.as_mut().ok_or("it is at no limit")?;
+            if goes_on && l.until.is_none() {
+                return Err("nobody said when its limit begins anew".into());
+            }
+            l.goes_on = goes_on;
+            Ok(())
+        })
+    }
+
+    /// Notes when its limit ends, once that is known.
+    pub fn limit_ends(&self, until: Option<u64>) {
+        self.with(|t, _| {
+            if let Some(l) = &mut t.head.limited {
+                l.until = l.until.or(until);
+            }
+        });
     }
 
     /// Signs in the way the user chose.
@@ -860,9 +915,13 @@ impl Chat {
         let chosen = self.with(|t, _| {
             if let Some(why) = lost {
                 t.notice(
-                    format!("It does not remember what was said before this ({why})"),
+                    format!(
+                        "It does not remember what was said before this ({why}). It is told with \
+                         the next message, as far as that fits."
+                    ),
                     true,
                 );
+                t.retell = true;
             } else if (earlier.is_some() || from.is_some()) && t.entries.is_empty() {
                 let text = "It goes on from before, and remembers what was said. It does not say it again here.";
                 t.notice(text, false);
@@ -902,15 +961,19 @@ impl Chat {
                 return None;
             }
             let m = t.queue.remove(0);
+            let said = (l.bridged || t.retell).then(|| t.told(bridge::SAID));
             let also = l.bridged.then(|| {
                 json!({"director": {"permissions": t.head.about.permissions,
-                                    "said": t.told(bridge::SAID)}})
+                                    "said": said, "retell": t.retell}})
             });
-            t.push(Entry::User {
-                text: m.text.clone(),
-                files: m.files.clone(),
-                images: m.images.len(),
-            });
+            let before = said.filter(|_| t.retell && !l.bridged);
+            if !m.again {
+                t.push(Entry::User {
+                    text: m.text.clone(),
+                    files: m.files.clone(),
+                    images: m.images.len(),
+                });
+            }
             if t.head.title.is_none() {
                 let first = m.text.lines().find(|l| !l.trim().is_empty());
                 t.head.title = first.map(|l| cut(l.trim(), 80).into_owned());
@@ -919,15 +982,17 @@ impl Chat {
             t.head.done_at = None;
             t.head.stopping = false;
             t.head.problem = None;
+            t.head.limited = None;
             t.head.plan.clear();
             n.steer = false;
-            Some((l, m, also))
+            Some((l, m, also, before))
         });
-        let Some((l, m, also)) = next else {
+        let Some((l, m, also, before)) = next else {
             return self.rest_status();
         };
         let folder = self.state().talk.head.about.folder.clone();
-        let mut prompt = vec![json!({"type": "text", "text": m.text})];
+        let text = before.map_or_else(|| m.text.clone(), |b| bridge::after(&b, &m.text));
+        let mut prompt = vec![json!({"type": "text", "text": text})];
         prompt.extend(m.files.iter().map(
             |f| json!({"type": "resource_link", "name": f, "uri": file_uri(&folder.join(f))}),
         ));
@@ -951,6 +1016,9 @@ impl Chat {
             let stopped = std::mem::take(&mut t.head.stopping);
             let steer = std::mem::take(&mut n.steer);
             let mut pause = false;
+            let fault = r.as_ref().err().map(|f| f.message.as_str());
+            let limit = t.limit(fault).filter(|_| !stopped);
+            t.retell &= r.is_err() || limit.is_some();
             match &r {
                 Ok(v) => match v["stopReason"].as_str().unwrap_or("end_turn") {
                     "end_turn" => {}
@@ -973,9 +1041,29 @@ impl Chat {
                     pause = true;
                 }
                 Err(f) => {
-                    t.notice(format!("It failed: {}", f.message), true);
+                    let why = crate::limited::plain(&f.message);
+                    t.notice(format!("It failed: {why}"), true);
                     pause = true;
                 }
+            }
+            if let Some(until) = limit {
+                // It goes on from here, as this account or as another one.
+                let mut again = if t.began() {
+                    Message {
+                        text: "Go on where you stopped.".into(),
+                        ..Message::default()
+                    }
+                } else {
+                    Message { again: true, ..m }
+                };
+                again.id = t.id();
+                t.queue.insert(0, again);
+                t.head.limited = Some(Limited {
+                    at: seconds(),
+                    until,
+                    goes_on: false,
+                });
+                pause = true;
             }
             t.head.paused = pause && !t.queue.is_empty();
             // The user knows that it stopped.

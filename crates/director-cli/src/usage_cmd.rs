@@ -19,6 +19,10 @@ pub struct UsageArgs {
     /// How far to look back, today included.
     #[arg(long, default_value_t = 30, value_parser = clap::value_parser!(u64).range(1..=366))]
     days: u64,
+    /// Ask DeepSeek, Moonshot and OpenRouter what is left on your account,
+    /// each with the key you gave for it.
+    #[arg(long)]
+    balances: bool,
     #[arg(long)]
     json: bool,
 }
@@ -48,8 +52,40 @@ struct Sum {
     cost: Option<f64>,
 }
 
-pub fn run(a: &UsageArgs) -> Result<()> {
+async fn balances(home: &std::path::Path, json: bool) -> Result<()> {
+    use director_providers::{accounts::Accounts, balance, keys};
+    let accounts = Accounts::load(home).map_err(anyhow::Error::msg)?;
+    let all = balance::all(&accounts, keys::default_store().as_ref()).await;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&all)?);
+        return Ok(());
+    }
+    if all.is_empty() {
+        say!("no key for {}", balance::ASKED.join(", "));
+    }
+    for b in all {
+        let who = b.account.map_or_else(String::new, |a| format!(" ({a})"));
+        let left: Vec<String> = b
+            .left
+            .iter()
+            .map(|m| format!("{:.2} {}", m.amount, m.currency))
+            .collect();
+        let said = match (b.problem, left.is_empty()) {
+            (Some(p), _) => p,
+            (None, true) => "this key has no limit of its own".into(),
+            (None, false) if b.of_key => format!("{} left for this key", left.join(", ")),
+            (None, false) => format!("{} left", left.join(", ")),
+        };
+        say!("{}{who}: {said}", b.name);
+    }
+    Ok(())
+}
+
+pub async fn run(a: &UsageArgs) -> Result<()> {
     let home = director_core::home::director_home().context("no home folder")?;
+    if a.balances {
+        return balances(&home, a.json).await;
+    }
     let r = director_server::usage::report(&home, a.days).map_err(anyhow::Error::msg)?;
     if a.json {
         println!("{}", serde_json::to_string_pretty(&r)?);

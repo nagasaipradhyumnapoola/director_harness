@@ -15,6 +15,7 @@ use director_agents::chat::{
     About, Chat, Head, Image, Launch, Launcher, Message, Reply, Status, Talk, Way, seconds, speaks,
     talks, way,
 };
+use director_agents::limited;
 use director_agents::mcp::To;
 use director_agents::settings::{self, Mode};
 use director_agents::{AgentSpec, find};
@@ -42,6 +43,7 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/projects/{id}/chats/install", post(install))
         .route("/projects/{id}/chats/past", get(past).post(go_on))
         .route("/projects/{id}/chats/{chat}", post(act).layer(limit))
+        .route("/projects/{id}/chats/{chat}/accounts", get(accounts))
         .route("/projects/{id}/chats/{chat}/files", get(files))
         .route("/projects/{id}/chats/{chat}/attach", get(attach))
         .route("/projects/{id}/chats/{chat}/terminal", post(to_terminal))
@@ -143,18 +145,101 @@ async fn keeper(s: std::sync::Weak<Inner>, c: std::sync::Weak<Chat>) {
     let Some(mut seen) = c.upgrade().map(|c| c.watch()) else {
         return;
     };
+    let limit_of = |c: &Chat| c.head().limited.map(|l| l.at);
+    let mut limit = c.upgrade().and_then(|c| limit_of(&c));
     while seen.changed().await.is_ok() {
         tokio::time::sleep(WRITE).await;
         seen.borrow_and_update();
         let (Some(s), Some(c)) = (s.upgrade().map(AppState), c.upgrade()) else {
             return;
         };
+        // What comes after this is a change that is heard of again.
+        let now = limit_of(&c);
+        if now.is_some() && now != limit {
+            at_limit(&s, &c).await;
+        }
+        limit = now;
         let written = tokio::task::spawn_blocking(move || {
             if let Err(e) = write(&s, &c) {
                 support::log(&s.0.home, &format!("a chat was not written: {e}"));
             }
         });
         let _ = written.await;
+    }
+}
+
+/// The name of the account a chat runs as; nothing for the usual sign-in.
+fn runs_as(s: &AppState, a: &About) -> Option<String> {
+    let (_, dir) = a.account.as_ref()?;
+    let own = s.0.home.join("accounts").join(&a.agent);
+    let name = dir.strip_prefix(own).ok()?.to_str()?;
+    Some(name.to_owned())
+}
+
+/// The accounts a chat could go on as.
+async fn others(s: &AppState, a: &About) -> (Vec<Option<String>>, Option<u64>) {
+    let (home, agent, than) = (s.0.home.clone(), a.agent.clone(), runs_as(s, a));
+    let look = move || {
+        let known = choices::limits(&home);
+        let (than, now) = (than.as_deref(), seconds());
+        (
+            limited::others(&home, &known, &agent, than, now),
+            limited::ends(&known, &agent, than, now),
+        )
+    };
+    tokio::task::spawn_blocking(look).await.unwrap_or_default()
+}
+
+/// A chat stopped because its account has nothing left: notes that, and has
+/// it go on as the next account when the user wants that.
+async fn at_limit(s: &AppState, c: &Chat) {
+    let a = c.head().about;
+    let (free, ends) = others(s, &a).await;
+    c.limit_ends(ends);
+    note_limit(s, &c.head());
+    let switch = settings::load(&s.0.home)
+        .is_ok_and(|all| all.get(&a.agent).is_some_and(|x| x.switch_at_limit));
+    if let (true, Some(next)) = (switch, free.into_iter().next())
+        && let Err(e) = go_as(s, c, next).await
+    {
+        support::log(
+            &s.0.home,
+            &format!("a chat did not switch accounts: {}", e.1),
+        );
+    }
+}
+
+/// Notes that the account of a chat has nothing left, when it stopped at that.
+fn note_limit(s: &AppState, h: &Head) {
+    let Some(l) = &h.limited else { return };
+    let (a, account) = (&h.about, runs_as(s, &h.about));
+    let noted = limited::note(&s.0.home, &a.agent, account.as_deref(), l.until, seconds());
+    if let Err(e) = noted {
+        support::log(&s.0.home, &format!("a limit was not noted: {e}"));
+    }
+}
+
+/// Has a chat go on as this account, and what starts from now on as well.
+async fn go_as(s: &AppState, c: &Chat, account: Option<String>) -> Result<(), ApiError> {
+    let h = c.head();
+    let id = h.about.agent.clone();
+    choices::there(s, agent(&id, false)?, account.as_deref())?;
+    let env = settings::env_as(&s.0.home, &id, account.as_deref()).map_err(ApiError::bad)?;
+    let env = env.into_iter().next().map(|(k, d)| (k, d.into()));
+    let name = account.as_deref().unwrap_or("its usual account");
+    // Whoever is quick was here before `at_limit`.
+    note_limit(s, &h);
+    c.go_as(env, name).await.map_err(ApiError::bad)?;
+    choices::change(s, &id, |x| x.account = account)
+}
+
+/// Has those go on whose account began anew, if the user wanted that.
+pub(super) fn anew(s: &AppState) {
+    for c in all(s) {
+        let over = |l: &limited::Limited| l.goes_on && l.until.is_some_and(|t| t <= seconds());
+        if c.head().limited.as_ref().is_some_and(over) {
+            c.go_on();
+        }
     }
 }
 
@@ -652,8 +737,35 @@ enum Act {
     Rename {
         title: String,
     },
+    /// Go on as another account; nothing is the agent's usual sign-in.
+    Account {
+        account: Option<String>,
+        /// And from now on without being asked.
+        #[serde(default)]
+        always: bool,
+    },
+    /// Go on by itself once its limit begins anew, or not.
+    AtNewLimit {
+        on: bool,
+    },
     Fork,
     Close,
+}
+
+/// The accounts it could go on as, those with something left; the one it runs
+/// as; and whether it would switch by itself.
+async fn accounts(
+    State(s): State<AppState>,
+    UrlPath((id, chat)): UrlPath<(String, String)>,
+) -> ApiResult {
+    let a = one(&s, &id, &chat)?.head().about;
+    let (free, _) = others(&s, &a).await;
+    let all = settings::load(&s.0.home).map_err(ApiError::bad)?;
+    Ok(Json(json!({
+        "now": runs_as(&s, &a),
+        "others": free,
+        "switch": all.get(&a.agent).is_some_and(|x| x.switch_at_limit),
+    })))
 }
 
 /// Whether the message can go to the agent as it is.
@@ -740,6 +852,14 @@ async fn act(
             c.rename(&title);
             Ok(())
         }
+        Act::Account { account, always } => {
+            go_as(&s, &c, account).await?;
+            if always {
+                choices::change(&s, &c.head().about.agent, |x| x.switch_at_limit = true)?;
+            }
+            Ok(())
+        }
+        Act::AtNewLimit { on } => c.at_new_limit(on),
         Act::Fork => {
             let about = About {
                 id: new_id()?,

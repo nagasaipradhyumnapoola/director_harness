@@ -19,7 +19,7 @@ export const NAMES: Record<string, string> = {
   de: "Deutsch",
 };
 
-const KEY = "director.language";
+export const KEY = "director.language";
 const files = import.meta.glob<Record<string, string>>("../languages/*.json", { import: "default" });
 let words: Record<string, string> = {};
 let tag = "en";

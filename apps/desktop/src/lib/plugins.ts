@@ -21,7 +21,35 @@ export type Manifest = {
   themes: string[];
   may: May[];
 };
-export type Origin = { from: string; commit?: string; digest: string };
+export type Origin = { from: string; commit?: string; catalog?: string; digest: string };
+/** A plugin as a catalog lists it: a Git repository of somebody's choice. */
+export type Listed = {
+  id: string;
+  name: string;
+  description: string;
+  publisher: string;
+  categories: string[];
+  source: { url?: string; folder?: string };
+  releases: { version: string; commit: string; digest: string }[];
+};
+export type Catalog = {
+  url: string;
+  at: string;
+  name: string;
+  commit: string;
+  /** When it was read last, in seconds since 1970. */
+  read: number;
+  failed?: string;
+  plugins: Listed[];
+  /** Entries that cannot be used, and why. */
+  skipped: string[];
+};
+export type Newer = "off" | "say" | "install";
+export type Catalogs = {
+  catalogs: Catalog[];
+  updates: { id: string; name: string; now: string; next: string; catalog: string }[];
+  newer: Newer;
+};
 export type Plugin = Origin & {
   id: string;
   on: boolean;
@@ -39,6 +67,22 @@ export const MAY: Record<May, string> = {
   files: "Read the project's files",
   agents: "See the project's agents and their tasks",
 };
+
+/** What the catalogs list that fits the words, each plugin once: the first
+ *  catalog that lists it is where it is installed from. */
+export function found(catalogs: Catalog[], words: string, only: string): { plugin: Listed; catalog: Catalog }[] {
+  const all = words.toLowerCase().split(/\s+/).filter(Boolean);
+  const seen = new Set<string>();
+  return catalogs.flatMap((catalog) =>
+    catalog.plugins.flatMap((plugin) => {
+      if (seen.has(plugin.id)) return [];
+      if (only && catalog.url !== only) return [];
+      seen.add(plugin.id);
+      const text = [plugin.id, plugin.name, plugin.description, plugin.publisher, ...plugin.categories].join(" ").toLowerCase();
+      return all.every((w) => text.includes(w)) ? [{ plugin, catalog }] : [];
+    }),
+  );
+}
 
 let all: Plugin[] = [];
 const heard = new Set<() => void>();

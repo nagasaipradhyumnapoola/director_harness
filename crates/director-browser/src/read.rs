@@ -97,8 +97,20 @@ fn words(v: &Value) -> String {
     }
 }
 
-/// The page as lines. With `usable`, only what can be used.
-pub fn lines(tree: &Value, names: &mut Names, usable: bool) -> Vec<String> {
+/// What of a page is told.
+#[derive(Clone, Debug, Default)]
+pub struct Part {
+    /// Only what can be used.
+    pub usable: bool,
+    /// Only so many levels deep.
+    pub depth: Option<usize>,
+    /// Only what is in these nodes of the document.
+    pub within: Option<HashSet<i64>>,
+}
+
+/// The page as lines, or the part of it that is asked for.
+pub fn lines(tree: &Value, names: &mut Names, part: &Part) -> Vec<String> {
+    let usable = part.usable;
     let empty = Vec::new();
     let nodes = tree["nodes"].as_array().unwrap_or(&empty);
     let by_id: HashMap<&str, &Value> = nodes
@@ -108,9 +120,20 @@ pub fn lines(tree: &Value, names: &mut Names, usable: bool) -> Vec<String> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     // By hand and not by recursion: a page can be nested as deep as it likes.
+    let inside = |n: &Value| {
+        let id = n["backendDOMNodeId"].as_i64();
+        part.within
+            .as_ref()
+            .is_none_or(|w| id.is_some_and(|i| w.contains(&i)))
+    };
+    let first = |n: &Value| match n["parentId"].as_str().and_then(|p| by_id.get(p)) {
+        Some(p) if part.within.is_some() => inside(n) && !inside(p),
+        Some(_) => false,
+        None => inside(n),
+    };
     let mut todo: Vec<(&Value, usize, String)> = nodes
         .iter()
-        .filter(|n| n["parentId"].is_null())
+        .filter(|n| first(n))
         .rev()
         .map(|n| (n, 0, String::new()))
         .collect();
@@ -138,6 +161,9 @@ pub fn lines(tree: &Value, names: &mut Names, usable: bool) -> Vec<String> {
         if show {
             out.push(line(n, role, &name, can, depth, names));
             inner += 1;
+        }
+        if part.depth.is_some_and(|d| inner >= d) {
+            continue;
         }
         let above = if show { name } else { above };
         for c in n["childIds"].as_array().unwrap_or(&empty).iter().rev() {
@@ -265,7 +291,7 @@ mod tests {
     fn a_page_is_told_with_names_for_what_can_be_used() {
         let mut names = Names::default();
         assert_eq!(
-            lines(&shop(), &mut names, false),
+            lines(&shop(), &mut names, &Part::default()),
             [
                 "- page \"Shop\"",
                 "  - button \"Pay now\" [e1]",
@@ -277,18 +303,48 @@ mod tests {
         assert_eq!(names.node("e1"), Some(3));
         assert_eq!(names.node("e9"), None);
         assert_eq!(names.node("3"), None);
-        assert_eq!(lines(&shop(), &mut names, true).len(), 2);
+        let usable = Part {
+            usable: true,
+            ..Part::default()
+        };
+        assert_eq!(lines(&shop(), &mut names, &usable).len(), 2);
+    }
+
+    #[test]
+    fn a_part_of_a_page_is_told_alone() {
+        let told = |part: Part| lines(&shop(), &mut Names::default(), &part);
+        assert_eq!(
+            told(Part {
+                depth: Some(1),
+                ..Part::default()
+            }),
+            ["- page \"Shop\""]
+        );
+        assert_eq!(
+            told(Part {
+                within: Some(HashSet::from([3, 4])),
+                ..Part::default()
+            }),
+            ["- button \"Pay now\" [e1]"]
+        );
+        assert!(
+            told(Part {
+                within: Some(HashSet::new()),
+                ..Part::default()
+            })
+            .is_empty()
+        );
     }
 
     #[test]
     fn a_name_never_leads_to_another_thing() {
         let mut names = Names::default();
-        lines(&shop(), &mut names, false);
-        lines(&shop(), &mut names, false);
+        lines(&shop(), &mut names, &Part::default());
+        lines(&shop(), &mut names, &Part::default());
         assert_eq!(names.node("e1"), Some(3), "the same page, the same names");
         names.clear();
         assert_eq!(names.node("e1"), None);
-        lines(&shop(), &mut names, false);
+        lines(&shop(), &mut names, &Part::default());
         assert_eq!(names.node("e1"), None, "not given out twice");
         assert_eq!(names.node("e3"), Some(3));
     }
@@ -299,7 +355,7 @@ mod tests {
             node("1", None, "RootWebArea", "Loop", &["2"]),
             node("2", Some("1"), "link", "Round", &["1", "2"]),
         ]});
-        assert_eq!(lines(&t, &mut Names::default(), false).len(), 2);
+        assert_eq!(lines(&t, &mut Names::default(), &Part::default()).len(), 2);
     }
 
     #[test]
@@ -308,7 +364,11 @@ mod tests {
         let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
         let mut nodes = vec![node("1", None, "RootWebArea", "Long", &ids)];
         nodes.extend(ids.iter().map(|i| node(i, Some("1"), "link", i, &[])));
-        let l = lines(&json!({ "nodes": nodes }), &mut Names::default(), false);
+        let l = lines(
+            &json!({ "nodes": nodes }),
+            &mut Names::default(),
+            &Part::default(),
+        );
         assert_eq!(l.len(), LINES + 1);
         assert!(l.last().expect("last").contains("goes on"));
     }

@@ -25,7 +25,7 @@ fn main() {
         _ => {}
     }
     if args.iter().any(|a| a == "--list") {
-        println!("chat_for: test\n\n3 tests, 0 benchmarks");
+        println!("chat_for: test\n\n4 tests, 0 benchmarks");
         return;
     }
     tokio::runtime::Runtime::new()
@@ -35,9 +35,10 @@ fn main() {
                 claude_asks_works_and_moves_to_its_terminal(),
                 claude_plans_stops_and_branches_off(),
                 codex_and_aider_talk_too(),
+                claude_goes_on_as_another_account_at_a_limit(),
             )
         });
-    println!("\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out");
+    println!("\ntest result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out");
 }
 
 fn say(v: &Value) {
@@ -82,6 +83,17 @@ fn claude(args: &[String]) {
     if prompt.contains("signed out") {
         say(
             &json!({"type": "result", "is_error": true, "result": "Not logged in · Please run /login"}),
+        );
+        std::process::exit(1);
+    }
+    // How much of its plan the account has left.
+    let account = std::env::var("CLAUDE_CONFIG_DIR").unwrap_or_default();
+    let has = |job: &str, enough: &[&str]| {
+        !prompt.contains(job) || enough.iter().any(|a| account.ends_with(a))
+    };
+    if !has("big job", &["work", "zeta"]) || !has("huge job", &["zeta"]) {
+        say(
+            &json!({"type": "result", "is_error": true, "result": "Claude AI usage limit reached|1999999999"}),
         );
         std::process::exit(1);
     }
@@ -318,6 +330,90 @@ async fn claude_plans_stops_and_branches_off() {
         .until(&c, "sign in", |v| v["status"] == "needs_sign_in")
         .await;
     assert!(v["entries"].to_string().contains("/login"), "{v}");
+}
+
+/// At the limit of one account it goes on as another, first when the user
+/// says so and then by itself.
+async fn claude_goes_on_as_another_account_at_a_limit() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    for a in ["work", "zeta"] {
+        let d = tmp.path().join("home/accounts/claude").join(a);
+        std::fs::create_dir_all(d).expect("account");
+    }
+    let api = Api::start(tmp.path(), &["claude"]).await;
+    let c = api
+        .open(json!({"agent": "claude", "permissions": "edits"}))
+        .await;
+    tell(&api, &c, "hello").await;
+    api.says(&c, "you said hello").await;
+    tell(&api, &c, "a big job").await;
+    let v = api.until(&c, "a limit", |v| v["paused"] == true).await;
+    assert_eq!(v["limited"]["until"], 1_999_999_999_u64, "{v}");
+    assert_eq!(v["queue"][0]["text"], "a big job");
+    let chat = c["id"].as_str().expect("id");
+    let at = api.at(&format!("/chats/{chat}/accounts"));
+    let a = api.get(&at).await;
+    assert_eq!(
+        a,
+        json!({"now": null, "others": ["work", "zeta"], "switch": false})
+    );
+    api.act(&c, json!({"act": "at_new_limit", "on": true}))
+        .await;
+
+    let to = |a: &str| json!({"act": "account", "account": a, "always": true});
+    let why = api.refused(&c, to("nobody")).await;
+    assert!(why.contains("no Claude Code account nobody"), "{why}");
+    api.act(&c, to("work")).await;
+    // It has none of the conversation there, and is told.
+    let v = api.says(&c, "Now the user says").await;
+    let last = texts(&v).pop().expect("words");
+    assert!(last.contains("you said hello [new"), "{last}");
+    assert!(last.contains("a big job [new"), "{last}");
+    assert!(v["limited"].is_null());
+    let now = api.get("/agents/claude/account").await;
+    assert_eq!(
+        (&now["now"], &now["switch"]),
+        (&json!("work"), &json!(true)),
+        "others start as it too: {now}"
+    );
+    tell(&api, &c, "thanks").await;
+    api.says(&c, &format!("you said thanks [{FIRST}")).await;
+
+    // By itself, and past the one that has nothing left.
+    tell(&api, &c, "a huge job").await;
+    let v = api.says(&c, "It goes on as zeta").await;
+    assert!(v["entries"].to_string().contains("It goes on as work"));
+    let v = api
+        .until(&c, "done", |v| {
+            let done = |t: &String| t.contains("a huge job [new");
+            v["status"] == "idle" && texts(v).last().is_some_and(done)
+        })
+        .await;
+    assert_eq!(v["paused"], false);
+    assert!(api.get(&at).await["others"] == json!([]), "nobody is left");
+    // How it starts is another matter.
+    let how = json!({"permissions": "edits"});
+    api.post("/agents/claude/settings", how).await;
+    let now = api.get("/agents/claude/account").await;
+    assert_eq!(now["switch"], true);
+    let off = json!({"on": false});
+    api.post("/agents/claude/switching", off.clone()).await;
+    let (code, _) = api.send("/agents/aider/switching", Some(off)).await;
+    assert_eq!(code, 400);
+
+    // One more is signed in to with the agent itself, once the user says so.
+    let who = |a: &str, n: &str| json!({"agent": a, "account": n, "cols": 90, "rows": 20});
+    let at = api.at("/sign-in");
+    let t = api.post(&at, who("claude", "home")).await;
+    assert_eq!(t["running"], true, "{t}");
+    for (a, n) in [
+        ("claude", "x & calc"),
+        ("claude", "../x"),
+        ("aider", "home"),
+    ] {
+        let (code, v) = api.send(&at, Some(who(a, n))).await;
+        assert_eq!(code, 400, "{a} {n}: {v}");
+    }
 }
 
 async fn codex_and_aider_talk_too() {

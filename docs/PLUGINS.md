@@ -52,6 +52,8 @@ Both files are found in the folder of the page, so a page in `web/` loads them t
 
 ## Trying and giving it to others
 
+`director plugins create my-plugin --kind view` (or `command`, `theme`) begins one in a new folder.
+
 ```sh
 director plugins check path/to/plugin
 director plugins add path/to/plugin
@@ -65,3 +67,31 @@ director plugins add https://example.com/ann/tools#v1.0.0:plugins/leftovers   # 
 ```
 
 A plugin has at most 2000 files and 20 MB, and no links.
+
+## Listing plugins in a catalog
+
+A catalog is a Git repository with a `director-catalog.json` at its root. Who adds it finds its plugins in Settings by name, and hears of newer versions.
+
+```json
+{
+  "name": "Acme",
+  "plugins": [
+    {
+      "id": "leftovers",
+      "name": "Leftovers",
+      "description": "What was left to do in the code",
+      "publisher": "Ann",
+      "categories": ["review"],
+      "source": { "url": "https://example.com/ann/tools", "folder": "plugins/leftovers" },
+      "releases": [{ "version": "1.0.0", "commit": "<the whole commit>", "digest": "<of its files>" }]
+    }
+  ]
+}
+```
+
+- `source` may leave out `url` when the plugin is in the catalog's own repository, and `folder` when it is at the root of its own.
+- The newest release comes first. Older ones can stay: `director plugins add leftovers --version 0.9.0` takes one.
+- Commit the plugin, then `director plugins release path/to/plugin` prints its `source` and `release` as they belong here. The digest is of the committed files, so changing them means a new release.
+- `director plugins check` in the folder of the catalog says which entries nobody would see, and why.
+
+A digest does not say that a plugin is good. It says that who installs it gets what the keeper of the catalog looked at.

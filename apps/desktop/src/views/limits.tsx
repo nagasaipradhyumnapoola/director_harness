@@ -6,7 +6,7 @@ import { cn } from "@/lib/utils";
 const FILL = { info: "bg-info", warning: "bg-warning", danger: "bg-danger" } as const;
 
 /** What is left of the limits of one account. */
-export function LimitCard({ l }: { l: AccountLimits }) {
+export function LimitCard({ l, children }: { l: AccountLimits; children?: React.ReactNode }) {
   return (
     <div className="flex flex-col gap-3 rounded-[12px] border border-line bg-surface-1 p-4">
       <div className="flex items-baseline gap-2">
@@ -14,7 +14,7 @@ export function LimitCard({ l }: { l: AccountLimits }) {
         <span className="min-w-0 flex-1 truncate text-[12px] text-text-3">
           {[l.account, l.plan].filter(Boolean).join(", ")}
         </span>
-        <span className="text-[11px] text-text-3">{ago(l.at)}</span>
+        {l.at && <span className="text-[11px] text-text-3">{ago(l.at)}</span>}
       </div>
       {l.windows.map((w) => {
         const over = isOver(w);
@@ -44,6 +44,7 @@ export function LimitCard({ l }: { l: AccountLimits }) {
         );
       })}
       {l.credits && <span className="text-[12px] text-text-2">Credits left: {l.credits}</span>}
+      {children}
     </div>
   );
 }

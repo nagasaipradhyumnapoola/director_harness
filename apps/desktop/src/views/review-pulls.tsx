@@ -1,12 +1,13 @@
-import { GitMerge, Sparkles } from "lucide-react";
+import { FileDiff, GitMerge, Search, Sparkles } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { Field, Segments, Shell, useRequest } from "@/components/form";
 import { LiveDot, PixelGlyph } from "@/components/glyph";
 import { Button } from "@/components/ui/button";
-import { Textarea } from "@/components/ui/input";
+import { Input, Textarea } from "@/components/ui/input";
 import type { GitView, Pull } from "@/lib/api";
 import type { Tone } from "@/lib/format";
 import { type Repo, useTarget } from "@/views/review";
+import { PullLook } from "@/views/review-look";
 
 const CHECK: Record<Pull["checks"][number]["state"], Tone> = {
   passed: "success",
@@ -23,6 +24,11 @@ export function Pulls({ repo, git, reload }: { repo: Repo; git: GitView; reload:
   const [all, setAll] = useState<{ pulls: Pull[]; stack: Pull[] } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [merging, setMerging] = useState(false);
+  /** The one that is looked through. */
+  const [look, setLook] = useState<number | null>(null);
+  const [text, setText] = useState("");
+  const [found, setFound] = useState<Pull[] | null>(null);
+  const search = useRequest();
   const act = useRequest();
 
   const load = useCallback(
@@ -63,6 +69,19 @@ export function Pulls({ repo, git, reload }: { repo: Repo; git: GitView; reload:
       </div>
     );
   }
+  if (look !== null) {
+    return (
+      <PullLook
+        repo={repo}
+        number={look}
+        host={git.host}
+        onClose={() => {
+          setLook(null);
+          void load();
+        }}
+      />
+    );
+  }
   const open = mine?.state === "open";
   const under = all.pulls.find((p) => p.head === mine?.base);
   const others = all.pulls.filter((p) => !all.stack.some((s) => s.number === p.number));
@@ -83,6 +102,9 @@ export function Pulls({ repo, git, reload }: { repo: Repo; git: GitView; reload:
               </div>
               <div className="mt-0.5 select-all font-mono text-[11px] text-text-3">{mine.url}</div>
             </div>
+            <Button onClick={() => setLook(mine.number)}>
+              <FileDiff /> Look through
+            </Button>
             {open &&
               (mine.auto_merge ? (
                 <Button
@@ -119,8 +141,41 @@ export function Pulls({ repo, git, reload }: { repo: Repo; git: GitView; reload:
           }}
         />
       )}
-      {all.stack.length > 1 && <Rows title="This stack, first to merge on top" rows={all.stack} here={mine?.number} />}
-      {others.length > 0 && <Rows title="Other open pull requests" rows={others} />}
+      {all.stack.length > 1 && (
+        <Rows title="This stack, first to merge on top" rows={all.stack} here={mine?.number} onOpen={setLook} />
+      )}
+      <form
+        className="mt-5 flex max-w-md items-center gap-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          const q = text.trim();
+          if (!q) return setFound(null);
+          void search.run(async () => setFound((await client.pulls(project, workspace, q)).pulls));
+        }}
+      >
+        <Input
+          value={text}
+          onChange={(e) => {
+            setText(e.target.value);
+            if (!e.target.value) setFound(null);
+          }}
+          placeholder="Search pull requests"
+          aria-label="Search pull requests"
+        />
+        <Button type="submit" variant="ghost" size="icon" aria-label="Search" disabled={search.busy}>
+          <Search />
+        </Button>
+      </form>
+      {search.error && <div className="mt-2 text-[12px] text-danger">{search.error}</div>}
+      {found ? (
+        found.length ? (
+          <Rows title="Found" rows={found} onOpen={setLook} />
+        ) : (
+          <p className="mt-3 text-text-3">Nothing found.</p>
+        )
+      ) : (
+        others.length > 0 && <Rows title="Other open pull requests" rows={others} onOpen={setLook} />
+      )}
       {merging && mine && (
         <Merge
           pull={mine}
@@ -137,20 +192,36 @@ export function Pulls({ repo, git, reload }: { repo: Repo; git: GitView; reload:
   );
 }
 
-function Rows({ title, rows, here }: { title: string; rows: Pull[]; here?: number }) {
+function Rows({
+  title,
+  rows,
+  here,
+  onOpen,
+}: {
+  title: string;
+  rows: Pull[];
+  here?: number;
+  onOpen: (number: number) => void;
+}) {
   return (
     <section className="mt-5" aria-label={title}>
       <div className="text-[11px] font-medium uppercase tracking-wide text-text-3">{title}</div>
       {rows.map((p) => (
-        <div key={p.number} className="flex items-center gap-3 border-b border-line py-2" title={p.url}>
+        <button
+          key={p.number}
+          className="flex w-full items-center gap-3 border-b border-line py-2 text-left hover:bg-surface-2"
+          title={p.url}
+          onClick={() => onOpen(p.number)}
+        >
           <LiveDot tone={p.number === here ? "thinking" : "idle"} />
           <span className="min-w-0 flex-1 truncate text-text-1">
             {p.title} <span className="text-text-3">#{p.number}</span>
           </span>
           <span className="shrink-0 text-[12px] text-text-3">
             {p.head} into {p.base} · {p.author}
+            {p.state !== "open" && ` · ${p.state}`}
           </span>
-        </div>
+        </button>
       ))}
     </section>
   );

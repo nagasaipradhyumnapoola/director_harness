@@ -12,6 +12,7 @@ export type Place =
   | "inbox"
   | "providers"
   | "mcp"
+  | "usage"
   | "resources"
   | "secrets"
   | "report";
@@ -68,6 +69,12 @@ export const SECTIONS: Section[] = [
         about: "Collects what went wrong, without your names and keys.",
         words: "help support bug logs version",
         at: "report",
+      },
+      {
+        id: "file",
+        name: "Settings file",
+        about: "Most of these choices as text, to keep with your dotfiles or to share between computers.",
+        words: "settings.json portable sync export import backup dotfiles json",
       },
     ],
   },
@@ -162,6 +169,13 @@ export const SECTIONS: Section[] = [
         about: "The models Director itself works with.",
         words: "api key anthropic openai ollama lm studio local model",
         at: "providers",
+      },
+      {
+        id: "accounts",
+        name: "Accounts and limits",
+        about: "Which account an agent starts as, and whether chats go on as the next one at a limit.",
+        words: "switch plan subscription quota usage balance login sign in second",
+        at: "usage",
       },
       {
         id: "mcp",

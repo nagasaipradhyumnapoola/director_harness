@@ -16,6 +16,8 @@ use serde_json::{Value, json};
 
 #[derive(Default)]
 struct Is {
+    /// The next one that comes with a session is told that it is gone.
+    forgets: bool,
     base: String,
     /// The challenge of the sign-in under way.
     challenge: String,
@@ -111,7 +113,8 @@ async fn mcp(State(s): At, h: HeaderMap, Json(v): Json<Value>) -> Response {
             "protocolVersion": "2025-03-26", "capabilities": {}, "serverInfo": {"name": "s"}}});
         return ([("mcp-session-id", format!("s-{}", s.sessions))], Json(r)).into_response();
     }
-    if !has("mcp-session-id", format!("s-{}", s.sessions)) {
+    let known = (1..=s.sessions).any(|n| has("mcp-session-id", format!("s-{n}")));
+    if !known || std::mem::take(&mut s.forgets) {
         return StatusCode::NOT_FOUND.into_response();
     }
     assert!(has("mcp-protocol-version", "2025-03-26".into()), "{h:?}");
@@ -193,14 +196,14 @@ async fn one_sign_in_serves_every_agent_and_is_renewed_once() {
         .expect("session");
     old.ends = Some(chrono::DateTime::UNIX_EPOCH);
     vault::set_session(keys.as_ref(), "far", &old).expect("keep");
+    // One of them has to begin again, and gets its answer all the same.
+    is.lock().expect("is").forgets = true;
     let (a, b, c) = tokio::join!(tools(), tools(), tools());
-    // They share one session number here, so one may have to begin again;
-    // each of them gets its answer all the same.
     for x in [a, b, c] {
         assert_eq!(x.expect("tools").len(), 2);
     }
     let n = is.lock().expect("is");
-    assert_eq!((n.given, n.twice), (2, 0));
+    assert_eq!((n.given, n.twice, n.forgets), (2, 0, false));
 }
 
 #[tokio::test]

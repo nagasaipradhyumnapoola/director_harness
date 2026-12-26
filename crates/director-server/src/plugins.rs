@@ -3,7 +3,7 @@
 //! storage, its policy keeps it from talking to anything but its own files,
 //! and what it wants of Director it asks the app for.
 
-use director_core::plugins;
+use director_core::{catalogs, plugins};
 
 use super::*;
 
@@ -19,6 +19,101 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/plugins/{id}/on", post(turn))
         .route("/plugins/{id}/back", post(back))
         .route("/plugins/{id}/remove", post(remove))
+        .route("/plugin-catalogs", get(listed).post(add_catalog))
+        .route("/plugin-catalogs/refresh", post(refresh))
+        .route("/plugin-catalogs/remove", post(remove_catalog))
+        .route("/plugin-catalogs/newer", post(newer))
+}
+
+/// How often the catalogs are looked at, in seconds.
+const EACH: u64 = 24 * 60 * 60;
+
+/// Looks for newer versions of plugins once a day, as the user chose.
+pub(super) async fn work_on(s: AppState) {
+    loop {
+        tokio::time::sleep(Duration::from_secs(10 * 60)).await;
+        // Out of reach today is no news. The app sees what is new when it
+        // asks for the plugins the next time.
+        let _ = work(&s, |home| {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs());
+            let due = catalogs::all(home)?
+                .iter()
+                .any(|c| now.saturating_sub(c.read) > EACH);
+            if due {
+                catalogs::keep_new(home)?;
+            }
+            Ok(())
+        })
+        .await;
+    }
+}
+
+/// The catalogs, what is newer in them, and what happens then.
+fn catalogs_of(home: &Path) -> Result<Value, String> {
+    Ok(json!({
+        "catalogs": catalogs::all(home)?,
+        "updates": catalogs::updates(home)?,
+        "newer": catalogs::newer(home),
+    }))
+}
+
+async fn listed(State(s): State<AppState>) -> ApiResult {
+    work(&s, catalogs_of).await.map(Json)
+}
+
+#[derive(Deserialize)]
+struct NewCatalog {
+    url: String,
+    #[serde(default)]
+    at: String,
+}
+
+async fn add_catalog(State(s): State<AppState>, Json(c): Json<NewCatalog>) -> ApiResult {
+    work(&s, move |home| {
+        catalogs::add(home, &c.url, &c.at)?;
+        catalogs_of(home)
+    })
+    .await
+    .map(Json)
+}
+
+#[derive(Deserialize)]
+struct Which {
+    url: Option<String>,
+}
+
+async fn refresh(State(s): State<AppState>, Json(w): Json<Which>) -> ApiResult {
+    work(&s, move |home| {
+        catalogs::refresh(home, w.url.as_deref())?;
+        catalogs_of(home)
+    })
+    .await
+    .map(Json)
+}
+
+async fn remove_catalog(State(s): State<AppState>, Json(w): Json<Which>) -> ApiResult {
+    work(&s, move |home| {
+        catalogs::remove(home, w.url.as_deref().unwrap_or_default())?;
+        catalogs_of(home)
+    })
+    .await
+    .map(Json)
+}
+
+#[derive(Deserialize)]
+struct HowNewer {
+    newer: catalogs::Newer,
+}
+
+async fn newer(State(s): State<AppState>, Json(h): Json<HowNewer>) -> ApiResult {
+    work(&s, move |home| {
+        catalogs::set_newer(home, h.newer)?;
+        catalogs_of(home)
+    })
+    .await
+    .map(Json)
 }
 
 /// A frame cannot send the token, so its address holds a key nobody can
@@ -106,11 +201,20 @@ async fn list(State(s): State<AppState>) -> ApiResult {
 
 #[derive(Deserialize)]
 struct From {
+    /// A folder or a Git address.
+    #[serde(default)]
     from: String,
+    /// Else what a catalog lists under this id.
+    id: Option<String>,
+    catalog: Option<String>,
 }
 
 async fn look(State(s): State<AppState>, Json(f): Json<From>) -> ApiResult {
-    let l = work(&s, move |home| plugins::look(home, &f.from)).await?;
+    let l = work(&s, move |home| match &f.id {
+        Some(id) => catalogs::look(home, id, f.catalog.as_deref(), None),
+        None => plugins::look(home, &f.from),
+    })
+    .await?;
     serde_json::to_value(l)
         .map(Json)
         .map_err(ApiError::internal)

@@ -1,6 +1,6 @@
-import { Ellipsis, FolderGit2, RefreshCw, Trash2, Undo2 } from "lucide-react";
+import { ArrowUp, Ellipsis, FolderGit2, Library, RefreshCw, Trash2, Undo2 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Field, useRequest } from "@/components/form";
+import { Field, Segments, useRequest } from "@/components/form";
 import { ManagedNote } from "@/components/managed";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
@@ -10,15 +10,21 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/menu";
+import { Input } from "@/components/ui/input";
+import { IconButton } from "@/components/ui/tip";
+import { selectLook } from "@/components/who";
 import type { Client, Project } from "@/lib/api";
 import { appKey } from "@/lib/keys";
 import {
+  type Catalogs,
   type Host,
   type LookedAt,
   MAY,
+  type Newer,
   type Plugin,
   type PluginView,
   answer,
+  found,
   passedOn,
   refreshPlugins,
   usePlugins,
@@ -91,9 +97,12 @@ export function PluginsSetting({ client }: { client: Client }) {
   const [from, setFrom] = useState("");
   const [seen, setSeen] = useState<LookedAt | null>(null);
   const [said, setSaid] = useState<string | null>(null);
+  const [lists, setLists] = useState<Catalogs | null>(null);
+  const [sources, setSources] = useState(false);
   const { busy, error, run } = useRequest();
   useEffect(() => void refreshPlugins(client).catch(() => {}), [client]);
-  const look = (where: string) =>
+  useEffect(() => void client.catalogs().then(setLists, () => {}), [client]);
+  const look = (where: string | { id: string; catalog: string }) =>
     void run(async () => {
       setSaid(null);
       const l = await client.pluginLook(where);
@@ -105,6 +114,7 @@ export function PluginsSetting({ client }: { client: Client }) {
       setSaid(null);
       await f();
       await refreshPlugins(client);
+      setLists(await client.catalogs());
     });
   return (
     <div className="flex flex-col gap-4">
@@ -113,6 +123,7 @@ export function PluginsSetting({ client }: { client: Client }) {
       </div>
       {all.map((p) => {
         const name = p.manifest?.name ?? p.id;
+        const next = lists?.updates.find((u) => u.id === p.id);
         return (
           <div key={p.id} className="flex items-start gap-3 border-t border-line pt-3">
             <div className="min-w-0 flex-1">
@@ -121,10 +132,15 @@ export function PluginsSetting({ client }: { client: Client }) {
               </div>
               {p.manifest?.description && <div className="text-[12px] text-text-2">{p.manifest.description}</div>}
               <div className="truncate text-[12px] text-text-3" title={p.from}>
-                {p.from}
+                {lists?.catalogs.find((c) => c.url === p.catalog)?.name ?? p.from}
               </div>
               {p.broken && <div className="text-[12px] text-danger">It cannot be used: {p.broken}</div>}
             </div>
+            {next && (
+              <Button size="sm" disabled={busy} onClick={() => look({ id: p.id, catalog: next.catalog })}>
+                <ArrowUp /> {`Update to ${next.next}`}
+              </Button>
+            )}
             <button
               type="button"
               role="switch"
@@ -151,9 +167,11 @@ export function PluginsSetting({ client }: { client: Client }) {
                 </button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
-                <DropdownMenuItem onSelect={() => look(p.from)}>
-                  <RefreshCw /> Look for a newer version
-                </DropdownMenuItem>
+                {!p.catalog && (
+                  <DropdownMenuItem onSelect={() => look(p.from)}>
+                    <RefreshCw /> Look for a newer version
+                  </DropdownMenuItem>
+                )}
                 {p.before && (
                   <DropdownMenuItem onSelect={() => act(() => client.pluginBack(p.id))}>
                     <Undo2 /> Go back to {p.before}
@@ -167,6 +185,19 @@ export function PluginsSetting({ client }: { client: Client }) {
           </div>
         );
       })}
+      {lists && (
+        <Find
+          lists={lists}
+          installed={all}
+          busy={busy}
+          onLook={look}
+          onSources={() => setSources(true)}
+          onRefresh={() => void run(async () => setLists(await client.catalogRefresh()))}
+        />
+      )}
+      {sources && lists && (
+        <Sources client={client} lists={lists} onLists={setLists} onClose={() => setSources(false)} />
+      )}
       <form
         className="flex items-end gap-2 border-t border-line pt-3"
         onSubmit={(e) => {
@@ -212,6 +243,222 @@ export function PluginsSetting({ client }: { client: Client }) {
         />
       )}
     </div>
+  );
+}
+
+/** What the catalogs list, to be searched and installed from. */
+function Find({
+  lists,
+  installed,
+  busy,
+  onLook,
+  onSources,
+  onRefresh,
+}: {
+  lists: Catalogs;
+  installed: Plugin[];
+  busy: boolean;
+  onLook: (which: { id: string; catalog: string }) => void;
+  onSources: () => void;
+  onRefresh: () => void;
+}) {
+  const [words, setWords] = useState("");
+  const [only, setOnly] = useState("");
+  const all = found(lists.catalogs, words, only);
+  const none = !lists.catalogs.length;
+  return (
+    <section aria-label="Plugins in catalogs" className="flex flex-col gap-2 border-t border-line pt-3">
+      <div className="flex items-center gap-2">
+        {none ? (
+          <p className="min-w-0 flex-1 text-[12px] text-text-2">
+            A catalog is a Git repository that lists plugins, such as your team's. Add one to find them here.
+          </p>
+        ) : (
+          <>
+            <Input
+              type="search"
+              aria-label="Search the catalogs"
+              placeholder="Search the catalogs"
+              value={words}
+              onChange={(e) => setWords(e.target.value)}
+              className="min-w-0 flex-1"
+            />
+            {lists.catalogs.length > 1 && (
+              <select aria-label="Catalog" value={only} onChange={(e) => setOnly(e.target.value)} className={selectLook}>
+                <option value="">All catalogs</option>
+                {lists.catalogs.map((c) => (
+                  <option key={c.url} value={c.url}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            )}
+            <IconButton label="Read the catalogs anew" disabled={busy} onClick={onRefresh}>
+              <RefreshCw />
+            </IconButton>
+          </>
+        )}
+        <Button size="sm" onClick={onSources}>
+          <Library /> Catalogs
+        </Button>
+      </div>
+      {!none && !all.length && <p className="py-2 text-[12px] text-text-3">No plugin fits.</p>}
+      <ul className="flex max-h-80 flex-col overflow-y-auto">
+        {all.slice(0, 100).map(({ plugin: p, catalog: c }) => {
+          const has = installed.some((i) => i.id === p.id);
+          return (
+            <li key={p.id} className="flex items-start gap-3 py-2">
+              <div className="min-w-0 flex-1">
+                <div className="text-[13px] text-text-1">
+                  {p.name} <span className="font-mono text-[12px] text-text-3">{p.releases[0]?.version}</span>
+                </div>
+                {p.description && <div className="text-[12px] text-text-2">{p.description}</div>}
+                <div className="truncate text-[12px] text-text-3">
+                  {[p.publisher, c.name, ...p.categories].filter(Boolean).join(" · ")}
+                </div>
+              </div>
+              {has ? (
+                <span className="mt-1 text-[12px] text-text-3">Installed</span>
+              ) : (
+                <Button
+                  size="sm"
+                  disabled={busy}
+                  aria-label={`Install ${p.name}`}
+                  onClick={() => onLook({ id: p.id, catalog: c.url })}
+                >
+                  Install
+                </Button>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
+const NEWER: [Newer, string][] = [
+  ["off", "Do nothing"],
+  ["say", "Say so"],
+  ["install", "Install it"],
+];
+
+/** Which catalogs there are, and what happens when they list news. */
+function Sources({
+  client,
+  lists,
+  onLists,
+  onClose,
+}: {
+  client: Client;
+  lists: Catalogs;
+  onLists: (l: Catalogs) => void;
+  onClose: () => void;
+}) {
+  const [url, setUrl] = useState("");
+  const [at, setAt] = useState("main");
+  const { busy, error, run } = useRequest();
+  const act = (f: () => Promise<Catalogs>) => void run(async () => onLists(await f()));
+  return (
+    <Dialog open onOpenChange={(o) => !o && !busy && onClose()}>
+      <DialogContent>
+        <DialogTitle>Catalogs</DialogTitle>
+        <DialogDescription>
+          Git repositories with a director-catalog.json at their root. Private ones are read with the Git access this
+          computer has.
+        </DialogDescription>
+        <div className="flex min-h-0 flex-col gap-3 overflow-y-auto">
+          {lists.catalogs.map((c) => (
+            <div key={c.url} className="flex items-start gap-2">
+              <div className="min-w-0 flex-1">
+                <div className="text-[13px] text-text-1">
+                  {c.name} <span className="text-[12px] text-text-3">{`${c.plugins.length} plugins`}</span>
+                </div>
+                <div className="truncate text-[12px] text-text-3" title={c.commit}>
+                  {`${c.url}, ${c.at}`}
+                </div>
+                {c.failed && <div className="text-[12px] text-warning">{`The last look failed: ${c.failed}`}</div>}
+                {c.skipped.length > 0 && (
+                  <details className="text-[12px] text-text-3">
+                    <summary>{`Entries that cannot be used: ${c.skipped.length}`}</summary>
+                    {c.skipped.map((s) => (
+                      <div key={s}>{s}</div>
+                    ))}
+                  </details>
+                )}
+              </div>
+              <IconButton
+                label={`Read ${c.name} anew`}
+                disabled={busy}
+                onClick={() => act(() => client.catalogRefresh(c.url))}
+              >
+                <RefreshCw />
+              </IconButton>
+              <IconButton
+                label={`Forget ${c.name}. Its plugins stay`}
+                disabled={busy}
+                onClick={() => act(() => client.catalogRemove(c.url))}
+              >
+                <Trash2 />
+              </IconButton>
+            </div>
+          ))}
+          <form
+            className="flex items-end gap-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!url.trim() || busy) return;
+              act(async () => {
+                const l = await client.catalogAdd(url.trim(), at.trim());
+                setUrl("");
+                return l;
+              });
+            }}
+          >
+            <div className="min-w-0 flex-1">
+              <Field
+                label="Git address"
+                value={url}
+                placeholder="https://example.com/team/plugins.git"
+                onChange={(e) => setUrl(e.target.value)}
+              />
+            </div>
+            <div className="w-28">
+              <Field label="Branch or tag" value={at} onChange={(e) => setAt(e.target.value)} />
+            </div>
+            <Button type="submit" disabled={busy || !url.trim()}>
+              {busy ? "Reading" : "Add"}
+            </Button>
+          </form>
+          {error && (
+            <div role="alert" className="whitespace-pre-wrap text-[12px] text-danger">
+              {error}
+            </div>
+          )}
+          <div>
+            <div className="mb-1.5 text-[12px] text-text-2">When a plugin has a newer version</div>
+            <Segments
+              label="When a plugin has a newer version"
+              options={NEWER}
+              value={lists.newer}
+              onChange={(n) => act(() => client.catalogNewer(n))}
+            />
+            <p className="mt-1.5 text-[12px] text-text-3">
+              {lists.newer === "install"
+                ? "Director looks once a day. One that wants to do more than before waits for you."
+                : lists.newer === "say"
+                  ? "Director looks once a day. You install it."
+                  : "Nobody looks. Read a catalog anew to see what is new."}
+            </p>
+          </div>
+        </div>
+        <div className="flex justify-end">
+          <Button variant="ghost" disabled={busy} onClick={onClose}>
+            Done
+          </Button>
+        </div>
+      </DialogContent>
+    </Dialog>
   );
 }
 

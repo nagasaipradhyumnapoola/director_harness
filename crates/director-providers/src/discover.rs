@@ -32,7 +32,7 @@ pub struct Health {
     pub error: Option<String>,
 }
 
-fn client(timeout: Duration) -> Result<reqwest::Client, ProviderError> {
+pub(crate) fn client(timeout: Duration) -> Result<reqwest::Client, ProviderError> {
     reqwest::Client::builder()
         .timeout(timeout)
         .connect_timeout(Duration::from_secs(5).min(timeout))
@@ -40,13 +40,13 @@ fn client(timeout: Duration) -> Result<reqwest::Client, ProviderError> {
         .map_err(|e| ProviderError::Http(e.to_string()))
 }
 
-fn sensitive(v: &str) -> Result<HeaderValue, ProviderError> {
+pub(crate) fn sensitive(v: &str) -> Result<HeaderValue, ProviderError> {
     let mut h = HeaderValue::from_str(v).map_err(|_| ProviderError::Http("invalid key".into()))?;
     h.set_sensitive(true);
     Ok(h)
 }
 
-async fn get_json(
+pub(crate) async fn get_json(
     client: &reqwest::Client,
     url: &str,
     headers: HeaderMap,

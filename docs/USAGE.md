@@ -129,6 +129,8 @@ How much of Director's scaffolding a run uses is a versioned profile, not a fixe
 - `director providers list|add|key set|test|models|local`. Key checks and model discovery use each provider's own model list. Local servers are probed, and their models are checked against this machine's RAM and GPU memory before you pick one.
 - **Subscriptions.** Agent CLIs you are already signed in to (Claude Code, Codex, Gemini CLI and others) run with `director run --agent <id>`. Director shows their login status by running the CLI's own status command and never reads their tokens.
 - **Usage.** `director usage`, and the Usage page of the app, count what Claude Code, Codex and Gemini CLI used, by day, model and account, and show what is left of a subscription's limits and when they begin anew. Amounts of money are estimates from prices you give.
+- **Accounts and limits.** The Usage page has a card for each account of Claude Code and Codex: what is left of it, and which one agents start as. "Add an account" opens a terminal with the command to sign in. When the plan of an account has nothing left, its chat says so and offers to go on as another account, which is told what was said, or to go on by itself when the limit begins anew. "At a limit, chats go on as the next account" (`director agents set claude --switch-at-limit true`) does that without asking. Agents in a terminal and Director's own runs do not switch by themselves.
+- **Balances.** The Usage page and `director usage --balances` show what is left on a prepaid DeepSeek or Moonshot account, and what an OpenRouter key may still spend. Each provider is asked with the key you gave for it, and only while you look.
 - **Chat with an agent.** Under New agent, choose Chat or Terminal. In a chat it answers in a tile beside the others, with what it changes, what it asks and its plan. The model, the effort, plan mode and what it may do without asking are in the message box. Messages wait in a queue while it works, `/` has its commands and `@` your files.
 - **Several chats at once.** Ctrl Shift O opens one more, with the cursor in it; the `+` of an agent's tile does too and lets you choose which agent. Each is a tab in the same tile and works in a workspace of its own, so they do not get in each other's way. Drag a tab out to see two side by side.
 - **In a chat**: `/usage` shows what is left of the agent's limits. Messages that wait can be sent as one. Under Settings, choose whether Enter, Ctrl+Enter or Shift+Enter sends. "Open a copy in its terminal" (Claude Code and Codex) tries something else in the terminal while the chat stays as it is.
@@ -187,7 +189,7 @@ For projects that use Git, the app's **Review** view and these commands cover th
 - **See the change:** a file tree and diffs, pictures and HTML pages before and after, and who wrote each line, a person or an agent.
 - **Comment on lines** and send all comments to an agent or a model as one task.
 - **Commit and push,** with a drafted message if you want one. A forced push is refused if somebody else pushed, and always on the default branch.
-- **Pull requests** on GitHub and GitLab through `gh` and `glab`, with their own logins: checks, stacks, merge when ready.
+- **Pull requests** on GitHub and GitLab through `gh` and `glab`, with their own logins: checks, stacks, merge when ready. "Look through" opens one with its files and what was said on its lines. Comment on lines, mark files as read, and approve it or ask for changes; nothing is sent before you send it all.
 - **Issues** on GitHub, GitLab, Linear and Jira. Starting one makes a workspace on its own branch, linked to the issue.
 
 ```powershell
@@ -195,6 +197,8 @@ director git status; director git stage src/app.rs; director git commit -m "fix:
 director comments add src/app.rs 12-15 -m "Handle an empty list"; director comments send --agent codex
 director versions blame src/app.rs
 director pr open --base main --write --agent codex; director pr merge 7 --when-ready
+director pr list --search "label:bug"; director pr look 7
+director pr review 7 approve --body "Good to go"  # or: comment, request-changes
 director connect linear; director issues --on linear start ENG-12
 ```
 
@@ -269,9 +273,11 @@ RSI's tile in the desktop app shows the objective, the baseline, every candidate
   - F12 or Ctrl+click goes to where a name is defined, Shift+F12 shows where it is used, and Alt with the left arrow goes back. They go by how languages are written, so they need no other program; now and then there is one place too many.
   - In the menu of an open file: its parts, Vim keys, saving by itself and formatting. JSON is held to its schema from [SchemaStore](https://www.schemastore.org), which can be turned off there; only which schema is asked for, nothing of the file.
 - **Settings** (Ctrl+,) finds every setting by what you call it. One that is made where you use it is a click away; how terminals look, dictation and the shortcuts are on the page itself. Every shortcut can be changed.
+- **The settings file** `~/.director/settings.json` holds most of these choices as text, for your dotfiles or to have them on every computer. Comments and trailing commas are fine. Changes go both ways within seconds and touch only their own line; a missing line means the usual, and a link to the file stays one. If it has a mistake or may only be read, Settings says so and your choices stay as they are. [Every name](#names-in-the-settings-file) is below.
 - **While you are away.** Settings can keep the computer awake while an agent works, with its screen or without, and have agents go on when the main window is closed: Director is then in the tray of Windows, in the Dock of a Mac, or minimized on Linux.
 - **Terminals on slow machines** show what you type at once, underlined until the machine has answered. A password is never shown. If tmux or an editor needs a key that Director has too, choose "Terminal first" in Settings.
 - **Plugins** add views, commands and terminal themes that others wrote. Add one in Settings from a folder or a Git address. Director shows what it adds and what it may read, and installs exactly the files you were shown. A plugin's page runs apart from the app and may load nothing but its own files. [Writing one](PLUGINS.md) takes a folder and a web page.
+- **Catalogs of plugins** are Git repositories that list them, such as your team's. Add one under Settings, Plugins, Catalogs, or with `director plugins catalog add <address>`; then search and install by name (`director plugins find`, `director plugins add <id>`). A catalog names the exact files of each release, and other files are refused. Once a day Director looks for newer versions and says so, installs them, or does nothing, as you choose. One that wants to do more than before always waits for you.
 - **Dictation** (Ctrl+Shift+D, tap or hold) writes what you say where your cursor is: in a task, a chat, a terminal, a page or the editor. It is heard by [whisper.cpp](https://github.com/ggml-org/whisper.cpp) on this computer, so no sound leaves it, and nothing is sent off by itself. The app offers the download the first time, 60 MB with the usual model. The same from a terminal:
 
   ```sh
@@ -284,6 +290,30 @@ RSI's tile in the desktop app shows the objective, the baseline, every candidate
 ```powershell
 cd apps/desktop; npm ci; npm run tauri dev
 ```
+
+### Names in the settings file
+
+| Name | Values, the usual one first |
+| --- | --- |
+| `app.language` | `"computer"`, or `"en"`, `"de"`, `"es"`, `"fr"`, `"ja"`, `"ko"`, `"pt-BR"`, `"ru"`, `"tr"`, `"zh-Hans"`, `"zh-Hant"` |
+| `app.island` | `"always"`, `"needs"`, `"off"` |
+| `app.keepAwake` | `"never"`, `"work"`, `"screen"` |
+| `app.closing` | `"end"`, `"stay"` |
+| `app.updates` | `"releases"`, `"candidates"`, `"off"` |
+| `terminal.theme` | `"Director"`, or the name of a theme you have |
+| `terminal.fontSize` | `12`, or `10`, `11`, `13`, `14`, `16`, `18`, `20` |
+| `terminal.highContrast` | `false`, `true` |
+| `terminal.shortcutsFirst` | `"app"`, `"terminal"` |
+| `terminal.showTypingAtOnce` | `"slow"`, `"never"`, `"always"` |
+| `browser.links` | `"near"`, `"all"`, `"none"` |
+| `browser.openLinksAs` | `"tile"`, `"tab"` |
+| `browser.noteDetails` | `"few"`, `"all"` |
+| `chat.sendWith` | `"enter"`, `"ctrl"`, `"shift"` |
+| `editor.autoSave`, `editor.formatOnSave`, `editor.wrapLines`, `editor.vim` | `false`, `true` |
+| `editor.markdownAsPage`, `editor.jsonSchemas` | `true`, `false` |
+| `keys.palette`, `keys.files`, `keys.new`, `keys.chat`, `keys.reopen`, `keys.big`, `keys.float`, `keys.inbox`, `keys.dictate`, `keys.settings` | `"default"`, keys such as `"Ctrl Shift K"`, or `""` for none |
+
+Accounts, keys, folders, commands and what agents may do are not in the file, and are ignored there.
 
 ### Agents side by side
 
@@ -305,7 +335,7 @@ Six or seven agents can work on one project at once, and you never get a merge c
 
 A page, an emulator or a simulator is a tile beside the agents, and the agents work with the same one (ADR-081 to ADR-083).
 
-- **Web pages** are shown by the Chrome, Edge, Brave or Chromium you have, without its window. Point at something on the page, write what should change, and an agent gets the element, its styles and a picture. Tabs belong to a workspace, profiles keep sign-ins apart, and a page can go through one of your machines, whose `localhost` it then is. Extensions, saved passwords, passkeys and files that a page asks for need a window: *Go on in a window* in the menu of a page opens its profile in one, and when you close it, the page goes on in its tile, signed in.
+- **Web pages** are shown by the Chrome, Edge, Brave or Chromium you have, without its window. Point at something on the page, write what should change, and an agent gets the element, its styles and a picture. You can also draw on the page. Notes are kept with the tab until they are sent, and `director browser notes` shows them to an agent. "Fit to width" makes a wide page fit its tile and is remembered for the site. Links open as a tile beside the agent or as a tab of it, as you choose in Settings. Tabs belong to a workspace, profiles keep sign-ins apart, and a page can go through one of your machines, whose `localhost` it then is. Extensions, saved passwords, passkeys and files that a page asks for need a window: *Go on in a window* in the menu of a page opens its profile in one, and when you close it, the page goes on in its tile, signed in.
 - **Other apps**: agents read a window by its accessible names and press its buttons, on Windows, macOS and Linux, while your pointer and keyboard stay yours. You allow each app for each project the first time.
 - **Phones**: Android emulators and phones through `adb`, iOS simulators through Xcode's tools. Tap, swipe and type in the tile.
 

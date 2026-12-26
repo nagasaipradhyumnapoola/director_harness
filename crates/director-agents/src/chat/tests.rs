@@ -131,6 +131,17 @@ impl StandIn {
                 std::fs::write(kept, o.to_string()).expect("write");
                 ok(json!({"configOptions": o}));
             }
+            "session/prompt" if self.is("spent") => {
+                Self::text(
+                    "agent_message_chunk",
+                    "You've hit your session limit · resets 3pm",
+                );
+                ok(json!({"stopReason": "end_turn"}));
+            }
+            "session/prompt" if self.is("half") => {
+                Self::text("agent_message_chunk", "I did the first part");
+                no(-32603, "Claude AI usage limit reached|1799000000");
+            }
             "session/prompt" => {
                 let said = p["prompt"][0]["text"].as_str().unwrap_or_default();
                 match self.turn(said, p) {
@@ -338,6 +349,57 @@ async fn what_waits_can_be_changed_and_stops_after_a_failure() {
     c.close().await;
 }
 
+/// A chat that stops at the limit of one account goes on as another, which
+/// is told what was said.
+#[tokio::test]
+async fn it_goes_on_as_another_account_at_a_limit() {
+    let d = tempfile::tempdir().expect("dir");
+    let by_account = |first: &'static str| -> Launcher {
+        Box::new(move |a| launcher(if a.account.is_none() { first } else { "" })(a))
+    };
+    let other = || Some(("CODEX_HOME".to_owned(), d.path().join("other")));
+    let said = |t: &Talk| {
+        let user = |e: &&Kept| matches!(e.entry, Entry::User { .. });
+        t.entries.iter().filter(user).count()
+    };
+    for (how, until, waits) in [
+        ("spent", None, "fix it"),
+        ("half", Some(1_799_000_000), "Go on where you stopped."),
+    ] {
+        let t = Talk::new(about(d.path(), Mode::Ask));
+        let c = Chat::open(t, by_account(how), turns(), false);
+        c.say(msg("fix it"), false).expect("say");
+        let t = idle(&c).await;
+        let l = t.head.limited.clone().expect("limited");
+        assert_eq!((l.until, t.head.paused), (until, true), "{how}");
+        assert_eq!(t.queue[0].text, waits);
+
+        assert_eq!(c.at_new_limit(true).is_ok(), until.is_some(), "{how}");
+        c.limit_ends(Some(7));
+        c.at_new_limit(true).expect("it is known now");
+        let l = c.head().limited.expect("limited");
+        assert_eq!((l.until, l.goes_on), (until.or(Some(7)), true));
+
+        c.go_as(other(), "work").await.expect("go on");
+        let t = until_said(&c, "Now the user says").await;
+        assert!(says(&t, "It goes on as work"), "{how}");
+        assert!(says(&t, "What was said before"), "{how}");
+        assert!(says(&t, waits), "{how}");
+        assert_eq!(says(&t, "I did the first part"), how == "half");
+        assert_eq!(t.head.limited, None);
+        // What is said again is not shown twice.
+        assert_eq!(said(&t), if how == "half" { 2 } else { 1 }, "{how}");
+        c.say(msg("and now"), false).expect("say");
+        let t = until_said(&c, "you said and now").await;
+        assert!(!t.retell, "it knows it now");
+        c.close().await;
+    }
+}
+
+async fn until_said(c: &Chat, w: &str) -> Talk {
+    until(c, w, |t| t.head.status == Status::Idle && says(t, w)).await
+}
+
 #[tokio::test]
 async fn it_is_stopped_and_steered() {
     let d = tempfile::tempdir().expect("dir");
@@ -524,7 +586,12 @@ async fn it_is_read_again_and_branches_off() {
         assert_eq!(c.head().status, Status::Asleep);
         c.say(msg("more"), false).expect("say");
         let t = idle(&c).await;
-        assert!(says(&t, "you said more"), "{how}");
+        let words = if notice {
+            "Now the user says\nmore"
+        } else {
+            "you said more"
+        };
+        assert!(says(&t, words), "{how}");
         assert!(!says(&t, "I know"), "it is here already");
         assert_eq!(says(&t, "does not remember"), notice, "{how}");
         assert_eq!(t.entries.len(), before + 2 + usize::from(notice), "{how}");

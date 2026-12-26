@@ -324,6 +324,27 @@ async fn an_agent_and_the_user_work_in_one_tab() {
         "a,b\n"
     );
 
+    // What the user notes is kept, and an agent can read it before it is sent.
+    assert_eq!(
+        w.browser(&["notes"]).await.expect("notes"),
+        "Nothing is noted here.\n"
+    );
+    let path = format!("/projects/{project}/browser/tabs/t1/notes");
+    let note = json!({"id": 1, "text": "Make it green", "picked": {
+        "tag": "button", "selector": "#go", "source": "src/Go.tsx:3", "url": "http://x.example/",
+    }});
+    w.post(&path, json!({ "notes": [note] }))
+        .await
+        .expect("keep");
+    assert_eq!(w.get(&path).await["notes"][0]["text"], "Make it green");
+    let told = w.browser(&["notes"]).await.expect("notes");
+    assert!(
+        told.contains("1. Make it green") && told.contains("Source: src/Go.tsx:3"),
+        "{told}"
+    );
+    let many = vec![json!({"text": "x"}); 21];
+    assert!(w.post(&path, json!({ "notes": many })).await.is_err());
+
     // Not from a folder that is in no project, and not a tab of another.
     let e = w
         .browser_in(&w.home, &["tabs"])

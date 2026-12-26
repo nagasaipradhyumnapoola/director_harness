@@ -39,6 +39,7 @@ mod load;
 mod mcp;
 mod panes;
 mod plugins;
+mod preferences;
 mod races;
 mod review;
 mod rsi;
@@ -367,6 +368,7 @@ pub async fn serve(
     let pages = tokio::spawn(browser::tell(state.clone()));
     let apps = tokio::spawn(computer::rest(state.clone()));
     let phones = tokio::spawn(live::keep(state.clone()));
+    let added = tokio::spawn(plugins::work_on(state.clone()));
     let terminals = state.0.terminals.clone();
     let ending = state.clone();
     let shutdown = async move {
@@ -385,6 +387,7 @@ pub async fn serve(
     auto.abort();
     apps.abort();
     phones.abort();
+    added.abort();
     scheduled.abort();
     watched.abort();
     ends.abort();
@@ -505,6 +508,7 @@ pub fn router(state: AppState) -> Router {
         .merge(google::routes())
         .merge(panes::routes())
         .merge(plugins::routes())
+        .merge(preferences::routes())
         .merge(races::routes())
         .merge(handoff::routes())
         .merge(cloud::routes())

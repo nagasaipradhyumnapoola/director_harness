@@ -16,7 +16,7 @@ export type Update = {
   open: boolean;
 };
 
-const CHOICE = "director.updates";
+export const CHOICE = "director.updates";
 const LAST = "director.updates.last";
 const HOUR = 3_600_000;
 

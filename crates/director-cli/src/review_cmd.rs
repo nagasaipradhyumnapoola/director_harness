@@ -15,6 +15,7 @@ use director_connect::git::{Git, Side};
 use director_connect::google;
 use director_connect::issues::{Issue, Issues, Tracker};
 use director_connect::links::{self, Link};
+use director_connect::look::Verdict;
 use director_core::{annotations, worktrees};
 use director_providers::{HttpProvider, keys};
 use serde_json::json;
@@ -288,12 +289,36 @@ enum MethodArg {
     Rebase,
 }
 
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+enum VerdictArg {
+    Comment,
+    Approve,
+    RequestChanges,
+}
+
 #[derive(Debug, Subcommand)]
 enum PrCommand {
     /// This branch's pull request and its checks, or another's by number.
     Status { number: Option<u64> },
-    /// Open pull requests.
-    List,
+    /// Open pull requests, or those that are found.
+    List {
+        /// Words or a number, looked for by the service itself.
+        #[arg(long)]
+        search: Option<String>,
+    },
+    /// The files of a pull request and what changed in them.
+    Look { number: u64 },
+    /// Says what you think of a pull request, as yourself.
+    Review {
+        number: u64,
+        #[arg(value_enum)]
+        verdict: VerdictArg,
+        #[arg(long, default_value = "")]
+        body: String,
+        /// The commit you looked at, from `look`; the newest without it.
+        #[arg(long)]
+        commit: Option<String>,
+    },
     /// The pull requests this branch is stacked with, in order.
     Stack,
     /// Pushes the branch and opens a pull request for it.
@@ -387,8 +412,48 @@ pub async fn pr(args: PrArgs) -> Result<()> {
             }
             show_pull(&p);
         }
-        PrCommand::List => {
-            let all = forge.pulls().await?;
+        PrCommand::Look { number } => {
+            let l = forge.look(number).await?;
+            if c.json {
+                return c.print(&l);
+            }
+            show_pull(&l.pull);
+            say!("  commit {}", l.commit);
+            for f in &l.files {
+                let seen = if f.viewed == Some(true) {
+                    "  viewed"
+                } else {
+                    ""
+                };
+                say!("  +{:<5} -{:<5} {}{seen}", f.added, f.removed, f.path);
+            }
+            if let Some(p) = &l.problem {
+                say!("  {p}");
+            }
+            say!("\n{}", l.patch);
+        }
+        PrCommand::Review {
+            number,
+            verdict,
+            body,
+            commit,
+        } => {
+            let commit = match commit {
+                Some(c) => c,
+                None => forge.look(number).await?.commit,
+            };
+            let v = match verdict {
+                VerdictArg::Comment => Verdict::Comment,
+                VerdictArg::Approve => Verdict::Approve,
+                VerdictArg::RequestChanges => Verdict::RequestChanges,
+            };
+            forge.review(number, &commit, v, &body, &[]).await?;
+        }
+        PrCommand::List { search } => {
+            let all = match &search {
+                Some(q) => forge.search(q).await?,
+                None => forge.pulls().await?,
+            };
             if c.json {
                 return c.print(&all);
             }

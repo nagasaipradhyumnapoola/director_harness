@@ -14,6 +14,7 @@ use director_connect::forge::{CheckState, Forge, Host, Method, stack};
 use director_connect::git::{Git, Side};
 use director_connect::issues::{Issues, Tracker};
 use director_connect::landing::{Landing, Lanes};
+use director_connect::look::{OnLine, Verdict};
 use director_connect::{Programs, TroubleKind};
 use director_providers::keys::{KeyStore, MemoryKeys};
 use serde_json::{Value, json};
@@ -477,6 +478,8 @@ fn stand_in(dir: &Path) -> PathBuf {
             &p,
             "@echo off\r\n\
              echo %*>>\"%~dp0calls.txt\"\r\n\
+             if \"%~4\"==\"-\" findstr \"^\" >>\"%~dp0given.txt\"\r\n\
+             if \"%~6\"==\"-\" findstr \"^\" >>\"%~dp0given.txt\"\r\n\
              if \"%1 %2\"==\"api rate_limit\" (type \"%~dp0api_rate_limit.json\" & exit /b 0)\r\n\
              if exist \"%~dp0fail.txt\" (type \"%~dp0fail.txt\" 1>&2 & exit /b 1)\r\n\
              if exist \"%~dp0%1_%2.json\" type \"%~dp0%1_%2.json\"\r\n\
@@ -492,6 +495,7 @@ fn stand_in(dir: &Path) -> PathBuf {
         std::fs::write(
             &p,
             "#!/bin/sh\nd=$(dirname \"$0\")\necho \"$@\" >> \"$d/calls.txt\"\n\
+             if [ \"$4\" = - ] || [ \"$6\" = - ]; then cat >> \"$d/given.txt\"; echo >> \"$d/given.txt\"; fi\n\
              if [ \"$1 $2\" = \"api rate_limit\" ]; then cat \"$d/api_rate_limit.json\"; exit 0; fi\n\
              if [ -f \"$d/fail.txt\" ]; then cat \"$d/fail.txt\" >&2; exit 1; fi\n\
              if [ -f \"$d/$1_$2.json\" ]; then cat \"$d/$1_$2.json\"; fi\nexit 0\n",
@@ -661,6 +665,94 @@ async fn a_pull_request_shows_its_checks_and_limits_are_explained() {
 }
 
 #[tokio::test]
+async fn a_pull_request_is_looked_through_and_reviewed() {
+    let t = tempfile::tempdir().expect("tmp");
+    let repo = t.path().join("repo");
+    new_repo(&repo);
+    let bin = t.path().join("bin");
+    let programs = Programs {
+        gh: Some(stand_in(&bin)),
+        ..Programs::on_path()
+    };
+    let f = Forge::of(&programs, &repo, Some(Host::GitHub));
+    let f = f.await.expect("github");
+    let view = json!({"number": 7, "title": "Add x", "state": "OPEN", "headRefName": "x",
+                      "baseRefName": "main", "headRefOid": "abc123", "id": "PR_1"});
+    write(&bin, "pr_view.json", &view.to_string());
+    let patch = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-one\n+two\n";
+    write(&bin, "pr_diff.json", patch);
+    let about = json!({"data": {"repository": {"pullRequest": {
+        "id": "PR_1", "headRefOid": "abc123", "viewerDidAuthor": false,
+        "viewerLatestReview": {"state": "CHANGES_REQUESTED"},
+        "files": {"nodes": [
+            {"path": "a.txt", "additions": 1, "deletions": 1, "viewerViewedState": "VIEWED"},
+            {"path": "b.txt", "additions": 0, "deletions": 0, "viewerViewedState": "DISMISSED"}
+        ], "pageInfo": {"hasNextPage": false, "endCursor": "x"}}}}}});
+    write(&bin, "api_graphql.json", &about.to_string());
+    let l = f.look(7).await.expect("look");
+    assert_eq!(
+        (l.commit.as_str(), l.mine, l.more),
+        ("abc123", false, false)
+    );
+    assert_eq!(l.said.as_deref(), Some("changes requested"));
+    let seen: Vec<_> = l.files.iter().map(|f| f.viewed).collect();
+    assert_eq!(seen, [Some(true), Some(false)], "it changed since");
+    assert!(l.patch.contains("+two"));
+
+    let on = |body: &str| OnLine {
+        path: "a.txt".into(),
+        line: 1,
+        old: false,
+        body: body.into(),
+    };
+    let why = [on("why")];
+    let e = f.review(7, "abc123", Verdict::RequestChanges, " ", &why);
+    assert!(e.await.is_err(), "it needs words");
+    let e = f.review(7, "abc123", Verdict::Comment, "", &[]).await;
+    assert!(e.is_err(), "it says nothing");
+    let e = f.review(7, "def456", Verdict::Approve, "", &[]).await;
+    let e = e.expect_err("not the newest");
+    assert!(e.to_string().contains("New commits came"), "{e}");
+    assert!(!calls(&bin).contains("/reviews"), "nothing was sent");
+    f.review(
+        7,
+        "abc123",
+        Verdict::RequestChanges,
+        "No \"x\" & y",
+        &[on("why")],
+    )
+    .await
+    .expect("review");
+    f.viewed(7, "b.txt", true).await.expect("viewed");
+    let c = calls(&bin);
+    let to = "api --method POST repos/{owner}/{repo}/pulls/7/reviews --input -";
+    assert!(c.contains(to), "{c}");
+    let given = std::fs::read_to_string(bin.join("given.txt")).expect("given");
+    let sent: Vec<Value> = given
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect();
+    assert_eq!(
+        sent[0],
+        json!({"commit_id": "abc123", "event": "REQUEST_CHANGES", "body": "No \"x\" & y",
+               "comments": [{"path": "a.txt", "line": 1, "side": "RIGHT", "body": "why"}]})
+    );
+    let v = &sent[1]["variables"];
+    assert_eq!(v, &json!({"id": "PR_1", "path": "b.txt"}));
+    assert!(sent[1]["query"].to_string().contains("{ markFileAsViewed("));
+
+    // The service itself searches, and a number is that one.
+    write(&bin, "pr_list.json", "[]");
+    write(&bin, "issue_list.json", "[]");
+    assert!(f.search("old thing").await.expect("search").is_empty());
+    assert_eq!(f.search("#7").await.expect("one")[0].number, 7);
+    assert!(f.issues(Some("a bug")).await.expect("issues").is_empty());
+    let c = calls(&bin);
+    assert!(c.contains("--state=all --search=old thing"), "{c}");
+    assert!(c.contains("--state=all --search=a bug"), "{c}");
+}
+
+#[tokio::test]
 async fn a_merge_request_on_gitlab_shows_its_jobs() {
     let t = tempfile::tempdir().expect("tmp");
     let repo = t.path().join("repo");
@@ -686,6 +778,15 @@ async fn a_merge_request_on_gitlab_shows_its_jobs() {
     f.merge(4, Method::Merge, true).await.expect("merge");
     assert!(calls(&bin).contains("mr merge 4 --yes --auto-merge=true"));
     assert!(f.boards("@me").await.is_err(), "projects are GitHub's");
+
+    f.review(4, "abc123", Verdict::Approve, "Fine", &[])
+        .await
+        .expect("approve");
+    let c = calls(&bin);
+    assert!(c.contains("merge_requests/4/approve?sha=abc123"), "{c}");
+    assert!(c.contains("mr note 4 --message=Fine"), "{c}");
+    let no = f.review(4, "abc123", Verdict::RequestChanges, "No", &[]);
+    assert!(no.await.is_err(), "only on its page");
 }
 
 type Seen = Arc<Mutex<Vec<(String, Value)>>>;

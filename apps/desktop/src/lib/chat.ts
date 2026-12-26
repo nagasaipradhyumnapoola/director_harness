@@ -83,6 +83,8 @@ export type ChatHead = {
   session: string | null;
   at: number;
   done_at: number | null;
+  /** The plan of its account has nothing left. */
+  limited: { at: number; until: number | null; goes_on: boolean } | null;
 };
 export type ChatNow = ChatHead & { rev: number; first: number; queue: Waiting[]; entries: Entry[] };
 
@@ -97,7 +99,9 @@ export type ChatAct =
   | { act: "permissions"; mode: Permissions }
   | { act: "sign_in"; method: string }
   | { act: "reply"; ask: number; reply: "decline" | { pick: string } | { fill: Record<string, unknown> } }
-  | { act: "rename"; title: string };
+  | { act: "rename"; title: string }
+  | { act: "account"; account: string | null; always: boolean }
+  | { act: "at_new_limit"; on: boolean };
 
 /** The agents a chat can be opened with right now, `first` before the
  *  others. */
@@ -118,6 +122,8 @@ export const isBusy = (h: Pick<ChatHead, "status">) =>
 
 export function chatLook(h: ChatHead): { tone: Tone; verb: string } {
   if (h.asks.length) return { tone: "warning", verb: "Needs you" };
+  if (h.limited && !isBusy(h))
+    return h.limited.goes_on ? { tone: "idle", verb: "Waits for its limit" } : { tone: "warning", verb: "At its limit" };
   switch (h.status) {
     case "starting":
       return { tone: "thinking", verb: "Starting" };

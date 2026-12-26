@@ -2,7 +2,7 @@
 // carries the per-install token; the stream passes it as a WebSocket
 // subprotocol because browsers cannot set headers on one.
 
-import type { WebDo, WebOpen, WebState, WebTab } from "./browser";
+import type { WebDo, WebNote, WebOpen, WebState, WebTab } from "./browser";
 import type { ChatAct, ChatHead } from "./chat";
 import type { Answer, ComputerState, Grant, Phone, PhoneDo } from "./computer";
 import type { SshAsk } from "./ssh";
@@ -844,6 +844,26 @@ export type AgentHow = {
   /** Its terminals use one background server together. */
   shared_server?: boolean;
 };
+/** What is left on a prepaid account, as its provider says. */
+export type Balance = {
+  preset: string;
+  name: string;
+  account?: string;
+  left: { amount: number; currency: string }[];
+  /** It is what this key may still spend, not what the account has. */
+  of_key: boolean;
+  problem?: string;
+};
+/** The user's accounts of an agent CLI; `now` is what it starts as, and
+ *  nothing in it the agent's usual sign-in. */
+export type AgentAccounts = {
+  can: boolean;
+  accounts: string[];
+  now: string | null;
+  switch: boolean;
+  limits: AccountLimits[];
+};
+
 export type Launcher = {
   id: string;
   name: string;
@@ -1020,6 +1040,22 @@ export type Pull = {
   auto_merge: boolean;
   checks: { name: string; state: "passed" | "failed" | "running" | "skipped"; url?: string }[];
 };
+/** A pull request with its files, as the user looks through it. */
+export type PullLook = {
+  pull: Pull;
+  /** What a review is about; a newer one makes the user look again. */
+  commit: string;
+  mine: boolean;
+  /** What the user said of it last. */
+  said?: string;
+  files: { path: string; added: number; removed: number; viewed?: boolean }[];
+  more: boolean;
+  patch: string;
+  problem?: string;
+};
+export type Verdict = "comment" | "approve" | "request_changes";
+/** Something said about one line; `old` when it was taken out. */
+export type LineRemark = { path: string; line: number; old: boolean; body: string };
 export type Tracker = "github" | "gitlab" | "linear" | "jira";
 export type Issue = {
   tracker: Tracker;
@@ -1249,7 +1285,21 @@ export class Client {
   };
   plugins = () => this.call<import("./plugins").Plugin[]>("GET", "/plugins");
   /** Fetches one and says what it is; nothing is installed. */
-  pluginLook = (from: string) => this.call<import("./plugins").LookedAt>("POST", "/plugins/look", { from });
+  pluginLook = (from: string | { id: string; catalog: string }) =>
+    this.call<import("./plugins").LookedAt>("POST", "/plugins/look", typeof from === "string" ? { from } : from);
+  /** The file with the choices one takes along (ADR-096). */
+  preferences = () => this.call<Preferences>("GET", "/preferences");
+  setPreferences = (changes: Record<string, string | number | boolean>) =>
+    this.call<Preferences>("POST", "/preferences", { changes });
+  /** The catalogs plugins are listed in, and what is newer in them. */
+  catalogs = () => this.call<import("./plugins").Catalogs>("GET", "/plugin-catalogs");
+  catalogAdd = (url: string, at: string) =>
+    this.call<import("./plugins").Catalogs>("POST", "/plugin-catalogs", { url, at });
+  catalogRefresh = (url?: string) =>
+    this.call<import("./plugins").Catalogs>("POST", "/plugin-catalogs/refresh", { url });
+  catalogRemove = (url: string) => this.call<import("./plugins").Catalogs>("POST", "/plugin-catalogs/remove", { url });
+  catalogNewer = (newer: import("./plugins").Newer) =>
+    this.call<import("./plugins").Catalogs>("POST", "/plugin-catalogs/newer", { newer });
   /** Installs what was looked at, by its digest. */
   pluginAdd = (digest: string) => this.call("POST", "/plugins/add", { digest });
   pluginOn = (id: string, on: boolean) => this.call("POST", `/plugins/${id}/on`, { on });
@@ -1353,8 +1403,14 @@ export class Client {
   ) => this.call<unknown>("POST", `/projects/${project}/git/do`, { workspace, action, ...o });
   draftCommit = (project: string, workspace: string, who: Who) =>
     this.call<{ message: string }>("POST", `/projects/${project}/git/draft`, { workspace, ...who });
-  pulls = (project: string, workspace: string) =>
-    this.call<{ pulls: Pull[]; stack: Pull[] }>("GET", `/projects/${project}/pulls${this.at({ workspace })}`);
+  /** The open ones; with `search`, whatever the service finds. */
+  pulls = (project: string, workspace: string, search?: string) =>
+    this.call<{ pulls: Pull[]; stack: Pull[] }>("GET", `/projects/${project}/pulls${this.at({ workspace, search })}`);
+  pullLook = (project: string, number: number) => this.call<PullLook>("GET", `/projects/${project}/pulls/${number}/look`);
+  pullReview = (project: string, number: number, b: { verdict: Verdict; body: string; commit: string; lines: LineRemark[] }) =>
+    this.call<unknown>("POST", `/projects/${project}/pulls/${number}/review`, b);
+  pullViewed = (project: string, number: number, path: string, on: boolean) =>
+    this.call<unknown>("POST", `/projects/${project}/pulls/${number}/viewed`, { path, on });
   /** The newest one of each workspace's branch; the project's own folder has no name. */
   pullsByPlace = (project: string) =>
     this.call<Record<string, PullState>>("GET", `/projects/${project}/pulls/places`);
@@ -1736,6 +1792,14 @@ export class Client {
   answerMcp = (name: string, url: string) => this.mcpOne<unknown>(name, "sign-in/answer", { url });
   stopSignInMcp = (name: string) => this.mcpOne<unknown>(name, "sign-in/stop");
   signOutMcp = (name: string) => this.mcpOne<unknown>(name, "sign-out");
+  balances = () => this.call<Balance[]>("GET", "/balances");
+  agentAccounts = (id: string) => this.call<AgentAccounts>("GET", `/agents/${id}/account`);
+  useAccount = (id: string, account: string | null) => this.call<unknown>("POST", `/agents/${id}/account`, { account });
+  /** Whether its chats go on as the next account at a limit. */
+  switchAccounts = (id: string, on: boolean) => this.call<unknown>("POST", `/agents/${id}/switching`, { on });
+  /** A terminal in which the user signs in to an account, made if new. */
+  signInAccount = (project: string, agent: string, account: string, size: { cols: number; rows: number }) =>
+    this.call<TerminalInfo>("POST", `/projects/${project}/sign-in`, { agent, account, ...size });
   /** What the agent CLIs used, and what is left of their limits. */
   usage = (days: number) => this.call<UsageReport>("GET", `/usage?days=${days}`);
   importSession = (ref: string) => this.call<{ path: string }>("POST", `/sessions/${encodeURIComponent(ref)}/import`);
@@ -1792,6 +1856,12 @@ export class Client {
   ) => this.call<ChatHead>("POST", `/projects/${project}/chats`, b);
   chatDo = (project: string, chat: string, b: ChatAct) =>
     this.call<unknown>("POST", `/projects/${project}/chats/${chat}`, b);
+  /** The accounts it could go on as at a limit. */
+  chatAccounts = (project: string, chat: string) =>
+    this.call<{ now: string | null; others: (string | null)[]; switch: boolean }>(
+      "GET",
+      `/projects/${project}/chats/${chat}/accounts`,
+    );
   /** A second chat that goes on from here. */
   forkChat = (project: string, chat: string) =>
     this.call<ChatHead>("POST", `/projects/${project}/chats/${chat}`, { act: "fork" });
@@ -1868,8 +1938,13 @@ export class Client {
    *  on, or closes that window. */
   webWindow = (project: string, tab: string, open: boolean) =>
     this.call<unknown>("POST", `/projects/${project}/browser/tabs/${tab}/${open ? "window" : "back"}`, {});
+  /** What was noted on a page and not sent yet. */
+  webNotes = (project: string, tab: string) =>
+    this.call<{ notes: WebNote[] }>("GET", `/projects/${project}/browser/tabs/${tab}/notes`);
+  keepWebNotes = (project: string, tab: string, notes: WebNote[]) =>
+    this.call<unknown>("POST", `/projects/${project}/browser/tabs/${tab}/notes`, { notes });
   /** Hands notes on a page to the agent of a tile. */
-  sendWeb = (project: string, tab: string, b: { to: string; text: string; picture: boolean }) =>
+  sendWeb = (project: string, tab: string, b: { to: string; text: string; picture: boolean; drawn?: string }) =>
     this.call<{ to: string }>("POST", `/projects/${project}/browser/tabs/${tab}/send`, b);
   /** Opens the page that was closed last. */
   webAgain = (project: string) => this.call<WebTab>("POST", `/projects/${project}/browser/again`, {});
@@ -1991,6 +2066,8 @@ export class Client {
     };
   }
 }
+
+export type Preferences = { path: string; exists: boolean; values: Record<string, unknown>; problem?: string };
 
 /** Cursors only move forward: a late or repeated message never rewinds. */
 export function nextCursor(current: number, seen: number): number {

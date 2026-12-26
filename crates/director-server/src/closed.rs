@@ -173,8 +173,14 @@ async fn have_folder(s: &AppState, project: &str, c: &Closed) -> Result<(), ApiE
         return Ok(());
     };
     let p = super::project(s, project)?;
-    let there = worktrees::root(&s.0.home, &p.repo).map_err(ApiError::bad)?;
-    if terminal::plain(&there.join(name)) != terminal::plain(folder) {
+    // The home may be reached by another way than the folder was noted by:
+    // through a link, or by a short name on Windows.
+    let home = s.0.home.canonicalize().unwrap_or_else(|_| s.0.home.clone());
+    let is_at = |home: &Path| {
+        let there = worktrees::root(home, &p.repo).map(|r| r.join(name));
+        there.is_ok_and(|t| terminal::plain(&t) == terminal::plain(folder))
+    };
+    if !is_at(&s.0.home) && !is_at(&home) {
         return Err(ApiError::bad(format!(
             "{} is gone, so it cannot go on there",
             folder.display()

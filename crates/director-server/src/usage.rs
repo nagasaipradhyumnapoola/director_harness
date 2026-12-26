@@ -11,7 +11,9 @@ use director_core::spending::{self, Prices};
 use super::*;
 
 pub(super) fn routes() -> Router<AppState> {
-    Router::new().route("/usage", get(show))
+    Router::new()
+        .route("/usage", get(show))
+        .route("/balances", get(balances))
 }
 
 #[derive(Deserialize)]
@@ -73,6 +75,14 @@ pub fn report(home: &Path, days: u64) -> Result<Value, String> {
         "used": used,
         "limits": r.limits,
     }))
+}
+
+/// What is left on the user's prepaid accounts. Each provider is asked with
+/// its own key, and only when somebody looks.
+async fn balances(State(s): State<AppState>) -> ApiResult {
+    let accounts = Accounts::load(&s.0.home).map_err(ApiError::internal)?;
+    let all = director_providers::balance::all(&accounts, s.0.keys.as_ref()).await;
+    Ok(Json(json!(all)))
 }
 
 async fn show(State(s): State<AppState>, Query(q): Query<Asked>) -> ApiResult {

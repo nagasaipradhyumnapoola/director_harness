@@ -6,6 +6,7 @@
 
 pub mod accounts;
 mod anthropic;
+pub mod balance;
 pub mod discover;
 mod gemini;
 pub mod hardware;

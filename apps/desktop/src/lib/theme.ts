@@ -32,7 +32,7 @@ export const DIRECTOR: Named = {
 };
 
 export const SIZES = [10, 11, 12, 13, 14, 16, 18, 20] as const;
-const PLAIN: Look = { theme: DIRECTOR.name, size: 12, contrast: false };
+export const PLAIN: Look = { theme: DIRECTOR.name, size: 12, contrast: false };
 /** The least contrast of text, when the user wants one: WCAG AA. */
 export const CONTRAST = 4.5;
 
@@ -118,7 +118,7 @@ function veil(c: ITheme): ITheme {
   return s && !c.selectionForeground ? { selectionBackground: `${s}59` } : {};
 }
 
-const LOOK = "director.terminal.look";
+export const LOOK = "director.terminal.look";
 const THEMES = "director.terminal.themes";
 const OTHERS = "director.terminal.themes.plugins";
 const heard = new Set<() => void>();

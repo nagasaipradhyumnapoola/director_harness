@@ -35,6 +35,10 @@ pub enum AgentsAction {
         /// each has its own. Only for agents that have such a server.
         #[arg(long)]
         shared_server: Option<bool>,
+        /// Whether chats go on as your next account when the plan of this
+        /// one has nothing left. Only for agents with accounts.
+        #[arg(long)]
+        switch_at_limit: Option<bool>,
     },
     /// Your accounts for an agent, and the one in use.
     Accounts { agent: String },
@@ -63,6 +67,7 @@ pub async fn run(action: AgentsAction, json: bool) -> Result<()> {
             account,
             model,
             shared_server,
+            switch_at_limit,
         } => {
             let a = spec(&agent)?;
             let mut all = settings::load(&home).map_err(|e| anyhow!(e))?;
@@ -105,6 +110,15 @@ pub async fn run(action: AgentsAction, json: bool) -> Result<()> {
                     bail!("{} has no background server to share", a.name);
                 }
                 entry.shared_server = yes;
+            }
+            if let Some(yes) = switch_at_limit {
+                if settings::account_var(a.id).is_none() {
+                    bail!(
+                        "{} has no documented way to choose an account folder",
+                        a.name
+                    );
+                }
+                entry.switch_at_limit = yes;
             }
             let now = entry.clone();
             settings::save(&home, &all).map_err(|e| anyhow!(e))?;

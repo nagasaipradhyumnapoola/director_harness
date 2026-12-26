@@ -104,6 +104,9 @@ struct Kept {
     idle: Option<u64>,
     #[serde(default)]
     last: u64,
+    /// What the user noted on pages and has not sent, by tab.
+    #[serde(default)]
+    notes: BTreeMap<String, Value>,
 }
 
 /// A profile over a machine: each is a process of its own.
@@ -623,6 +626,27 @@ impl Desk {
         all.into_iter().map(|t| self.shown(t)).collect()
     }
 
+    /// What the user noted on a page and has not sent to an agent yet.
+    pub fn notes(&self, id: &str) -> Vec<Value> {
+        let k = lock(&self.0.kept);
+        let notes = k.notes.get(id).and_then(Value::as_array);
+        notes.cloned().unwrap_or_default()
+    }
+
+    pub fn set_notes(&self, id: &str, notes: Vec<Value>) -> Done {
+        self.kept(id)?;
+        {
+            let mut k = lock(&self.0.kept);
+            if notes.is_empty() {
+                k.notes.remove(id);
+            } else {
+                k.notes.insert(id.to_owned(), Value::Array(notes));
+            }
+        }
+        self.save();
+        Ok(())
+    }
+
     pub fn tab(&self, id: &str) -> Done<Shown> {
         Ok(self.shown(self.kept(id)?))
     }
@@ -739,7 +763,11 @@ impl Desk {
 
     pub async fn close(&self, id: &str) -> Done {
         let tab = self.shown(self.kept(id)?).tab;
-        lock(&self.0.kept).tabs.retain(|t| t.id != id);
+        {
+            let mut k = lock(&self.0.kept);
+            k.tabs.retain(|t| t.id != id);
+            k.notes.remove(id);
+        }
         {
             let mut c = lock(&self.0.closed);
             c.push(tab);

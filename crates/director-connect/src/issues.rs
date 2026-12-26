@@ -117,16 +117,7 @@ impl Issues<'_> {
     pub async fn list(&self, t: Tracker, query: Option<&str>) -> Result<Vec<Issue>, Trouble> {
         let query = query.map(str::trim).filter(|q| !q.is_empty());
         match t {
-            Tracker::GitHub | Tracker::GitLab => {
-                let mut all = self.forge(t).await?.issues().await?;
-                if let Some(q) = query {
-                    let q = q.to_lowercase();
-                    all.retain(|i| {
-                        i.title.to_lowercase().contains(&q) || i.body.to_lowercase().contains(&q)
-                    });
-                }
-                Ok(all)
-            }
+            Tracker::GitHub | Tracker::GitLab => self.forge(t).await?.issues(query).await,
             Tracker::Linear => linear::list(&self.trackers.linear()?, query).await,
             Tracker::Jira => jira::list(&self.trackers.jira()?, query).await,
         }

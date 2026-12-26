@@ -60,6 +60,7 @@ import {
   saveManualConnection,
 } from "@/lib/api";
 import { setOpener, tell } from "@/lib/app";
+import { LINKS_AS } from "@/lib/choice";
 import { webChanged } from "@/lib/browser";
 import { chatters } from "@/lib/chat";
 import { computerChanged } from "@/lib/computer";
@@ -115,6 +116,7 @@ import {
 } from "@/lib/windows";
 import { type PluginTab, refreshPlugins, tabOf, usePlugins, viewOf } from "@/lib/plugins";
 import { tileOf } from "@/lib/running";
+import { syncSettings } from "@/lib/portable";
 import { type Place, SECTIONS } from "@/lib/settings";
 import { cn } from "@/lib/utils";
 import { AgentGrid } from "@/views/agents";
@@ -311,6 +313,8 @@ function Workbench({ conn }: { conn: Connection }) {
   const [file, setFile] = useState<{ path: string; line?: number; n: number }>({ path: "", n: 0 });
   const plugins = usePlugins();
   usePoll(useCallback(() => refreshPlugins(client), [client]), 15_000);
+  // One window does it for all: they share what they keep.
+  usePoll(useCallback(() => syncSettings(client), [client]), 3000, here === MAIN);
   const [bot, setBot] = useState<{ picked: Picked | null; n: number }>({ picked: null, n: 0 });
 
   const refresh = useCallback(
@@ -492,6 +496,7 @@ function Workbench({ conn }: { conn: Connection }) {
       case "inbox":
       case "providers":
       case "mcp":
+      case "usage":
         return setPage(p);
       default:
         return go(p);
@@ -584,7 +589,10 @@ function Workbench({ conn }: { conn: Connection }) {
     if (!id) return;
     void client.openWeb(id, { url, ...at }).then(
       (t) => {
-        setStarted([`web:${t.id}`]);
+        const key = `web:${t.id}`;
+        const from = latest.current.active;
+        if (LINKS_AS.now() === "tab" && from) return onNext(key, { beside: from });
+        setStarted([key]);
         void work.refresh();
       },
       (e: Error) => setError(e.message),
@@ -1204,7 +1212,17 @@ function Workbench({ conn }: { conn: Connection }) {
         {page === "running" && <RunningView client={client} onOpen={openAgent} />}
         {page === "inbox" && <InboxView client={client} onOpen={openEntry} />}
         {page === "providers" && <ProvidersView client={client} />}
-        {page === "usage" && <UsageView client={client} />}
+        {page === "usage" && (
+          <UsageView
+            client={client}
+            project={id}
+            onTerminal={(t) => {
+              setPage(null);
+              setStarted([`terminal:${t}`]);
+              void work.refresh();
+            }}
+          />
+        )}
         {page === "mcp" && <McpView client={client} />}
         {page === "settings" && <SettingsView key={setting.n} client={client} start={setting.id} onPlace={openPlace} />}
         {page === "sessions" && (

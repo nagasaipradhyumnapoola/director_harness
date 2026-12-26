@@ -191,6 +191,17 @@ async fn an_agent_reads_and_uses_a_page() {
         !page.join("\n").contains("hunter2"),
         "a password is not told"
     );
+    let part = b.part(&t, Some("#size"), None, false).await.expect("part");
+    let all = part.join("\n");
+    assert!(
+        all.contains("combobox") && !all.contains("Two shoes"),
+        "{part:#?}"
+    );
+    let top = b.part(&t, None, Some(1), false).await.expect("top");
+    assert_eq!(top.len(), 1, "{top:#?}");
+    assert!(b.part(&t, Some("#nothing"), None, false).await.is_err());
+    let wide = b.widths(&t).await.expect("widths");
+    assert!(wide["has"].as_u64() > Some(0), "{wide}");
     b.fill(&t, &named(&page, "\"Mail\""), "ann@example.invalid")
         .await
         .expect("fill");

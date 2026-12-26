@@ -50,6 +50,7 @@ export const head = (more: Partial<ChatHead> = {}): ChatHead => ({
   session: null,
   at: 1,
   done_at: null,
+  limited: null,
   ...more,
 });
 const now = (rev: number, entries: Entry[], more: Partial<ChatNow> = {}): ChatNow => ({

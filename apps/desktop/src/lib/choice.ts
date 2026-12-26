@@ -40,6 +40,9 @@ export function choice<T extends string>(key: string, values: readonly T[], usua
 export const FIRST = choice<"app" | "terminal">("director.keys.first", ["app", "terminal"], "app");
 /** When what is typed on another machine is shown before it answers. */
 export const GUESS = choice<"never" | "slow" | "always">("director.terminal.guess", ["never", "slow", "always"], "slow");
+/** How a link that stays in the app opens: beside where it was, or as a tab
+ *  of the same tile. */
+export const LINKS_AS = choice<"tile" | "tab">("director.links.as", ["tile", "tab"], "tile");
 /** Whether the computer stays awake while agents work. */
 export const AWAKE = choice<"never" | "work" | "screen">("director.awake", ["never", "work", "screen"], "never");
 /** What closing the main window does. */

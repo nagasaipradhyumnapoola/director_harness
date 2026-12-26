@@ -320,6 +320,9 @@ impl Bridge {
         let (mut text, pictures) = message(p);
         if !can_resume(self.given.spec.id) {
             text = with_said(its["said"].as_str().unwrap_or_default(), &text)?;
+        } else if its["retell"] == true && text.len() <= LINE {
+            // Its conversation was another account's, or is lost.
+            text = with_said(its["said"].as_str().unwrap_or_default(), &text)?;
         }
         let mut pictures = Pictures::keep(self.dialect(), pictures).map_err(bad)?;
         let mut asked: HashSet<String> = HashSet::new();
@@ -611,8 +614,13 @@ fn with_said(said: &str, text: &str) -> Result<String, Fault> {
     Ok(if said.trim().is_empty() {
         text.to_owned()
     } else {
-        format!("What was said before:\n\n{said}\n--- Now the user says\n{text}")
+        after(said, text)
     })
+}
+
+/// `text` for an agent that has to be told what was said before it.
+pub(super) fn after(said: &str, text: &str) -> String {
+    format!("What was said before:\n\n{said}\n--- Now the user says\n{text}")
 }
 
 /// The pictures of a message, as the agent takes them.

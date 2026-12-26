@@ -24,7 +24,11 @@ export function languages(): Plugin {
     configureServer(server) {
       server.watcher.on("change", (f) => {
         if (!f.replaceAll("\\", "/").includes("/src/languages/")) return;
-        has = known();
+        try {
+          has = known();
+        } catch {
+          return; // Half written; it changes once more when it is whole.
+        }
         server.moduleGraph.invalidateAll();
         server.ws.send({ type: "full-reload" });
       });
