@@ -94,7 +94,6 @@ export function formula({ version, base, home, sums }) {
   desc "Orchestrates coding agents side by side"
   homepage "${home}"
   version "${version}"
-  license "Apache-2.0"
 
   on_macos do
     on_arm do

@@ -3,7 +3,7 @@ name = "director-desktop"
 version = "0.1.0"
 edition = "2024"
 description = "Director's desktop app and status island"
-license = "Apache-2.0"
+license = "UNLICENSED"
 publish = false
 
 # Built on its own, not with the CLI workspace: Tauri needs a webview
