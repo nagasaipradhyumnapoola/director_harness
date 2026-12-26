@@ -14,7 +14,10 @@ import {
   merged,
   ownCommands,
   pictureOf,
+  readSendKeys,
   rowsOf,
+  type SendKeys,
+  sends,
   startOf,
   staysChat,
   stillNamed,
@@ -171,8 +174,27 @@ describe("what is typed", () => {
     ];
     const mode = { id: "mode", name: "Mode", about: null, category: "mode", now: "code", values };
     const h = head({ settings: [mode], can: { images: false, resume: true, fork: true }, session: "s" });
-    expect(ownCommands(h).map((c) => c.name)).toEqual(["fork", "plan"]);
-    expect(ownCommands({ ...h, session: null, commands: [{ name: "plan", about: "", hint: null }] })).toEqual([]);
+    expect(ownCommands(h).map((c) => c.name)).toEqual(["fork", "plan", "usage"]);
+    expect(ownCommands({ ...h, session: null, commands: [{ name: "plan", about: "", hint: null }] }).map((c) => c.name)).toEqual(["usage"]);
+  });
+});
+
+describe("the keys that send", () => {
+  const key = (held: string) => ({
+    key: "Enter",
+    ctrlKey: held.includes("ctrl"),
+    metaKey: false,
+    shiftKey: held.includes("shift"),
+    altKey: held.includes("alt"),
+  });
+  const with_ = (how: SendKeys) => ["", "shift", "alt", "ctrl", "ctrl alt"].map((held) => sends(key(held), how));
+
+  it("leaves a way to begin a new line, and one to send at once", () => {
+    expect(with_("enter")).toEqual(["send", null, null, "now", "now"]);
+    expect(with_("ctrl")).toEqual([null, null, null, "send", "now"]);
+    expect(with_("shift")).toEqual([null, "send", null, "now", "now"]);
+    expect(sends({ ...key("ctrl"), key: "a" }, "ctrl")).toBeNull();
+    expect(readSendKeys("else")).toBe("enter");
   });
 });
 

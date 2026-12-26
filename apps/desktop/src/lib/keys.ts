@@ -1,8 +1,9 @@
 import { useSyncExternalStore } from "react";
+import { FIRST } from "./choice";
 
 /** The app's shortcuts. In a terminal most keys are the program's, so there
  *  only those that programs do not use. The user can choose others. */
-export type Action = "palette" | "files" | "new" | "chat" | "big" | "inbox" | "float" | "settings" | "dictate";
+export type Action = "palette" | "files" | "new" | "chat" | "reopen" | "big" | "inbox" | "float" | "settings" | "dictate";
 export type AppKey = { do: Action } | { do: "tile"; n: number };
 
 type Shortcut = { id: Action; name: string; keys: string[] };
@@ -14,6 +15,7 @@ export const SHORTCUTS: Shortcut[] = [
   { id: "files", name: "Open a file", keys: ["Ctrl P"] },
   { id: "new", name: "New agent", keys: ["Ctrl Shift N"] },
   { id: "chat", name: "New chat", keys: ["Ctrl Shift O"] },
+  { id: "reopen", name: "Open again what was closed", keys: ["Ctrl Shift T"] },
   { id: "big", name: "Fill the window with a tile", keys: ["Ctrl Shift M"] },
   { id: "float", name: "Floating terminal", keys: ["Ctrl `"] },
   { id: "inbox", name: "Inbox", keys: ["Ctrl Shift I"] },
@@ -111,10 +113,13 @@ export function useKeys(): Own {
   }, now);
 }
 
-export function appKey(e: Pressed, inTerminal: boolean, chosen: Own = now()): AppKey | null {
+export function appKey(e: Pressed, inTerminal: boolean, chosen: Own = now(), first = FIRST.now()): AppKey | null {
   if (e.type !== "keydown") return null;
   const keys = chord(e);
   if (!keys) return null;
+  // A terminal cannot send these with Shift or the command key, so they are
+  // the app's whoever comes first.
+  if (inTerminal && first === "terminal" && !e.metaKey && !/^Ctrl (Alt )?Shift /.test(keys)) return null;
   const tile = /^Alt ([1-9])$/.exec(keys);
   if (tile) return { do: "tile", n: Number(tile[1]) };
   // These edit the line in a shell; the command key does not.

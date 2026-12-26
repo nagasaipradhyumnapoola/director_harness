@@ -27,6 +27,7 @@ mod linear;
 pub mod links;
 pub mod mcp;
 mod program;
+pub mod schemas;
 pub mod trouble;
 
 pub use program::Programs;

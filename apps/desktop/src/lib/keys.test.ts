@@ -41,6 +41,14 @@ it("takes the keys the user chose, and no others that are in use", () => {
   expect(refused("inbox", "Alt 3", own)).toContain("tile");
 });
 
+it("leaves a terminal what it can use, when that is wanted", () => {
+  const of = (key: string, held: object) => appKey(press(key, held), true, {}, "terminal");
+  expect(of("3", { altKey: true })).toBeNull();
+  expect(of(",", { ctrlKey: true, code: "Comma" })).toBeNull();
+  expect(of("N", { ctrlKey: true, shiftKey: true })).toEqual({ do: "new" });
+  expect(appKey(press("3", { altKey: true }), false, {}, "terminal")).toEqual({ do: "tile", n: 3 });
+});
+
 it("writes down only keys that do not type", () => {
   expect(chord(press("a"))).toBeNull();
   expect(chord({ ...press("Shift", { shiftKey: true, ctrlKey: true }), code: "ShiftLeft" })).toBeNull();

@@ -18,12 +18,95 @@ import {
 } from "@/components/ui/menu";
 import type { Client, TerminalInfo } from "@/lib/api";
 import { openLink } from "@/lib/app";
+import { GUESS } from "@/lib/choice";
+import { Guess, type View } from "@/lib/guess";
 import { Keyboard, keysOf, lineKey } from "@/lib/keyboard";
 import { appKey } from "@/lib/keys";
 import { type LinkState, TerminalLink, copied, filesIn, quoted } from "@/lib/terminal";
 import { CONTRAST, colours, current, onLook } from "@/lib/theme";
 import { cn } from "@/lib/utils";
 import { LookDialog } from "@/views/look";
+
+/** Shows what is typed over the terminal until its machine has said it too. */
+function guessing(t: Terminal, el: HTMLElement) {
+  const guess = new Guess();
+  const layer = document.createElement("div");
+  layer.ariaHidden = "true";
+  Object.assign(layer.style, { position: "absolute", left: "0", top: "0", pointerEvents: "none" });
+  let hidden = false;
+  const cursor = (shows: boolean) => (p: (number | number[])[]) => {
+    if (p.includes(25)) hidden = !shows;
+    return false;
+  };
+  t.parser.registerCsiHandler({ prefix: "?", final: "h" }, cursor(true));
+  t.parser.registerCsiHandler({ prefix: "?", final: "l" }, cursor(false));
+  const view = (): View => {
+    const b = t.buffer.active;
+    return {
+      cols: t.cols,
+      cursor: { x: b.cursorX, y: b.baseY + b.cursorY },
+      hidden,
+      full: b.type === "alternate",
+      cell: ({ x, y }) => b.getLine(y)?.getCell(x)?.getChars() ?? "",
+    };
+  };
+  let later: ReturnType<typeof setTimeout> | undefined;
+  const show = () => {
+    clearTimeout(later);
+    const all = guess.shown(GUESS.now(), performance.now());
+    const screen = el.querySelector<HTMLElement>(".xterm-screen");
+    if (!all.length || !screen) return layer.replaceChildren();
+    if (layer.parentElement !== screen) screen.append(layer);
+    const wide = screen.clientWidth / t.cols;
+    const high = screen.clientHeight / t.rows;
+    const { foreground, background } = t.options.theme ?? {};
+    layer.replaceChildren(
+      ...all.map((p) => {
+        const s = document.createElement("span");
+        s.textContent = p.char;
+        s.dataset.guess = "";
+        Object.assign(s.style, {
+          position: "absolute",
+          left: `${p.x * wide}px`,
+          top: `${(p.y - t.buffer.active.viewportY) * high}px`,
+          width: `${wide}px`,
+          height: `${high}px`,
+          lineHeight: `${high}px`,
+          whiteSpace: "pre",
+          textDecoration: "underline",
+          fontFamily: t.options.fontFamily,
+          fontSize: `${t.options.fontSize}px`,
+          color: foreground,
+          background,
+        });
+        return s;
+      }),
+    );
+    // One that never comes true goes away by itself.
+    later = setTimeout(show, 3100);
+  };
+  const scrolled = t.onScroll(show);
+  return {
+    typed: (text: string) => {
+      guess.typed(text, view(), performance.now());
+      show();
+    },
+    drawn: () => {
+      guess.drawn(view(), performance.now());
+      show();
+    },
+    clear: () => {
+      hidden = false;
+      guess.clear();
+      show();
+    },
+    close: () => {
+      clearTimeout(later);
+      scrolled.dispose();
+      layer.remove();
+    },
+  };
+}
 
 /** A terminal of the server on screen. The keyboard is only its own while
  *  it is the active one. */
@@ -156,11 +239,18 @@ export default function Screen({
       t.open(el);
       term.current = t;
       search.current = find;
+      // On this computer the answer is there before anybody sees the guess.
+      const guess = host ? guessing(t, el) : null;
       const link = new TerminalLink(client, project, terminal.id, {
-        write: (b, done) => t.write(b, done),
+        write: (b, done) =>
+          t.write(b, () => {
+            done();
+            guess?.drawn();
+          }),
         clear: () => {
           t.reset();
           keys.reset();
+          guess?.clear();
         },
         state: (s, c) => {
           setState(s);
@@ -197,6 +287,7 @@ export default function Screen({
         return true;
       });
       t.onData((d) => {
+        if (link.live) guess?.typed(d);
         link.type(d);
         if (asleep.current) now.current.wake();
       });
@@ -218,6 +309,7 @@ export default function Screen({
         const send = (edits ? lineKey(e, on) : null) ?? keys.key(e);
         if (send === null) return true;
         e.preventDefault();
+        guess?.typed(send);
         link.type(send);
         return false;
       });
@@ -281,6 +373,7 @@ export default function Screen({
         el.removeEventListener("contextmenu", right, true);
         el.removeEventListener("paste", paste, true);
         link.close();
+        guess?.close();
         t.dispose();
       };
     });

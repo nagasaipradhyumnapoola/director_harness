@@ -209,7 +209,7 @@ it("knows which files are not saved, also in a folder", async () => {
 });
 
 it("chooses nothing for the user", () => {
-  const none = { auto: false, format: false, wrap: false, page: true };
+  const none = { auto: false, format: false, wrap: false, page: true, vim: false, schemas: true };
   for (const v of [null, "", "null", "[1]", '{"auto":"yes"}']) expect(readHabits(v)).toEqual(none);
   expect(readHabits('{"auto":true,"page":false}')).toEqual({ ...none, auto: true, page: false });
 });

@@ -328,6 +328,7 @@ export interface AgentUse {
   price: ModelPrice | null;
   cost_usd: number | null;
 }
+export type Closed = { key: string; kind: "chat" | "agent" | "shell"; title: string; place: string | null; at: number };
 export interface UsageReport {
   since: string;
   now: string;
@@ -932,6 +933,8 @@ export type FileEntry = {
   size: number;
   /** Absent where it is as committed, or there is no repository. */
   git?: GitState;
+  /** Where a folder leads that holds one folder alone, and so on. */
+  through?: string;
 };
 /** A file whose path holds what was searched for, or a line that does. */
 export type Found = { path: string; line?: number; text?: string };
@@ -1282,10 +1285,14 @@ export class Client {
   fileBlame = (project: string, path: string) =>
     this.call<import("./doc").Blamed[]>("GET", `/projects/${project}/git/blame?${new URLSearchParams({ path })}`);
   /** In the whole project; names, or with `text` the lines of files. */
-  searchFiles = (project: string, q: string, text: boolean, host: string) =>
+  /** What a JSON file may hold: its own schema first, then what that
+   *  refers to. */
+  schemas = (path: string, said: string | null) =>
+    this.call<{ url: string; schema: unknown }[]>("GET", `/schemas?${new URLSearchParams({ path, ...(said && { said }) })}`);
+  searchFiles = (project: string, q: string, text: boolean, host: string, pattern = false) =>
     this.call<{ found: Found[]; more: boolean }>(
       "GET",
-      `/projects/${project}/files/search?${new URLSearchParams({ q, text: String(text), ...(host && { host }) })}`,
+      `/projects/${project}/files/search?${new URLSearchParams({ q, text: String(text), pattern: String(pattern), ...(host && { host }) })}`,
     );
   renameFile = (project: string, from: string, to: string, host: string) =>
     this.call<unknown>("POST", `/projects/${project}/files/rename`, { from, to, ...(host && { host }) });
@@ -1791,8 +1798,12 @@ export class Client {
   chatFiles = (project: string, chat: string, q: string) =>
     this.call<string[]>("GET", `/projects/${project}/chats/${chat}/files?${new URLSearchParams({ q })}`);
   /** Goes on in the agent's own interface, and back. */
-  chatToTerminal = (project: string, chat: string, size: { cols: number; rows: number }) =>
-    this.call<TerminalInfo>("POST", `/projects/${project}/chats/${chat}/terminal`, size);
+  chatToTerminal = (project: string, chat: string, size: { cols: number; rows: number }, copy = false) =>
+    this.call<TerminalInfo>("POST", `/projects/${project}/chats/${chat}/terminal`, { ...size, copy });
+  /** What was closed last, the newest first. */
+  closed = (project: string) => this.call<Closed[]>("GET", `/projects/${project}/closed`);
+  reopen = (project: string, key: string, size: { cols: number; rows: number }) =>
+    this.call<{ chat?: ChatHead; terminal?: TerminalInfo }>("POST", `/projects/${project}/closed/${key}`, size);
   terminalToChat = (project: string, terminal: string) =>
     this.call<ChatHead>("POST", `/projects/${project}/terminals/${terminal}/chat`, {});
   /** A terminal with the command written in it; Enter is the user's. */

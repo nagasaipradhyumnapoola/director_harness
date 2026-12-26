@@ -21,7 +21,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { DropdownMenuItem } from "@/components/ui/menu";
 import type { Client, DirectorEvent, Launcher, Project, RunInfo, RunOutput, TerminalInfo } from "@/lib/api";
-import { type ChatHead, type ChatNow, isBusy, staysChat } from "@/lib/chat";
+import { type ChatHead, type ChatNow, copies, isBusy, staysChat } from "@/lib/chat";
 import { keyOf, onUnsaved, unsaved } from "@/lib/doc";
 import { split } from "@/lib/files";
 import { stateLook } from "@/lib/format";
@@ -794,6 +794,18 @@ function ChatTile({ tile, chat, frame }: { tile: Tile; chat: ChatHead; frame: Fr
           {h.can.fork && h.session && (
             <DropdownMenuItem onSelect={() => void fork().catch(fail)}>
               <GitFork /> Go on in a second chat from here
+            </DropdownMenuItem>
+          )}
+          {copies(h) && (
+            <DropdownMenuItem
+              onSelect={() =>
+                void client
+                  .chatToTerminal(project.id, chat.id, START, true)
+                  .then((t) => onNext(`terminal:${t.id}`, { beside: tile.key }))
+                  .catch(fail)
+              }
+            >
+              <SquareTerminal /> Open a copy in its terminal
             </DropdownMenuItem>
           )}
           <DropdownMenuItem onSelect={() => handOver(g, tile.place, { chat: chat.id }, true)}>

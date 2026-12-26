@@ -27,6 +27,8 @@ import {
   readText,
   sha256,
 } from "@/lib/doc";
+import { schemaOf } from "@/lib/code";
+import { holdTo, knows } from "@/lib/code-places";
 import { ago } from "@/lib/format";
 import { usePoll } from "@/lib/hooks";
 import { LOOKS, textLook } from "@/lib/looks";
@@ -49,6 +51,8 @@ type Shown = ["page" | "text" | "changes", string];
 type Model = monaco.editor.ITextModel;
 /** The texts of the open files, which stay while they are not saved. */
 const models = new Map<string, Model>();
+/** How each editor saves, for `:w`. */
+const savers = new WeakMap<object, () => void>();
 const views = new Map<string, monaco.editor.ICodeEditorViewState | null>();
 
 const habits = {
@@ -87,7 +91,7 @@ export default function Editor(p: {
   line?: number;
   onSaved?: () => void;
   /** Another file of the project, from a link in this one. */
-  onOpen?: (path: string) => void;
+  onOpen?: (path: string, line?: number, from?: number) => void;
   /** Where comments are sent from. */
   onReview?: () => void;
 }) {
@@ -111,7 +115,7 @@ export default function Editor(p: {
         model = monaco.editor.createModel(
           first.text,
           languageOf(p.name),
-          monaco.Uri.from({ scheme: "director", authority: project, path: `/${host || "here"}/${path}` }),
+          monaco.Uri.from({ scheme: "director", authority: project, path: `/${path}`, query: host }),
         );
         const m = model;
         doc = new Doc(
@@ -180,6 +184,10 @@ function Text({
   const paged = !!look;
   const box = useRef<HTMLDivElement>(null);
   const editor = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
+  /** Where the keys of Vim say what they do. */
+  const vimBar = useRef<HTMLDivElement>(null);
+  /** The line that was gone to last. */
+  const went = useRef<number | undefined>(undefined);
   const [mode, setMode] = useState<"page" | "text" | "changes" | "conflict">(paged && h.page && !line ? "page" : "text");
   /** Where the comparisons lead back to. */
   const home = paged && h.page ? "page" : "text";
@@ -212,10 +220,13 @@ function Text({
     const e = monaco.editor.create(box.current, { ...OPTIONS, model, ariaLabel: name });
     editor.current = e;
     e.restoreViewState(views.get(id) ?? null);
-    if (line && !views.has(id)) {
+    if (line && went.current !== line) {
+      went.current = line;
       e.setPosition({ lineNumber: line, column: 1 });
       e.revealLineInCenter(line);
     }
+    // Where one came from may be gone, and with it the focus.
+    if (line && document.activeElement === document.body) e.focus();
     const c = e.onDidChangeCursorPosition((c) => setAt({ line: c.position.lineNumber, column: c.position.column }));
     const pos = e.getPosition();
     if (pos) setAt({ line: pos.lineNumber, column: pos.column });
@@ -229,6 +240,59 @@ function Text({
   useEffect(() => {
     editor.current?.updateOptions({ wordWrap: h.wrap ? "on" : "off" });
   }, [h.wrap, mode]);
+
+  // What is known of the project around it.
+  const goes = useRef(onOpen);
+  goes.current = onOpen;
+  useEffect(
+    () =>
+      knows(model, {
+        path,
+        search: async (pattern) => (await client.searchFiles(project, pattern, true, host, true)).found,
+        read: async (p) => {
+          const t = readText(await client.readFile(project, p, host));
+          return "text" in t ? t.text : null;
+        },
+        open: (p, l, from) => goes.current?.(p, l, from),
+      }),
+    [client, project, host, path, model],
+  );
+  const isJson = model.getLanguageId() === "json";
+  useEffect(() => {
+    if (!isJson || !h.schemas) return;
+    let done: (() => void) | null = null;
+    let gone = false;
+    // Without it the file is only not checked: there may be no network.
+    client.schemas(path, schemaOf(model.getValue())).then(
+      (s) => {
+        if (!gone && s.length) done = holdTo(model, s);
+      },
+      () => {},
+    );
+    return () => {
+      gone = true;
+      done?.();
+    };
+  }, [client, path, model, isJson, h.schemas]);
+  useEffect(() => {
+    const e = editor.current;
+    if (!h.vim || mode !== "text" || !e) return;
+    let vim: { dispose: () => void } | null = null;
+    let gone = false;
+    void import("monaco-vim").then(({ initVimMode, VimMode }) => {
+      if (gone) return;
+      // One for all editors, told which of them it is for.
+      Object.assign(VimMode.commands, {
+        save: (cm: { editor: monaco.editor.IStandaloneCodeEditor }) => savers.get(cm.editor)?.(),
+      });
+      savers.set(e, () => void saveNow.current());
+      vim = initVimMode(e, vimBar.current);
+    });
+    return () => {
+      gone = true;
+      vim?.dispose();
+    };
+  }, [h.vim, mode, model, id, name, line]);
 
   // Beside another copy: the last commit, or what is on disk now.
   useEffect(() => {
@@ -339,6 +403,8 @@ function Text({
     onSaved?.();
     if (blame) await loadBlame();
   };
+  const saveNow = useRef(save);
+  saveNow.current = save;
 
   const shown: LookProps = {
     client,
@@ -415,6 +481,13 @@ function Text({
             >
               <span className="size-4" /> Format now
             </DropdownMenuItem>
+            <DropdownMenuItem
+              disabled={mode !== "text"}
+              // Once the menu has given the focus back.
+              onSelect={() => setTimeout(() => void editor.current?.getAction("editor.action.quickOutline")?.run(), 0)}
+            >
+              <span className="size-4" /> Go to a part of this file
+            </DropdownMenuItem>
             <DropdownMenuItem danger disabled={!v.dirty || !!v.conflict} onSelect={() => setAsked(true)}>
               <span className="size-4" /> Drop my changes
             </DropdownMenuItem>
@@ -424,6 +497,8 @@ function Text({
                 ["auto", "Save by itself"],
                 ["format", "Format when I save"],
                 ["wrap", "Wrap long lines"],
+                ["vim", "Vim keys"],
+                ["schemas", "Check JSON by its schema"],
               ] as const
             ).map(([k, text]) => (
               <DropdownMenuItem
@@ -508,6 +583,9 @@ function Text({
         </Suspense>
       ) : (
         <div key={mode} ref={box} className="min-h-0 flex-1" />
+      )}
+      {h.vim && mode === "text" && (
+        <div ref={vimBar} className="h-6 shrink-0 truncate border-t border-line px-3 font-mono text-[11px] leading-6 text-text-2" />
       )}
       <div className="flex h-7 shrink-0 items-center gap-3 border-t border-line px-3 text-[11px] text-text-3">
         <span className="min-w-0 flex-1 truncate">

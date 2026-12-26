@@ -172,7 +172,7 @@ jobs:
         run: |
           mkdir -p out
           find apps/desktop/src-tauri/target -path '*/release/bundle/*' -type f \
-            \( -name '*.msi' -o -name '*-setup.exe' -o -name '*.dmg' -o -name '*.app.tar.gz' -o -name '*.deb' -o -name '*.AppImage' -o -name '*.sig' \) \
+            \( -name '*.msi' -o -name '*-setup.exe' -o -name '*.dmg' -o -name '*.app.tar.gz' -o -name '*.deb' -o -name 'Director_*.AppImage' -o -name '*.sig' \) \
             -exec cp {} out/ \;
           ls -la out
       - uses: actions/upload-artifact@v4

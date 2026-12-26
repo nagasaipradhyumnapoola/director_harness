@@ -45,6 +45,18 @@ export const SECTIONS: Section[] = [
         words: "overlay always on top capsule notch",
       },
       {
+        id: "awake",
+        name: "Keep this computer awake",
+        about: "Only while an agent works. Closing the lid still puts it to sleep.",
+        words: "sleep suspend caffeine power screen display lock standby",
+      },
+      {
+        id: "closing",
+        name: "When the main window is closed",
+        about: "Agents can go on without it. Director is then in the tray, or in the Dock.",
+        words: "minimize minimise tray quit exit background hide",
+      },
+      {
         id: "updates",
         name: "Updates",
         about: "Which new versions of Director it tells you of.",
@@ -68,6 +80,18 @@ export const SECTIONS: Section[] = [
         name: "How terminals look",
         about: "For every terminal on this computer, at once.",
         words: "theme colours colors font text size contrast appearance ghostty warp dark",
+      },
+      {
+        id: "first",
+        name: "Shortcuts in terminals",
+        about: "Who gets a key that both know. Those with Ctrl and Shift are always Director's.",
+        words: "keyboard keys priority tmux vim emacs readline",
+      },
+      {
+        id: "guess",
+        name: "Show typing on other machines at once",
+        about: "Before the machine answers, underlined until it did. Never a password.",
+        words: "predictive local echo latency lag slow ssh remote mosh",
       },
       {
         id: "sleep",
@@ -119,6 +143,12 @@ export const SECTIONS: Section[] = [
         about: "Chosen as an agent is started, and kept for the next one of its kind.",
         words: "permissions yolo sandbox default codex claude gemini server wsl team",
         at: "new",
+      },
+      {
+        id: "send",
+        name: "Send messages with",
+        about: "In chats. The other keys begin a new line.",
+        words: "enter return ctrl shift newline keyboard composer",
       },
       {
         id: "apps",

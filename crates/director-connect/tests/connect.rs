@@ -1013,8 +1013,11 @@ async fn work_side_by_side_lands_and_never_leaves_a_conflict() {
     sh(&repo, &["commit", "-qm", "first"]);
     worktrees::trust(&home, &repo, &cfg).expect("trust");
     let mut at = Vec::new();
+    // Tests that were started in a sandbox may follow no links.
+    let mut links = true;
     for n in ["a", "b", "c"] {
         let w = worktrees::create(&home, &repo, n, None).await.expect(n);
+        links &= !w.setup.iter().any(|r| r.output.contains("follow links"));
         at.push(w.workspace.path);
     }
     let programs = Programs::on_path();
@@ -1045,7 +1048,8 @@ async fn work_side_by_side_lands_and_never_leaves_a_conflict() {
     assert_eq!(met("b", "c"), None);
     // What the project gave a workspace is not its agent's work, even where
     // git does not ignore it: a link is no folder to `packages/`.
-    assert!(at[2].join("packages/p.txt").exists() && at[2].join("local.txt").exists());
+    assert!(at[2].join("local.txt").exists());
+    assert_eq!(at[2].join("packages/p.txt").exists(), links);
     assert_eq!(of("c").files, ["far.txt"]);
     // Looking changed nothing: not the files, not what is staged.
     let git = Git {

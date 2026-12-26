@@ -92,7 +92,7 @@ export type ChatAct =
   | { act: "edit"; message: number; text: string }
   | { act: "remove" | "send_now"; message: number }
   | { act: "move"; message: number; to: number }
-  | { act: "stop" | "go_on" | "sleep" | "close" }
+  | { act: "stop" | "go_on" | "sleep" | "close" | "send_all" }
   | { act: "set"; setting: string; value: string | boolean }
   | { act: "permissions"; mode: Permissions }
   | { act: "sign_in"; method: string }
@@ -273,12 +273,53 @@ export function planMode(settings: Setting[]): { setting: Setting; value: string
   return null;
 }
 
+/** The keys that send what is typed; the others begin a new line. */
+export type SendKeys = "enter" | "ctrl" | "shift";
+export const SEND_KEY = "director.chat.send";
+export const readSendKeys = (text: string | null): SendKeys => (text === "ctrl" || text === "shift" ? text : "enter");
+export const sendKeys = () => readSendKeys(localStorage.getItem(SEND_KEY));
+const heard = new Set<() => void>();
+export function chooseSendKeys(k: SendKeys) {
+  localStorage.setItem(SEND_KEY, k);
+  for (const f of heard) f();
+}
+/** Tells when they are chosen, here or in another window. */
+export function onSendKeys(f: () => void) {
+  heard.add(f);
+  window.addEventListener("storage", f);
+  return () => {
+    heard.delete(f);
+    window.removeEventListener("storage", f);
+  };
+}
+/** As they are shown: what sends, and what sends at once, before all that
+ *  waits. */
+export const SENDS: Record<SendKeys, [send: string, now: string]> = {
+  enter: ["Enter", "Ctrl+Enter"],
+  ctrl: ["Ctrl+Enter", "Ctrl+Alt+Enter"],
+  shift: ["Shift+Enter", "Ctrl+Enter"],
+};
+
+type Pressed = Pick<KeyboardEvent, "key" | "ctrlKey" | "metaKey" | "shiftKey" | "altKey">;
+/** What Enter does with these keys held; null for a new line. */
+export function sends(e: Pressed, how: SendKeys): "send" | "now" | null {
+  if (e.key !== "Enter") return null;
+  const mod = e.ctrlKey || e.metaKey;
+  if (how === "ctrl") return mod ? (e.altKey ? "now" : "send") : null;
+  if (mod) return "now";
+  return !e.altKey && e.shiftKey === (how === "shift") ? "send" : null;
+}
+
+/** The agents whose own terminal can begin with a copy of a conversation. */
+export const copies = (h: Pick<ChatHead, "agent" | "session">) => !!h.session && ["claude", "codex"].includes(h.agent);
+
 export type Own = { name: string; about: string; hint: string | null };
 /** The commands Director adds to those of the agent. */
 export function ownCommands(h: ChatHead): Own[] {
   const own: Own[] = [];
   if (h.can.fork && h.session) own.push({ name: "fork", about: "Go on in a second chat from here", hint: "what to do there" });
   if (planMode(h.settings)) own.push({ name: "plan", about: "Have it plan first, and change nothing", hint: "what to plan" });
+  own.push({ name: "usage", about: "What is left of its limits", hint: null });
   // One of the agent's own is what the user knows by that name.
   return own.filter((o) => !h.commands.some((c) => c.name === o.name));
 }

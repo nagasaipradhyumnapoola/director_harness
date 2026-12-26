@@ -829,8 +829,6 @@ pub enum Continuation {
     Reconstructed { reason: String },
 }
 
-/// Plans a continuation. `exe` is where the harness's CLI is, if installed;
-/// `prompt` makes it a one-shot headless turn instead of an interactive one.
 /// What `agent`'s own interface is started with to go on with its
 /// conversation `id`; `None` when it has no such thing.
 pub fn resume_args(agent: &str, id: &str) -> Option<Vec<String>> {
@@ -848,6 +846,20 @@ pub fn resume_args(agent: &str, id: &str) -> Option<Vec<String>> {
     Some(vec![word.to_owned(), id.to_owned()])
 }
 
+/// The same for a conversation of its own that begins with all that was said
+/// in `id`.
+pub fn fork_args(agent: &str, id: &str) -> Option<Vec<String>> {
+    let mut args = resume_args(agent, id)?;
+    match agent {
+        "claude" => args.push("--fork-session".to_owned()),
+        "codex" => "fork".clone_into(&mut args[0]),
+        _ => return None,
+    }
+    Some(args)
+}
+
+/// Plans a continuation. `exe` is where the harness's CLI is, if installed;
+/// `prompt` makes it a one-shot headless turn instead of an interactive one.
 pub fn plan(s: &Summary, exe: Option<PathBuf>, prompt: Option<&str>) -> Continuation {
     let Some(h) = s.harness else {
         return Continuation::Reconstructed {

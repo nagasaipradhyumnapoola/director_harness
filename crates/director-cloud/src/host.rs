@@ -366,14 +366,16 @@ fi
 "#;
 
 /// Lines in the folder `$1` that hold `$2`, ignoring case: the path, NUL,
-/// then the line number and the line.
+/// then the line number and the line. `$3` is `F` for a text, and `P` for a
+/// pattern, which a grep without Perl's takes as its own kind.
 const TEXT: &str = r#"
 cd -- "$1" || exit 1
 if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-  git grep -I -n -i -F -z --untracked -e "$2" -- . 2>/dev/null
+  g() { git grep -I -n -i "-$1" -z --untracked -e "$2" -- . 2>/dev/null; }
 else
-  grep -r -n -I -i -F --null --exclude-dir=.git -e "$2" . 2>/dev/null
-fi | head -n 400 | head -c 4000000
+  g() { grep -r -n -I -i "-$1" --null --exclude-dir=.git -e "$2" . 2>/dev/null; }
+fi
+{ g "$3" "$2" || { [ "$?" -gt 1 ] && [ "$3" = P ] && g E "$2"; }; } | head -n 400 | head -c 4000000
 exit 0
 "#;
 
@@ -1153,22 +1155,28 @@ mv -f "$t" "$b"
         Ok(String::from_utf8_lossy(&at).into_owned())
     }
 
-    /// Files in the folder `root` whose path holds `query`, or with
-    /// `in_text` lines that do, ignoring case, as [`director_tools::find_files`]
-    /// finds them here.
+    /// Files in the folder `root` whose path holds what is wanted, or with
+    /// `in_text` lines that do, as [`director_tools::find_files`] finds them
+    /// here. `query` is what `wanted` was made of.
     pub async fn find(
         &self,
         root: &str,
         query: &str,
+        wanted: &director_tools::Wanted,
         in_text: bool,
     ) -> Result<Vec<director_tools::Found>, HostError> {
-        let q = query.to_lowercase();
-        if q.trim().is_empty() {
-            return Ok(Vec::new());
-        }
+        let kind = match wanted {
+            director_tools::Wanted::Text(_) => "F",
+            director_tools::Wanted::Pattern(_) => "P",
+        };
         let script = if in_text { TEXT } else { NAMES };
         let out = self
-            .files((script, INSIDE_FOLDER), Some(root), &[".", query], b"")
+            .files(
+                (script, INSIDE_FOLDER),
+                Some(root),
+                &[".", query, kind],
+                b"",
+            )
             .await?;
         let text = String::from_utf8_lossy(&out);
         let plain = |p: &str| p.strip_prefix("./").unwrap_or(p).to_owned();
@@ -1188,7 +1196,7 @@ mv -f "$t" "$b"
                 .collect()
         } else {
             text.split('\0')
-                .filter(|p| !p.is_empty() && director_tools::holds(&plain(p), &q))
+                .filter(|p| !p.is_empty() && wanted.is_in(&plain(p)))
                 .map(|p| director_tools::Found {
                     path: plain(p),
                     line: None,

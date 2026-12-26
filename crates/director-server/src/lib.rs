@@ -20,6 +20,7 @@ mod browser;
 mod channels;
 mod chats;
 mod choices;
+mod closed;
 mod cloud;
 mod computer;
 mod dashboard;
@@ -521,6 +522,7 @@ pub fn router(state: AppState) -> Router {
         .merge(wsl::routes())
         .merge(asleep::routes())
         .merge(chats::routes())
+        .merge(closed::routes())
         .merge(terminal::routes())
         .merge(usage::routes())
         .layer(middleware::from_fn_with_state(state.clone(), log_refusals))

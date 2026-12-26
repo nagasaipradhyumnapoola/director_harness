@@ -1,0 +1,46 @@
+/** A choice of a few values that this computer remembers, the same in every
+ *  window. */
+
+export type Choice<T extends string> = {
+  key: string;
+  values: readonly T[];
+  usual: T;
+  read: (text: string | null) => T;
+  now: () => T;
+  choose: (value: T) => void;
+  /** Tells when it is chosen, here or in another window. */
+  on: (f: () => void) => () => void;
+};
+
+export function choice<T extends string>(key: string, values: readonly T[], usual: T): Choice<T> {
+  const heard = new Set<() => void>();
+  const read = (text: string | null) => values.find((v) => v === text) ?? usual;
+  return {
+    key,
+    values,
+    usual,
+    read,
+    now: () => read(typeof localStorage === "undefined" ? null : localStorage.getItem(key)),
+    choose: (value) => {
+      localStorage.setItem(key, value);
+      for (const f of heard) f();
+    },
+    on: (f) => {
+      heard.add(f);
+      window.addEventListener("storage", f);
+      return () => {
+        heard.delete(f);
+        window.removeEventListener("storage", f);
+      };
+    },
+  };
+}
+
+/** Whose shortcuts come first while the keyboard is in a terminal. */
+export const FIRST = choice<"app" | "terminal">("director.keys.first", ["app", "terminal"], "app");
+/** When what is typed on another machine is shown before it answers. */
+export const GUESS = choice<"never" | "slow" | "always">("director.terminal.guess", ["never", "slow", "always"], "slow");
+/** Whether the computer stays awake while agents work. */
+export const AWAKE = choice<"never" | "work" | "screen">("director.awake", ["never", "work", "screen"], "never");
+/** What closing the main window does. */
+export const CLOSING = choice<"end" | "stay">("director.closing", ["end", "stay"], "end");

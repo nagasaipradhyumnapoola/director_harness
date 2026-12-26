@@ -41,6 +41,34 @@ pub struct Entry {
     pub size: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub git: Option<GitState>,
+    /// Where a folder leads that holds one folder alone, and so on: the
+    /// first below it that holds something else, from this one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub through: Option<String>,
+}
+
+/// The most folders one row leads through.
+const DEEPEST: usize = 12;
+
+fn through(dir: &Path) -> Option<String> {
+    let mut at = dir.to_owned();
+    let mut names = Vec::new();
+    while names.len() < DEEPEST {
+        let mut held = std::fs::read_dir(&at).ok()?;
+        let (Some(Ok(one)), None) = (held.next(), held.next()) else {
+            break;
+        };
+        // What a link leads to is not in this folder.
+        let Some(name) = one.file_name().to_str().map(str::to_owned) else {
+            break;
+        };
+        if !one.metadata().is_ok_and(|m| m.is_dir() && !m.is_symlink()) || name == ".git" {
+            break;
+        }
+        at = one.path();
+        names.push(name);
+    }
+    (!names.is_empty()).then(|| names.join("/"))
 }
 
 /// A folder or file in the project: `""` or `/` is the project itself.
@@ -113,6 +141,7 @@ pub fn list(root: &Path, path: &str) -> Result<Vec<Entry>, FileError> {
             kind: kind.to_owned(),
             size: if m.is_file() { m.len() } else { 0 },
             git: None,
+            through: (kind == "dir").then(|| through(&e.path())).flatten(),
         });
     }
     sort(&mut out);

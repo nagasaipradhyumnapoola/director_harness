@@ -11,12 +11,17 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use director_tools::{CommandOutput, Workspace, diff::git_output, run_shell, sha256_hex};
+use director_tools::{CommandOutput, Workspace, diff::git_output, run_script, sha256_hex};
 use serde::{Deserialize, Serialize};
 
 pub const FILE: &str = ".director/workspace.toml";
-/// Orca's and others' list of ignored files to copy, one path a line.
+/// Orca's and others' list of ignored files to copy: a path a line, or a
+/// pattern as `.gitignore` has them.
 pub const INCLUDE: &str = ".worktreeinclude";
+/// More than this is no list that somebody wrote.
+const INCLUDE_BYTES: u64 = 256 * 1024;
+const MOST_PATHS: usize = 1000;
+const MOST_MATCHES: usize = 10_000;
 const GIT: Duration = Duration::from_secs(120);
 const SCRIPT: Duration = Duration::from_secs(30 * 60);
 
@@ -32,6 +37,9 @@ pub struct Config {
     /// Files or folders git ignores, copied from the main checkout.
     #[serde(default)]
     pub copy: Vec<String>,
+    /// Patterns of [`INCLUDE`], for ignored files anywhere in the project.
+    #[serde(skip)]
+    pub patterns: Vec<String>,
     /// Folders linked to the main checkout's, not copied.
     #[serde(default)]
     pub share: Vec<String>,
@@ -122,20 +130,15 @@ impl Config {
 
 /// The project's workspace file, and its text (empty when there is none).
 pub fn load(repo: &Path) -> Result<(Config, String), String> {
-    let text = match std::fs::read_to_string(repo.join(FILE)) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+    let (mut c, text) = match std::fs::read_to_string(repo.join(FILE)) {
+        Ok(t) => {
+            let c: Config = toml::from_str(&t).map_err(|e| format!("{FILE}: {e}"))?;
+            (c, t)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => others(repo)?.unwrap_or_default(),
         Err(e) => return Err(format!("reading {FILE}: {e}")),
     };
-    let mut c: Config = toml::from_str(&text).map_err(|e| format!("{FILE}: {e}"))?;
-    if let Ok(more) = std::fs::read_to_string(repo.join(INCLUDE)) {
-        c.copy.extend(
-            more.lines()
-                .map(str::trim)
-                .filter(|l| !l.is_empty() && !l.starts_with('#'))
-                .map(str::to_owned),
-        );
-    }
+    include(repo, &mut c)?;
     if c.prefix()
         .chars()
         .any(|ch| ch.is_whitespace() || ch.is_control() || "~^:?*[\\".contains(ch))
@@ -144,6 +147,124 @@ pub fn load(repo: &Path) -> Result<(Config, String), String> {
     }
     c.check()?;
     Ok((c, text))
+}
+
+/// Adds what [`INCLUDE`] lists.
+fn include(repo: &Path, c: &mut Config) -> Result<(), String> {
+    let at = repo.join(INCLUDE);
+    let Ok(m) = std::fs::symlink_metadata(&at) else {
+        return Ok(());
+    };
+    if !m.is_file() || m.len() > INCLUDE_BYTES {
+        return Err(format!(
+            "{INCLUDE} has to be a file of at most {} KB",
+            INCLUDE_BYTES / 1024
+        ));
+    }
+    let Ok(text) = std::fs::read_to_string(&at) else {
+        return Ok(());
+    };
+    let lines = text.lines().map(str::trim);
+    let lines = lines.filter(|l| !l.is_empty() && !l.starts_with('#'));
+    for l in lines.take(MOST_PATHS) {
+        if l.starts_with('!') || l.contains(['*', '?', '[']) {
+            c.patterns.push(l.to_owned());
+        } else {
+            c.copy.push(l.to_owned());
+        }
+    }
+    Ok(())
+}
+
+/// The setup of a project that was made for another program: Conductor's
+/// `conductor.json` or Superset's `.superset/config.json`. Its commands wait
+/// for the user's trust like Director's own.
+fn others(repo: &Path) -> Result<Option<(Config, String)>, String> {
+    #[derive(Default, Deserialize)]
+    #[serde(untagged)]
+    enum Said {
+        #[default]
+        Nothing,
+        One(String),
+        Many(Vec<String>),
+    }
+    impl Said {
+        fn commands(self) -> Vec<String> {
+            let all = match self {
+                Self::Nothing => Vec::new(),
+                Self::One(c) => vec![c],
+                Self::Many(c) => c,
+            };
+            all.into_iter().filter(|c| !c.trim().is_empty()).collect()
+        }
+    }
+    #[derive(Default, Deserialize)]
+    struct Scripts {
+        #[serde(default)]
+        setup: Said,
+        #[serde(default, alias = "teardown")]
+        archive: Said,
+    }
+    #[derive(Deserialize)]
+    struct Conductor {
+        #[serde(default)]
+        scripts: Scripts,
+    }
+    for name in ["conductor.json", ".superset/config.json"] {
+        let Ok(text) = std::fs::read_to_string(repo.join(name)) else {
+            continue;
+        };
+        let bad = |e: serde_json::Error| format!("{name}: {e}");
+        let s = if name == "conductor.json" {
+            let c: Conductor = serde_json::from_str(&text).map_err(bad)?;
+            c.scripts
+        } else {
+            serde_json::from_str(&text).map_err(bad)?
+        };
+        let c = Config {
+            setup: s.setup.commands(),
+            archive: s.archive.commands(),
+            ..Config::default()
+        };
+        return Ok(Some((c, text)));
+    }
+    Ok(None)
+}
+
+/// Where a workspace is, for its setup and archive commands. The other
+/// names are those that scripts written for other programs go by.
+fn told(repo: &Path, path: &Path, name: &str) -> Vec<(String, String)> {
+    let (root, at) = (repo.to_string_lossy(), path.to_string_lossy());
+    let mut out = Vec::new();
+    for (who, place) in [
+        ("DIRECTOR", "WORKSPACE_PATH"),
+        ("CONDUCTOR", "WORKSPACE_PATH"),
+        ("SUPERSET", "WORKSPACE_PATH"),
+        ("ORCA", "WORKTREE_PATH"),
+    ] {
+        out.push((format!("{who}_ROOT_PATH"), root.clone().into_owned()));
+        out.push((format!("{who}_{place}"), at.clone().into_owned()));
+        out.push((format!("{who}_WORKSPACE_NAME"), name.to_owned()));
+    }
+    out
+}
+
+/// The files of the project that git ignores and that match a pattern of
+/// [`INCLUDE`].
+async fn matching(repo: &Path, patterns: &[String]) -> Result<Vec<String>, String> {
+    if patterns.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut args = vec!["ls-files", "-z", "--others", "--ignored"];
+    for p in patterns {
+        args.extend(["-x", p]);
+    }
+    let found = git(repo, &args).await?;
+    let new = git(repo, &["ls-files", "-z", "--others", "--exclude-standard"]).await?;
+    let new: std::collections::HashSet<&str> = new.split('\0').collect();
+    let files = found.split('\0').filter(|f| !f.is_empty());
+    let files = files.filter(|f| !new.contains(f)).map(str::to_owned);
+    Ok(files.take(MOST_MATCHES).collect())
 }
 
 /// What the project says to an agent that starts on an issue, once the user
@@ -363,10 +484,22 @@ fn link_dir(target: &Path, link: &Path) -> Result<(), String> {
             .status()
             .map_err(|e| e.to_string())?
             .success();
-        if ok {
-            Ok(())
-        } else {
-            Err(format!("could not link {}", link.display()))
+        if !ok {
+            return Err(format!("could not link {}", link.display()));
+        }
+        // Some programs, sandboxes among them, may not follow links that a
+        // user made, nor may what they start (Redirection Guard).
+        const UNTRUSTED: i32 = 448;
+        match std::fs::read_dir(link) {
+            Err(e) if e.raw_os_error() == Some(UNTRUSTED) => {
+                let _ = unlink(link);
+                Err(
+                    "the program that started Director does not let it follow links between \
+                     folders. Start Director by itself"
+                        .into(),
+                )
+            }
+            _ => Ok(()),
         }
     }
 }
@@ -402,10 +535,10 @@ fn is_link(m: &std::fs::Metadata) -> bool {
     }
 }
 
-async fn run_all(commands: &[String], dir: &Path) -> Vec<Ran> {
+async fn run_all(commands: &[String], dir: &Path, vars: &[(String, String)]) -> Vec<Ran> {
     let mut out = Vec::new();
     for c in commands {
-        let r = run_shell(c, dir, SCRIPT).await;
+        let r = run_script(c, dir, SCRIPT, vars).await;
         let (ok, output) = match r {
             Ok(CommandOutput {
                 exit_code,
@@ -494,21 +627,37 @@ pub(crate) async fn create_at(
             copied.push(rel);
         }
     }
+    for rel in matching(repo, &c.patterns).await? {
+        let Ok((src, rel)) = inside(repo, &rel) else {
+            continue;
+        };
+        let dst = path.join(&rel);
+        if !dst.exists() {
+            copy_all(&src, &dst).map_err(|e| format!("copying {rel}: {e}"))?;
+            copied.push(rel);
+        }
+    }
     let mut shared = Vec::new();
+    let mut setup = Vec::new();
     for item in &c.share {
         let (src, rel) = inside(repo, item)?;
         let dst = path.join(&rel);
         if src.is_dir() && std::fs::symlink_metadata(&dst).is_err() {
-            link_dir(&src, &dst)?;
-            shared.push(rel);
+            match link_dir(&src, &dst) {
+                Ok(()) => shared.push(rel),
+                // Without it the workspace is still of use, and it is said.
+                Err(output) => setup.push(Ran {
+                    command: format!("share {rel}"),
+                    ok: false,
+                    output,
+                }),
+            }
         }
     }
     let ok = trusted(home, repo, &text);
-    let setup = if ok {
-        run_all(&c.setup, path).await
-    } else {
-        Vec::new()
-    };
+    if ok {
+        setup.extend(run_all(&c.setup, path, &told(repo, path, name)).await);
+    }
     let workspace = list(home, repo)
         .await?
         .into_iter()
@@ -650,7 +799,7 @@ pub(crate) async fn remove_one(
         .find(|w| w.name == name)
         .ok_or_else(|| format!("there is no workspace called {name}"))?;
     let archive = if trusted(home, repo, &text) {
-        run_all(&c.archive, &w.path).await
+        run_all(&c.archive, &w.path, &told(repo, &w.path, name)).await
     } else {
         Vec::new()
     };
@@ -764,15 +913,23 @@ pub(crate) mod tests {
 
         // Not trusted yet: the setup does not run.
         let a = create(&home, &repo, "one", None).await.expect("create");
-        assert!(a.setup_skipped && a.setup.is_empty());
+        assert!(a.setup_skipped);
         assert_eq!(a.copied, [".env"]);
-        assert_eq!(a.shared, ["node_modules"]);
+        // A test that was started in a sandbox may follow no links; then
+        // that is said, and the rest holds.
+        let links = !a.setup.iter().any(|r| r.output.contains("follow links"));
+        assert_eq!(a.setup.is_empty(), links);
+        assert_eq!(a.shared.len(), usize::from(links));
         let ws = &a.workspace.path;
         assert_eq!(
             std::fs::read_to_string(ws.join(".env")).expect("env"),
             "X=1\n"
         );
-        assert!(ws.join("node_modules/pkg/index.js").is_file(), "shared");
+        assert_eq!(
+            ws.join("node_modules/pkg/index.js").is_file(),
+            links,
+            "shared"
+        );
         assert!(!ws.join("made.txt").exists());
         assert_eq!(a.workspace.branch.as_deref(), Some("director/one"));
 
@@ -781,7 +938,7 @@ pub(crate) mod tests {
         trust(&home, &repo, &text).expect("trust");
         let b = create(&home, &repo, "two", None).await.expect("create");
         assert!(
-            b.setup.iter().all(|r| r.ok) && !b.setup_skipped,
+            b.setup.iter().all(|r| r.ok || !links) && !b.setup_skipped,
             "{:?}",
             b.setup
         );
@@ -822,5 +979,60 @@ pub(crate) mod tests {
                 .is_err()
         );
         assert!(create(&home, &repo, "two", None).await.is_err(), "taken");
+    }
+
+    #[tokio::test]
+    async fn what_was_written_for_other_programs_works_here() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let (home, repo) = (tmp.path().join("home"), tmp.path().join("repo"));
+        std::fs::create_dir_all(repo.join("app/deep")).expect("mkdir");
+        let write = |name: &str, text: &str| std::fs::write(repo.join(name), text).expect("write");
+        write(".gitignore", "*.local\nbuild/\n");
+        write(
+            ".worktreeinclude",
+            "# secrets\n**/*.local\n!app/deep/not.local\n",
+        );
+        let setup = if cfg!(windows) {
+            "echo %CONDUCTOR_WORKSPACE_NAME%> name.txt"
+        } else {
+            "echo $CONDUCTOR_WORKSPACE_NAME > name.txt"
+        };
+        write(
+            "conductor.json",
+            &serde_json::json!({"scripts": {"setup": setup, "run": "x"}}).to_string(),
+        );
+        for args in [
+            &["init", "-q"][..],
+            &["add", "-A"],
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.com",
+                "commit",
+                "-qm",
+                "a",
+            ],
+        ] {
+            git(&repo, args).await.expect("git");
+        }
+        write("env.local", "a");
+        write("app/deep/b.local", "b");
+        write("app/deep/not.local", "c");
+        write("new.txt", "not ignored");
+
+        let (c, text) = load(&repo).expect("load");
+        assert!(c.acts() && c.setup == [setup]);
+        let made = create(&home, &repo, "one", None).await.expect("create");
+        assert!(made.setup_skipped, "it waits for trust");
+        let mut copied = made.copied.clone();
+        copied.sort();
+        assert_eq!(copied, ["app/deep/b.local", "env.local"]);
+
+        trust(&home, &repo, &text).expect("trust");
+        let made = create(&home, &repo, "two", None).await.expect("create");
+        assert!(made.setup.iter().all(|r| r.ok), "{:?}", made.setup);
+        let name = std::fs::read_to_string(made.workspace.path.join("name.txt")).expect("name");
+        assert_eq!(name.trim(), "two");
     }
 }

@@ -311,3 +311,85 @@ async fn chats_side_by_side_settle_what_collides() {
     assert_eq!(all.as_array().map(Vec::len), Some(1), "{all}");
     assert_eq!(all[0]["id"], b["id"]);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_was_closed_is_opened_again_with_its_conversation() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let api = Api::start(tmp.path(), &["opencode"]).await;
+    let size = json!({"cols": 80, "rows": 24});
+
+    // One that was never talked to is no loss.
+    let c = api.open(json!({"agent": "opencode"})).await;
+    api.until(&c, "idle", |v| v["status"] == "idle").await;
+    let empty = c["id"].clone();
+    api.act(&c, json!({"act": "close"})).await;
+
+    let c = api
+        .open(json!({"agent": "opencode", "new_workspace": true, "prompt": "hello"}))
+        .await;
+    api.says(&c, "you said hello").await;
+
+    // Two that wait become one.
+    api.act(&c, json!({"act": "say", "text": "wait"})).await;
+    api.until(&c, "work", |v| v["status"] == "working").await;
+    let why = api.refused(&c, json!({"act": "send_all"})).await;
+    assert!(why.contains("nothing waits"), "{why}");
+    for m in ["first", "second"] {
+        api.act(&c, json!({"act": "say", "text": m})).await;
+    }
+    api.act(&c, json!({"act": "send_all"})).await;
+    let v = api.says(&c, "you said first").await;
+    assert!(
+        v["entries"].to_string().contains("first\\n\\nsecond"),
+        "{v}"
+    );
+    assert_eq!(v["queue"], json!([]));
+
+    // OpenCode's own interface has no way to begin with a copy.
+    let path = api.at(&format!(
+        "/chats/{}/terminal",
+        c["id"].as_str().expect("id")
+    ));
+    let b = json!({"cols": 80, "rows": 24, "copy": true});
+    let (code, why) = api.send(&path, Some(b)).await;
+    assert_eq!(code, 400, "{why}");
+
+    // Its workspace goes along, and is there again with it.
+    let place = c["place"].as_str().expect("place").to_owned();
+    let folder = std::path::PathBuf::from(c["folder"].as_str().expect("folder"));
+    api.act(&c, json!({"act": "close"})).await;
+    let gone = api.at(&format!("/lanes/{place}/remove"));
+    api.post(&gone, json!({"force": true})).await;
+    assert!(!folder.exists());
+    let l = api.get(&api.at("/closed")).await;
+    assert_eq!(l.as_array().map(Vec::len), Some(1), "{l}");
+    assert!(!l.to_string().contains(empty.as_str().expect("id")));
+    assert_eq!(
+        (&l[0]["kind"], &l[0]["place"]),
+        (&json!("chat"), &json!(place))
+    );
+    let key = l[0]["key"].as_str().expect("key");
+    let path = api.at(&format!("/closed/{key}"));
+    let again = api.post(&path, size.clone()).await;
+    assert_eq!(again["chat"]["id"], c["id"]);
+    assert!(folder.exists());
+    api.act(&c, json!({"act": "say", "text": "back"})).await;
+    let v = api.says(&c, "you said back").await;
+    assert!(v["entries"].to_string().contains("you said hello"));
+    assert_eq!(api.send(&path, Some(size.clone())).await.0, 404);
+    assert_eq!(api.get(&api.at("/closed")).await, json!([]));
+
+    // An agent in its terminal goes on as well.
+    let path = api.at(&format!(
+        "/chats/{}/terminal",
+        c["id"].as_str().expect("id")
+    ));
+    let t = api.post(&path, size.clone()).await;
+    let close = format!("/terminals/{}/close", t["id"].as_str().expect("id"));
+    api.post(&api.at(&close), json!({})).await;
+    let l = api.get(&api.at("/closed")).await;
+    let key = l[0]["key"].as_str().expect("key");
+    let again = api.post(&api.at(&format!("/closed/{key}")), size).await;
+    assert_eq!(again["terminal"]["session"], t["session"]);
+    assert_eq!(again["terminal"]["place"], json!(place));
+}

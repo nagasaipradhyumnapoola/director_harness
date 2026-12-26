@@ -29,6 +29,7 @@ pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route("/projects/{id}/files", get(list))
         .route("/projects/{id}/files/search", get(search))
+        .route("/schemas", get(schemas))
         .route("/projects/{id}/files/rename", post(rename))
         .route("/projects/{id}/files/remove", post(remove))
         .route(
@@ -317,11 +318,33 @@ fn too_large(path: &str, max: u64) -> ApiError {
 }
 
 #[derive(Deserialize)]
+struct Json5 {
+    path: String,
+    /// What the file says in its `$schema`.
+    said: Option<String>,
+}
+
+/// What a JSON file may hold, from SchemaStore: its own schema first.
+async fn schemas(State(s): State<AppState>, Query(q): Query<Json5>) -> ApiResult {
+    let all = director_connect::schemas::find(&s.0.home, &q.path, q.said.as_deref())
+        .await
+        .map_err(ApiError::bad)?;
+    let all: Vec<_> = all
+        .into_iter()
+        .map(|(url, schema)| json!({ "url": url, "schema": schema }))
+        .collect();
+    Ok(Json(json!(all)))
+}
+
+#[derive(Deserialize)]
 struct Search {
     q: String,
     /// Lines that hold it, instead of paths.
     #[serde(default)]
     text: bool,
+    /// `q` is a pattern, not the text itself.
+    #[serde(default)]
+    pattern: bool,
     host: Option<String>,
 }
 
@@ -332,9 +355,7 @@ async fn search(
     Query(q): Query<Search>,
 ) -> ApiResult {
     let p = project(&s, &id)?;
-    if q.q.trim().is_empty() {
-        return Err(ApiError::bad("search for some text"));
-    }
+    let wanted = director_tools::Wanted::new(&q.q, q.pattern).map_err(ApiError::bad)?;
     let mut found: Vec<director_tools::Found> = match &q.host {
         Some(h) => {
             let inside = format!("--inside={}", there(&p, h)?);
@@ -342,14 +363,16 @@ async fn search(
             if q.text {
                 args.push("--text");
             }
+            if q.pattern {
+                args.push("--pattern");
+            }
             args.extend(["--", h, &q.q]);
             let out = director(&s, &args, &[]).await?;
             serde_json::from_slice(&out).map_err(ApiError::internal)?
         }
         None => {
             let (root, text) = (p.repo.clone(), q.text);
-            let query = q.q.clone();
-            tokio::task::spawn_blocking(move || director_tools::find_files(&root, &query, text))
+            tokio::task::spawn_blocking(move || director_tools::find_files(&root, &wanted, text))
                 .await
                 .map_err(ApiError::internal)?
         }

@@ -1,4 +1,4 @@
-import { Columns2, Download, File as FileIcon, FilePlus, Folder, Link2, Pencil, RotateCw, Search, Trash2, Upload, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, Columns2, Download, File as FileIcon, FilePlus, Folder, Link2, Pencil, Regex, RotateCw, Search, Trash2, Upload, X } from "lucide-react";
 import { Suspense, lazy, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Field, Segments, Shell, useRequest } from "@/components/form";
 import { PixelGlyph } from "@/components/glyph";
@@ -7,6 +7,7 @@ import { IconButton } from "@/components/ui/tip";
 import type { Client, FileEntry, Found, Project } from "@/lib/api";
 import { badName, crumbs, gitLook, join, size, split } from "@/lib/files";
 import { forget, onUnsaved, unsaved, unsavedAt } from "@/lib/doc";
+import { Trail } from "@/lib/code";
 import { fileLook, most } from "@/lib/looks";
 import { cn } from "@/lib/utils";
 
@@ -81,6 +82,7 @@ export function FilesView({
   const [over, setOver] = useState(false);
   const [query, setQuery] = useState("");
   const [inText, setInText] = useState(false);
+  const [pattern, setPattern] = useState(false);
   const [results, setResults] = useState<{ found: Found[]; more: boolean } | null>(null);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<FileEntry | null>(null);
@@ -131,21 +133,40 @@ export function FilesView({
     setResults(null);
     setSearchError(null);
     if (!searching) return;
-    const asked = `${host}:${inText}:${query}`;
+    const asked = `${host}:${inText}:${pattern}:${query}`;
     searchedFor.current = asked;
     const t = setTimeout(() => {
       client
-        .searchFiles(project.id, query.trim(), inText, host)
+        .searchFiles(project.id, query.trim(), inText, host, pattern)
         .then((r) => searchedFor.current === asked && setResults(r))
         .catch((e: Error) => searchedFor.current === asked && setSearchError(e.message));
     }, QUIET_MS);
     return () => clearTimeout(t);
-  }, [client, project.id, host, query, inText, searching]);
+  }, [client, project.id, host, query, inText, pattern, searching]);
 
-  const go = (to: string) => {
-    setDir(to);
-    setOpen(null);
+  /** Where one is, to come back to. */
+  type Spot = { host: string; dir: string; open: string | null; line?: number };
+  const [trail] = useState(() => new Trail<Spot>());
+  const here = (from?: number): Spot => ({ host, dir, open, line: from ?? line });
+  const show = (to: Spot) => {
+    setHost(to.host);
+    setDir(to.dir);
+    setOpen(to.open);
+    setLine(to.line);
   };
+  const visit = (to: Omit<Spot, "host">, from?: number) => {
+    trail.leave(here(from));
+    show({ host, ...to });
+  };
+  const back = () => {
+    const to = trail.back(here());
+    if (to) show(to);
+  };
+  const forward = () => {
+    const to = trail.forward(here());
+    if (to) show(to);
+  };
+  const go = (to: string) => visit({ dir: to, open: null });
   const send = (items: Item[], replace: boolean) =>
     run(async () => {
       try {
@@ -166,15 +187,24 @@ export function FilesView({
   };
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <div
+      className="flex h-full min-h-0 flex-col"
+      onKeyDown={(e) => {
+        if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+        if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+        e.preventDefault();
+        if (e.key === "ArrowLeft") back();
+        else forward();
+      }}
+    >
       <div className="flex h-12 shrink-0 items-center gap-3 border-b border-line px-4">
         {hosts.length > 0 && (
           <select
             aria-label="Where"
             value={host}
             onChange={(e) => {
-              setHost(e.target.value);
-              go("");
+              trail.leave(here());
+              show({ host: e.target.value, dir: "", open: null });
             }}
             className="h-8 rounded-[8px] border border-line bg-surface-3 px-2 text-[12px] text-text-1 outline-none focus-visible:ring-2 focus-visible:ring-info/60"
           >
@@ -184,6 +214,14 @@ export function FilesView({
             ))}
           </select>
         )}
+        <div className="flex shrink-0">
+          <IconButton label="Back" keys="Alt ←" disabled={!trail.can.back} onClick={back}>
+            <ArrowLeft />
+          </IconButton>
+          <IconButton label="Forward" keys="Alt →" disabled={!trail.can.forward} onClick={forward}>
+            <ArrowRight />
+          </IconButton>
+        </div>
         <nav aria-label="Folder" className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto text-[12px]">
           {[{ name: project.name, path: "" }, ...crumbs(dir)].map((c, i, all) => (
             <span key={c.path} className="flex shrink-0 items-center gap-1">
@@ -268,15 +306,15 @@ export function FilesView({
               searching={searching}
               inText={inText}
               onInText={setInText}
+              pattern={pattern}
+              onPattern={setPattern}
               results={results}
               error={searchError}
               host={host}
               onOpen={(f) => {
                 const at = split(f.path);
                 setQuery("");
-                setDir(at.dir);
-                setOpen(at.name);
-                setLine(f.line);
+                visit({ dir: at.dir, open: at.name, line: f.line });
               }}
             />
           ) : !entries ? (
@@ -291,7 +329,7 @@ export function FilesView({
                 <li key={e.name} className="group flex items-center rounded-[8px] hover:bg-surface-2">
                   <button
                     disabled={e.kind === "link" || e.kind === "other"}
-                    onClick={() => (e.kind === "dir" ? go(join(dir, e.name)) : (setLine(undefined), setOpen(e.name)))}
+                    onClick={() => (e.kind === "dir" ? go(join(dir, e.through ? join(e.name, e.through) : e.name)) : visit({ dir, open: e.name }))}
                     className={cn(
                       "flex h-8 min-w-0 flex-1 items-center gap-2.5 rounded-[8px] px-3 text-left text-[13px] text-text-1 outline-none focus-visible:ring-2 focus-visible:ring-info/60 disabled:text-text-3",
                       e.name === open && "bg-surface-3",
@@ -304,7 +342,10 @@ export function FilesView({
                     ) : (
                       <FileIcon className="size-4 shrink-0 text-text-3" />
                     )}
-                    <span className={cn("min-w-0 flex-1 truncate", gitLook(e.git)?.tone)}>{e.name}</span>
+                    <span className={cn("min-w-0 flex-1 truncate", gitLook(e.git)?.tone)}>
+                      {e.name}
+                      {e.through && <span className="text-text-2">/{e.through}</span>}
+                    </span>
                     {unsavedAt(waiting, project.id, host, join(dir, e.name)).length > 0 && (
                       <span className="shrink-0 text-[11px] text-info">not saved</span>
                     )}
@@ -351,11 +392,9 @@ export function FilesView({
             size={entries?.find((e) => e.name === open)?.size ?? 0}
             line={line}
             onSaved={() => void load()}
-            onOpen={(path) => {
+            onOpen={(path, line, from) => {
               const to = split(path);
-              setDir(to.dir);
-              setOpen(to.name);
-              setLine(undefined);
+              visit({ dir: to.dir, open: to.name, line }, from);
             }}
             onReview={onReview}
             onBeside={host ? undefined : onBeside}
@@ -449,7 +488,7 @@ type OpenedProps = {
   size: number;
   line?: number;
   onSaved?: () => void;
-  onOpen: (path: string) => void;
+  onOpen: (path: string, line?: number, from?: number) => void;
   onReview: () => void;
 };
 
@@ -535,6 +574,8 @@ function Results(p: {
   searching: boolean;
   inText: boolean;
   onInText: (v: boolean) => void;
+  pattern: boolean;
+  onPattern: (v: boolean) => void;
   results: { found: Found[]; more: boolean } | null;
   error: string | null;
   host: string;
@@ -552,6 +593,14 @@ function Results(p: {
             ["text", "Text"],
           ]}
         />
+        <IconButton
+          label="Search by pattern"
+          aria-pressed={p.pattern}
+          className={cn(p.pattern && "bg-surface-3 text-text-1")}
+          onClick={() => p.onPattern(!p.pattern)}
+        >
+          <Regex />
+        </IconButton>
         <span className="text-[11px] text-text-3">
           {p.inText ? "Lines that hold it" : "Paths that hold it"}, ignoring case
           {p.host ? ` on ${p.host}` : ""}. What git ignores is left out.

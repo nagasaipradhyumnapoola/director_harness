@@ -131,6 +131,8 @@ How much of Director's scaffolding a run uses is a versioned profile, not a fixe
 - **Usage.** `director usage`, and the Usage page of the app, count what Claude Code, Codex and Gemini CLI used, by day, model and account, and show what is left of a subscription's limits and when they begin anew. Amounts of money are estimates from prices you give.
 - **Chat with an agent.** Under New agent, choose Chat or Terminal. In a chat it answers in a tile beside the others, with what it changes, what it asks and its plan. The model, the effort, plan mode and what it may do without asking are in the message box. Messages wait in a queue while it works, `/` has its commands and `@` your files.
 - **Several chats at once.** Ctrl Shift O opens one more, with the cursor in it; the `+` of an agent's tile does too and lets you choose which agent. Each is a tab in the same tile and works in a workspace of its own, so they do not get in each other's way. Drag a tab out to see two side by side.
+- **In a chat**: `/usage` shows what is left of the agent's limits. Messages that wait can be sent as one. Under Settings, choose whether Enter, Ctrl+Enter or Shift+Enter sends. "Open a copy in its terminal" (Claude Code and Codex) tries something else in the terminal while the chat stays as it is.
+- **Closed by mistake?** Ctrl Shift T opens again what was closed last: a chat with its conversation, an agent, or a shell, and its workspace when that went too. The last twelve of a project are kept.
 - **Chat or Terminal, one conversation.** The switch at the top of a tile takes the conversation to the agent's own terminal and back, as long as it is not at work.
 - **Claude Code, Codex, Aider, Amp and Crush chat as they are.** Director runs their own command once for each message, so they cannot ask in the middle of a step: Director asks before a message, and after it for what was refused. For Claude Code and Codex one more program, which New agent names, lets them ask while they work.
 - **Arrange the page as you like.** Drag a tile by its top; let it go on the top of another and both share the place as tabs. "Show it beside the agents" in Files puts a file among them, to edit while they work.
@@ -262,7 +264,13 @@ RSI's tile in the desktop app shows the objective, the baseline, every candidate
   - session history;
   - providers: connect a model, the key goes to the keychain;
   - the Time Machine: the project's versions, saved and restored over the API.
+- **Files** opens, edits, uploads and searches the project's files, here and on your machines.
+  - Search names or text; the `.*` button takes a pattern. `director files find --text --pattern "fn \w+\("` does it in a terminal.
+  - F12 or Ctrl+click goes to where a name is defined, Shift+F12 shows where it is used, and Alt with the left arrow goes back. They go by how languages are written, so they need no other program; now and then there is one place too many.
+  - In the menu of an open file: its parts, Vim keys, saving by itself and formatting. JSON is held to its schema from [SchemaStore](https://www.schemastore.org), which can be turned off there; only which schema is asked for, nothing of the file.
 - **Settings** (Ctrl+,) finds every setting by what you call it. One that is made where you use it is a click away; how terminals look, dictation and the shortcuts are on the page itself. Every shortcut can be changed.
+- **While you are away.** Settings can keep the computer awake while an agent works, with its screen or without, and have agents go on when the main window is closed: Director is then in the tray of Windows, in the Dock of a Mac, or minimized on Linux.
+- **Terminals on slow machines** show what you type at once, underlined until the machine has answered. A password is never shown. If tmux or an editor needs a key that Director has too, choose "Terminal first" in Settings.
 - **Plugins** add views, commands and terminal themes that others wrote. Add one in Settings from a folder or a Git address. Director shows what it adds and what it may read, and installs exactly the files you were shown. A plugin's page runs apart from the app and may load nothing but its own files. [Writing one](PLUGINS.md) takes a folder and a web page.
 - **Dictation** (Ctrl+Shift+D, tap or hold) writes what you say where your cursor is: in a task, a chat, a terminal, a page or the editor. It is heard by [whisper.cpp](https://github.com/ggml-org/whisper.cpp) on this computer, so no sound leaves it, and nothing is sent off by itself. The app offers the download the first time, 60 MB with the usual model. The same from a terminal:
 
@@ -282,6 +290,7 @@ cd apps/desktop; npm ci; npm run tauri dev
 Six or seven agents can work on one project at once, and you never get a merge conflict to solve (ADR-054).
 
 - **New agent** starts Claude Code, Codex, Gemini CLI or any other in a workspace of its own. Several can start at once.
+- **What a workspace gets** is in `.director/workspace.toml`, or in the `conductor.json` or `.superset/config.json` that a project already has. `.worktreeinclude` lists ignored files to copy, by path or by pattern (`**/*.local`). Setup commands run once you trust them and know where they are from `DIRECTOR_ROOT_PATH`, `DIRECTOR_WORKSPACE_PATH` and `DIRECTOR_WORKSPACE_NAME`, or by the names Orca, Conductor and Superset use.
 - **A mark** shows when two of them change the same lines, while they still work.
 - **Land** brings one agent's work into the project: merged with what is newest, checked, and only then in. If it collides, its own agent is told in its terminal, settles it and it lands by itself.
 - **The Orchestrator** plans so that no two workers change the same file at the same time, and does an item again when its result does not fit the others.

@@ -209,6 +209,11 @@ pub(super) async fn rest(s: &AppState, after: Duration) {
     }
 }
 
+/// Opens one again that was closed.
+pub(super) fn reopen(s: &AppState, talk: Talk) -> Head {
+    begin(s, talk, false).head()
+}
+
 async fn close(s: &AppState, c: &Chat) {
     let id = c.head().about.id;
     held(&s.0.chats.open).remove(&id);
@@ -517,10 +522,10 @@ async fn files(
 ) -> ApiResult {
     const MOST: usize = 20;
     let at = one(&s, &id, &chat)?.head().about.folder;
-    if q.q.trim().is_empty() {
+    let Ok(wanted) = director_tools::Wanted::new(&q.q, false) else {
         return Ok(Json(json!([])));
-    }
-    let find = move || director_tools::find_files(&at, &q.q, false);
+    };
+    let find = move || director_tools::find_files(&at, &wanted, false);
     let found = tokio::task::spawn_blocking(find)
         .await
         .map_err(ApiError::internal)?;
@@ -625,6 +630,8 @@ enum Act {
     SendNow {
         message: u64,
     },
+    /// All that wait, as one message.
+    SendAll,
     Stop,
     GoOn,
     Sleep,
@@ -703,6 +710,15 @@ async fn act(
         Act::Remove { message } => c.edit(message, None),
         Act::Move { message, to } => c.move_to(message, to),
         Act::SendNow { message } => c.send_now(message),
+        Act::SendAll => {
+            let waits = c.talk().queue;
+            if waits.iter().map(|m| m.images.len()).sum::<usize>() > PICTURES {
+                return Err(ApiError::bad(format!(
+                    "at most {PICTURES} pictures go with a message"
+                )));
+            }
+            c.send_all()
+        }
         Act::Stop => {
             c.stop().await;
             Ok(())
@@ -745,6 +761,7 @@ async fn act(
         }
         Act::Close => {
             close(&s, &c).await;
+            closed::chat(&s, c.talk());
             return Ok(Json(json!({"closed": true})));
         }
     };
@@ -826,15 +843,24 @@ async fn show(mut socket: WebSocket, c: std::sync::Weak<Chat>, mut since: u64) {
     let _ = socket.send(WsMessage::Close(None)).await;
 }
 
+#[derive(Deserialize)]
+struct InTerminal {
+    #[serde(flatten)]
+    size: Size,
+    /// The chat stays, and the terminal has a copy of what was said.
+    #[serde(default)]
+    copy: bool,
+}
+
 /// Goes on with the conversation in the agent's own interface.
 async fn to_terminal(
     State(s): State<AppState>,
     UrlPath((id, chat)): UrlPath<(String, String)>,
-    Json(size): Json<Size>,
+    Json(InTerminal { size, copy }): Json<InTerminal>,
 ) -> ApiResult {
     let c = one(&s, &id, &chat)?;
     let h = c.head();
-    if h.status.is_busy() {
+    if h.status.is_busy() && !copy {
         return Err(ApiError::bad("it is at work; stop it first"));
     }
     let p = project(&s, &id)?;
@@ -864,6 +890,15 @@ async fn to_terminal(
         folder: a.folder,
         account: a.account,
     };
+    if copy {
+        let session = session.ok_or_else(|| ApiError::bad("nothing was said yet"))?;
+        let mut spec = asleep::go_on(&s, &p, &how, Some(session.clone()), size)?;
+        copied(&how.agent, &session, &mut spec)?;
+        spec.place = a.place;
+        let t = s.0.terminals.open(spec)?;
+        asleep::remember(&s, &t.id, how);
+        return Ok(Json(json!(t)));
+    }
     let mut spec = asleep::go_on(&s, &p, &how, session.clone(), size)?;
     spec.place = a.place;
     // Only one of them has the conversation at a time.
@@ -882,6 +917,23 @@ async fn to_terminal(
     }
     close(&s, &c).await;
     Ok(Json(json!(s.0.terminals.info(&t.id).unwrap_or(t))))
+}
+
+/// Has a terminal that would go on with `session` begin one of its own with
+/// all that was said in it.
+fn copied(agent: &str, session: &str, spec: &mut director_terminal::Spec) -> Result<(), ApiError> {
+    let words = |v: Vec<String>| v.into_iter().map(OsString::from).collect::<Vec<_>>();
+    let on = director_agents::sessions::resume_args(agent, session).map(words);
+    let anew = director_agents::sessions::fork_args(agent, session).map(words);
+    let (Some(on), Some(anew)) = (on, anew) else {
+        return Err(ApiError::bad(format!("{agent} cannot copy a conversation")));
+    };
+    let at = spec.args.windows(on.len()).position(|w| w == on);
+    let at = at.ok_or_else(|| ApiError::bad("it cannot be copied there"))?;
+    spec.args.splice(at..at + on.len(), anew);
+    // Its own is told when it has one.
+    spec.session = None;
+    Ok(())
 }
 
 /// Goes on in the app with what an agent in a terminal does.

@@ -10,7 +10,23 @@ export default defineConfig({
   plugins: [...(process.env.VITEST ? [] : [languages()]), react(), tailwindcss()],
   clearScreen: false,
   server: { port: 1420, strictPort: true },
-  resolve: { alias: { "@": fileURLToPath(new URL("src", import.meta.url)) } },
+  resolve: {
+    alias: [
+      { find: "@", replacement: fileURLToPath(new URL("src", import.meta.url)) },
+      // What it offers browsers wants an editor that is a global.
+      {
+        find: /^monaco-vim$/,
+        replacement: fileURLToPath(new URL("node_modules/monaco-vim/dist/index.mjs", import.meta.url)),
+      },
+      // The Vim keys ask for parts of the editor by their older names.
+      { find: /^monaco-editor\/esm\/vs\/(.*)$/, replacement: "monaco-editor/$1" },
+    ],
+  },
+  // Found at the first press otherwise, and the page begins anew.
+  optimizeDeps: {
+    exclude: ["monaco-vim"],
+    include: ["monaco-editor/editor/editor.api", "monaco-editor/editor/common/commands/shiftCommand"],
+  },
   build: {
     target: "es2022",
     rollupOptions: {

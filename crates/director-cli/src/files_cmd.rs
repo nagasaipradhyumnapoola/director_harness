@@ -68,6 +68,9 @@ enum FilesCommand {
         query: String,
         #[arg(long)]
         text: bool,
+        /// The query is a pattern (a regular expression).
+        #[arg(long)]
+        pattern: bool,
     },
     /// Move or rename a file or folder.
     Mv { from: String, to: String },
@@ -242,16 +245,19 @@ pub async fn files(a: FilesArgs) -> Result<()> {
             }
             say!("{} bytes to {path}", b.len());
         }
-        FilesCommand::Find { query, text } => {
-            if query.trim().is_empty() {
-                bail!("search for some text");
-            }
+        FilesCommand::Find {
+            query,
+            text,
+            pattern,
+        } => {
+            let wanted =
+                director_tools::Wanted::new(&query, pattern).map_err(anyhow::Error::msg)?;
             let mut found = match &there {
-                Some((h, dir)) => h.find(dir, &query, text).await?,
+                Some((h, dir)) => h.find(dir, &query, &wanted, text).await?,
                 None => {
                     let root = here()?;
                     tokio::task::spawn_blocking(move || {
-                        director_tools::find_files(&root, &query, text)
+                        director_tools::find_files(&root, &wanted, text)
                     })
                     .await?
                 }

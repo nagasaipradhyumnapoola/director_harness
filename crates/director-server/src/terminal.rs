@@ -152,6 +152,12 @@ fn as_admin(spec: &mut Spec, sudo: PathBuf) {
 }
 
 /// The shells this computer has, the usual one first.
+/// The id of the shell of this computer that is called `name`.
+pub(super) fn shell_named(name: &str) -> Option<String> {
+    let s = shells().into_iter().find(|s| s.name == name)?;
+    Some(s.id)
+}
+
 fn shells() -> Vec<Shell> {
     let mut out: Vec<Shell> = Vec::new();
     let mut add = |id: &str, name: &str, program: Option<PathBuf>, args: &[&str]| {
@@ -1295,7 +1301,11 @@ async fn close(
     owned(&s, &id, &terminal)?;
     // Windows may take a moment to end a console.
     tokio::task::spawn_blocking(move || {
+        let before = super::closed::terminal(&s, &terminal);
         s.0.terminals.close(&terminal)?;
+        if let Some(b) = before {
+            super::closed::done(&s, &b);
+        }
         super::chats::let_go(&s);
         Ok::<_, director_terminal::TerminalError>(())
     })

@@ -251,6 +251,10 @@ export type Habits = {
   wrap: boolean;
   /** Markdown opens as a page, not as text. */
   page: boolean;
+  /** The keys of Vim. */
+  vim: boolean;
+  /** JSON is held to its schema, from SchemaStore. */
+  schemas: boolean;
 };
 export const HABITS_KEY = "director.editor";
 export function readHabits(kept: string | null): Habits {
@@ -260,7 +264,14 @@ export function readHabits(kept: string | null): Habits {
   } catch {
     // As if nothing was chosen.
   }
-  return { auto: h.auto === true, format: h.format === true, wrap: h.wrap === true, page: h.page !== false };
+  return {
+    auto: h.auto === true,
+    format: h.format === true,
+    wrap: h.wrap === true,
+    page: h.page !== false,
+    vim: h.vim === true,
+    schemas: h.schemas !== false,
+  };
 }
 
 export type Blamed = {

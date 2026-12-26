@@ -30,6 +30,7 @@ import {
   Smartphone,
   SquareActivity,
   Globe,
+  Undo2,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { LiveDot, PixelGlyph } from "@/components/glyph";
@@ -126,6 +127,7 @@ import { ListeningPill } from "@/views/dictation";
 import { EnvironmentView } from "@/views/environment";
 import { FilesView } from "@/views/files";
 import { InboxView, chime } from "@/views/inbox";
+import { Background } from "@/views/background";
 import { CloseReminder, LeaveReminder } from "@/views/leave";
 import { UpdateDialog, UpdateRow } from "@/views/update";
 import { SHELL_KEY } from "@/lib/floating";
@@ -555,6 +557,24 @@ function Workbench({ conn }: { conn: Connection }) {
       chatting.current = false;
     }
   };
+  /** Opens what was closed last, as it was. */
+  const reopen = async () => {
+    if (!id || chatting.current) return;
+    chatting.current = true;
+    try {
+      const [last] = await client.closed(id);
+      if (!last) return setError("Nothing was closed that could be opened again.");
+      const o = await client.reopen(id, last.key, START);
+      setStarted([o.chat ? `chat:${o.chat.id}` : `terminal:${o.terminal!.id}`]);
+      void look();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      chatting.current = false;
+    }
+  };
+  const undo = useRef(reopen);
+  undo.current = reopen;
   const chat = useRef(newChat);
   chat.current = newChat;
   const onChat = useCallback((agent: string, by: string) => void chat.current(agent, by), []);
@@ -748,6 +768,8 @@ function Workbench({ conn }: { conn: Connection }) {
           return now.id ? setAsked({}) : undefined;
         case "chat":
           return void chat.current();
+        case "reopen":
+          return void undo.current();
         case "inbox":
           return here === MAIN ? setPage("inbox") : undefined;
         case "settings":
@@ -782,6 +804,7 @@ function Workbench({ conn }: { conn: Connection }) {
       ? [
           { group: "Do", name: "New agent", icon: <Plus />, keys: shortcut("new"), run: () => setAsked({}) },
           { group: "Do", name: "New chat", icon: <MessageSquarePlus />, keys: shortcut("chat"), run: () => void newChat() },
+          { group: "Do", name: "Open again what was closed", icon: <Undo2 />, keys: shortcut("reopen"), run: () => void reopen() },
           { group: "Do", name: "Open a web page", icon: <Globe />, run: () => setAsked({ page: true }) },
           { group: "Do", name: "Show a phone", icon: <Smartphone />, run: () => setAsked({ phone: true }) },
           ...(here === MAIN
@@ -1282,6 +1305,7 @@ function Workbench({ conn }: { conn: Connection }) {
       {here === MAIN && <SshQuestions client={client} />}
       {here === MAIN && <UpdateDialog client={client} />}
       {here === MAIN ? <LeaveReminder client={client} /> : <CloseReminder />}
+      {here === MAIN && <Background client={client} />}
     </div>
   );
 }

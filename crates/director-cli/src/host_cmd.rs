@@ -133,6 +133,9 @@ pub enum HostCommand {
         /// Lines that hold the text, instead of paths.
         #[arg(long)]
         text: bool,
+        /// The query is a pattern (a regular expression).
+        #[arg(long)]
+        pattern: bool,
     },
     /// Move or rename something in a folder on the machine.
     Mv {
@@ -570,8 +573,11 @@ pub async fn run(args: HostArgs) -> Result<()> {
             query,
             inside,
             text,
+            pattern,
         } => {
-            let found = find(&name)?.find(&inside, &query, text).await?;
+            let wanted =
+                director_tools::Wanted::new(&query, pattern).map_err(anyhow::Error::msg)?;
+            let found = find(&name)?.find(&inside, &query, &wanted, text).await?;
             if json {
                 return print_json(&found);
             }

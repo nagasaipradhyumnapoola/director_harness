@@ -7,6 +7,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod attention;
+mod background;
 mod update;
 mod windows;
 
@@ -239,6 +240,8 @@ fn main() {
             windows::name_window,
             attention::notify,
             attention::badge,
+            background::awake,
+            background::closing_stays,
             update::update_check,
             update::update_install
         ])
@@ -249,6 +252,8 @@ fn main() {
                 watch_service(app.handle().clone(), home, port);
             }
             app.manage(Closing::default());
+            app.manage(background::Awake::default());
+            app.manage(background::Stays::default());
             app.manage(update::Found::default());
             WebviewWindowBuilder::new(app, "island", WebviewUrl::App("island.html".into()))
                 .title("Director status")
@@ -270,6 +275,11 @@ fn main() {
         if let RunEvent::Exit = event {
             stop_api(handle);
         }
+        // Its icon in the Dock was clicked after the window was put away.
+        #[cfg(target_os = "macos")]
+        if let RunEvent::Reopen { .. } = event {
+            show_main(handle.clone());
+        }
         let RunEvent::WindowEvent { label, event, .. } = &event else {
             return;
         };
@@ -281,6 +291,10 @@ fn main() {
             tauri::WindowEvent::CloseRequested { api, .. }
                 if label == "main" || windows::is_work(label) =>
             {
+                if label == "main" && background::put_away(handle) {
+                    api.prevent_close();
+                    return;
+                }
                 let first = handle.state::<Closing>().ask(label);
                 if first && handle.emit_to(label.as_str(), "closing", ()).is_ok() {
                     api.prevent_close();

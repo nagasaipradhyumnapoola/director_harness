@@ -4,6 +4,8 @@ import { Segments } from "@/components/form";
 import { Button } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/tip";
 import type { Client } from "@/lib/api";
+import { AWAKE, CLOSING, type Choice, FIRST, GUESS } from "@/lib/choice";
+import { SENDS, type SendKeys, chooseSendKeys, onSendKeys, sendKeys } from "@/lib/chat";
 import { ISLAND_MODE_KEY, type IslandMode, readIslandMode } from "@/lib/format";
 import { type Action, SHORTCUTS, chord, keysOf, refused, setKeys, useKeys } from "@/lib/keys";
 import { type Place, SECTIONS, type Setting, findSettings } from "@/lib/settings";
@@ -24,10 +26,15 @@ import { UpdatesSetting } from "@/views/update";
 const CONTROLS: Record<string, { control: React.ComponentType<{ client: Client }>; below?: boolean }> = {
   language: { control: LanguageSetting },
   island: { control: IslandSetting },
+  awake: { control: () => <Pick of={AWAKE} label="Keep this computer awake" names={AWAKE_NAMES} /> },
+  closing: { control: () => <Pick of={CLOSING} label="When the main window is closed" names={CLOSING_NAMES} /> },
   updates: { control: UpdatesSetting, below: true },
   look: { control: LookFields, below: true },
+  first: { control: () => <Pick of={FIRST} label="Shortcuts in terminals" names={FIRST_NAMES} /> },
+  guess: { control: () => <Pick of={GUESS} label="Show typing on other machines at once" names={GUESS_NAMES} /> },
   dictation: { control: DictationSetting, below: true },
   links: { control: LinksSetting },
+  send: { control: SendSetting },
   pages: { control: PagesSetting },
   profiles: { control: ProfileFields, below: true },
   apps: { control: AppsSetting, below: true },
@@ -167,6 +174,23 @@ function Row({ client, setting: s, onPlace }: { client: Client; setting: Setting
   );
 }
 
+const AWAKE_NAMES = { never: "No", work: "While agents work", screen: "The screen too" };
+const CLOSING_NAMES = { end: "End Director", stay: "Agents go on" };
+const FIRST_NAMES = { app: "Director first", terminal: "Terminal first" };
+const GUESS_NAMES = { never: "Never", slow: "When it is slow", always: "Always" };
+
+function Pick<T extends string>({ of, label, names }: { of: Choice<T>; label: string; names: Record<T, string> }) {
+  const value = useSyncExternalStore(of.on, of.now);
+  return (
+    <Segments
+      label={label}
+      value={value}
+      onChange={of.choose}
+      options={of.values.map((v) => [v, names[v]])}
+    />
+  );
+}
+
 function IslandSetting() {
   const read = () => readIslandMode(localStorage.getItem(ISLAND_MODE_KEY));
   const [mode, setMode] = useState<IslandMode>(read);
@@ -189,6 +213,18 @@ function IslandSetting() {
         ["needs", "When needed"],
         ["off", "Never"],
       ]}
+    />
+  );
+}
+
+function SendSetting() {
+  const how = useSyncExternalStore(onSendKeys, sendKeys);
+  return (
+    <Segments
+      label="Send messages with"
+      value={how}
+      onChange={chooseSendKeys}
+      options={(Object.keys(SENDS) as SendKeys[]).map((k) => [k, SENDS[k][0]])}
     />
   );
 }

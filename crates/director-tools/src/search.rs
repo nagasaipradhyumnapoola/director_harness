@@ -112,21 +112,47 @@ pub fn shown_line(line: &str) -> String {
     line.trim().chars().take(MAX_LINE_CHARS).collect()
 }
 
-/// Whether `haystack` holds `query`, ignoring case. `query` is lower case.
-pub fn holds(haystack: &str, query: &str) -> bool {
-    haystack.to_lowercase().contains(query)
+/// What a person searches for, always ignoring case.
+#[derive(Debug, Clone)]
+pub enum Wanted {
+    /// This text, in lower case.
+    Text(String),
+    /// What this pattern matches; it may look around and back.
+    Pattern(Box<fancy_regex::Regex>),
 }
 
-/// Files under `root` whose path holds `query`, or with `in_text` lines that
-/// do, ignoring case. The query is plain text, not a pattern. What git
-/// ignores is left out, `.git` too, and links are not followed. At most
-/// [`MAX_FOUND`] and one more, so the caller can tell there were more.
-pub fn find(root: &std::path::Path, query: &str, in_text: bool) -> Vec<Found> {
-    let q = query.to_lowercase();
-    let mut out = Vec::new();
-    if q.trim().is_empty() {
-        return out;
+impl Wanted {
+    /// Refuses nothing at all, and a pattern that is none.
+    pub fn new(query: &str, pattern: bool) -> Result<Self, String> {
+        if query.trim().is_empty() {
+            return Err("search for some text".into());
+        }
+        if !pattern {
+            return Ok(Self::Text(query.to_lowercase()));
+        }
+        fancy_regex::RegexBuilder::new(query)
+            .case_insensitive(true)
+            .build()
+            .map(|r| Self::Pattern(Box::new(r)))
+            .map_err(|e| format!("that is not a pattern: {e}"))
     }
+
+    /// Whether `text` holds it. A pattern that takes too long on a line
+    /// does not match it.
+    pub fn is_in(&self, text: &str) -> bool {
+        match self {
+            Self::Text(q) => text.to_lowercase().contains(q),
+            Self::Pattern(r) => r.is_match(text).unwrap_or(false),
+        }
+    }
+}
+
+/// Files under `root` whose path holds what is wanted, or with `in_text`
+/// lines that do. What git ignores is left out, `.git` too, and links are
+/// not followed. At most [`MAX_FOUND`] and one more, so the caller can tell
+/// there were more.
+pub fn find(root: &std::path::Path, wanted: &Wanted, in_text: bool) -> Vec<Found> {
+    let mut out = Vec::new();
     let walker = ignore::WalkBuilder::new(root)
         .hidden(false)
         .filter_entry(|e| e.file_name() != ".git")
@@ -144,7 +170,7 @@ pub fn find(root: &std::path::Path, query: &str, in_text: bool) -> Vec<Found> {
             .collect::<Vec<_>>()
             .join("/");
         if !in_text {
-            if holds(&path, &q) {
+            if wanted.is_in(&path) {
                 out.push(Found {
                     path,
                     line: None,
@@ -156,7 +182,7 @@ pub fn find(root: &std::path::Path, query: &str, in_text: bool) -> Vec<Found> {
             && let Ok(text) = std::fs::read_to_string(e.path())
         {
             for (i, line) in text.lines().enumerate() {
-                if holds(line, &q) {
+                if wanted.is_in(line) {
                     out.push(Found {
                         path: path.clone(),
                         line: u64::try_from(i + 1).ok(),
@@ -196,16 +222,25 @@ mod people {
         .expect("write");
         std::fs::write(r.join("src/a.bin"), [0xff, 0xfe, b'p']).expect("write");
 
-        let names = find(r, "parser", false);
+        let plain = |q: &str| Wanted::new(q, false).expect("text");
+        let pattern = |q: &str| Wanted::new(q, true).expect("pattern");
+        let names = find(r, &plain("parser"), false);
         assert_eq!(names.len(), 1, "{names:?}");
         assert_eq!(names[0].path, "src/deep/Parser.rs");
-        let lines = find(r, "Parser =", true);
+        let lines = find(r, &plain("Parser ="), true);
         assert_eq!(lines.len(), 1, "{lines:?}");
         assert_eq!(
             (lines[0].line, lines[0].text.as_deref()),
             (Some(2), Some("let PARSER = 1;"))
         );
-        assert!(find(r, "  ", true).is_empty());
-        assert!(find(r, ".*", false).is_empty(), "plain text, not a pattern");
+        assert!(Wanted::new("  ", true).is_err());
+        assert!(find(r, &plain(".*"), false).is_empty(), "no pattern");
+        let lines = |q: &str| -> Vec<_> {
+            let all = find(r, &pattern(q), true).into_iter();
+            all.filter_map(|f| f.line).collect()
+        };
+        assert_eq!(lines(r"^fn \w+\("), [1]);
+        assert_eq!(lines(r"(?<!fn )\bparser\b"), [2], "it looks around");
+        assert!(Wanted::new("(", true).is_err());
     }
 }

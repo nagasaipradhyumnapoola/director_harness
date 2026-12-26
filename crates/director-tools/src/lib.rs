@@ -30,7 +30,7 @@ pub use digest::{
     unreadable_hash,
 };
 pub use git_state::{GitState, GitStatus, STATUS_ARGS, git_status};
-pub use search::{Found, MAX_FOUND, find as find_files, holds, shown_line};
+pub use search::{Found, MAX_FOUND, Wanted, find as find_files, shown_line};
 pub use secret::{GIVEN, SecretEnv, given_names};
 pub use shell::{
     CommandOutput, denied_by, is_secret_env, kill_tree, run_check, run_script, run_shell,

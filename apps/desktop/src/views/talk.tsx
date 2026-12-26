@@ -21,14 +21,14 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Shell } from "@/components/form";
 import { PixelGlyph } from "@/components/glyph";
 import { Markdown } from "@/components/markdown";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuChoice, DropdownMenuContent, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/menu";
 import { IconButton, Tip } from "@/components/ui/tip";
-import type { Client } from "@/lib/api";
+import type { AccountLimits, Client } from "@/lib/api";
 import { openLink, openPage, opensHere } from "@/lib/app";
 import {
   type ChatAct,
@@ -40,6 +40,7 @@ import {
   type Setting,
   type Tool,
   type Waiting,
+  SENDS,
   changed,
   followChat,
   fullness,
@@ -47,7 +48,10 @@ import {
   ownCommands,
   pictureOf,
   planMode,
+  onSendKeys,
+  sendKeys,
   rowsOf,
+  sends,
   stillNamed,
   summed,
   typing,
@@ -55,6 +59,7 @@ import {
 } from "@/lib/chat";
 import { cn } from "@/lib/utils";
 import { MicButton } from "@/views/dictation";
+import { LimitCard } from "@/views/limits";
 import { AskCard, Changed, Folder } from "@/views/talk-ask";
 
 /** How many rows are drawn before the user asks for earlier ones. */
@@ -98,6 +103,7 @@ export default function Talk({
   const [page, setPage] = useState<string | null>(null);
   const [drawn, setDrawn] = useState(DRAWN);
   const [low, setLow] = useState(true);
+  const [left, setLeft] = useState<AccountLimits[] | null>(null);
   /** Too small to show how it is set while nobody writes. */
   const [short, setShort] = useState(false);
   const list = useRef<HTMLDivElement>(null);
@@ -266,9 +272,10 @@ export default function Talk({
             </IconButton>
           </div>
         )}
+        {left && <Left limits={left.filter((l) => l.agent === now.agent)} now={now} onClose={() => setLeft(null)} />}
         {now.plan.length > 0 && <Plan steps={now.plan} />}
         <Queue now={now} act={act} />
-        <Composer client={client} project={project} now={now} active={active} act={act} onFork={onFork} onError={setError} />
+        <Composer client={client} project={project} now={now} active={active} act={act} onFork={onFork} onLeft={setLeft} onError={setError} />
       </div>
       {page && (
         <Shell
@@ -500,6 +507,27 @@ function Plan({ steps }: { steps: ChatNow["plan"] }) {
   );
 }
 
+/** What is left to it, where it was asked for. */
+function Left({ limits, now, onClose }: { limits: AccountLimits[]; now: ChatNow; onClose: () => void }) {
+  const full = fullness(now);
+  return (
+    <section aria-label="What is left of its limits" className="relative mb-1.5 flex max-h-72 flex-col gap-2 overflow-y-auto">
+      {limits.map((l) => (
+        <LimitCard key={l.account ?? ""} l={l} />
+      ))}
+      {!limits.length && (
+        <p className="rounded-[12px] border border-line bg-surface-2 px-3 py-2.5 pr-9 text-[12px] text-text-3">
+          Nothing is known of its limits yet. Some agents tell them only as they work, and some never do.
+        </p>
+      )}
+      {full && <p className="px-1.5 text-[12px] text-text-3">{full.text}</p>}
+      <IconButton label="Close" className="absolute right-1.5 top-1.5 size-6" onClick={onClose}>
+        <X />
+      </IconButton>
+    </section>
+  );
+}
+
 /** Messages that wait for it to be done. */
 function Queue({ now, act }: { now: ChatNow; act: (b: ChatAct) => Promise<boolean> }) {
   if (!now.queue.length) return null;
@@ -512,6 +540,11 @@ function Queue({ now, act }: { now: ChatNow; act: (b: ChatAct) => Promise<boolea
             Go on
           </Button>
         </div>
+      )}
+      {now.queue.length > 1 && (
+        <Button size="sm" variant="ghost" className="h-6 shrink-0 self-end" onClick={() => void act({ act: "send_all" })}>
+          <Zap /> {now.status === "working" ? "Stop what it does and send all as one" : "Send all as one"}
+        </Button>
       )}
       <ol aria-label="Messages that wait" className="flex flex-col gap-1">
         {now.queue.map((m, i) => (
@@ -600,6 +633,7 @@ function Composer({
   active,
   act,
   onFork,
+  onLeft,
   onError,
 }: {
   client: Client;
@@ -608,6 +642,7 @@ function Composer({
   active: boolean;
   act: (b: ChatAct) => Promise<boolean>;
   onFork: (say?: string) => Promise<void>;
+  onLeft: (limits: AccountLimits[]) => void;
   onError: (why: string | null) => void;
 }) {
   const [text, setText] = useState(() => localStorage.getItem(draftKey(now.id)) ?? "");
@@ -621,6 +656,7 @@ function Composer({
   const box = useRef<HTMLTextAreaElement>(null);
   const choose = useRef<HTMLInputElement>(null);
   const working = now.status === "working" || now.status === "waiting";
+  const keys = useSyncExternalStore(onSendKeys, sendKeys);
 
   useEffect(() => {
     if (text) localStorage.setItem(draftKey(now.id), text);
@@ -708,7 +744,7 @@ function Composer({
     }
   };
 
-  const send = async (first: boolean) => {
+  const say = async (first: boolean) => {
     const said = text.trim();
     if (sending || (!said && !pictures.length)) return;
     setSending(true);
@@ -719,12 +755,15 @@ function Composer({
     setPicked([]);
     let sent = false;
     try {
-      const command = /^\/(fork|plan)(?:\s+([\s\S]*))?$/.exec(said);
+      const command = /^\/(fork|plan|usage)(?:\s+([\s\S]*))?$/.exec(said);
       const mine = command && own.some((o) => o.name === command[1]) ? command[1] : null;
       const rest = command?.[2]?.trim() ?? "";
       const images = was.pictures;
       if (mine === "fork") {
         await onFork(rest || undefined);
+        sent = true;
+      } else if (mine === "usage") {
+        onLeft((await client.usage(1)).limits);
         sent = true;
       } else {
         const plan = mine === "plan" ? planMode(now.settings) : null;
@@ -833,6 +872,7 @@ function Composer({
         }}
         onKeyDown={(e) => {
           if (e.nativeEvent.isComposing) return;
+          const send = sends(e, keys);
           if (offers) {
             const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
             if (step) {
@@ -846,14 +886,19 @@ function Composer({
             }
             // A command that is all there is sent as it is.
             const whole = ideas[chosen]?.name === text;
-            if ((e.key === "Enter" && !e.shiftKey && !e.ctrlKey && !e.metaKey && !whole) || e.key === "Tab") {
+            const enter = e.key === "Enter" && (send === "send" || !send) && !e.shiftKey && !e.ctrlKey && !e.metaKey;
+            if ((enter && !whole) || e.key === "Tab") {
               e.preventDefault();
               return ideas[chosen] && take(ideas[chosen]);
             }
           }
-          if (e.key === "Enter" && !e.shiftKey) {
+          if (send) {
             e.preventDefault();
-            void send(e.ctrlKey || e.metaKey);
+            void say(send === "now");
+          } else if (e.key === "Enter" && (e.ctrlKey || e.altKey || e.metaKey)) {
+            // With these a field begins no line by itself.
+            e.preventDefault();
+            document.execCommand("insertText", false, "\n");
           }
         }}
         className="block min-w-0 flex-[1_0_60%] resize-none bg-transparent px-3 pb-1 pt-2.5 group-data-[short]/talk:pb-2 leading-relaxed text-text-1 outline-none placeholder:text-text-3"
@@ -920,14 +965,14 @@ function Composer({
             <Square className="fill-current" />
           </IconButton>
         )}
-        <Tip text={working ? "Send it after this. Ctrl+Enter stops what it does and sends it now" : "Send"} keys="Enter" side="top">
+        <Tip text={working ? `Send it after this. ${SENDS[keys][1]} stops what it does and sends it now` : "Send"} keys={SENDS[keys][0]} side="top">
           <Button
             size="icon"
             variant="default"
             className="size-7 shrink-0"
             aria-label="Send"
             disabled={sending || (!text.trim() && !pictures.length)}
-            onClick={() => void send(false)}
+            onClick={() => void say(false)}
           >
             <CornerDownLeft className="size-3.5" />
           </Button>

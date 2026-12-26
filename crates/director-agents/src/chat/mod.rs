@@ -259,6 +259,28 @@ impl Chat {
         Ok(())
     }
 
+    /// Sends all that wait next as one message, and stops what it is doing for
+    /// that.
+    pub fn send_all(&self) -> Result<(), String> {
+        let first = self.with(|t, _| {
+            let mut all = std::mem::take(&mut t.queue).into_iter();
+            let mut one = all.next().ok_or("nothing waits")?;
+            for m in all {
+                one.text = [one.text, m.text]
+                    .into_iter()
+                    .filter(|x| !x.trim().is_empty())
+                    .collect::<Vec<_>>()
+                    .join("\n\n");
+                one.files.extend(m.files);
+                one.images.extend(m.images);
+            }
+            let id = one.id;
+            t.queue.push(one);
+            Ok::<_, String>(id)
+        })?;
+        self.send_now(first)
+    }
+
     /// Changes one that waits; takes it out without a text.
     pub fn edit(&self, id: u64, text: Option<String>) -> Result<(), String> {
         self.with(|t, _| {
