@@ -137,6 +137,9 @@ jobs:
         shell: bash
         working-directory: apps/desktop
         env:
+          # The app's pages need more than the 2 GB that Node allows itself on
+          # a Mac runner.
+          NODE_OPTIONS: --max-old-space-size=4096
           UPDATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           UPDATE_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
