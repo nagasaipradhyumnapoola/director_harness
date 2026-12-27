@@ -8,7 +8,7 @@ import { DropdownMenuItem } from "@/components/ui/menu";
 import { IconButton } from "@/components/ui/tip";
 import { WorkerField, firstThinker } from "@/components/worker";
 import { remember, useKnown } from "@/components/who";
-import type { BoardEvent, BoardMessage, DirectorEvent, Launcher, OrchestratorBoard, WorkItem, WorkerRow } from "@/lib/api";
+import type { BoardEvent, BoardMessage, OctopusEvent, Launcher, OrchestratorBoard, WorkItem, WorkerRow } from "@/lib/api";
 import { type Tone, ago, endOf, togglePlace, workLook, workTree } from "@/lib/format";
 import { same, usePoll } from "@/lib/hooks";
 import { workerName } from "@/lib/how";
@@ -19,7 +19,7 @@ import { type Frame, TileFrame, useFault, useGrid } from "@/views/tile";
 import { WorkDialog } from "@/views/work";
 
 /** The Orchestrator (spec §45, §50), one of the agents on the grid: it plans
- *  the goal, and its workers change isolated copies that Director
+ *  the goal, and its workers change isolated copies that Octopus
  *  integrates once they are verified. */
 export function OrchestratorTile({ frame }: { frame: Frame }) {
   const g = useGrid();
@@ -446,7 +446,7 @@ function ItemRow({
   depth: number;
   workers: WorkerRow[];
   /** What its worker did last. */
-  now?: DirectorEvent[];
+  now?: OctopusEvent[];
   agents: Launcher[];
   onLook: () => void;
 }) {
@@ -492,8 +492,14 @@ function ItemRow({
   );
 }
 
-/** What the user and the Orchestrator said, the newest at the end. */
-function Talk({ all }: { all: BoardMessage[] }) {
+/** What the user and the Orchestrator, or RSI, said, the newest at the end. */
+export function Talk({
+  all,
+  label = "Conversation with the Orchestrator",
+}: {
+  all: Pick<BoardMessage, "id" | "at" | "from" | "kind" | "body">[];
+  label?: string;
+}) {
   const end = useRef<HTMLDivElement>(null);
   const last = all.at(-1)?.id;
   useEffect(() => {
@@ -501,7 +507,7 @@ function Talk({ all }: { all: BoardMessage[] }) {
   }, [last]);
   if (!all.length) return null;
   return (
-    <div role="log" aria-label="Conversation with the Orchestrator" className="mt-1.5 space-y-2 border-t border-line px-2 pt-2.5">
+    <div role="log" aria-label={label} className="mt-1.5 space-y-2 border-t border-line px-2 pt-2.5">
       {all.slice(-40).map((m) => (
         <div
           key={m.id}

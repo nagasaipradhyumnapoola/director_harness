@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { agentsThere, modeNow, modes, toKeep, workerLine, workerName, workerOf } from "./how";
+import { agentsThere, firstSide, modeNow, modes, toKeep, workerLine, workerName, workerOf } from "./how";
 
 const can = { model: true, edits: true, full: true, shared: false, accounts: [], efforts: [], now: {} };
 
@@ -64,4 +64,13 @@ describe("who does the Orchestrator's work", () => {
     expect(workerName("agent/other", agents)).toBe("other");
     expect(workerName("work@openai/gpt-5", agents)).toBe("gpt-5");
   });
+});
+
+it("a new agent is talked to in a chat, unless the user went to terminals or it cannot", () => {
+  expect(firstSide({ ready: true }, null)).toBe("app");
+  expect(firstSide({ ready: false, install: "npm install -g it" }, null)).toBe("app");
+  expect(firstSide({ ready: true }, "terminal")).toBe("terminal");
+  expect(firstSide({ ready: true }, "app")).toBe("app");
+  expect(firstSide({ ready: false }, "app")).toBe("terminal");
+  expect(firstSide(null, null)).toBe("terminal");
 });

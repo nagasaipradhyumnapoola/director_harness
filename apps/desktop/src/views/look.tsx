@@ -4,7 +4,7 @@ import { selectLook } from "@/components/who";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { IconButton } from "@/components/ui/tip";
-import { DIRECTOR, SIZES, add, choose, colours, current, isOwn, onLook, read, remove, themes } from "@/lib/theme";
+import { OCTOPUS, SIZES, add, choose, colours, current, isOwn, onLook, read, remove, themes } from "@/lib/theme";
 
 /** A theme file is a page of text; anything larger is something else. */
 const LARGEST = 256 * 1024;
@@ -30,7 +30,7 @@ export function LookFields() {
   const picker = useRef<HTMLInputElement>(null);
   const c = colours(look);
   const all = themes();
-  const shown = all.some((t) => t.name === look.theme) ? look.theme : DIRECTOR.name;
+  const shown = all.some((t) => t.name === look.theme) ? look.theme : OCTOPUS.name;
   const take = async (f: File) => {
     setError(null);
     try {

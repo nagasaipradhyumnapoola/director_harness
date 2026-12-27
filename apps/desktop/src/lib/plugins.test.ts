@@ -71,7 +71,7 @@ it("takes nothing on trust that a page sends", async () => {
   await answer(h, p, "agents.start", ["Do it"]);
   expect(onTask).toHaveBeenCalledWith("Do it");
   await answer(h, p, "store.set", [{ a: 1 }]);
-  expect([...kept.keys()]).toEqual(["director.plugin.notes.p"]);
+  expect([...kept.keys()]).toEqual(["octopus.plugin.notes.p"]);
   expect(await answer(h, p, "store.get", [])).toEqual({ a: 1 });
 });
 

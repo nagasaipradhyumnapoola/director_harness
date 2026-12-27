@@ -48,7 +48,7 @@ export function chord(e: Pressed): string | null {
   return [mod && "Ctrl", e.altKey && "Alt", e.shiftKey && "Shift", key].filter(Boolean).join(" ");
 }
 
-export const KEY = "director.keys";
+export const KEY = "octopus.keys";
 type Own = Partial<Record<Action, string>>;
 const heard = new Set<() => void>();
 let own: Own | null = null;

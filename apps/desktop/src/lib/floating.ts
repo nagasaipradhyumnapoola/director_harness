@@ -1,8 +1,8 @@
 /** Where the floating terminal is (row O-C06), in pixels of the window. */
 export type Box = { x: number; y: number; width: number; height: number };
-export const FLOATING_KEY = "director.floating";
+export const FLOATING_KEY = "octopus.floating";
 /** The shell the user took last, for the next one. */
-export const SHELL_KEY = "director.shell";
+export const SHELL_KEY = "octopus.shell";
 
 const FIRST: Box = { x: 1e6, y: 1e6, width: 720, height: 380 };
 const LEAST = { width: 320, height: 160 };

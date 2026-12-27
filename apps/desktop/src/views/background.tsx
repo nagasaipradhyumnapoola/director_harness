@@ -14,9 +14,9 @@ export function Background({ client }: { client: Client }) {
 
   useEffect(() => {
     const words = {
-      open: "Open Director",
-      end: "End Director",
-      note: "Agents go on. Director is still here.",
+      open: "Open Octopus",
+      end: "End Octopus",
+      note: "Agents go on. Octopus is still here.",
     };
     void tell("closing_stays", { on: closing === "stay", words }).catch(() => {});
   }, [closing]);

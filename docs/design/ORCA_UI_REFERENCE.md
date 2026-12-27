@@ -1,17 +1,17 @@
 # Orca — UI and interaction reference
 
-Orca ([stablyai/orca](https://github.com/stablyai/orca), MIT) is Director's **UI and interaction inspiration only** (user decision, 2026-12-08). We take its layout model and interaction conventions. We do not copy its visuals, and we do not chase its feature list.
+Orca ([stablyai/orca](https://github.com/stablyai/orca), MIT) is Octopus's **UI and interaction inspiration only** (user decision, 2026-12-08). We take its layout model and interaction conventions. We do not copy its visuals, and we do not chase its feature list.
 Visual style comes from [UI_STYLE_PROMPT.md](UI_STYLE_PROMPT.md). Where the two disagree, the style brief wins.
 
 Studied: Orca docs (86 pages) and `docs/styleguide/*` at release `v1.4.299`, 2026-12-08. Summaries below are in our own words.
 
 ## Layout model to borrow
 
-- **Left sidebar = work, not features.** Orca lists repos and worktrees with live status dots; Director lists projects and their agents/chats (spec §81). Status dot + unread + needs-attention on each row.
+- **Left sidebar = work, not features.** Orca lists repos and worktrees with live status dots; Octopus lists projects and their agents/chats (spec §81). Status dot + unread + needs-attention on each row.
 - **Center = conversation first.** Orca's native Chat UI: structured tool/agent activity rows, inline visuals, subagent views, queued follow-ups, fork a response, Plan mode, and a hand-off between chat and terminal.
 - **Panes on demand.** Terminal, editor, diff, browser open as tabs/splits only when asked; layouts restore after restart.
 - **Keyboard spine.** Quick Open (Ctrl/Cmd-P), Jump palette across workspaces (Ctrl/Cmd-J), searchable command surface for every long list.
-- **Agents feed / inbox.** One threaded feed of completions, blocked states and new work; ties to notifications. In Director this feeds the status island.
+- **Agents feed / inbox.** One threaded feed of completions, blocked states and new work; ties to notifications. In Octopus this feeds the status island.
 - **Review loop.** Diff viewer → line comments → send all comments to the agent as one batch → re-review. Line-level AI-vs-human attribution.
 - **Design Mode.** Click an element in the built-in browser and send its DOM, computed CSS and a screenshot to the agent.
 
@@ -48,12 +48,12 @@ Studied: Orca docs (86 pages) and `docs/styleguide/*` at release `v1.4.299`, 202
 4. **Chat type scale is fixed:** read-text 13px · labels/timestamps 12px · captions 11px · badges/mono pills 10px · code 12px. No arbitrary sizes; everything scales with one text-size setting.
 5. **Reduced motion done right:** remove movement, but give spinners/progress a still state that still says "working".
 
-## Screen review rubric (use for every Director screen)
+## Screen review rubric (use for every Octopus screen)
 
 Top 3 fixes first, then: progressive disclosure (frequent actions visible, rare ones in menus) · one obvious primary action · common flows in 1–2 actions · correct default focus with Enter/Esc · searchable long lists · aligned grid (numbers right-aligned) · concise specific copy, no filler · settings subtext max one line · dialog size matches input · empty states offer the action that fixes them · no cards inside cards · subtle animation only for continuity · assume remote latency.
 
-## Where Director deliberately differs
+## Where Octopus deliberately differs
 
-- Visual style: Director's dark widget style, pixel-glyph agent states, status island (an always-on-top window — Orca has no equivalent).
-- Worktrees are hidden implementation detail in Director; Orca puts them in primary navigation.
-- Director shows verification state (Planned → Implemented → Tested → Verified) on tasks; Orca shows agent run state.
+- Visual style: Octopus's dark widget style, pixel-glyph agent states, status island (an always-on-top window — Orca has no equivalent).
+- Worktrees are hidden implementation detail in Octopus; Orca puts them in primary navigation.
+- Octopus shows verification state (Planned → Implemented → Tested → Verified) on tasks; Orca shows agent run state.

@@ -20,7 +20,7 @@ import { LiveDot, PixelGlyph } from "@/components/glyph";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { DropdownMenuItem } from "@/components/ui/menu";
-import type { Client, DirectorEvent, Launcher, Project, RunInfo, RunOutput, TerminalInfo } from "@/lib/api";
+import type { Client, OctopusEvent, Launcher, Project, RunInfo, RunOutput, TerminalInfo } from "@/lib/api";
 import { type ChatHead, type ChatNow, copies, isBusy, staysChat } from "@/lib/chat";
 import { keyOf, onUnsaved, unsaved } from "@/lib/doc";
 import { split } from "@/lib/files";
@@ -781,7 +781,7 @@ function ChatTile({ tile, chat, frame }: { tile: Tile; chat: ChatHead; frame: Fr
         run: () =>
           act(async () => {
             await client.chatDo(project.id, chat.id, { act: "close" });
-            localStorage.removeItem(`director.chat.draft.${chat.id}`);
+            localStorage.removeItem(`octopus.chat.draft.${chat.id}`);
             await refresh();
             await tidy(g, tile.place);
           }),
@@ -856,7 +856,7 @@ function ChatTile({ tile, chat, frame }: { tile: Tile; chat: ChatHead; frame: Fr
 
 /** Follows what a run says until it ended and all of it is here. */
 function useOutput(client: Client, project: string, run: RunInfo) {
-  const [out, setOut] = useState<{ events: DirectorEvent[]; text: string[]; result: RunOutput["result"] }>({
+  const [out, setOut] = useState<{ events: OctopusEvent[]; text: string[]; result: RunOutput["result"] }>({
     events: [],
     text: [],
     result: null,
@@ -1194,7 +1194,7 @@ function EndMachine({ place, stays, onClose }: { place: string; stays: boolean; 
       title={`End the machine of ${place}?`}
       text={
         step === 2
-          ? "Director can take it off its list. That ends nothing: look at its provider, where it may go on costing money."
+          ? "Octopus can take it off its list. That ends nothing: look at its provider, where it may go on costing money."
           : step === 1
             ? "It is ended as it is. What is only there is lost."
             : "Its work is brought here first. The workspace stays, and work goes on here."

@@ -9,7 +9,7 @@ import { IconButton } from "@/components/ui/tip";
 import { TARGET_KEY, WhoField, remember, selectLook, useKnown } from "@/components/who";
 import type { AccountLimits, AgentHow, Client, Group, HostRow, Launcher, Launchers, Project, QuickCommand, WorkspaceFile } from "@/lib/api";
 import { SHELL_KEY } from "@/lib/floating";
-import { IN_WSL, agentsThere, modeNow, modes, toKeep } from "@/lib/how";
+import { IN_WSL, type Side, agentsThere, firstSide, modeNow, modes, toKeep } from "@/lib/how";
 import { memoryLimit } from "@/lib/terminal";
 import { useWeb } from "@/views/browser";
 import { MicButton } from "@/views/dictation";
@@ -20,13 +20,12 @@ import type { Asked } from "@/views/tile";
 const NEW = "\u0000new";
 /** The size a program starts with; its tile sends its own at once. */
 export const START = { cols: 80, rows: 24 };
-/** Whether an agent was last talked to in a chat or in its terminal. */
-const TALK_KEY = "director.agent.talk";
-type Side = "terminal" | "app";
+/** Set once the user chose to talk to agents in their terminals instead. */
+const TALK_KEY = "octopus.agent.side";
 /** Before the name of a machine that is made for the workspace. */
 const OWN = "new:";
 /** The Linux of WSL a project's agents were last started in. */
-const WHERE_KEY = "director.agent.where";
+const WHERE_KEY = "octopus.agent.where";
 /** How many the same task may be given to at once. */
 const MOST = 6;
 /** How many projects one task may be over. */
@@ -160,7 +159,7 @@ export function NewAgent({
   const sideOf = (who: string): Side | null =>
     kind !== "agent" || isWatched(who) || far || !launcherOf(who)?.chat
       ? null
-      : (sides[who] ?? (localStorage.getItem(TALK_KEY) === "app" ? "app" : "terminal"));
+      : (sides[who] ?? firstSide(launcherOf(who)?.chat, localStorage.getItem(TALK_KEY)));
   const team = kind === "agent" && makes ? [first, ...others] : [first];
   const all = team.map((t) => t.who);
   const launcherOf = (who: string) => known.agents.find((a) => a.id === who);
@@ -232,8 +231,9 @@ export function NewAgent({
           // In the app it may do what it cannot be told on its command line.
           const fits = a && modes(a.can, isWatched(t.who)).some(([m]) => m === t.how?.permissions);
           const keep = a && t.how && toKeep(a.can, fits ? t.how : { ...t.how, permissions: a.can.now.permissions });
-          const side = sideOf(t.who);
-          if (side) localStorage.setItem(TALK_KEY, side);
+          // Only what was picked: one that cannot chat says nothing of the rest.
+          const picked = sides[t.who];
+          if (picked) localStorage.setItem(TALK_KEY, picked);
           if (keep) await client.setAgent(t.who, keep);
           if (a) rememberModel(t.who, howOf(t).model);
         }
@@ -642,7 +642,7 @@ export function NewAgent({
           <span>
             As administrator
             <span className="block text-[11px] text-text-3">
-              Windows asks you first. Every program that can use Director can then type in it: end it when you are done.
+              Windows asks you first. Every program that can use Octopus can then type in it: end it when you are done.
             </span>
           </span>
         </label>
@@ -760,9 +760,9 @@ export function NewAgent({
         <label className="flex items-start gap-2 text-text-1">
           <input type="checkbox" className="mt-0.5" checked={directed} onChange={(e) => setDirected(e.target.checked)} />
           <span>
-            Let Director see it through
+            Let Octopus see it through
             <span className="block text-[11px] text-text-3">
-              Director checks the result and sends it back until the checks pass. You do not type to it.
+              Octopus checks the result and sends it back until the checks pass. You do not type to it.
             </span>
           </span>
         </label>
@@ -865,7 +865,7 @@ export function NewAgent({
   );
 }
 
-/** In the app Director says what it may do, and its model is chosen in the
+/** In the app Octopus says what it may do, and its model is chosen in the
  *  chat, among those it names. */
 const inApp = (a: Launcher): Launcher => ({ ...a, can: { ...a.can, model: false, edits: true, full: true } });
 

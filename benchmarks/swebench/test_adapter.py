@@ -31,7 +31,7 @@ def cfg(**kw: object) -> ri.RunConfig:
         config="C", model="anthropic/claude-sonnet-4-5", agent=None, agent_model=None,
         runtime="docker", max_calls=150, max_minutes=45, max_repairs=2, max_cost_usd=None,
         price_in=None, price_out=None, price_cached=None, with_hints=False,
-        director_bin="director", image_namespace="swebench",
+        octopus_bin="octopus", image_namespace="swebench",
     )
     base.update(kw)
     return ri.RunConfig(**base)  # type: ignore[arg-type]
@@ -50,7 +50,7 @@ def test_prompt_and_command_never_contain_tests() -> None:
     for hints in (False, True):
         c = cfg(with_hints=hints)
         text = ri.task_text(inst, hints)
-        args = " ".join(ri.director_args(c, ri.CONTAINER_TASK, ri.CONTAINER_REPO))
+        args = " ".join(ri.octopus_args(c, ri.CONTAINER_TASK, ri.CONTAINER_REPO))
         assert SECRET not in text and SECRET not in args
         assert "--check" not in args
     assert "_cstack" not in ri.task_text(inst, False)
@@ -58,14 +58,14 @@ def test_prompt_and_command_never_contain_tests() -> None:
 
 
 def test_configs_differ_only_in_profile() -> None:
-    a = ri.director_args(cfg(config="A"), "t", "r")
-    c = ri.director_args(cfg(config="C"), "t", "r")
+    a = ri.octopus_args(cfg(config="A"), "t", "r")
+    c = ri.octopus_args(cfg(config="C"), "t", "r")
     diff = [(x, y) for x, y in zip(a, c) if x != y]
     assert diff == [("bare", "standard")]
 
 
 def test_agent_backend_args() -> None:
-    args = ri.director_args(cfg(model=None, agent="claude", agent_model="sonnet"), "t", "r")
+    args = ri.octopus_args(cfg(model=None, agent="claude", agent_model="sonnet"), "t", "r")
     assert args[args.index("--agent") + 1] == "claude"
     assert args[args.index("--profile") + 1] == "standard"
     assert "--price-in" not in args
@@ -104,14 +104,14 @@ def test_exclude_patterns_are_anchored_and_escaped() -> None:
 def test_env_names_forward_only_the_backend_key(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-should-not-appear")
     monkeypatch.setenv("OPENAI_API_KEY", "sk-other")
-    monkeypatch.setenv("DIRECTOR_ANTHROPIC_BASE_URL", "http://x")
+    monkeypatch.setenv("OCTOPUS_ANTHROPIC_BASE_URL", "http://x")
     names = ri.env_names(["EXTRA"], "anthropic/claude-sonnet-4-5")
-    assert names == ["ANTHROPIC_API_KEY", "DIRECTOR_ANTHROPIC_BASE_URL", "EXTRA"]
+    assert names == ["ANTHROPIC_API_KEY", "OCTOPUS_ANTHROPIC_BASE_URL", "EXTRA"]
     assert ri.env_names([], None) == []
 
 
 def test_model_name_is_file_safe() -> None:
-    assert ri.RunConfig.model_name.fget(cfg()) == "director-C-anthropic--claude-sonnet-4-5"  # type: ignore[attr-defined]
+    assert ri.RunConfig.model_name.fget(cfg()) == "octopus-C-anthropic--claude-sonnet-4-5"  # type: ignore[attr-defined]
 
 
 def test_host_runtime_needs_explicit_opt_in() -> None:

@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
-import type { DirectorEvent } from "./api";
+import type { OctopusEvent } from "./api";
 import { endLine, faultOf, runLines } from "./run";
 
-const e = (seq: number, kind: string, data: Record<string, unknown>): DirectorEvent => ({
+const e = (seq: number, kind: string, data: Record<string, unknown>): OctopusEvent => ({
   id: "",
   task_id: "t",
   run_id: "r",

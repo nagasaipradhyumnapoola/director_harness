@@ -1,4 +1,4 @@
-# Releasing Director
+# Releasing Octopus
 
 A release is made by pushing a tag. The workflow `release` builds everything, and publishes it as a GitHub release.
 
@@ -16,25 +16,25 @@ To see that everything builds without publishing it, run the workflow by hand (`
 
 | File | For |
 |---|---|
-| `director-<cpu>-<system>` | The command line, for Linux, macOS and Windows |
-| `Director_…-setup.exe`, `.msi`, `.dmg`, `.deb`, `.AppImage` | The desktop app, with `director` in it. The `.dmg` is for both kinds of Mac. A release candidate has no `.msi`, which cannot have such a version |
-| `latest.json`, `Director.app.tar.gz` | What the app updates itself from |
-| `SHA256SUMS`, `SHA256SUMS.sig`, `VERSION` | What `director update` checks |
-| `director.rb`, `director-app.rb` | The Homebrew formula and cask |
+| `octopus-<cpu>-<system>` | The command line, for Linux, macOS and Windows |
+| `Octopus_…-setup.exe`, `.msi`, `.dmg`, `.deb`, `.AppImage` | The desktop app, with `octopus` in it. The `.dmg` is for both kinds of Mac. A release candidate has no `.msi`, which cannot have such a version |
+| `latest.json`, `Octopus.app.tar.gz` | What the app updates itself from |
+| `SHA256SUMS`, `SHA256SUMS.sig`, `VERSION` | What `octopus update` checks |
+| `octopus.rb`, `octopus-app.rb` | The Homebrew formula and cask |
 
 ## The key that updates are signed with
 
-Without this key a release works, but the app does not install updates by itself: it says that there is one and opens its page. `director update` then checks the checksum only, and says so.
+Without this key a release works, but the app does not install updates by itself: it says that there is one and opens its page. `octopus update` then checks the checksum only, and says so.
 
 1. Make the key once, on a computer you trust, and keep a copy of it somewhere safe. **When it is lost, installed apps can never be updated again.**
 
    ```bash
-   cd apps/desktop && npm run tauri -- signer generate -w ~/director-update.key
+   cd apps/desktop && npm run tauri -- signer generate -w ~/octopus-update.key
    ```
 
 2. In the repository's settings, under *Secrets and variables, Actions*:
-   - the variable `DIRECTOR_UPDATE_KEY`: what is in `director-update.key.pub`;
-   - the secret `TAURI_SIGNING_PRIVATE_KEY`: what is in `director-update.key`;
+   - the variable `OCTOPUS_UPDATE_KEY`: what is in `octopus-update.key.pub`;
+   - the secret `TAURI_SIGNING_PRIVATE_KEY`: what is in `octopus-update.key`;
    - the secret `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`: its password.
 
 Every build after that carries the public half, and takes only updates that this key signed, for the version they say they are.
@@ -53,8 +53,8 @@ Signing for Windows (Authenticode) is not in the workflow, because it depends on
 Make a repository named `homebrew-<something>`, and set the variable `HOMEBREW_TAP` to `owner/homebrew-<something>` and the secret `HOMEBREW_TAP_TOKEN` to a token that may write there. Each release then goes into it, and users install with:
 
 ```bash
-brew install owner/something/director              # the command line
-brew install --cask owner/something/director-app   # the desktop app
+brew install owner/something/octopus              # the command line
+brew install --cask owner/something/octopus-app   # the desktop app
 ```
 
 Release candidates do not go there.

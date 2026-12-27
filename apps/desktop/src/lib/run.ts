@@ -1,4 +1,4 @@
-import type { DirectorEvent } from "./api";
+import type { OctopusEvent } from "./api";
 
 export type RunLine = {
   key: string;
@@ -63,9 +63,9 @@ function agentLine(line: string): [RunLine["kind"], string][] {
 }
 
 /** A run as somebody follows it: what is only bookkeeping is left out. */
-export function runLines(events: DirectorEvent[]): RunLine[] {
+export function runLines(events: OctopusEvent[]): RunLine[] {
   const out: RunLine[] = [];
-  const add = (e: DirectorEvent, kind: RunLine["kind"], text: string) => {
+  const add = (e: OctopusEvent, kind: RunLine["kind"], text: string) => {
     if (text.trim()) out.push({ key: e.id || `${e.run_id}:${e.seq}`, kind, text });
   };
   for (const e of events) {
@@ -113,7 +113,7 @@ const ENDS: Record<string, string> = {
   BLOCKED: "It needs you",
 };
 
-/** Why a program of Director's own ended, from what it said last. */
+/** Why a program of Octopus's own ended, from what it said last. */
 export function faultOf(said: string[]): string | null {
   const l = said.filter((x) => x.startsWith("error: ")).at(-1);
   return l ? l.slice("error: ".length).trim() || null : null;

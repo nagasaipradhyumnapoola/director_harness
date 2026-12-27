@@ -12,12 +12,12 @@ test("every place says the same version", () => {
 
 test("a new version is set for the project's crates and no other", () => {
   const text = `[package]
-name = "director-cli"
+name = "octopus-cli"
 version = "0.1.0"
 
 [dependencies]
 clap = { version = "4.6.10" }
-director-core = { version = "0.1.0", path = "../director-core" }
+octopus-core = { version = "0.1.0", path = "../octopus-core" }
 `;
   const now = cargoWith(text, "0.2.0-rc.1");
   assert.equal(now.match(/0\.2\.0-rc\.1/g).length, 2);
@@ -26,12 +26,12 @@ director-core = { version = "0.1.0", path = "../director-core" }
 
 test("the app finds the update for how it was installed", () => {
   const files = {
-    "Director_1.2.0_x64-setup.exe": "one\n",
-    "Director_1.2.0_x64_en-US.msi": "two",
-    "Director.app.tar.gz": "three",
-    "Director_1.2.0_amd64.AppImage": "four",
-    "Director_1.2.0_amd64.deb": "five",
-    "director-x86_64-linux": "not an app",
+    "Octopus_1.2.0_x64-setup.exe": "one\n",
+    "Octopus_1.2.0_x64_en-US.msi": "two",
+    "Octopus.app.tar.gz": "three",
+    "Octopus_1.2.0_amd64.AppImage": "four",
+    "Octopus_1.2.0_amd64.deb": "five",
+    "octopus-x86_64-linux": "not an app",
   };
   const m = manifest(files, "v1.2.0", "https://example.com/d/v1.2.0", "2026-12-24T00:00:00Z");
   assert.equal(m.version, "1.2.0");
@@ -47,7 +47,7 @@ test("the app finds the update for how it was installed", () => {
   ]);
   assert.deepEqual(m.platforms["windows-x86_64"], {
     signature: "one",
-    url: "https://example.com/d/v1.2.0/Director_1.2.0_x64-setup.exe",
+    url: "https://example.com/d/v1.2.0/Octopus_1.2.0_x64-setup.exe",
   });
   assert.equal(manifest({}, "v1.2.0", "x", "y"), null);
 });
@@ -63,8 +63,8 @@ test("without a key nothing says it can update itself", () => {
 });
 
 test("Homebrew gets each file with its checksum", () => {
-  const names = ["aarch64-macos", "x86_64-macos", "aarch64-linux", "x86_64-linux"].map((n) => `director-${n}`);
-  const sums = Object.fromEntries([...names, "Director_1.2.0_universal.dmg"].map((n, i) => [n, String(i).repeat(64)]));
+  const names = ["aarch64-macos", "x86_64-macos", "aarch64-linux", "x86_64-linux"].map((n) => `octopus-${n}`);
+  const sums = Object.fromEntries([...names, "Octopus_1.2.0_universal.dmg"].map((n, i) => [n, String(i).repeat(64)]));
   const of = { version: "1.2.0", base: "https://example.com/d", home: "https://example.com", sums };
   const f = formula(of);
   for (const n of names) assert.ok(f.includes(`url "https://example.com/d/${n}"\n      sha256 "${sums[n]}"`), n);

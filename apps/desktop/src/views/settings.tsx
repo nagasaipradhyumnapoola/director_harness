@@ -179,8 +179,8 @@ function Row({ client, setting: s, onPlace }: { client: Client; setting: Setting
 }
 
 const AWAKE_NAMES = { never: "No", work: "While agents work", screen: "The screen too" };
-const CLOSING_NAMES = { end: "End Director", stay: "Agents go on" };
-const FIRST_NAMES = { app: "Director first", terminal: "Terminal first" };
+const CLOSING_NAMES = { end: "End Octopus", stay: "Agents go on" };
+const FIRST_NAMES = { app: "Octopus first", terminal: "Terminal first" };
 const AS_NAMES = { tile: "Beside it", tab: "As a tab of it" };
 const GUESS_NAMES = { never: "Never", slow: "When it is slow", always: "Always" };
 

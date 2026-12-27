@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 // The page a phone gets from the relay is plain JavaScript without a build.
 // @ts-expect-error It has no types.
-import { gone, lines, merged, pressed, sides, standing } from "../../../../crates/director-cloud/src/app/work.js";
+import { gone, lines, merged, pressed, sides, standing } from "../../../../crates/octopus-cloud/src/app/work.js";
 // @ts-expect-error It has no types.
-import { named, pinched, spot } from "../../../../crates/director-cloud/src/app/web.js";
+import { named, pinched, spot } from "../../../../crates/octopus-cloud/src/app/web.js";
 
 describe("the phone's page", () => {
   it("knows where on a page a finger is", () => {

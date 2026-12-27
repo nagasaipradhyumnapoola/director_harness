@@ -365,7 +365,7 @@ export function ScheduleDialog({
     <>
       <Shell
         title={plan ? `Settings of ${plan.name}` : "New schedule"}
-        text="It runs while Director does, in the background too. One it slept through runs once when Director is back within the hour."
+        text="It runs while Octopus does, in the background too. One it slept through runs once when Octopus is back within the hour."
         error={error}
         busy={busy}
         disabled={!ready}

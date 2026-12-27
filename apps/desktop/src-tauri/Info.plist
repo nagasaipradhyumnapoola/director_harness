@@ -3,6 +3,6 @@
 <plist version="1.0">
 <dict>
   <key>NSMicrophoneUsageDescription</key>
-  <string>Director writes down what you say where your cursor is. The sound stays on this computer.</string>
+  <string>Octopus writes down what you say where your cursor is. The sound stays on this computer.</string>
 </dict>
 </plist>

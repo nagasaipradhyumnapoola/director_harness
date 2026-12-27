@@ -1,20 +1,23 @@
-import { Play, Power, Settings2, Square } from "lucide-react";
+import { CornerDownLeft, Infinity as Endless, Pause, Pencil, Play, Power, Settings2, Square, X } from "lucide-react";
 import { useCallback, useState } from "react";
 import { Field, Lines, Segments, Shell, linesOf, useRequest } from "@/components/form";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { DropdownMenuItem } from "@/components/ui/menu";
+import { IconButton } from "@/components/ui/tip";
 import { WorkerField, firstThinker } from "@/components/worker";
 import { remember, useKnown } from "@/components/who";
-import type { RsiCandidate, RsiConfig, RsiState } from "@/lib/api";
+import type { RsiCandidate, RsiConfig, RsiGoal, RsiState } from "@/lib/api";
 import { type Tone, ago } from "@/lib/format";
 import { same, usePoll } from "@/lib/hooks";
-import { candidateTone, candidateWord, isKept, measured, verdictLine } from "@/lib/rsi";
+import { atIt, candidateTone, candidateWord, goalLook, isKept, isOver, lasting, measured, verdictLine } from "@/lib/rsi";
 import { CandidateDialog } from "@/views/candidate";
+import { Talk } from "@/views/orchestrator";
 import { type Frame, TileFrame, useFault, useGrid } from "@/views/tile";
 
 /** RSI (spec §47–50), one of the agents on the grid: it tries to better one
  *  measured thing. A kept candidate reaches the project only when applied
- *  here, after Director measured it again. */
+ *  here, after Octopus measured it again. */
 export function RsiTile({ frame }: { frame: Frame }) {
   const g = useGrid();
   const { client, project } = g;
@@ -23,6 +26,8 @@ export function RsiTile({ frame }: { frame: Frame }) {
   const [note, setNote] = useState<string | null>(null);
   const [setting, setSetting] = useState(false);
   const [looking, setLooking] = useState<string | null>(null);
+  const [text, setText] = useState("");
+  const [editing, setEditing] = useState(false);
   const act = useRequest();
   const fault = useFault("rsi");
 
@@ -47,19 +52,32 @@ export function RsiTile({ frame }: { frame: Frame }) {
     });
 
   const c = r?.config;
+  const goal = r?.goal ?? null;
   const now = g.runs.find((x) => x.what === "rsi" && x.status === "running");
   const ways = r?.candidates.filter((k) => k.kind === "strategy" && k.status === "proposed") ?? [];
   const tried = r?.candidates.filter((k) => k.kind !== "strategy") ?? [];
   const wait = tried.filter((k) => isKept(k.status)).length;
   const last = r?.cycles[0];
   const ended =
-    !r?.running && last?.ended_at ? `Last cycle ended ${ago(last.ended_at)}: ${last.stop ?? "stopped"}` : null;
+    !goal && !r?.running && last?.ended_at ? `Last cycle ended ${ago(last.ended_at)}: ${last.stop ?? "stopped"}` : null;
   const bad = act.error ?? error ?? fault;
-  const look: { tone: Tone; verb: string } = r?.running
+  const look: { tone: Tone; verb: string } = goal && !isOver(goal)
+    ? goalLook(goal)
+    : r?.running
     ? { tone: "thinking", verb: "Trying" }
     : wait
       ? { tone: "warning", verb: `${wait} to apply` }
       : { tone: "idle", verb: !r ? "" : c ? (c.enabled ? "Idle" : "Off") : "Not set up" };
+
+  /** Starts a goal, or tells it something while it is at one. */
+  const send = () => {
+    const t = text.trim();
+    if (act.busy || (goal && !t)) return;
+    does(async () => {
+      await client.rsiGoal(project.id, { act: goal ? "say" : "start", text: t });
+      setText("");
+    });
+  };
 
   return (
     <TileFrame
@@ -68,16 +86,29 @@ export function RsiTile({ frame }: { frame: Frame }) {
       title="RSI"
       verb={look.verb}
       actions={
-        c?.enabled && !r?.running ? (
-          <Button
-            size="sm"
-            className="h-6"
-            disabled={act.busy || !c.model || !!r?.valid}
-            onClick={() => does(() => client.rsiRun(project.id))}
-          >
-            <Play /> Run a cycle
-          </Button>
-        ) : now ? (
+        c?.enabled && !r?.running && !(goal && atIt(goal)) ? (
+          <>
+            <IconButton
+              label="Persistent mode: it keeps at a goal by itself for up to 24 hours. This can use much more of your plan."
+              aria-pressed={c.persistent}
+              className={c.persistent ? "bg-surface-3 text-text-1" : undefined}
+              disabled={act.busy}
+              onClick={() => does(() => client.rsiGoal(project.id, { act: "mode", on: !c.persistent }))}
+            >
+              <Endless />
+            </IconButton>
+            {!c.persistent && (!goal || isOver(goal)) && (
+              <Button
+                size="sm"
+                className="h-6"
+                disabled={act.busy || !c.model || !!r?.valid}
+                onClick={() => does(() => client.rsiRun(project.id))}
+              >
+                <Play /> Run a cycle
+              </Button>
+            )}
+          </>
+        ) : now && !goal ? (
           <Button
             size="sm"
             variant="ghost"
@@ -122,9 +153,17 @@ export function RsiTile({ frame }: { frame: Frame }) {
             </Button>
           </div>
         )}
+        {goal && (
+          <GoalRow
+            goal={goal}
+            busy={act.busy}
+            onAct={(a) => does(() => client.rsiGoal(project.id, { act: a }))}
+            onEdit={() => setEditing(true)}
+          />
+        )}
         {c && (
           <div className="shrink-0 border-b border-line px-3 py-1.5">
-            <div className="line-clamp-2 text-text-1">{c.objective}</div>
+            {!goal && <div className="line-clamp-2 text-text-1">{c.objective}</div>}
             <div className="flex flex-wrap gap-x-3 text-text-3">
               {c.metrics.map((m) => {
                 const found = r?.baseline?.measurements.find((x) => x.metric === m.name);
@@ -186,6 +225,12 @@ export function RsiTile({ frame }: { frame: Frame }) {
                 </Button>
               </div>
             )}
+            {goal && (
+              <Talk
+                label="Conversation with RSI"
+                all={goal.said.map((s, i) => ({ id: i, at: s.at, from: s.who, kind: "", body: s.text }))}
+              />
+            )}
           </div>
           {!!r?.lessons.length && (
             <aside className="hidden min-h-0 w-72 shrink-0 overflow-y-auto border-l border-line px-3 py-2 @2xl:block">
@@ -199,7 +244,45 @@ export function RsiTile({ frame }: { frame: Frame }) {
             </aside>
           )}
         </div>
+        {c?.enabled && (c.persistent || goal) && (
+          <form
+            className="flex shrink-0 gap-1.5 border-t border-line p-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              send();
+            }}
+          >
+            <Input
+              value={text}
+              maxLength={4000}
+              onChange={(e) => setText(e.target.value)}
+              placeholder={
+                goal ? (goal.state === "asks" ? "Answer it" : isOver(goal) ? "Say what to do next" : "Tell it something") : c.objective
+              }
+              aria-label={goal ? "Tell RSI" : "Goal for RSI"}
+            />
+            <Button
+              type="submit"
+              size="icon"
+              variant="ghost"
+              aria-label={goal ? "Send" : "Start"}
+              disabled={act.busy || (goal ? !text.trim() : !c.model || !!r?.valid || !!r?.running)}
+            >
+              {goal ? <CornerDownLeft /> : <Play />}
+            </Button>
+          </form>
+        )}
       </div>
+      {editing && goal && (
+        <GoalDialog
+          goal={goal}
+          onClose={() => setEditing(false)}
+          onSaved={() => {
+            setEditing(false);
+            void load();
+          }}
+        />
+      )}
       {looking && (
         <CandidateDialog
           client={client}
@@ -223,6 +306,94 @@ export function RsiTile({ frame }: { frame: Frame }) {
         />
       )}
     </TileFrame>
+  );
+}
+
+/** The goal it is at: for how long, how long it still has, and what one
+ *  can do about it. */
+function GoalRow({
+  goal: g,
+  busy,
+  onAct,
+  onEdit,
+}: {
+  goal: RsiGoal;
+  busy: boolean;
+  onAct: (a: "pause" | "resume" | "clear") => void;
+  onEdit: () => void;
+}) {
+  const over = isOver(g);
+  const look = goalLook(g);
+  return (
+    <div className="shrink-0 border-b border-line px-3 py-1.5">
+      <div className="flex items-start gap-1">
+        <div className="min-w-0 flex-1">
+          <div className="line-clamp-2 break-words text-text-1" title={g.objective}>
+            {g.objective}
+          </div>
+          <div className="flex flex-wrap gap-x-3 text-text-3">
+            <span>
+              {look.verb} <span className="font-mono text-text-2">{lasting(g.worked)}</span>
+            </span>
+            {!over && (
+              <span title="Time it still has, whatever happens">
+                Time left <span className="font-mono text-text-2">{lasting(g.left)}</span>
+              </span>
+            )}
+            <span>
+              Cycles <span className="font-mono text-text-2">{g.rounds}</span>
+            </span>
+          </div>
+        </div>
+        {!over && (
+          <IconButton
+            label={atIt(g) ? "Pause" : "Resume"}
+            disabled={busy}
+            onClick={() => onAct(atIt(g) ? "pause" : "resume")}
+          >
+            {atIt(g) ? <Pause /> : <Play />}
+          </IconButton>
+        )}
+        {!over && (
+          <IconButton label="Change the goal" disabled={busy} onClick={onEdit}>
+            <Pencil />
+          </IconButton>
+        )}
+        <IconButton label="Clear the goal. What it found stays." disabled={busy} onClick={() => onAct("clear")}>
+          <X />
+        </IconButton>
+      </div>
+      {g.why && !over && (
+        <div role="status" className={`line-clamp-3 break-words ${g.state === "asks" ? "text-warning" : "text-text-3"}`} title={g.why}>
+          {g.why}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function GoalDialog({ goal, onClose, onSaved }: { goal: RsiGoal; onClose: () => void; onSaved: () => void }) {
+  const { client, project } = useGrid();
+  const [text, setText] = useState(goal.objective);
+  const { busy, error, run } = useRequest();
+  return (
+    <Shell
+      title="Change the goal"
+      text="It reads this at its next step. The time it has stays the same."
+      action="Save"
+      busy={busy}
+      disabled={!text.trim() || text.trim().length > 4000}
+      error={error}
+      onClose={onClose}
+      onAction={() =>
+        void run(async () => {
+          await client.rsiGoal(project.id, { act: "edit", text: text.trim() });
+          onSaved();
+        })
+      }
+    >
+      <Lines label="What it works towards" value={text} onChange={setText} hint="Say when it is done, so that it can tell." />
+    </Shell>
   );
 }
 

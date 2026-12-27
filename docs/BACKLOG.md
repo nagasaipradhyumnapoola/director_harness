@@ -10,7 +10,7 @@ Sources: the Orca parity matrix (`docs/ORCA_PARITY_MATRIX.md`, generated from it
 |---|---|---|
 | B-01 | Licence | The project's licence is the owner's choice (ADR-011). Until then, cargo-deny does not check licences. |
 | B-02 | Phase 1 benchmark run (SWE-bench) | Needs Docker or WSL2 with a container runtime, model API keys and a spending cap. The adapter is built and tested (`benchmarks/swebench`). |
-| B-03 | §136 token efficiency on real models | Same keys and cap as B-02; the evaluation harness (`director eval`) runs it. |
+| B-03 | §136 token efficiency on real models | Same keys and cap as B-02; the evaluation harness (`octopus eval`) runs it. |
 | B-04 | Real cloud accounts | Provisioning, S3 storage and the relay were tested against stand-ins only (§149). |
 | B-05 | Installer signing | Windows code-signing certificate, Apple Developer ID and notarization. Installers are built unsigned. |
 | B-06 | First release | Pushing a `v*` tag publishes binaries and installers (`.github/workflows/release.yml`); it is the owner's call when. |
@@ -28,11 +28,11 @@ Sources: the Orca parity matrix (`docs/ORCA_PARITY_MATRIX.md`, generated from it
 | R-01 | Every agent CLI launch (46 commands) | Stand-in programs |
 | R-02 | Every model provider preset | Stand-in HTTP servers |
 | R-03 | RSI cycles and held-out tasks | A scripted model and worker on real metric commands |
-| R-04 | `director update` | A local stand-in of the releases API |
+| R-04 | `octopus update` | A local stand-in of the releases API |
 | R-05 | The release workflow | Not run yet (needs a tag or a manual run) |
 | R-06 | Desktop app on macOS and Linux | Installers built by CI; not opened by hand |
 | R-07 | Exported environment Dockerfile | Not built: Docker was not running |
-| R-08 | GitHub, GitLab, Linear and Jira (`director pr`, `issues`) | Stand-in `gh` and `glab`, stand-in servers |
+| R-08 | GitHub, GitLab, Linear and Jira (`octopus pr`, `issues`) | Stand-in `gh` and `glab`, stand-in servers |
 | R-09 | Bots on Telegram, Slack, Discord, GitHub and Linear | Stand-in servers and `gh` |
 | R-10 | Notifications on a phone | A stand-in push service, and the page's own JavaScript in Node |
 | R-11 | Six or seven real agent CLIs side by side in the app | Stand-in agents in real terminals and real Git workspaces |

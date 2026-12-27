@@ -34,6 +34,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { LiveDot, PixelGlyph } from "@/components/glyph";
+import { Logo } from "@/components/logo";
 import { Guard } from "@/components/guard";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -151,7 +152,7 @@ import { ActivityView } from "@/views/tasks";
 import type { Asked, Next } from "@/views/tile";
 import { VersionsView } from "@/views/versions";
 
-const PROJECT_KEY = "director.project";
+const PROJECT_KEY = "octopus.project";
 
 type Icon = typeof LayoutGrid;
 /** The project's views. The first ones are tabs, the others in More. */
@@ -188,7 +189,7 @@ export function App() {
       .then(setConn)
       .catch(() => setConn(null));
   }, []);
-  if (conn === undefined) return <Splash text="Starting Director" />;
+  if (conn === undefined) return <Splash text="Starting Octopus" />;
   if (conn === null) return <ConnectForm onDone={setConn} />;
   return (
     <TipProvider delayDuration={400}>
@@ -208,15 +209,16 @@ function Splash({ text }: { text: string }) {
 }
 
 /** Only outside the desktop app (a browser during development): the port
- *  and token of a running `director serve`. */
+ *  and token of a running `octopus serve`. */
 function ConnectForm({ onDone }: { onDone: (c: Connection) => void }) {
   const [port, setPort] = useState("7860");
   const [token, setToken] = useState("");
   return (
     <div className="grid h-full place-items-center">
       <div className="w-96 rounded-[18px] border border-line bg-surface-2 p-5">
-        <div className="text-[15px] font-semibold text-text-1">Connect to director serve</div>
-        <p className="mt-1 text-text-2">Paste the token from your Director home, server/token.</p>
+        <Logo height={56} className="mb-4" />
+        <div className="text-[15px] font-semibold text-text-1">Connect to octopus serve</div>
+        <p className="mt-1 text-text-2">Paste the token from your Octopus home, server/token.</p>
         <Input className="mt-4 font-mono" value={port} onChange={(e) => setPort(e.target.value)} aria-label="Port" />
         <Input
           className="mt-2 font-mono"
@@ -239,12 +241,12 @@ function ConnectForm({ onDone }: { onDone: (c: Connection) => void }) {
   );
 }
 
-const spotKey = (project: string) => ownKey(`director.spot.${project}`);
+const spotKey = (project: string) => ownKey(`octopus.spot.${project}`);
 const spotOf = (project: string | null) => {
   const all = [...TABS, ...MORE].map((t) => t.id);
   return readSpot(project && localStorage.getItem(spotKey(project)), all) as Spot & { tab: Tab };
 };
-const layoutKey = (project: string) => ownKey(`director.grid.${project}`);
+const layoutKey = (project: string) => ownKey(`octopus.grid.${project}`);
 
 /** The user's arrangement of a project's grid, kept for the next time. */
 function useLayout(project: string | null): [Layout, (l: Layout) => void, (project: string, files: string[]) => void] {
@@ -397,7 +399,7 @@ function Workbench({ conn }: { conn: Connection }) {
     [windows, id],
   );
   const all = useMemo(() => {
-    const over = here === MAIN || !id ? undefined : readLayout(localStorage.getItem(`director.grid.${id}`)).floating;
+    const over = here === MAIN || !id ? undefined : readLayout(localStorage.getItem(`octopus.grid.${id}`)).floating;
     return arrange(
       every.filter((t) => ownerOf(t) === here && t.key !== over),
       layout.order,
@@ -643,6 +645,8 @@ function Workbench({ conn }: { conn: Connection }) {
     const key =
       e.source === "terminal" || e.source === "chat"
         ? `${e.source}:${e.of}`
+        : e.source === "rsi"
+          ? "rsi"
         : e.source === "workspace"
           ? (tiles.find((t) => t.place === e.of)?.key ?? `work:${e.of}`)
           : null;
@@ -664,10 +668,10 @@ function Workbench({ conn }: { conn: Connection }) {
   names.current = projects;
   useEffect(() => {
     if (here !== MAIN || !listed) return;
-    const titleOf = (p: string) => names.current?.find((x) => x.id === p)?.name ?? "Director";
+    const titleOf = (p: string) => names.current?.find((x) => x.id === p)?.name ?? "Octopus";
     return keepWindows(
       (w) => titleOf(w.project),
-      (name, w) => bringFiles(w.project, readLayout(localStorage.getItem(ownKey(`director.grid.${w.project}`, name))).files),
+      (name, w) => bringFiles(w.project, readLayout(localStorage.getItem(ownKey(`octopus.grid.${w.project}`, name))).files),
       (e) => setError(e.message),
     );
   }, [listed, bringFiles]);
@@ -717,8 +721,8 @@ function Workbench({ conn }: { conn: Connection }) {
       return setError(`Save ${t.path} first: its changes would not be in the other window`);
     // It begins the way it is here.
     const first: Layout = t ? { ...EMPTY, files: t.kind === "file" ? [t.path] : [] } : { ...layout, floating: undefined };
-    localStorage.setItem(ownKey(`director.grid.${project.id}`, name), JSON.stringify(first));
-    localStorage.removeItem(ownKey(`director.spot.${project.id}`, name));
+    localStorage.setItem(ownKey(`octopus.grid.${project.id}`, name), JSON.stringify(first));
+    localStorage.removeItem(ownKey(`octopus.spot.${project.id}`, name));
     setWindows((w) =>
       t ? moved(w, project.id, t, name) : { ...w, [name]: { project: project.id, whole: true, tiles: [] } },
     );
@@ -896,8 +900,9 @@ function Workbench({ conn }: { conn: Connection }) {
         className={cn("w-56 shrink-0 flex-col border-r border-line bg-surface-1", here === MAIN ? "flex" : "hidden")}
       >
         <div className="flex h-12 shrink-0 items-center gap-2 px-4">
-          <PixelGlyph tone={island?.working ? "thinking" : "idle"} size={14} />
-          <span className="text-[14px] font-semibold text-text-1">Director</span>
+          <Logo height={26} />
+          <span className="flex-1 text-[14px] font-semibold text-text-1">Octopus</span>
+          {island?.working ? <PixelGlyph tone="thinking" size={14} /> : null}
         </div>
         <div className="flex flex-col gap-0.5 px-2">
           <SideRow icon={Search} label="Search" onClick={() => setFinding("all")}>
@@ -1455,7 +1460,7 @@ function Empty({ onAdd }: { onAdd: () => void }) {
     <div className="grid h-full place-items-center">
       <div className="text-center">
         <div className="text-[15px] font-semibold text-text-1">Add a project to start</div>
-        <p className="mt-1 text-text-2">Any folder with code. Director keeps its state outside it.</p>
+        <p className="mt-1 text-text-2">Any folder with code. Octopus keeps its state outside it.</p>
         <Button variant="default" className="mt-4" onClick={onAdd}>
           <FolderPlus /> Choose a folder
         </Button>

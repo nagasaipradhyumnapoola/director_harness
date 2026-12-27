@@ -6,14 +6,14 @@ on:
   push:
     branches: [main, "batch*"]
     paths: &paths
-      - "crates/director-cloud/src/host.rs"
-      - "crates/director-cloud/src/load.rs"
-      - "crates/director-cloud/src/signin.rs"
-      - "crates/director-cli/src/askpass.rs"
-      - "crates/director-cli/src/host_cmd.rs"
-      - "crates/director-cli/tests/ssh_asks.rs"
-      - "crates/director-cli/tests/windows_host.rs"
-      - "crates/director-server/src/ssh.rs"
+      - "crates/octopus-cloud/src/host.rs"
+      - "crates/octopus-cloud/src/load.rs"
+      - "crates/octopus-cloud/src/signin.rs"
+      - "crates/octopus-cli/src/askpass.rs"
+      - "crates/octopus-cli/src/host_cmd.rs"
+      - "crates/octopus-cli/tests/ssh_asks.rs"
+      - "crates/octopus-cli/tests/windows_host.rs"
+      - "crates/octopus-server/src/ssh.rs"
       - ".github/workflows/windows-host.yml"
   pull_request:
     paths: *paths
@@ -40,7 +40,7 @@ jobs:
         with:
           toolchain: "1.97.0"
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test -p director-cli --test windows_host --test ssh_asks --no-run
+      - run: cargo test -p octopus-cli --test windows_host --test ssh_asks --no-run
       - name: Start the SSH server with a key of this run
         shell: pwsh
         run: |
@@ -58,14 +58,14 @@ jobs:
           icacls $keys /inheritance:r /grant "Administrators:F" /grant "SYSTEM:F" | Out-Null
           New-Item -ItemType Directory -Force "$HOME\.ssh" | Out-Null
           ssh-keyscan -t ed25519 127.0.0.1 2>$null | Out-File -Encoding ascii "$HOME\.ssh\known_hosts"
-          "DIRECTOR_TEST_WINDOWS_KEY=$key" >> $env:GITHUB_ENV
-          "DIRECTOR_TEST_SSH_KEY=$locked" >> $env:GITHUB_ENV
-          "DIRECTOR_TEST_SSH=$env:USERNAME@127.0.0.1" >> $env:GITHUB_ENV
-          "DIRECTOR_TEST_SSH_WINDOWS=1" >> $env:GITHUB_ENV
-          "DIRECTOR_TEST_WINDOWS_SSH=$env:USERNAME@127.0.0.1" >> $env:GITHUB_ENV
+          "OCTOPUS_TEST_WINDOWS_KEY=$key" >> $env:GITHUB_ENV
+          "OCTOPUS_TEST_SSH_KEY=$locked" >> $env:GITHUB_ENV
+          "OCTOPUS_TEST_SSH=$env:USERNAME@127.0.0.1" >> $env:GITHUB_ENV
+          "OCTOPUS_TEST_SSH_WINDOWS=1" >> $env:GITHUB_ENV
+          "OCTOPUS_TEST_WINDOWS_SSH=$env:USERNAME@127.0.0.1" >> $env:GITHUB_ENV
           ssh -i $key -oBatchMode=yes "$env:USERNAME@127.0.0.1" "git --version"
       - name: With cmd as its shell
-        run: cargo test -p director-cli --test windows_host
+        run: cargo test -p octopus-cli --test windows_host
       - name: With PowerShell as its shell
         if: "!cancelled()"
         shell: pwsh
@@ -73,13 +73,13 @@ jobs:
           New-ItemProperty -Path "HKLM:\SOFTWARE\OpenSSH" -Name DefaultShell -PropertyType String -Force `
             -Value "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" | Out-Null
           Restart-Service sshd
-          cargo test -p director-cli --test windows_host
+          cargo test -p octopus-cli --test windows_host
       - name: With a passphrase, and a host key nobody knows yet
         if: "!cancelled()"
         shell: pwsh
         run: |
           Remove-Item "$HOME\.ssh\known_hosts"
-          cargo test -p director-cli --test ssh_asks -- --nocapture
+          cargo test -p octopus-cli --test ssh_asks -- --nocapture
       - name: What the server said
         if: failure()
         shell: pwsh

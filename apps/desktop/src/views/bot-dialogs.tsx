@@ -24,7 +24,7 @@ import { GoogleDialog, GoogleFields, useGoogle } from "@/views/google";
 export const SERVICES: {
   id: Service;
   name: string;
-  /** What its own key is called there; none where Director uses the user's. */
+  /** What its own key is called there; none where Octopus uses the user's. */
   key?: string;
   chats: string;
   hint: string;
@@ -65,7 +65,7 @@ export const SERVICES: {
     id: "imessage",
     name: "iMessage",
     chats: "Numbers and addresses",
-    hint: "One a line, as Messages shows it. Only on a Mac, which asks you to let Director read and use Messages.",
+    hint: "One a line, as Messages shows it. Only on a Mac, which asks you to let Octopus read and use Messages.",
     must: true,
   },
   {
@@ -135,7 +135,7 @@ export function BotDialog({
 
   const from = kits.find((k) => k.id === kit);
   const bring = kit === FOLDER;
-  // Only what Director can hold to looking may be a bot.
+  // Only what Octopus can hold to looking may be a bot.
   const agents = known.agents.filter((a) => a.id === "claude" || a.id === "codex");
   const agent = agents.find((a) => a.id === who);
   const choose = (id: string) => {

@@ -20,7 +20,7 @@ export type Grant = {
   name: string;
   front: boolean;
   may: boolean;
-  /** Also after Director was closed. */
+  /** Also after Octopus was closed. */
   always: boolean;
 };
 export type ComputerState = {
@@ -85,8 +85,8 @@ export function askRisk(a: Ask): string | null {
 /** What is known about a grant beside its name. */
 export function grantText(g: Grant): string {
   const what = g.what === "launch" ? "Start it" : g.front ? "With your pointer and keyboard" : "Read and use it";
-  if (!g.may) return `${what}: not allowed until Director closes`;
-  return g.always ? `${what}: always allowed` : `${what}: allowed until Director closes`;
+  if (!g.may) return `${what}: not allowed until Octopus closes`;
+  return g.always ? `${what}: always allowed` : `${what}: allowed until Octopus closes`;
 }
 
 type Spot = { x: number; y: number; at: number };

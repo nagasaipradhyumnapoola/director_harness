@@ -122,7 +122,7 @@ export default function Editor(p: {
         model = monaco.editor.createModel(
           first.text,
           languageOf(p.name),
-          monaco.Uri.from({ scheme: "director", authority: project, path: `/${path}`, query: host }),
+          monaco.Uri.from({ scheme: "octopus", authority: project, path: `/${path}`, query: host }),
         );
         const m = model;
         doc = new Doc(

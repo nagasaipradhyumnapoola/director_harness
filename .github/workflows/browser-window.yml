@@ -6,7 +6,7 @@ on:
   push:
     branches: [main, "batch*"]
     paths: &paths
-      - "crates/director-browser/**"
+      - "crates/octopus-browser/**"
       - ".github/workflows/browser-window.yml"
   pull_request:
     paths: *paths
@@ -22,7 +22,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_PROFILE_DEV_DEBUG: "0"
-  DIRECTOR_TEST_WINDOW: "1"
+  OCTOPUS_TEST_WINDOW: "1"
 
 jobs:
   window:
@@ -38,14 +38,14 @@ jobs:
         with:
           toolchain: "1.97.0"
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test -p director-browser --test live --no-run
+      - run: cargo test -p octopus-browser --test live --no-run
       - if: runner.os != 'Linux'
-        run: cargo test -p director-browser --test live passkey -- --nocapture
+        run: cargo test -p octopus-browser --test live passkey -- --nocapture
       - if: runner.os == 'Linux'
         env:
           # GitHub's Linux does not let a browser build its own sandbox.
-          DIRECTOR_BROWSER_ARGS: --no-sandbox
+          OCTOPUS_BROWSER_ARGS: --no-sandbox
         run: |
           sudo apt-get update -q
           sudo apt-get install -qy xvfb
-          xvfb-run -a cargo test -p director-browser --test live passkey -- --nocapture
+          xvfb-run -a cargo test -p octopus-browser --test live passkey -- --nocapture

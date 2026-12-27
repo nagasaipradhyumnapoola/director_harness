@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DIRECTOR, read } from "./theme";
+import { OCTOPUS, read } from "./theme";
 
 describe("a theme of another terminal", () => {
   it("is read from Ghostty", () => {
@@ -17,7 +17,7 @@ describe("a theme of another terminal", () => {
       red: "#ef5350",
       brightBlue: "#82aaff",
       // Not in the file.
-      green: DIRECTOR.colors.green,
+      green: OCTOPUS.colors.green,
     });
   });
 

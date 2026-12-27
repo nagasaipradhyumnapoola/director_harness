@@ -25,7 +25,7 @@ describe("what an agent asks for", () => {
   it("says how long it holds", () => {
     const g: Grant = { project: "p", what: "app", id: "x", name: "Till", front: false, may: true, always: true };
     expect(grantText(g)).toContain("always allowed");
-    expect(grantText({ ...g, always: false })).toContain("until Director closes");
+    expect(grantText({ ...g, always: false })).toContain("until Octopus closes");
     expect(grantText({ ...g, may: false, always: false })).toContain("not allowed");
   });
 });

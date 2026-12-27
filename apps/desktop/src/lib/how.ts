@@ -3,7 +3,7 @@ import type { AgentHow, Launcher } from "@/lib/api";
 /** What an agent may do without asking, in the order it is offered. */
 export function modes(can: Launcher["can"], watched: boolean): [NonNullable<AgentHow["permissions"]>, string][] {
   return [
-    // Nobody is there to be asked when Director watches over it.
+    // Nobody is there to be asked when Octopus watches over it.
     ...(watched ? [] : ([["ask", "Asks first"]] as [NonNullable<AgentHow["permissions"]>, string][])),
     ...(can.edits || watched ? ([["edits", "Edits files"]] as [NonNullable<AgentHow["permissions"]>, string][]) : []),
     ...(can.full ? ([["full", "Asks nothing"]] as [NonNullable<AgentHow["permissions"]>, string][]) : []),
@@ -71,4 +71,14 @@ export function workerName(line: string, agents: { id: string; name: string }[])
   const { who, how } = workerOf(line);
   if (who.includes("/")) return who.slice(who.lastIndexOf("/") + 1);
   return [agents.find((a) => a.id === who)?.name ?? who, how.model].filter(Boolean).join(" ");
+}
+
+/** Where an agent is talked to: a chat in the app, or its own terminal. */
+export type Side = "terminal" | "app";
+
+/** Where a new agent is talked to before anything is picked: in a chat, also
+ *  when that needs one more program, unless the user went to terminals. One
+ *  that cannot chat at all has its terminal. */
+export function firstSide(chat: { ready: boolean; install?: string | null } | null | undefined, kept: string | null): Side {
+  return kept !== "terminal" && (chat?.ready || chat?.install) ? "app" : "terminal";
 }

@@ -14,11 +14,11 @@ Snapshot from web search on 2026-12-08. Sources disagree on scope (bash-only vs 
 
 **Decision D-01:** Primary targets are **SWE-bench Pro (standardized)** and **Terminal-Bench (current version)**, because both still leave headroom and both rank harness+model pairs. SWE-bench Verified is used as a regression/sanity suite, not the headline. Rationale: Verified is saturated and known to over-credit patches.
 
-**Decision D-02:** Director's runtime must run headless inside benchmark containers from Phase 1 (`director run` non-interactive mode). The Completion Gate must never read hidden benchmark tests; it uses agent-written reproductions and repository tests only.
+**Decision D-02:** Octopus's runtime must run headless inside benchmark containers from Phase 1 (`octopus run` non-interactive mode). The Completion Gate must never read hidden benchmark tests; it uses agent-written reproductions and repository tests only.
 
 ## 2. Harness engineering
 
-| Reference | Status | What it shows | Decision for Director |
+| Reference | Status | What it shows | Decision for Octopus |
 |---|---|---|---|
 | Harness² — google-research/harness2 (paper cited as arXiv 2610.14224) | Repo README confirmed; paper not read | Task-level loop: executor → harness editor proposes edits → probes → composer; budget `k` | Model Task-level adaptation (§41) on this loop, **bounded and opt-in**; never on ordinary tasks |
 | Meta-Harness (arXiv 2603.28052, Stanford/KRAFTON/MIT) | Confirmed | Coding agent searches harness space using filesystem of prior candidates' code, traces, scores; found env-bootstrap trick on Terminal-Bench 2 | Adopt **environment bootstrap** (snapshot sandbox before loop) as a cheap Phase 1 tool; RSI archive layout follows "candidates as files + traces + scores" |
@@ -37,7 +37,7 @@ Snapshot from web search on 2026-12-08. Sources disagree on scope (bash-only vs 
 | DistDebug-Bench (arXiv 2611.03523) | Confirmed | 120 distributed-system incidents with gold root-cause blocks → use for root-cause accuracy metric |
 | DeskCheck | **Unverified** — no results | Not used |
 | VISTA | **Unverified** in this pass | Not used until confirmed |
-| SWE-ABS, UTBoost | Confirmed | Test-based success is inflated → Director adds its own reproductions/negative controls (§21) |
+| SWE-ABS, UTBoost | Confirmed | Test-based success is inflated → Octopus adds its own reproductions/negative controls (§21) |
 
 ## 4. Memory
 

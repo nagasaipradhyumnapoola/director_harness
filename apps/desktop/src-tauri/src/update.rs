@@ -1,6 +1,6 @@
 //! The app updates itself from the project's releases (parity row O-J07).
 //!
-//! `director update --check`, which came with the app, finds the release, so
+//! `octopus update --check`, which came with the app, finds the release, so
 //! there is one place that knows about releases and candidates. The update
 //! itself is Tauri's: the new installer or bundle must be signed by the key
 //! this app was built with, for the version it says it is.
@@ -12,13 +12,13 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
 /// Where release builds find releases. Other builds do not look.
-const RELEASES: Option<&str> = option_env!("DIRECTOR_RELEASES_URL");
+const RELEASES: Option<&str> = option_env!("OCTOPUS_RELEASES_URL");
 
 /// The update that was found and can be installed.
 #[derive(Default)]
 pub struct Found(Mutex<Option<Update>>);
 
-/// What `director update --check --json` says.
+/// What `octopus update --check --json` says.
 #[derive(serde::Deserialize)]
 struct Said {
     #[serde(default)]
@@ -48,7 +48,7 @@ struct Newer {
     installs: bool,
 }
 
-/// What `director` said, or why it did not.
+/// What `octopus` said, or why it did not.
 fn said(out: std::io::Result<std::process::Output>) -> Result<Said, String> {
     let out = out.map_err(|e| format!("cannot look for updates: {e}"))?;
     if !out.status.success() {
@@ -60,9 +60,9 @@ fn said(out: std::io::Result<std::process::Output>) -> Result<Said, String> {
 }
 
 fn ask(rc: bool, releases: &str) -> Result<Said, String> {
-    let mut c = Command::new(crate::director_exe());
+    let mut c = Command::new(crate::octopus_exe());
     c.args(["update", "--check", "--json"])
-        .env("DIRECTOR_RELEASES_URL", releases);
+        .env("OCTOPUS_RELEASES_URL", releases);
     if rc {
         c.arg("--rc");
     }
@@ -100,7 +100,7 @@ pub async fn update_check(
     let said = tauri::async_runtime::spawn_blocking(move || ask(rc, releases))
         .await
         .map_err(|e| e.to_string())??;
-    // Newer than the app, whatever `director` beside it is.
+    // Newer than the app, whatever `octopus` beside it is.
     let mine = &app.package_info().version;
     let newer = |v: &String| v.parse().is_ok_and(|v| *mine < v);
     let Some(version) = said.latest.filter(newer) else {
@@ -167,7 +167,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn what_director_says_is_read_and_why_it_failed_is_told() {
+    fn what_octopus_says_is_read_and_why_it_failed_is_told() {
         let run = |args: &[&str]| {
             if cfg!(windows) {
                 Command::new("cmd").arg("/c").args(args).output()

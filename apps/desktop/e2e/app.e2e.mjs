@@ -2,7 +2,7 @@
 // that is thrown away afterwards: it installs and opens windows, so it is not
 // for one's own. .github/workflows/desktop-e2e.yml builds what it needs.
 //
-//   node app.e2e.mjs <old setup.exe> <new setup.exe> <its .sig> <version> <director.exe>
+//   node app.e2e.mjs <old setup.exe> <new setup.exe> <its .sig> <version> <octopus.exe>
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -10,17 +10,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { connect, sleep } from "./cdp.mjs";
 
-const [oldSetup, newSetup, sigFile, version, director] = process.argv.slice(2);
+const [oldSetup, newSetup, sigFile, version, octopus] = process.argv.slice(2);
 if (!process.env.CI) throw new Error("this installs an app and opens its windows: it runs in CI only");
 const PORT = 9333;
 const RELEASES = 8123;
 const shots = join(import.meta.dirname, "shots");
 mkdirSync(shots, { recursive: true });
-const dir = mkdtempSync(join(tmpdir(), "director-e2e-"));
+const dir = mkdtempSync(join(tmpdir(), "octopus-e2e-"));
 const home = join(dir, "home");
 const env = {
   ...process.env,
-  DIRECTOR_HOME: home,
+  OCTOPUS_HOME: home,
   CLAUDE_CONFIG_DIR: join(dir, "claude"),
   CODEX_HOME: join(dir, "codex"),
   GEMINI_CLI_HOME: join(dir, "gemini"),
@@ -65,13 +65,13 @@ mkdirSync(join(repo, "src"), { recursive: true });
 writeFileSync(join(repo, "src/stock.py"), "def stock():\n    # TODO: read the stock from the warehouse\n    return 3\n");
 for (const a of [["init", "-q"], ["add", "."], ["-c", "user.name=Ann", "-c", "user.email=ann@example.invalid", "commit", "-qm", "first"]])
   run("git", a, { cwd: repo });
-run(director, ["plugins", "add", join(import.meta.dirname, "../../../examples/plugins/leftovers"), "--yes"]);
+run(octopus, ["plugins", "add", join(import.meta.dirname, "../../../examples/plugins/leftovers"), "--yes"]);
 
 run(oldSetup, ["/S"]);
-const exe = join(process.env.LOCALAPPDATA, "Director", "director-desktop.exe");
+const exe = join(process.env.LOCALAPPDATA, "Octopus", "octopus-desktop.exe");
 for (let i = 0; i < 60 && !existsSync(exe); i++) await sleep(500);
 say("it is installed", existsSync(exe));
-say("with director beside it", statSync(join(exe, "../director.exe")).size > 1_000_000);
+say("with octopus beside it", statSync(join(exe, "../octopus.exe")).size > 1_000_000);
 
 let app;
 let c;
@@ -138,7 +138,7 @@ try {
   native("place", title);
   await sleep(1000);
   const placed = native().split(/\r?\n/).find((l) => l.startsWith(title));
-  native("close", "Director");
+  native("close", "Octopus");
   for (let i = 0; i < 100 && app.exitCode === null; i++) await sleep(200);
   say("closing the main window ends the app", app.exitCode !== null);
   c.close();
@@ -183,7 +183,7 @@ try {
   let running = "";
   for (let i = 0; i < 60 && !running; i++) {
     await sleep(1000);
-    running = run("powershell.exe", ["-NoProfile", "-Command", "(Get-Process director-desktop -ErrorAction SilentlyContinue).Id; exit 0"]);
+    running = run("powershell.exe", ["-NoProfile", "-Command", "(Get-Process octopus-desktop -ErrorAction SilentlyContinue).Id; exit 0"]);
   }
   say("and it runs again", !!running);
   if (wrong.length) throw new Error(`not so: ${wrong.join("; ")}`);

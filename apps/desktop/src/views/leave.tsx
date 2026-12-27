@@ -121,8 +121,8 @@ export function LeaveReminder({ client }: { client: Client }) {
     };
     if (!inApp) {
       // For looking at it during development; nothing else sends this.
-      window.addEventListener("director:closing", closing);
-      return () => window.removeEventListener("director:closing", closing);
+      window.addEventListener("octopus:closing", closing);
+      return () => window.removeEventListener("octopus:closing", closing);
     }
     let off: (() => void) | undefined;
     let gone = false;
@@ -171,7 +171,7 @@ export function LeaveReminder({ client }: { client: Client }) {
           {rows.length > 0 &&
             "Your other machines and your phone cannot continue it until it is pushed. It stays on this computer either way. "}
           {ends.length > 0 && (updating ? `Updating ends ${ends.join(", ")}. ` : `Quitting ends ${ends.join(", ")}. `)}
-          {sleeps.length > 0 && `${sleeps.join(", ")} can go on with the same conversation when Director is back.`}
+          {sleeps.length > 0 && `${sleeps.join(", ")} can go on with the same conversation when Octopus is back.`}
         </DialogDescription>
         <div className="flex max-h-60 flex-col gap-2 overflow-y-auto">
           {rows.map(({ project, view }) => {

@@ -1,19 +1,19 @@
-# Director — Master Requirements Inventory
+# Octopus — Master Requirements Inventory
 
-Source of truth: the Director master specification (168 sections, delivered 2026-12-08), referred to below as **§N**.
+Source of truth: the Octopus master specification (168 sections, delivered 2026-12-08), referred to below as **§N**.
 UI source of truth: [`design/UI_STYLE_PROMPT.md`](design/UI_STYLE_PROMPT.md) (spec §2: user-supplied UI is authoritative).
 
 Every requirement maps to: spec section → phase → implementation location → acceptance test → evidence.
 Status values: `planned` · `in-progress` · `implemented` · `verified` · `experimental` · `blocked` · `unsupported`.
 Implementation locations and evidence are filled in as work lands. Nothing is marked `verified` without an evidence link.
 
-North-star goal (user): Director should top SWE-agent benchmarks (SWE-bench family, Terminal-Bench) — see [EVALUATION_PLAN.md](EVALUATION_PLAN.md).
+North-star goal (user): Octopus should top SWE-agent benchmarks (SWE-bench family, Terminal-Bench) — see [EVALUATION_PLAN.md](EVALUATION_PLAN.md).
 
 ## Product and UX
 
 | ID | Requirement | Spec | Phase | Acceptance test | Status |
 |---|---|---|---|---|---|
-| R-001 | Product name is Director; no AURA or prior names | §1 | 0 | review | implemented |
+| R-001 | Product name is Octopus; no AURA or prior names | §1 | 0 | review | implemented |
 | R-002 | Supplied UI direction is preserved. Orca is the functional reference, not the visual one (ADR-027 supersedes ADR-002) | §2, §5 | 6 | §161, visual review | planned |
 | R-003 | Default experience is a clean conversational workspace; advanced features by progressive disclosure | §2, §81–85 | 6 | §161 | planned |
 | R-004 | Status island: always-on-top mini window surfacing permissions, limits, errors, completions across all apps | UI brief | 6 | island state fixtures | planned |

@@ -151,7 +151,7 @@ export async function answer(host: Host, plugin: Plugin, what: string, args: unk
   const may = (m: May) => {
     if (!plugin.manifest?.may.includes(m)) throw new Error(`This plugin does not say "${m}" in what it may do`);
   };
-  const key = `director.plugin.${plugin.id}.${project.id}`;
+  const key = `octopus.plugin.${plugin.id}.${project.id}`;
   switch (what) {
     case "project":
       return { id: project.id, name: project.name };

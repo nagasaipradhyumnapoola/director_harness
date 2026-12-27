@@ -5,10 +5,10 @@ import { afterEach, describe, expect, it } from "vitest";
 import { match as inApp, NAMES as OF_APP } from "../src/lib/language.ts";
 // The page a phone gets from the relay is plain JavaScript without a build.
 // @ts-expect-error It has no types.
-import { ago, match, NAMES, span, tr, use } from "../../../crates/director-cloud/src/app/say.js";
+import { ago, match, NAMES, span, tr, use } from "../../../crates/octopus-cloud/src/app/say.js";
 import { fillsOf } from "./catalogue.ts";
 
-const APP = join(import.meta.dirname, "../../../crates/director-cloud/src/app");
+const APP = join(import.meta.dirname, "../../../crates/octopus-cloud/src/app");
 const SOURCES = ["app.js", "live.js", "push.js", "web.js", "work.js"];
 const read = (f: string) => readFileSync(join(APP, f), "utf8");
 
@@ -21,7 +21,7 @@ function ofPage(): string[] {
     .replace(/<code[\s\S]*?<\/code>/g, "{0}");
   return [...body.matchAll(/(?:placeholder|aria-label)="([^"]*)"|>([^<]*\p{L}[^<]*)</gu)]
     .map((m) => (m[1] ?? m[2]!).replace(/\s+/g, " ").trim())
-    .filter((t) => t !== "Director" && !t.startsWith("https://"));
+    .filter((t) => t !== "Octopus" && !t.startsWith("https://"));
 }
 
 /** The texts given to `tr`, and the strings that read like a text but are not. */
@@ -57,7 +57,7 @@ describe("the page for phones", () => {
     // Keys of a keyboard, the program's own name, what the browser and the
     // seals go by, and classes.
     const known =
-      /^(Director|Enter|Tab|Escape|Backspace|Arrow(Up|Down)|Ctrl|Alt|Esc|Bearer |Notification|PushManager|director live |not a computer$|(card|row|key|list|file|mono|said|ghost|label|meta|muted|grow|big) |"Geist Mono")/;
+      /^(Octopus|Enter|Tab|Escape|Backspace|Arrow(Up|Down)|Ctrl|Alt|Esc|Bearer |Notification|PushManager|octopus live |not a computer$|(card|row|key|list|file|mono|said|ghost|label|meta|muted|grow|big) |"Geist Mono")/;
     for (const f of SOURCES) expect(ofScript(f).bare.filter((t) => !known.test(t)), f).toEqual([]);
   });
   it("speaks what the app does, and picks it alike", () => {

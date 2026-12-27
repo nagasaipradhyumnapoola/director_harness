@@ -1,7 +1,7 @@
-# A small suite for `director eval`: one task per kind the selector tells
+# A small suite for `octopus eval`: one task per kind the selector tells
 # apart, each a tiny Python project checked with the standard library only.
 #
-#   director eval evals/smoke/suite.toml --model <preset>/<model> \
+#   octopus eval evals/smoke/suite.toml --model <preset>/<model> \
 #     --config auto,direct,standard,standard:review+baseline,bare
 
 [[task]]

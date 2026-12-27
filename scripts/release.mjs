@@ -38,7 +38,7 @@ export function wrong(tag, found) {
 export const cargoWith = (text, version) =>
   text
     .replace(/^version = ".+"$/m, `version = "${version}"`)
-    .replace(/^(director-[\w-]+ = \{ version = )"[^"]+"/gm, `$1"${version}"`);
+    .replace(/^(octopus-[\w-]+ = \{ version = )"[^"]+"/gm, `$1"${version}"`);
 
 function set(version) {
   if (!/^\d+\.\d+\.\d+(-rc\.\d+)?$/.test(version)) throw new Error("a version is 1.2.3 or 1.2.3-rc.1");
@@ -51,12 +51,12 @@ function set(version) {
   console.log(`now run: cargo update --workspace, the same in apps/desktop/src-tauri, and npm install in apps/desktop`);
 }
 
-/** On top of tauri.conf.json, for installers: `director` comes with the app,
+/** On top of tauri.conf.json, for installers: `octopus` comes with the app,
  *  and with a key the app can update itself. */
 export function conf({ key, certificate }) {
   return {
     bundle: {
-      externalBin: ["binaries/director"],
+      externalBin: ["binaries/octopus"],
       createUpdaterArtifacts: !!key,
       // Apple silicon runs nothing without a signature; "-" is one that names
       // nobody. With a certificate, Tauri takes the name from that.
@@ -90,35 +90,35 @@ export function manifest(files, tag, base, date) {
 
 export function formula({ version, base, home, sums }) {
   const at = (name) => `      url "${base}/${name}"\n      sha256 "${sums[name]}"`;
-  return `class Director < Formula
+  return `class Octopus < Formula
   desc "Orchestrates coding agents side by side"
   homepage "${home}"
   version "${version}"
 
   on_macos do
     on_arm do
-${at("director-aarch64-macos")}
+${at("octopus-aarch64-macos")}
     end
     on_intel do
-${at("director-x86_64-macos")}
+${at("octopus-x86_64-macos")}
     end
   end
 
   on_linux do
     on_arm do
-${at("director-aarch64-linux")}
+${at("octopus-aarch64-linux")}
     end
     on_intel do
-${at("director-x86_64-linux")}
+${at("octopus-x86_64-linux")}
     end
   end
 
   def install
-    bin.install Dir["director-*"].first => "director"
+    bin.install Dir["octopus-*"].first => "octopus"
   end
 
   test do
-    assert_match version.to_s, shell_output("#{bin}/director --version")
+    assert_match version.to_s, shell_output("#{bin}/octopus --version")
   end
 end
 `;
@@ -127,24 +127,24 @@ end
 export function cask({ version, base, home, sums }) {
   const dmg = Object.keys(sums).find((n) => n.endsWith(".dmg"));
   if (!dmg) return null;
-  return `cask "director-app" do
+  return `cask "octopus-app" do
   version "${version}"
   sha256 "${sums[dmg]}"
 
   url "${base}/${dmg}"
-  name "Director"
+  name "Octopus"
   desc "Coding agents side by side"
   homepage "${home}"
 
   auto_updates true
   depends_on macos: ">= :big_sur"
 
-  app "Director.app"
+  app "Octopus.app"
 
   zap trash: [
-    "~/Library/Application Support/dev.director.desktop",
-    "~/Library/Caches/dev.director.desktop",
-    "~/Library/WebKit/dev.director.desktop",
+    "~/Library/Application Support/dev.octopus.desktop",
+    "~/Library/Caches/dev.octopus.desktop",
+    "~/Library/WebKit/dev.octopus.desktop",
   ]
 end
 `;
@@ -170,9 +170,9 @@ function files(dist, tag, repository) {
     names.map((n) => [n, createHash("sha256").update(readFileSync(join(dist, n))).digest("hex")]),
   );
   const of = { version: versionOf(tag), base, home, sums };
-  write("director.rb", formula(of));
+  write("octopus.rb", formula(of));
   const app = cask(of);
-  if (app) write("director-app.rb", app);
+  if (app) write("octopus-app.rb", app);
   // Among the signed checksums it says which version was signed.
   write("VERSION", versionOf(tag));
 }
@@ -187,7 +187,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     }
   } else if (what === "set") set(args[0] ?? "");
   else if (what === "conf") {
-    const c = conf({ key: process.env.DIRECTOR_UPDATE_KEY, certificate: process.env.APPLE_CERTIFICATE });
+    const c = conf({ key: process.env.OCTOPUS_UPDATE_KEY, certificate: process.env.APPLE_CERTIFICATE });
     writeFileSync(args[0], `${JSON.stringify(c, null, 2)}\n`);
   } else if (what === "files") files(...args);
   else {

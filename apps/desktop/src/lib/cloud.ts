@@ -56,11 +56,11 @@ export function syncChoice(value: string): { when: SyncWhen; said: string } {
   if (value === "changes")
     return {
       when: "changes",
-      said: "Uploaded once 10 files differ from the cloud and none changed for 2 minutes, while Director runs.",
+      said: "Uploaded once 10 files differ from the cloud and none changed for 2 minutes, while Octopus runs.",
     };
   const m = Number(value);
   return m
-    ? { when: m, said: `Pushed every ${m} minutes while Director runs.` }
+    ? { when: m, said: `Pushed every ${m} minutes while Octopus runs.` }
     : { when: null, said: "Nothing is uploaded until you push." };
 }
 
@@ -170,7 +170,7 @@ export function ending(m: MachineRow, now = new Date()): { tone: Tone; text: str
   const left = at.getTime() - now.getTime();
   if (m.deleted_at) return { tone: m.note ? "warning" : "idle", text: m.note ?? `Deleted ${clock(new Date(m.deleted_at))}` };
   if (m.note) return { tone: "warning", text: `Kept after its time, and still charged: ${m.note}` };
-  if (left <= 0) return { tone: "warning", text: "Its time has come. Director is about to delete it" };
+  if (left <= 0) return { tone: "warning", text: "Its time has come. Octopus is about to delete it" };
   if (left < HOUR) return { tone: "warning", text: `Will be deleted in ${Math.ceil(left / 60_000)} min` };
   return { tone: "idle", text: `Will be deleted ${clock(at)}` };
 }
@@ -216,5 +216,5 @@ export const shownPath = (p: string) => p.replace(/^\\\\\?\\UNC\\/, "\\\\").repl
 export const runsOn = (holder: string, name: string) =>
   holder === name || (holder.startsWith(`${name}-`) && /^[0-9a-f]{8}$/.test(holder.slice(name.length + 1)));
 
-/** A host name Director accepts, from what the user typed. */
+/** A host name Octopus accepts, from what the user typed. */
 export const validName = (n: string) => /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/.test(n);

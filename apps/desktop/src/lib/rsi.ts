@@ -1,4 +1,5 @@
-import type { RsiMeasurement, RsiVerdict } from "@/lib/api";
+import type { RsiGoal, RsiMeasurement, RsiVerdict } from "@/lib/api";
+import type { Tone } from "@/lib/format";
 
 /** Colour only where it means something: kept, waiting for a decision,
  *  or not kept. */
@@ -38,6 +39,8 @@ export function candidateWord(status: string): string {
       return "Not better";
     case "failed":
       return "It did not work";
+    case "interrupted":
+      return "Cut off, may be tried again";
     default:
       return status.replaceAll("_", " ");
   }
@@ -63,4 +66,34 @@ export function verdictLine(v: RsiVerdict): string {
 
 function round(n: number): string {
   return String(Math.round(n * 1000) / 1000);
+}
+
+/** Whether it is at the goal, or will be by itself. */
+export const atIt = (g: RsiGoal): boolean => g.state === "working" || g.state === "resting";
+
+/** Whether its turn is over. A word to it begins another. */
+export const isOver = (g: RsiGoal): boolean => g.state === "finished" || g.state === "incomplete";
+
+/** How it stands with its goal. */
+export function goalLook(g: RsiGoal): { tone: Tone; verb: string } {
+  switch (g.state) {
+    case "working":
+      return { tone: "thinking", verb: "Working" };
+    case "resting":
+      return { tone: "idle", verb: "Resting" };
+    case "paused":
+      return { tone: "idle", verb: "Paused" };
+    case "asks":
+      return { tone: "warning", verb: "Needs you" };
+    case "finished":
+      return { tone: "success", verb: "Finished" };
+    case "incomplete":
+      return { tone: "warning", verb: "Its time is up" };
+  }
+}
+
+/** "10h 9m", as short as it can be said. */
+export function lasting(seconds: number): string {
+  const m = Math.floor(seconds / 60);
+  return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h ${m % 60}m`;
 }

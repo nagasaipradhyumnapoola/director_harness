@@ -59,17 +59,17 @@ export function PluginPage({
       const from = frame.current?.contentWindow;
       if (!from || e.source !== from) return;
       const m = e.data as Record<string, unknown> | null;
-      if (m?.director === "key") {
+      if (m?.octopus === "key") {
         const k = passedOn(m);
         const does = k && appKey(k, false);
         if (k && does && does.do !== "dictate") window.dispatchEvent(k);
         return;
       }
-      if (m?.director !== "ask" || typeof m.id !== "number" || typeof m.what !== "string") return;
+      if (m?.octopus !== "ask" || typeof m.id !== "number" || typeof m.what !== "string") return;
       const id = m.id;
       // Its origin is none, so there is no other name for it; it is the
       // frame's own window that gets this.
-      const say = (r: object) => from.postMessage({ director: "answer", id, ...r }, "*");
+      const say = (r: object) => from.postMessage({ octopus: "answer", id, ...r }, "*");
       answer(now.current, plugin, m.what, Array.isArray(m.args) ? m.args : []).then(
         (value) => say({ value }),
         (error: Error) => say({ error: error.message }),
@@ -364,7 +364,7 @@ function Sources({
       <DialogContent>
         <DialogTitle>Catalogs</DialogTitle>
         <DialogDescription>
-          Git repositories with a director-catalog.json at their root. Private ones are read with the Git access this
+          Git repositories with an octopus-catalog.json at their root. Private ones are read with the Git access this
           computer has.
         </DialogDescription>
         <div className="flex min-h-0 flex-col gap-3 overflow-y-auto">
@@ -445,9 +445,9 @@ function Sources({
             />
             <p className="mt-1.5 text-[12px] text-text-3">
               {lists.newer === "install"
-                ? "Director looks once a day. One that wants to do more than before waits for you."
+                ? "Octopus looks once a day. One that wants to do more than before waits for you."
                 : lists.newer === "say"
-                  ? "Director looks once a day. You install it."
+                  ? "Octopus looks once a day. You install it."
                   : "Nobody looks. Read a catalog anew to see what is new."}
             </p>
           </div>

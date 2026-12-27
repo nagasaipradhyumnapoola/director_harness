@@ -2,7 +2,7 @@ name: release
 
 # A version tag (v1.2.3, or v1.2.3-rc.1 for a release candidate) builds the
 # CLI for each platform, the desktop app's installers, and SHA256SUMS, and
-# publishes them as a GitHub release, from which `director update` and the app
+# publishes them as a GitHub release, from which `octopus update` and the app
 # update themselves. Run by hand, it builds everything and keeps it as
 # workflow artifacts without publishing. docs/RELEASING.md says which keys it
 # takes and what is missing without them.
@@ -17,9 +17,9 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   # Release builds know where their updates come from.
-  DIRECTOR_RELEASES_URL: https://api.github.com/repos/${{ github.repository }}/releases/latest
+  OCTOPUS_RELEASES_URL: https://api.github.com/repos/${{ github.repository }}/releases/latest
   # And who signs them. The public half; empty when there is no key yet.
-  DIRECTOR_UPDATE_KEY: ${{ vars.DIRECTOR_UPDATE_KEY }}
+  OCTOPUS_UPDATE_KEY: ${{ vars.OCTOPUS_UPDATE_KEY }}
 
 jobs:
   # The tag and every file that has the version say the same.
@@ -39,22 +39,22 @@ jobs:
         include:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-musl
-            asset: director-x86_64-linux
+            asset: octopus-x86_64-linux
             # Static, without the OS keychain: keys come from the environment.
             flags: --no-default-features
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-musl
-            asset: director-aarch64-linux
+            asset: octopus-aarch64-linux
             flags: --no-default-features
           - os: windows-latest
             target: x86_64-pc-windows-msvc
-            asset: director-x86_64-windows.exe
+            asset: octopus-x86_64-windows.exe
           - os: macos-latest
             target: aarch64-apple-darwin
-            asset: director-aarch64-macos
+            asset: octopus-aarch64-macos
           - os: macos-latest
             target: x86_64-apple-darwin
-            asset: director-x86_64-macos
+            asset: octopus-x86_64-macos
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -67,11 +67,11 @@ jobs:
           rustup default 1.97.0
       - if: endsWith(matrix.target, '-linux-musl')
         run: sudo apt-get update && sudo apt-get install -y musl-tools
-      - run: cargo build --release --locked --target ${{ matrix.target }} -p director-cli ${{ matrix.flags }}
+      - run: cargo build --release --locked --target ${{ matrix.target }} -p octopus-cli ${{ matrix.flags }}
       - name: Name the binary for its platform
         shell: bash
         run: |
-          src=target/${{ matrix.target }}/release/director
+          src=target/${{ matrix.target }}/release/octopus
           [ -f "$src.exe" ] && src="$src.exe"
           mkdir -p out && cp "$src" "out/${{ matrix.asset }}"
       - uses: actions/upload-artifact@v4
@@ -110,25 +110,25 @@ jobs:
       - if: runner.os != 'Linux'
         uses: actions/download-artifact@v4
         with:
-          pattern: director-*
+          pattern: octopus-*
           path: cli
           merge-multiple: true
-      # The app runs tasks with the `director` beside it.
-      - name: director, which comes with the app
+      # The app runs tasks with the `octopus` beside it.
+      - name: octopus, which comes with the app
         shell: bash
         run: |
           to=apps/desktop/src-tauri/binaries && mkdir -p "$to"
           case "$RUNNER_OS" in
-            Windows) cp cli/director-x86_64-windows.exe "$to/director-x86_64-pc-windows-msvc.exe" ;;
+            Windows) cp cli/octopus-x86_64-windows.exe "$to/octopus-x86_64-pc-windows-msvc.exe" ;;
             macOS)
-              cp cli/director-aarch64-macos "$to/director-aarch64-apple-darwin"
-              cp cli/director-x86_64-macos "$to/director-x86_64-apple-darwin"
-              lipo -create cli/director-aarch64-macos cli/director-x86_64-macos -output "$to/director-universal-apple-darwin"
+              cp cli/octopus-aarch64-macos "$to/octopus-aarch64-apple-darwin"
+              cp cli/octopus-x86_64-macos "$to/octopus-x86_64-apple-darwin"
+              lipo -create cli/octopus-aarch64-macos cli/octopus-x86_64-macos -output "$to/octopus-universal-apple-darwin"
               chmod +x "$to"/* ;;
             # The one for servers has no keychain; this one has.
             Linux)
-              cargo build --release --locked -p director-cli
-              cp target/release/director "$to/director-x86_64-unknown-linux-gnu" ;;
+              cargo build --release --locked -p octopus-cli
+              cp target/release/octopus "$to/octopus-x86_64-unknown-linux-gnu" ;;
           esac
       # The CLI pinned in package.json, checked by npm ci against the lockfile.
       # Tauri signs with what is in the environment, and takes an empty value
@@ -150,8 +150,8 @@ jobs:
         run: |
           if [ -n "$UPDATE_KEY" ]; then
             export TAURI_SIGNING_PRIVATE_KEY="$UPDATE_KEY" TAURI_SIGNING_PRIVATE_KEY_PASSWORD="$UPDATE_PASSWORD"
-          elif [ -n "$DIRECTOR_UPDATE_KEY" ]; then
-            echo "DIRECTOR_UPDATE_KEY is set, but not TAURI_SIGNING_PRIVATE_KEY"; exit 1
+          elif [ -n "$OCTOPUS_UPDATE_KEY" ]; then
+            echo "OCTOPUS_UPDATE_KEY is set, but not TAURI_SIGNING_PRIVATE_KEY"; exit 1
           fi
           if [ "$RUNNER_OS" = macOS ] && [ -n "$CERTIFICATE" ]; then
             export APPLE_CERTIFICATE="$CERTIFICATE" APPLE_CERTIFICATE_PASSWORD="$CERTIFICATE_PASSWORD"
@@ -172,7 +172,7 @@ jobs:
         run: |
           mkdir -p out
           find apps/desktop/src-tauri/target -path '*/release/bundle/*' -type f \
-            \( -name '*.msi' -o -name '*-setup.exe' -o -name '*.dmg' -o -name '*.app.tar.gz' -o -name '*.deb' -o -name 'Director_*.AppImage' -o -name '*.sig' \) \
+            \( -name '*.msi' -o -name '*-setup.exe' -o -name '*.dmg' -o -name '*.app.tar.gz' -o -name '*.deb' -o -name 'Octopus_*.AppImage' -o -name '*.sig' \) \
             -exec cp {} out/ \;
           ls -la out
       - uses: actions/upload-artifact@v4
@@ -225,8 +225,8 @@ jobs:
         run: |
           git clone --depth 1 "https://x-access-token:$TAP_TOKEN@github.com/$TAP.git" tap
           mkdir -p tap/Formula tap/Casks
-          cp dist/director.rb tap/Formula/
-          if [ -f dist/director-app.rb ]; then cp dist/director-app.rb tap/Casks/; fi
+          cp dist/octopus.rb tap/Formula/
+          if [ -f dist/octopus-app.rb ]; then cp dist/octopus-app.rb tap/Casks/; fi
           cd tap && git add -A
           git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-            commit -m "Director $GITHUB_REF_NAME" && git push
+            commit -m "Octopus $GITHUB_REF_NAME" && git push

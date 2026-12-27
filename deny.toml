@@ -13,7 +13,7 @@ unmaintained = "workspace"
 yanked = "deny"
 ignore = [
     # Unmaintained, not vulnerable, and no maintained release exists. Its
-    # timestamps are in Director's stored and API formats, so replacing it
+    # timestamps are in Octopus's stored and API formats, so replacing it
     # is a change of its own: backlog T-01.
     { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained; replacement tracked as backlog T-01" },
 ]

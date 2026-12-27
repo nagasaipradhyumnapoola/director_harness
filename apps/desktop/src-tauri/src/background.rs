@@ -34,8 +34,8 @@ pub async fn awake(state: State<'_, Awake>, on: bool, screen: bool) -> Result<()
                 .idle(true)
                 .display(screen)
                 .reason("Agents are working")
-                .app_name("Director")
-                .app_reverse_domain("dev.director.desktop")
+                .app_name("Octopus")
+                .app_reverse_domain("dev.octopus.desktop")
                 .create();
             let _ = tell.send(held.as_ref().map(|_| ()).map_err(ToString::to_string));
             if held.is_ok() {
@@ -85,7 +85,7 @@ pub fn closing_stays(
 fn tray(app: &AppHandle, on: bool, open: &str, end: &str) -> tauri::Result<()> {
     use tauri::menu::{MenuBuilder, MenuItemBuilder};
     use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-    const ID: &str = "director";
+    const ID: &str = "octopus";
     let _ = app.remove_tray_by_id(ID);
     if !on {
         return Ok(());
@@ -95,7 +95,7 @@ fn tray(app: &AppHandle, on: bool, open: &str, end: &str) -> tauri::Result<()> {
         .item(&MenuItemBuilder::with_id("end", end).build(app)?)
         .build()?;
     let mut icon = TrayIconBuilder::with_id(ID)
-        .tooltip("Director")
+        .tooltip("Octopus")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, e| match e.id().as_ref() {
@@ -153,7 +153,7 @@ pub fn put_away(app: &AppHandle) -> bool {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        let _ = crate::attention::notify(app.clone(), "Director", &note, false);
+        let _ = crate::attention::notify(app.clone(), "Octopus", &note, false);
     }
     true
 }

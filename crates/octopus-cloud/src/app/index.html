@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="referrer" content="no-referrer">
+<title>Octopus</title>
+<link rel="stylesheet" href="/xterm.css">
+<link rel="stylesheet" href="/app.css">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon.svg">
+<link rel="apple-touch-icon" href="/icon.svg">
+<script type="module" src="/app.js"></script>
+</head>
+<body>
+<header class="island" id="island" aria-live="polite">
+  <span class="glyph" id="glyph" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>
+  <div>
+    <div class="meta mono" id="island-meta">Octopus</div>
+    <div class="verb" id="island-verb">Connecting</div>
+  </div>
+</header>
+
+<main id="unpaired" hidden>
+  <section class="card">
+    <h1>Pair this phone</h1>
+    <p class="muted">On the computer run <code class="mono">octopus cloud pair phone</code> and open the link it shows here. The link carries this project's key; it stays on this phone and is never sent to the relay.</p>
+    <form id="pair-form" autocomplete="off">
+      <label class="label" for="pair-link">Or paste the link</label>
+      <input id="pair-link" class="mono" placeholder="https://…/#pair=…" required>
+      <button type="submit" class="primary">Pair</button>
+    </form>
+  </section>
+</main>
+
+<main id="paired" hidden>
+  <section id="live" hidden>
+    <div class="row live-head"><span class="dot" id="live-dot"></span><span class="grow" id="live-status" aria-live="polite"></span></div>
+    <div id="live-body" hidden>
+      <div class="tabs" id="live-tabs" role="tablist" aria-label="On the computer">
+        <button type="button" role="tab" data-tab="terminals" aria-selected="true">Terminals</button>
+        <button type="button" role="tab" data-tab="chats" aria-selected="false">Chats</button>
+        <button type="button" role="tab" data-tab="changes" aria-selected="false">Changes</button>
+        <button type="button" role="tab" data-tab="files" aria-selected="false">Files</button>
+        <button type="button" role="tab" data-tab="pages" aria-selected="false">Pages</button>
+      </div>
+      <p id="live-problem" class="bad" role="alert"></p>
+      <div id="live-tab" role="tabpanel"></div>
+    </div>
+  </section>
+
+  <section class="card head">
+    <div class="row">
+      <span class="chip" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M17.5 19a4.5 4.5 0 1 0-1.4-8.8A6 6 0 0 0 4 12a4 4 0 0 0 1 7.9"/></svg></span>
+      <div class="grow">
+        <div class="label">Cloud version</div>
+        <div class="big mono" id="head-version">none yet</div>
+      </div>
+      <span class="pill" id="head-seq"></span>
+    </div>
+    <div class="meta mono" id="head-meta"></div>
+  </section>
+
+  <section class="card">
+    <form id="new-job" autocomplete="off">
+      <label class="label" for="objective">New task for remote compute</label>
+      <textarea id="objective" rows="3" maxlength="4000" required placeholder="Describe what to do"></textarea>
+      <input id="checks" class="mono" maxlength="400" placeholder="Checks, e.g. cargo test (optional)">
+      <button type="submit" class="primary">Queue</button>
+    </form>
+  </section>
+
+  <div id="cloud-files">
+    <h2 class="section">Files of the cloud version</h2>
+    <input id="file-filter" class="mono" type="search" placeholder="Filter files" aria-label="Filter files" autocomplete="off">
+    <ul id="files" class="list files"></ul>
+    <p id="files-note" class="muted mono"></p>
+  </div>
+
+  <h2 class="section">Tasks</h2>
+  <ul id="jobs" class="list"></ul>
+  <p id="no-jobs" class="muted center" hidden>No tasks yet.</p>
+
+  <dialog id="job-dialog">
+    <form method="dialog" class="dialog-head"><h3 id="job-title"></h3><button class="ghost" aria-label="Close">Close</button></form>
+    <div id="job-body"></div>
+    <div id="changes-head" class="label" hidden></div>
+    <ul id="changes" class="list files"></ul>
+    <ul id="messages" class="list small"></ul>
+    <form id="send-message" autocomplete="off">
+      <input id="message" maxlength="2000" placeholder="Message for this task" required>
+      <button type="submit" class="primary">Send</button>
+    </form>
+  </dialog>
+
+  <dialog id="view" class="full" aria-labelledby="view-title">
+    <form method="dialog" class="dialog-head"><h3 id="view-title"></h3><button class="ghost">Close</button></form>
+    <p id="view-problem" class="muted" role="status"></p>
+    <div id="view-body"></div>
+    <div id="view-foot"></div>
+  </dialog>
+
+  <dialog id="file-dialog">
+    <form method="dialog" class="dialog-head"><h3 id="file-title" class="mono"></h3><button class="ghost" aria-label="Close">Close</button></form>
+    <pre id="file-body" class="mono"></pre>
+  </dialog>
+
+  <section class="card" id="push-card" hidden>
+    <div class="row">
+      <div class="grow">
+        <div class="label">Notifications</div>
+        <div class="muted" id="push-note"></div>
+      </div>
+      <button id="push" type="button" class="primary" hidden></button>
+    </div>
+  </section>
+
+  <footer>
+    <label class="field" for="language"><span class="label">Language</span><select id="language"></select></label>
+    <button id="forget" class="ghost danger">Unpair this phone</button>
+  </footer>
+</main>
+</body>
+</html>

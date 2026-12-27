@@ -1,4 +1,4 @@
-//! Director's desktop app (spec §81-84). The window runs the React UI; the
+//! Octopus's desktop app (spec §81-84). The window runs the React UI; the
 //! app starts the local API in-process on a free loopback port and hands
 //! the UI its address and token. A second window is the status island
 //! (ADR-009): always on top, no frame, pinned to the top centre of the
@@ -51,7 +51,7 @@ fn watch_service(app: AppHandle, home: PathBuf, port: u16) {
     tauri::async_runtime::spawn(async move {
         loop {
             tokio::time::sleep(RECHECK).await;
-            if director_server::running(&home).await == Some(port) {
+            if octopus_server::running(&home).await == Some(port) {
                 continue;
             }
             let api = app.state::<Api>();
@@ -147,32 +147,32 @@ fn stop_api(app: &AppHandle) {
     }
 }
 
-/// The `director` CLI that runs tasks: `DIRECTOR_BIN`, else next to this
-/// app, else whatever `director` the PATH finds.
-fn director_exe() -> PathBuf {
-    if let Some(p) = std::env::var_os("DIRECTOR_BIN") {
+/// The `octopus` CLI that runs tasks: `OCTOPUS_BIN`, else next to this
+/// app, else whatever `octopus` the PATH finds.
+fn octopus_exe() -> PathBuf {
+    if let Some(p) = std::env::var_os("OCTOPUS_BIN") {
         return p.into();
     }
     let name = if cfg!(windows) {
-        "director.exe"
+        "octopus.exe"
     } else {
-        "director"
+        "octopus"
     };
     std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(|d| d.join(name)))
         .filter(|p| p.is_file())
-        .unwrap_or_else(|| PathBuf::from("director"))
+        .unwrap_or_else(|| PathBuf::from("octopus"))
 }
 
 /// The API, and the port of a service's API it uses instead of its own.
 fn start_api() -> Result<(Api, Option<u16>), Box<dyn std::error::Error>> {
-    let home = director_core::home::director_home()
-        .ok_or("no home directory for Director's state; set DIRECTOR_HOME")?;
-    let token = director_server::token(&home)?;
-    // One that `director service` runs outlives the app, and its terminals
+    let home = octopus_core::home::octopus_home()
+        .ok_or("no home directory for Octopus's state; set OCTOPUS_HOME")?;
+    let token = octopus_server::token(&home)?;
+    // One that `octopus service` runs outlives the app, and its terminals
     // with it.
-    if let Some(port) = tauri::async_runtime::block_on(director_server::running(&home)) {
+    if let Some(port) = tauri::async_runtime::block_on(octopus_server::running(&home)) {
         let api = Api {
             conn: Mutex::new(Connection {
                 base: format!("http://127.0.0.1:{port}/api/v1"),
@@ -197,19 +197,19 @@ fn embedded(
     home: &std::path::Path,
 ) -> Result<(Connection, tokio::sync::oneshot::Sender<()>), Box<dyn std::error::Error>> {
     let home = home.to_path_buf();
-    director_core::support::log_panics(&home);
-    let token = director_server::token(&home)?;
+    octopus_core::support::log_panics(&home);
+    let token = octopus_server::token(&home)?;
     let (listener, state) =
-        tauri::async_runtime::block_on(director_server::bind(director_server::Config {
+        tauri::async_runtime::block_on(octopus_server::bind(octopus_server::Config {
             home,
-            exe: director_exe(),
+            exe: octopus_exe(),
             addr: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
             keys: None,
         }))?;
     let port = listener.local_addr()?.port();
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
     tauri::async_runtime::spawn(async move {
-        let _ = director_server::serve(listener, state, async {
+        let _ = octopus_server::serve(listener, state, async {
             let _ = rx.await;
         })
         .await;
@@ -223,7 +223,32 @@ fn embedded(
     ))
 }
 
+/// What the app keeps for its pages (which tiles, which look) from before
+/// it was called Octopus (ADR-103). Before any window reads it, and only
+/// when there is nothing under the new name.
+fn move_pages() {
+    let base = if cfg!(windows) {
+        std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
+    } else if cfg!(target_os = "macos") {
+        std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/WebKit"))
+    } else {
+        std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
+    };
+    let Some(base) = base else { return };
+    let (old, new) = (
+        base.join("dev.director.desktop"),
+        base.join("dev.octopus.desktop"),
+    );
+    if old.is_dir() && !new.exists() {
+        let _ = std::fs::rename(old, new);
+    }
+}
+
 fn main() {
+    octopus_core::home::move_home();
+    move_pages();
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
         .plugin(windows::places())
@@ -248,7 +273,7 @@ fn main() {
         .setup(|app| {
             let (api, service) = start_api()?;
             app.manage(api);
-            if let (Some(port), Some(home)) = (service, director_core::home::director_home()) {
+            if let (Some(port), Some(home)) = (service, octopus_core::home::octopus_home()) {
                 watch_service(app.handle().clone(), home, port);
             }
             app.manage(Closing::default());
@@ -256,7 +281,7 @@ fn main() {
             app.manage(background::Stays::default());
             app.manage(update::Found::default());
             WebviewWindowBuilder::new(app, "island", WebviewUrl::App("island.html".into()))
-                .title("Director status")
+                .title("Octopus status")
                 .inner_size(300.0, 56.0)
                 .decorations(false)
                 .transparent(true)
@@ -270,7 +295,7 @@ fn main() {
             Ok(())
         })
         .build(tauri::generate_context!())
-        .expect("starting Director");
+        .expect("starting Octopus");
     app.run(|handle, event| {
         if let RunEvent::Exit = event {
             stop_api(handle);

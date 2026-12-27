@@ -22,7 +22,7 @@ const WORKERS: Record<string, new () => Worker> = {
 };
 self.MonacoEnvironment = { getWorker: (_, label) => new (WORKERS[label] ?? EditorWorker)() };
 
-export const THEME = "director";
+export const THEME = "octopus";
 monaco.editor.defineTheme(THEME, {
   base: "vs-dark",
   inherit: true,

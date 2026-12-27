@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import type { Client } from "@/lib/api";
 
 /** A report about this install that the user reads, and then sends to
- *  whoever helps them. Director sends it nowhere. */
+ *  whoever helps them. Octopus sends it nowhere. */
 export function ReportDialog({ client, onClose }: { client: Client; onClose: () => void }) {
   const [text, setText] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -20,14 +20,14 @@ export function ReportDialog({ client, onClose }: { client: Client; onClose: () 
     const url = URL.createObjectURL(new Blob([text ?? ""], { type: "text/plain" }));
     const a = document.createElement("a");
     a.href = url;
-    a.download = "director-report.txt";
+    a.download = "octopus-report.txt";
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 60_000);
   };
   return (
     <Shell
       title="Report a problem"
-      text="Director's own errors, for whoever helps you. It is sent nowhere: read it, then copy it into your message."
+      text="Octopus's own errors, for whoever helps you. It is sent nowhere: read it, then copy it into your message."
       error={error}
       action={copied ? "Copied" : "Copy"}
       leave="Close"

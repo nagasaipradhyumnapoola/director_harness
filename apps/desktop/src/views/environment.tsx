@@ -102,7 +102,7 @@ export function EnvironmentView({
             <div className="max-w-96 text-center">
               <div className="text-[15px] font-semibold text-text-1">No recipe yet</div>
               <p className="mt-1 text-text-2">
-                A recipe says what the project needs from a machine. Director compares it with a machine before work goes
+                A recipe says what the project needs from a machine. Octopus compares it with a machine before work goes
                 there. A first one is made from the project's files and the tools on this computer.
               </p>
               <Button variant="default" className="mt-4" disabled={writing} onClick={init}>
@@ -403,7 +403,7 @@ function ExportDialog({ client, project, onClose }: { client: Client; project: P
   return (
     <Shell
       title="Export the recipe"
-      text="For a container, a dev container or a new machine. Director does not build or start any of them."
+      text="For a container, a dev container or a new machine. Octopus does not build or start any of them."
       error={error}
       busy={busy}
       action={copied ? "Copied" : "Copy"}

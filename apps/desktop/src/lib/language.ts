@@ -1,6 +1,6 @@
 /** The language of the interface (row O-J13). The source is English; while
  *  the app is built, each text that a language has is looked up here
- *  (`i18n/plugin.ts`). What agents, programs and Director itself say comes
+ *  (`i18n/plugin.ts`). What agents, programs and Octopus itself say comes
  *  as they say it. */
 import { createElement, Fragment, type ReactNode } from "react";
 
@@ -19,7 +19,7 @@ export const NAMES: Record<string, string> = {
   de: "Deutsch",
 };
 
-export const KEY = "director.language";
+export const KEY = "octopus.language";
 const files = import.meta.glob<Record<string, string>>("../languages/*.json", { import: "default" });
 let words: Record<string, string> = {};
 let tag = "en";

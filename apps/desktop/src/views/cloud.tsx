@@ -130,7 +130,7 @@ export function CloudView({ client, project }: { client: Client; project: Projec
       const r = await client.cloudCatchUp(project.id);
       const clash = r.outcome?.conflicts ?? [];
       if (clash.length)
-        return `Both sides changed the same lines in ${clash.join(", ")}. They are marked in the files; resolve them, then run: director versions merge --continue`;
+        return `Both sides changed the same lines in ${clash.join(", ")}. They are marked in the files; resolve them, then run: octopus versions merge --continue`;
       return r.up_to_date ? "Nothing new in the cloud." : `Caught up: ${r.fetched} object(s) fetched.`;
     });
 
@@ -349,7 +349,7 @@ export function CloudView({ client, project }: { client: Client; project: Projec
             setOpen(null);
             void act(`Creating ${m.name}`, async () => {
               const r = await client.createMachine(m);
-              return `${r.name} is ready at ${r.address}. It is charged until ${m.delete_in_hours ? "Director deletes it" : "you delete it"}.`;
+              return `${r.name} is ready at ${r.address}. It is charged until ${m.delete_in_hours ? "Octopus deletes it" : "you delete it"}.`;
             });
           }}
         />
@@ -441,7 +441,7 @@ export function CloudView({ client, project }: { client: Client; project: Projec
             void act("Removing", async () => {
               const r = await client.undeploy(project.id, host, admin || undefined);
               return r.token_still_valid
-                ? `Removed from ${host}, but its relay token still works. Revoke it: director cloud unpair ${host}`
+                ? `Removed from ${host}, but its relay token still works. Revoke it: octopus cloud unpair ${host}`
                 : `Removed from ${host}.`;
             });
           }}
@@ -450,7 +450,7 @@ export function CloudView({ client, project }: { client: Client; project: Projec
       {open?.what === "disconnect" && (
         <ConfirmDialog
           title="Disconnect this project"
-          text="Director forgets the storage and its saved credentials on this device. What is in the cloud stays there."
+          text="Octopus forgets the storage and its saved credentials on this device. What is in the cloud stays there."
           action="Disconnect"
           onClose={() => setOpen(null)}
           onConfirm={() => {
@@ -953,7 +953,7 @@ function HostCard(p: {
       {probe && typeof probe !== "string" && (
         <div className="mt-1 pl-5 text-[12px] text-text-2">
           {probe.os} {probe.arch} · {probe.cpus} cpu · {size(probe.memory_mb * 1024 * 1024)} memory ·{" "}
-          {size(probe.disk_free_mb * 1024 * 1024)} free · {probe.director ? "Director installed" : "Director not installed"}
+          {size(probe.disk_free_mb * 1024 * 1024)} free · {probe.octopus ? "Octopus installed" : "Octopus not installed"}
           {log && ` · runtime ${log.running ? "running" : "stopped"}${log.managed ? ", starts at boot" : ""}`}
         </div>
       )}

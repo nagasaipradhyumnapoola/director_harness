@@ -1,6 +1,6 @@
 # Evaluation Plan
 
-Goal: prove that Director makes the **same model** more successful per dollar, and get Director to the top of SWE-agent leaderboards (user's north star). Nothing is claimed without a reproducible run (spec §113–116, §165).
+Goal: prove that Octopus makes the **same model** more successful per dollar, and get Octopus to the top of SWE-agent leaderboards (user's north star). Nothing is claimed without a reproducible run (spec §113–116, §165).
 
 ## 1. Target benchmarks
 
@@ -11,7 +11,7 @@ Goal: prove that Director makes the **same model** more successful per dollar, a
 | SWE-bench Verified | regression/sanity | saturated, test-based success inflated — used only to catch regressions |
 | SWE-bench Lite / small Verified sample | dev loop | cheap fast iteration |
 | DistDebug-Bench | root-cause accuracy | gold root-cause blocks (§24) |
-| Director held-out tasks | product behaviour | memory, skills, visual, version restore, sync (§114) |
+| Octopus held-out tasks | product behaviour | memory, skills, visual, version restore, sync (§114) |
 
 Before each headline run: re-read the benchmark's current rules (allowed tools, internet, submission format, log requirements).
 
@@ -21,7 +21,7 @@ Before each headline run: re-read the benchmark's current rules (allowed tools, 
 |---|---|
 | A | Minimal model + bash loop (mini-SWE-agent style), same model |
 | B | Original external harness, same model (e.g. Claude Code, Codex) |
-| C | Director kernel + Goal Contract |
+| C | Octopus kernel + Goal Contract |
 | D | C + independent verification / Completion Gate |
 | E | D + root-cause diagnosis |
 | F | E + context optimization (observation masking) |

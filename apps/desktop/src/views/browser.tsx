@@ -471,7 +471,7 @@ function WindowDialog({ onOpen, onClose }: { onOpen: () => Promise<unknown>; onC
       <DialogContent className="w-[min(440px,92vw)]">
         <DialogTitle>Go on in a window</DialogTitle>
         <DialogDescription>
-          Extensions, saved passwords and passkeys need a window of the browser. It opens on the computer Director runs on.
+          Extensions, saved passwords and passkeys need a window of the browser. It opens on the computer Octopus runs on.
         </DialogDescription>
         <p className="text-[13px] text-text-2">
           All pages of this profile rest until you close it. What you typed into them and did not send is lost. Agents cannot see
@@ -1234,7 +1234,7 @@ export function ProfileFields({ client, project = "" }: { client: Client; projec
         }}
       />
       <p className="text-[11px] text-text-3">
-        Cookies come from a file you exported from your browser, as cookies.txt or JSON. Director never reads your browser itself.
+        Cookies come from a file you exported from your browser, as cookies.txt or JSON. Octopus never reads your browser itself.
       </p>
       {said && (
         <p role="status" className={cn("text-[12px] text-text-2", said.bad && "text-danger")}>

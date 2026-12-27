@@ -173,7 +173,7 @@ describe("what is typed", () => {
     expect(stillNamed("see @src/a.ts.", ["src/a.ts"])).toEqual(["src/a.ts"]);
   });
 
-  it("has Director's commands where the agent has none by that name", () => {
+  it("has Octopus's commands where the agent has none by that name", () => {
     const values = [
       { value: "https://agent.example/modes#plan", name: "Plan", about: null, group: null },
       { value: "code", name: "Code", about: null, group: null },

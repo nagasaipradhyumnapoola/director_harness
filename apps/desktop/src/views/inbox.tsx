@@ -25,6 +25,7 @@ const FROM: Record<InboxEntry["source"], string> = {
   terminal: "Agent",
   workspace: "Workspace",
   computer: "Agent",
+  rsi: "RSI",
 };
 
 /** What needs the user, went wrong or is done, in every project. */

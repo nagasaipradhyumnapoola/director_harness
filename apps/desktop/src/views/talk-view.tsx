@@ -87,7 +87,7 @@ export function ServerViewCard({ id, server, title }: { id: string; server: stri
         : { width: Math.round(at?.width ?? 0), maxHeight: HIGH },
       locale: document.documentElement.lang || navigator.language,
       timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-      userAgent: "Director",
+      userAgent: "Octopus",
       platform: "desktop",
     };
   }, [view]);

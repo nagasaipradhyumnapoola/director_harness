@@ -22,7 +22,7 @@ export function sshChanged() {
 
 /** Whether signing in may help against why a machine was not reached. */
 export function wantsSignIn(why: string): boolean {
-  return why.includes("director host sign-in ");
+  return why.includes("octopus host sign-in ");
 }
 
 export function sshTitle(a: SshAsk): string {

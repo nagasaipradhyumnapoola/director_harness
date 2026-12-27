@@ -36,7 +36,7 @@ export const SECTIONS: Section[] = [
       {
         id: "language",
         name: "Language",
-        about: "What agents, programs and Director itself report stays as they say it.",
+        about: "What agents, programs and Octopus itself report stays as they say it.",
         words: "translation interface english español idioma lengua langue sprache lingua língua taal dil язык 语言 語言 言語 언어",
       },
       {
@@ -54,13 +54,13 @@ export const SECTIONS: Section[] = [
       {
         id: "closing",
         name: "When the main window is closed",
-        about: "Agents can go on without it. Director is then in the tray, or in the Dock.",
+        about: "Agents can go on without it. Octopus is then in the tray, or in the Dock.",
         words: "minimize minimise tray quit exit background hide",
       },
       {
         id: "updates",
         name: "Updates",
-        about: "Which new versions of Director it tells you of.",
+        about: "Which new versions of Octopus it tells you of.",
         words: "upgrade version release candidate beta automatic newest",
       },
       {
@@ -91,7 +91,7 @@ export const SECTIONS: Section[] = [
       {
         id: "first",
         name: "Shortcuts in terminals",
-        about: "Who gets a key that both know. Those with Ctrl and Shift are always Director's.",
+        about: "Who gets a key that both know. Those with Ctrl and Shift are always Octopus's.",
         words: "keyboard keys priority tmux vim emacs readline",
       },
       {
@@ -172,7 +172,7 @@ export const SECTIONS: Section[] = [
       {
         id: "providers",
         name: "Providers and keys",
-        about: "The models Director itself works with.",
+        about: "The models Octopus itself works with.",
         words: "api key anthropic openai ollama lm studio local model",
         at: "providers",
       },

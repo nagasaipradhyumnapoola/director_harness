@@ -183,7 +183,7 @@ describe("tiles", () => {
     expect(verb({ end: "VERIFIED", exit_code: 0 })).toBe("Done");
     expect(verb({})).toBe("Ended early");
   });
-  it("lets only an empty workspace Director named go with its agent", () => {
+  it("lets only an empty workspace Octopus named go with its agent", () => {
     expect(goesAlong(lane("claude-2"))).toBe(true);
     expect(goesAlong(lane("claude-2", ["a"]))).toBe(false);
     expect(goesAlong(lane("mine"))).toBe(false);

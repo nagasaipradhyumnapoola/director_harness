@@ -291,7 +291,7 @@ export function workMode(settings: Setting[]): { setting: Setting; value: string
 
 /** The keys that send what is typed; the others begin a new line. */
 export type SendKeys = "enter" | "ctrl" | "shift";
-export const SEND_KEY = "director.chat.send";
+export const SEND_KEY = "octopus.chat.send";
 export const readSendKeys = (text: string | null): SendKeys => (text === "ctrl" || text === "shift" ? text : "enter");
 export const sendKeys = () => readSendKeys(localStorage.getItem(SEND_KEY));
 const heard = new Set<() => void>();
@@ -330,7 +330,7 @@ export function sends(e: Pressed, how: SendKeys): "send" | "now" | null {
 export const copies = (h: Pick<ChatHead, "agent" | "session">) => !!h.session && ["claude", "codex"].includes(h.agent);
 
 export type Own = { name: string; about: string; hint: string | null };
-/** The commands Director adds to those of the agent. */
+/** The commands Octopus adds to those of the agent. */
 export function ownCommands(h: ChatHead): Own[] {
   const own: Own[] = [];
   if (h.can.fork && h.session) own.push({ name: "fork", about: "Go on in a second chat from here", hint: "what to do there" });

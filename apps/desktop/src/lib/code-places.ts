@@ -23,7 +23,7 @@ export function knows(model: Model, a: Around): () => void {
 }
 
 /** Texts of other files, to look into before going there. */
-const LOOK = "director-look";
+const LOOK = "octopus-look";
 const looks = new Map<string, Model>();
 const MOST_LOOKS = 60;
 async function lookInto(at: Around, model: Model, path: string): Promise<Model | null> {
@@ -64,7 +64,7 @@ async function places(model: Model, at: Around, name: string, found: Found[]): P
   });
 }
 
-const CODE = { scheme: "director" };
+const CODE = { scheme: "octopus" };
 const SCRIPTS = ["typescript", "javascript"];
 
 /** TypeScript itself knows what a name in one file is: a parameter, or the
@@ -141,7 +141,7 @@ monaco.languages.registerDocumentSymbolProvider(
     .map((l) => l.id)
     .filter((id) => !OUTLINED.includes(id)),
   {
-    displayName: "Director",
+    displayName: "Octopus",
     provideDocumentSymbols(model) {
       return parts(model.getValue()).map((p) => {
         const range = new monaco.Range(p.line, 1, p.line, model.getLineMaxColumn(p.line));

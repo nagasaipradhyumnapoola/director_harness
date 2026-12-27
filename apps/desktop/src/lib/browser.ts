@@ -82,7 +82,7 @@ export type Stroke = { box: boolean; points: [number, number][] };
 /** A page's picture that was drawn on, as a PNG in base64. */
 export type Drawn = { png: string; url: string; text: string };
 /** Whether an agent gets the HTML, look and place of what was noted too. */
-export const DETAILS = choice<"few" | "all">("director.web.details", ["few", "all"], "few");
+export const DETAILS = choice<"few" | "all">("octopus.web.details", ["few", "all"], "few");
 
 /** Sizes a page can be tried in, by what has them. */
 export const DEVICES: { id: string; name: string; size: Omit<WebSize, "scale"> }[] = [
@@ -101,7 +101,7 @@ export const zoomed = (now: number, by: 1 | -1) =>
 export const fitted = (now: number, w: { has: number; wants: number }) =>
   w.wants > w.has + 1 ? Math.max(0.25, (now * w.has) / w.wants) : now;
 
-const FIT_KEY = "director.web.fit";
+const FIT_KEY = "octopus.web.fit";
 /** A site in a profile, as its fit is kept. None for pages without one. */
 export function siteOf(t: Pick<WebTab, "url" | "profile">): string | null {
   try {
@@ -251,7 +251,7 @@ export function isNear(url: string): boolean {
 
 /** Which links open in a tile instead of the user's own browser. */
 export type Links = "near" | "all" | "none";
-export const LINKS_KEY = "director.links";
+export const LINKS_KEY = "octopus.links";
 export const readLinks = (text: string | null): Links => (text === "all" || text === "none" ? text : "near");
 export function staysHere(url: string, links: Links): boolean {
   return /^https?:/i.test(url) && (links === "all" || (links === "near" && isNear(url)));

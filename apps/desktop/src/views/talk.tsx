@@ -72,7 +72,7 @@ const useChoice = <T extends string>(c: Choice<T>) => useSyncExternalStore(c.on,
 /** How many rows are drawn before the user asks for earlier ones. */
 const DRAWN = 150;
 const PICTURES = 6;
-const draftKey = (chat: string) => `director.chat.draft.${chat}`;
+const draftKey = (chat: string) => `octopus.chat.draft.${chat}`;
 /** What is typed for a chat that is gone is of no use. */
 export const forgetDraft = (chat: string) => localStorage.removeItem(draftKey(chat));
 
@@ -179,7 +179,7 @@ export default function Talk({
   if (!now)
     return (
       <div className="flex h-full items-center justify-center gap-2 text-text-3">
-        <PixelGlyph tone="thinking" size={11} /> {up ? "Opening" : "Waiting for Director"}
+        <PixelGlyph tone="thinking" size={11} /> {up ? "Opening" : "Waiting for Octopus"}
       </div>
     );
   const busy = isBusy(now);
@@ -276,7 +276,7 @@ export default function Talk({
       <div className="mx-auto w-full max-w-[calc(var(--chat-width)+24px)] shrink-0 px-2 pb-2">
         {!up && (
           <div role="status" className="px-1.5 pb-1.5 text-[12px] text-warning">
-            Lost Director. Trying again.
+            Lost Octopus. Trying again.
           </div>
         )}
         {error && (

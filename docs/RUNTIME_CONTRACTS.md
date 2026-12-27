@@ -1,6 +1,6 @@
 # Runtime Contracts (v0, Phase 1–2 subset)
 
-Typed, versioned, serde-serialised; live in `crates/director-contracts`. Every record carries `schema_version`. IDs are ULIDs with a type prefix (`prj_`, `ses_`, `tsk_`, `run_`, `gol_`, `crt_`, `evd_`, `evt_`). Full set from spec §14 is added as phases need it.
+Typed, versioned, serde-serialised; live in `crates/octopus-contracts`. Every record carries `schema_version`. IDs are ULIDs with a type prefix (`prj_`, `ses_`, `tsk_`, `run_`, `gol_`, `crt_`, `evd_`, `evt_`). Full set from spec §14 is added as phases need it.
 
 ## Concepts (spec §14)
 
@@ -55,4 +55,4 @@ Kernel-enforced rules:
 - `POST /v0/tasks/{id}/runs` start run · `POST /v0/runs/{id}/cancel`
 - `GET /v0/events?after_seq=` event stream (SSE/WebSocket), replayable
 - `GET /v0/tasks/{id}` state + criteria + evidence summary
-- CLI mirrors these: `director run`, `director task`, `director status`, `director doctor`, all with `--json`.
+- CLI mirrors these: `octopus run`, `octopus task`, `octopus status`, `octopus doctor`, all with `--json`.

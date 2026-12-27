@@ -256,7 +256,7 @@ export type Habits = {
   /** JSON is held to its schema, from SchemaStore. */
   schemas: boolean;
 };
-export const HABITS_KEY = "director.editor";
+export const HABITS_KEY = "octopus.editor";
 export function readHabits(kept: string | null): Habits {
   let h: Partial<Record<keyof Habits, unknown>> = {};
   try {

@@ -1,4 +1,4 @@
-# Director — Architecture (Phase 0 baseline)
+# Octopus — Architecture (Phase 0 baseline)
 
 Status: proposed, 2026-12-08. Repository audit: greenfield (no prior code), so nothing to preserve (spec §4).
 
@@ -7,24 +7,24 @@ Status: proposed, 2026-12-08. Repository audit: greenfield (no prior code), so n
 ```mermaid
 flowchart LR
   subgraph Host["Execution host (laptop, server, VM, container)"]
-    RT["director runtime (Rust, Tokio)<br/>kernel · journal · tools · providers"]
-    DB[(SQLite + FTS5<br/>.director/)]
+    RT["octopus runtime (Rust, Tokio)<br/>kernel · journal · tools · providers"]
+    DB[(SQLite + FTS5<br/>.octopus/)]
     OBJ[(content store<br/>BLAKE3 + zstd)]
     RT --- DB
     RT --- OBJ
   end
-  CLI["director CLI<br/>(same binary)"] -->|in-process or local API| RT
+  CLI["octopus CLI<br/>(same binary)"] -->|in-process or local API| RT
   DESK["Desktop app (Tauri 2)<br/>React + shadcn"] -->|local API + event stream| RT
   ISL["Status island window<br/>(Tauri, always-on-top)"] -->|event stream| RT
   MOB["Mobile / web client"] -.->|paired, via relay or VPN| RT
-  BENCH["Benchmark container<br/>(SWE-bench / Terminal-Bench)"] -->|director run --json| RT
+  BENCH["Benchmark container<br/>(SWE-bench / Terminal-Bench)"] -->|octopus run --json| RT
   RT -->|HTTPS| LLM["Model providers<br/>BYOK · local · subscriptions"]
   RT -->|PTY / ACP / SDK| EXT["External agent CLIs"]
 ```
 
 - **One runtime, many clients.** The runtime owns all state and work. Desktop, island, CLI, mobile and benchmark harnesses are clients (§10). Closing the window does not stop work.
 - **Local API:** Axum over a loopback socket/port with a per-install token; WebSocket/SSE event stream with sequence numbers for replay (§76).
-- **Benchmark mode:** `director run` executes one task non-interactively inside a container and exits with a JSON result + evidence bundle. Same kernel, no UI.
+- **Benchmark mode:** `octopus run` executes one task non-interactively inside a container and exits with a JSON result + evidence bundle. Same kernel, no UI.
 
 ## 2. Layers (logical, not services) — spec §13
 
@@ -46,21 +46,21 @@ Phase 1 creates only what has code:
 
 ```text
 crates/
-  director-contracts/   # serde types for §14 contracts, versioned
-  director-core/        # kernel: state machine, journal, budgets, permissions, gate
-  director-providers/   # model provider trait + adapters per protocol family (ADR-008)
-  director-agents/      # external agent CLI registry + ACP/headless adapters (ADR-012)
-  director-tools/       # tool gateway + built-in tools, PTY later
-  director-cli/         # `director` binary: run, status, doctor, serve (later)
+  octopus-contracts/   # serde types for §14 contracts, versioned
+  octopus-core/        # kernel: state machine, journal, budgets, permissions, gate
+  octopus-providers/   # model provider trait + adapters per protocol family (ADR-008)
+  octopus-agents/      # external agent CLI registry + ACP/headless adapters (ADR-012)
+  octopus-tools/       # tool gateway + built-in tools, PTY later
+  octopus-cli/         # `octopus` binary: run, status, doctor, serve (later)
 benchmarks/             # SWE-bench / Terminal-Bench adapters + ablation configs
 apps/desktop/           # Phase 6 (Tauri + React)
 ```
 
-New crates are split out only when a boundary carries real code (verification → `director-verification` in Phase 2, etc.).
+New crates are split out only when a boundary carries real code (verification → `octopus-verification` in Phase 2, etc.).
 
 ## 4. Storage layout
 
-Per project (§33): `.director/` with `project.toml`, `director.db` (SQLite, WAL), `objects/` (content-addressed), `evidence/` (raw logs, screenshots). Secrets never here — OS keychain only. `.director/` private state is git-ignored by default.
+Per project (§33): `.octopus/` with `project.toml`, `octopus.db` (SQLite, WAL), `objects/` (content-addressed), `evidence/` (raw logs, screenshots). Secrets never here — OS keychain only. `.octopus/` private state is git-ignored by default.
 
 Global: user data dir holds provider/account config (no secrets), skill library, runtime settings.
 

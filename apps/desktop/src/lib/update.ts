@@ -16,8 +16,8 @@ export type Update = {
   open: boolean;
 };
 
-export const CHOICE = "director.updates";
-const LAST = "director.updates.last";
+export const CHOICE = "octopus.updates";
+const LAST = "octopus.updates.last";
 const HOUR = 3_600_000;
 
 export const readChoice = (text: string | null): Choice =>

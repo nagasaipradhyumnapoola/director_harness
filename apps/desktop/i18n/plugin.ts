@@ -19,7 +19,7 @@ export const isSource = (id: string) => /\/src\/.+\.tsx?$/.test(id) && !/\.test\
 export function languages(): Plugin {
   let has = known();
   return {
-    name: "director-languages",
+    name: "octopus-languages",
     enforce: "pre",
     configureServer(server) {
       server.watcher.on("change", (f) => {

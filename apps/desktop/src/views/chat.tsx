@@ -10,7 +10,7 @@ import { ago } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { MicButton } from "@/views/dictation";
 
-const MODEL_KEY = "director.advisor.model";
+const MODEL_KEY = "octopus.advisor.model";
 
 /** The transcript the API returns, split into turns. */
 function turns(transcript: string): { who: "you" | "advisor" | "read"; text: string }[] {

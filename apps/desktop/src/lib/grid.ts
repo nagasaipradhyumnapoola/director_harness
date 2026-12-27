@@ -17,7 +17,7 @@ export function readSpot(text: string | null, tabs: readonly string[]): Spot {
 }
 
 /** Whoever works on the project, side by side (ADR-055): the Orchestrator,
- *  RSI, agents and shells in terminals, chats, Director's own runs, and workspaces
+ *  RSI, agents and shells in terminals, chats, Octopus's own runs, and workspaces
  *  whose work has not landed though nobody is there any more. */
 export type Tile =
   | { key: "orchestrator"; kind: "orchestrator"; place?: undefined }
@@ -130,7 +130,7 @@ export function holdsWork(l: Lane): boolean {
   return l.ahead > 0 || l.files.length > 0 || l.unsaved;
 }
 
-/** A workspace Director named, and nothing in it is lost with it. */
+/** A workspace Octopus named, and nothing in it is lost with it. */
 export function goesAlong(l: Lane): boolean {
   return /-\d+$/.test(l.name) && !holdsWork(l) && !l.trouble;
 }

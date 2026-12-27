@@ -1,4 +1,4 @@
-import type { BoardEvent, Bucket, DirectorEvent } from "./api";
+import type { BoardEvent, Bucket, OctopusEvent } from "./api";
 
 /** Agent-state hues from the style brief: glyph and glow only. */
 export type Tone = "analyzing" | "thinking" | "creating" | "shipping" | "success" | "warning" | "danger" | "idle";
@@ -61,7 +61,7 @@ export function bucketLook(b: Bucket): { tone: Tone; label: string } {
 const str = (v: unknown) => (typeof v === "string" ? v : "");
 
 /** One muted line for an event in the activity timeline. */
-export function eventLine(e: DirectorEvent): string {
+export function eventLine(e: OctopusEvent): string {
   const d = e.data ?? {};
   switch (e.kind) {
     case "task_created":
@@ -131,7 +131,7 @@ export function islandLines(s: {
 /** How the island is set: always on, only when something needs the
  *  user, or off. Shared by both windows through localStorage. */
 export type IslandMode = "always" | "needs" | "off";
-export const ISLAND_MODE_KEY = "director.island.mode";
+export const ISLAND_MODE_KEY = "octopus.island.mode";
 
 export function readIslandMode(v: string | null): IslandMode {
   return v === "needs" || v === "off" ? v : "always";
@@ -231,7 +231,7 @@ export function workTree<T extends { id: string; parent: string | null }>(items:
     for (const c of children.get(i.id) ?? []) visit(c, depth + 1);
   };
   for (const i of items) if (!i.parent || !ids.has(i.parent)) visit(i, 0);
-  // A cycle of parents (never written by Director) still shows every item.
+  // A cycle of parents (never written by Octopus) still shows every item.
   for (const i of items) visit(i, 0);
   return out;
 }

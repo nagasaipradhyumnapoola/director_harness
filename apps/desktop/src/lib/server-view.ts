@@ -35,7 +35,7 @@ export type Host = {
   view: ServerView;
   /** How it is shown now, for the page to fit in. */
   context: () => Record<string, unknown>;
-  /** Asks the server, or tells the agent, through Director. */
+  /** Asks the server, or tells the agent, through Octopus. */
   ask: (method: string, params: unknown) => Promise<unknown>;
   /** The user's say on each of these. */
   mayUse: (tool: string, args: unknown) => Promise<boolean>;
@@ -76,7 +76,7 @@ async function done(host: Host, method: string, p: Record<string, unknown>): Pro
     case "ui/initialize":
       return {
         protocolVersion: VERSION,
-        hostInfo: { name: "Director", version: VERSION },
+        hostInfo: { name: "Octopus", version: VERSION },
         hostCapabilities: {
           openLinks: {},
           serverTools: {},
@@ -145,7 +145,7 @@ export async function answer(host: Host, m: Rpc): Promise<Rpc[]> {
   const of = { jsonrpc: "2.0" as const, id: m.id };
   try {
     const result = await done(host, m.method, p);
-    if (result === undefined) return [{ ...of, error: { code: -32601, message: `Director does not know ${m.method}` } }];
+    if (result === undefined) return [{ ...of, error: { code: -32601, message: `Octopus does not know ${m.method}` } }];
     return [{ ...of, result }];
   } catch (e) {
     return [{ ...of, error: { code: e instanceof Refused ? -32000 : -32603, message: (e as Error).message } }];

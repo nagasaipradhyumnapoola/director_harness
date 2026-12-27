@@ -274,7 +274,7 @@ export function BotsView({
   );
 }
 
-const FOLDED = "director.bots.folded.";
+const FOLDED = "octopus.bots.folded.";
 /** The folders the user closed in a project. */
 function foldedOf(project: string): string[] {
   try {

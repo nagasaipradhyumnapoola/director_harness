@@ -105,7 +105,7 @@ export function PermissionCard({
           Always allow
         </Button>
         <Button size="sm" disabled={off} onClick={() => say("once")}>
-          Allow until Director closes
+          Allow until Octopus closes
         </Button>
       </div>
     </section>

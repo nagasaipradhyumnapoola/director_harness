@@ -127,7 +127,7 @@ export function Issues({
           {!connected ? (
             <div>
               <p className="text-text-2">
-                {NAMES[tracker]} is not connected. Director uses your own key and keeps it in {connections?.keychain}.
+                {NAMES[tracker]} is not connected. Octopus uses your own key and keeps it in {connections?.keychain}.
               </p>
               <Button variant="default" className="mt-3" onClick={() => setConnecting(true)}>
                 <PlugZap /> Connect {NAMES[tracker]}

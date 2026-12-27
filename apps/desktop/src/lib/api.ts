@@ -1,4 +1,4 @@
-// Client for Director's local API (crates/director-server). Every call
+// Client for Octopus's local API (crates/octopus-server). Every call
 // carries the per-install token; the stream passes it as a WebSocket
 // subprotocol because browsers cannot set headers on one.
 
@@ -45,7 +45,7 @@ export interface RunInfo {
 /** What a run said since the last look, and where to look on from. */
 export interface RunOutput {
   run: RunInfo;
-  events: DirectorEvent[];
+  events: OctopusEvent[];
   text: string[];
   result: { state: string; summary: string; blocker: string | null } | null;
   cursor: number;
@@ -136,7 +136,7 @@ export interface InboxEntry {
   project: string;
   project_name: string;
   kind: "needs_you" | "problem" | "done";
-  source: "task" | "bot" | "automation" | "terminal" | "chat" | "workspace" | "computer";
+  source: "task" | "bot" | "automation" | "terminal" | "chat" | "workspace" | "computer" | "rsi";
   /** The task, bot, automation, terminal, chat, workspace or question it is about. */
   of: string;
   bot: string | null;
@@ -179,7 +179,7 @@ export interface Island {
   items: IslandItem[];
 }
 
-export interface DirectorEvent {
+export interface OctopusEvent {
   id: string;
   task_id: string;
   run_id: string;
@@ -423,6 +423,8 @@ export type RsiConfig = {
   protected: string[];
   model: string | null;
   web_research: boolean;
+  /** Persistent mode: it is given goals it keeps at by itself. */
+  persistent: boolean;
   held_out: { task: string; checks: string[] }[];
   budget: { max_iterations: number; max_generations: number; concurrency: number; max_minutes: number };
 };
@@ -442,6 +444,21 @@ export type RsiCandidate = {
 /** A candidate with all it would change, as git writes it. */
 export type CandidateLook = { candidate: RsiCandidate; before: RsiMeasurement[]; diff: string; cut: boolean };
 export type RsiStrategy = { id: string; text: string; since: string };
+/** A goal RSI keeps at by itself, for up to 24 hours (ADR-104). */
+export type RsiGoal = {
+  id: string;
+  objective: string;
+  state: "working" | "resting" | "paused" | "asks" | "finished" | "incomplete";
+  /** What it waits for, asks or answers. */
+  why: string | null;
+  rest_until: string | null;
+  /** Seconds it was at it, and seconds it still has. */
+  worked: number;
+  left: number;
+  rounds: number;
+  best: string | null;
+  said: { at: string; who: "user" | "rsi"; text: string; taken: boolean }[];
+};
 export type RsiState = {
   config: RsiConfig | null;
   valid?: string | null;
@@ -454,6 +471,7 @@ export type RsiState = {
   strategy: { current: RsiStrategy | null; trial: { strategy: RsiStrategy; cycles: number } | null };
   mode?: "independent" | "orchestrated";
   running: boolean;
+  goal?: RsiGoal | null;
 };
 
 /** The Orchestrator's board (spec §50). */
@@ -540,14 +558,14 @@ export type OrchestratorBoard = {
   goal: string | null;
   goal_at: string | null;
   finished: string | null;
-  /** The run that carries it, when this Director started it. */
+  /** The run that carries it, when this Octopus started it. */
   run: string | null;
   items: WorkItem[];
   workers: WorkerRow[];
   events: BoardEvent[];
   messages: BoardMessage[];
   /** What the workers of this computer do now, by work item. */
-  now: Record<string, DirectorEvent[]>;
+  now: Record<string, OctopusEvent[]>;
 };
 /** One work item with its attempts, changes and last steps. */
 export type WorkLook = {
@@ -556,7 +574,7 @@ export type WorkLook = {
   /** As git writes it. */
   diff: string;
   cut: boolean;
-  steps: DirectorEvent[];
+  steps: OctopusEvent[];
 };
 
 /** Cloud, hosts and machines (spec Part X). */
@@ -661,7 +679,7 @@ export type HostProbe = {
   cpus: number;
   memory_mb: number;
   disk_free_mb: number;
-  director: string | null;
+  octopus: string | null;
   tools: string[];
 };
 export type RuntimeOnHost = { host: string; dir: string; runtime: { running: boolean; managed: boolean; log: string } };
@@ -688,7 +706,7 @@ export type MachineRow = {
   deleted_at: string | null;
   price: Price;
   estimated_cost: number;
-  /** When Director deletes it, if the user chose a time. */
+  /** When Octopus deletes it, if the user chose a time. */
   delete_at: string | null;
   /** Also with unfinished work on it. */
   delete_anyway: boolean;
@@ -750,7 +768,7 @@ export class ApiError extends Error {
   }
 }
 
-const STORAGE_KEY = "director.connection";
+const STORAGE_KEY = "octopus.connection";
 
 /** In the desktop app the Tauri side runs the server and hands over the
  *  connection; in a plain browser (development) it is entered once. */
@@ -821,7 +839,7 @@ export type TerminalInfo = {
   memory_limit: number | null;
   /** Its programs run on this computer, so what they use is seen. */
   here: boolean;
-  /** Why Director ended it, when it did so on its own. */
+  /** Why Octopus ended it, when it did so on its own. */
   ended_because?: string;
   ended_at?: string;
   /** The workspace it works in; without one, the project itself. */
@@ -954,7 +972,7 @@ export type NewTerminal = {
   rows: number;
 };
 
-/** A project's environment recipe, `.director/environment.toml`. */
+/** A project's environment recipe, `.octopus/environment.toml`. */
 export type Recipe = {
   os: string[];
   arch: string[];
@@ -1684,6 +1702,13 @@ export class Client {
   rsiSetup = (project: string, b: RsiSetup) =>
     this.call<{ config: RsiConfig }>("POST", `/projects/${project}/rsi/setup`, b);
   rsiRun = (project: string) => this.call<RunInfo>("POST", `/projects/${project}/rsi/run`, {});
+  rsiGoal = (
+    project: string,
+    b:
+      | { act: "mode"; on: boolean }
+      | { act: "start" | "edit" | "say"; text: string }
+      | { act: "pause" | "resume" | "clear" },
+  ) => this.call<unknown>("POST", `/projects/${project}/rsi/goal`, b);
   rsiCandidate = (project: string, candidate: string) =>
     this.call<CandidateLook>("GET", `/projects/${project}/rsi/candidates/${encodeURIComponent(candidate)}`);
   rsiPromote = (project: string, candidate: string, accept_escalated: boolean) =>
@@ -1969,7 +1994,7 @@ export class Client {
   /** What changed in a chat after revision `since`, as it comes. */
   chatSocket(project: string, chat: string, since: number): WebSocket {
     const url = `${this.conn.base.replace(/^http/, "ws")}/projects/${project}/chats/${chat}/attach?since=${since}`;
-    return new WebSocket(url, ["director.v1", `director-token.${this.conn.token}`]);
+    return new WebSocket(url, ["octopus.v1", `octopus-token.${this.conn.token}`]);
   }
   quickCommands = (project: string) => this.call<QuickCommand[]>("GET", `/projects/${project}/commands`);
   saveQuickCommand = (project: string, q: QuickCommand) =>
@@ -2021,7 +2046,7 @@ export class Client {
   openWeb = (project: string, b: WebOpen) => this.call<WebTab>("POST", `/projects/${project}/browser/tabs`, b);
   web = <T>(project: string, tab: string, b: WebDo) =>
     this.call<T>("POST", `/projects/${project}/browser/tabs/${tab}`, b);
-  /** Opens the profile of a page in a window on the computer Director runs
+  /** Opens the profile of a page in a window on the computer Octopus runs
    *  on, or closes that window. */
   webWindow = (project: string, tab: string, open: boolean) =>
     this.call<unknown>("POST", `/projects/${project}/browser/tabs/${tab}/${open ? "window" : "back"}`, {});
@@ -2068,12 +2093,12 @@ export class Client {
   /** The live picture of a page, which takes what is done to it. */
   webSocket(project: string, tab: string): WebSocket {
     const url = `${this.conn.base.replace(/^http/, "ws")}/projects/${project}/browser/tabs/${tab}/watch`;
-    return new WebSocket(url, ["director.v1", `director-token.${this.conn.token}`]);
+    return new WebSocket(url, ["octopus.v1", `octopus-token.${this.conn.token}`]);
   }
   /** Takes the terminal over, from its output after position `after`. */
   terminalSocket(project: string, id: string, after: number): WebSocket {
     const url = `${this.conn.base.replace(/^http/, "ws")}/projects/${project}/terminals/${id}/attach?after=${after}`;
-    const ws = new WebSocket(url, ["director.v1", `director-token.${this.conn.token}`]);
+    const ws = new WebSocket(url, ["octopus.v1", `octopus-token.${this.conn.token}`]);
     ws.binaryType = "arraybuffer";
     return ws;
   }
@@ -2081,7 +2106,7 @@ export class Client {
   stream(
     project: string | null,
     on: {
-      event?: (cursor: number, e: DirectorEvent) => void;
+      event?: (cursor: number, e: OctopusEvent) => void;
       status?: (s: Island) => void;
       open?: (up: boolean) => void;
       inbox?: (c: InboxCounts) => void;
@@ -2103,14 +2128,14 @@ export class Client {
       const url = new URL(this.conn.base.replace(/^http/, "ws") + "/stream");
       if (project) url.searchParams.set("project", project);
       url.searchParams.set("after", String(cursor));
-      ws = new WebSocket(url, ["director.v1", `director-token.${this.conn.token}`]);
+      ws = new WebSocket(url, ["octopus.v1", `octopus-token.${this.conn.token}`]);
       ws.onopen = () => {
         retry = 500;
         on.open?.(true);
       };
       ws.onmessage = (m) => {
         const v = JSON.parse(String(m.data)) as
-          | { type: "event"; cursor: number; event: DirectorEvent }
+          | { type: "event"; cursor: number; event: OctopusEvent }
           | { type: "status"; status: Island }
           | { type: "inbox"; inbox: InboxCounts }
           | { type: "browser" }

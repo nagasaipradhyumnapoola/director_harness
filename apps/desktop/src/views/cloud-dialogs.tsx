@@ -66,7 +66,7 @@ export function StorageDialog({
   return (
     <Shell
       title="Where should this project be kept?"
-      text="Storage you own. Director encrypts everything on this device first, so the storage holds only sealed data."
+      text="Storage you own. Octopus encrypts everything on this device first, so the storage holds only sealed data."
       action="Connect"
       busy={busy}
       error={error}
@@ -89,7 +89,7 @@ export function StorageDialog({
           label="Folder"
           value={path}
           onChange={(e) => setPath(e.target.value)}
-          placeholder="Full path, e.g. \\nas\projects\director"
+          placeholder="Full path, e.g. \\nas\projects\octopus"
           hint="A disk or a network share. Not a Dropbox, OneDrive or iCloud folder: those can lose one device's work."
           autoFocus
         />
@@ -101,7 +101,7 @@ export function StorageDialog({
             value={url}
             onChange={(e) => setUrl(e.target.value)}
             placeholder="https://relay.example.com"
-            hint="A small server you run with: director relay serve. Phones connect through it."
+            hint="A small server you run with: octopus relay serve. Phones connect through it."
             autoFocus
           />
           <Field
@@ -120,7 +120,7 @@ export function StorageDialog({
             value={endpoint}
             onChange={(e) => setEndpoint(e.target.value)}
             placeholder="https://<account>.r2.cloudflarestorage.com"
-            hint="Cloudflare R2, Backblaze B2, AWS S3, MinIO and others. Director checks that it can be used safely by two devices."
+            hint="Cloudflare R2, Backblaze B2, AWS S3, MinIO and others. Octopus checks that it can be used safely by two devices."
             autoFocus
           />
           <div className="grid grid-cols-2 gap-3">
@@ -332,7 +332,7 @@ const SOON: [Exclude<Hours, "">, string][] = [
   ["168", "a week"],
 ];
 const ENDING =
-  "Director does this while it runs on this computer. If this computer is off then, the machine stays, and is charged, until Director runs again.";
+  "Octopus does this while it runs on this computer. If this computer is off then, the machine stays, and is charged, until Octopus runs again.";
 
 /** When a machine is deleted by itself. */
 export function ScheduleDialog({
@@ -426,7 +426,7 @@ export function MachineDialog({
   const [token, setToken] = useState("");
   const [offers, setOffers] = useState<Offer[] | null>(null);
   const [chosen, setChosen] = useState<Offer | null>(null);
-  const [name, setName] = useState("director-box");
+  const [name, setName] = useState("octopus-box");
   const [hours, setHours] = useState<Hours>("");
   const { busy, error, run } = useRequest();
   const reset = (p: ComputeProvider) => {
@@ -482,7 +482,7 @@ export function MachineDialog({
           {chosen.cpus} cpu · {(chosen.memory_mb / 1024).toFixed(0)} GB memory · {chosen.disk_gb} GB disk · {chosen.arch}
         </div>
         <div className="text-[11px] text-text-3">
-          If the price rose since this list was loaded, nothing is created. Director sets up its own SSH key and closes
+          If the price rose since this list was loaded, nothing is created. Octopus sets up its own SSH key and closes
           root login.
         </div>
         <button type="button" className="self-start text-[12px] text-text-3 hover:text-text-1" onClick={() => setChosen(null)}>
@@ -585,7 +585,7 @@ export function PriceDialog({
   return (
     <Shell
       title={`What ${model} costs`}
-      text="Per million tokens, as your provider lists it. Director knows no prices itself. Earlier use without a known cost is counted too."
+      text="Per million tokens, as your provider lists it. Octopus knows no prices itself. Earlier use without a known cost is counted too."
       action="Save"
       disabled={!typed}
       onAction={() => typed && onConfirm(typed)}
@@ -659,7 +659,7 @@ export function DeployDialog({
   return (
     <Shell
       title={`Run this project on ${host}`}
-      text="Installs Director there, gives it the cloud version of this project and starts a runtime that takes the tasks you send."
+      text="Installs Octopus there, gives it the cloud version of this project and starts a runtime that takes the tasks you send."
       action="Start"
       disabled={bad}
       onAction={() =>
@@ -743,7 +743,7 @@ export function DeployDialog({
           label="Where that machine mounts the shared folder"
           value={share}
           onChange={(e) => setShare(e.target.value)}
-          placeholder="/mnt/nas/director"
+          placeholder="/mnt/nas/octopus"
           hint="Both machines must use the same network share."
         />
       )}
@@ -757,11 +757,11 @@ export function DeployDialog({
         />
       )}
       <Field
-        label="Director program for that machine (optional)"
+        label="Octopus program for that machine (optional)"
         value={binary}
         onChange={(e) => setBinary(e.target.value)}
         placeholder="Full path on this computer"
-        hint="Needed when it runs another system than this computer and has no Director yet."
+        hint="Needed when it runs another system than this computer and has no Octopus yet."
       />
     </Shell>
   );
@@ -849,7 +849,7 @@ export function DevicesDialog({
               Reach this computer from it: terminals, chats, changes and files
               {live && (
                 <span className="mt-1 block text-warning">
-                  Whoever has the phone or the link can run commands on this computer while Director is open.
+                  Whoever has the phone or the link can run commands on this computer while Octopus is open.
                 </span>
               )}
             </span>
@@ -876,7 +876,7 @@ export function DevicesDialog({
             </Button>
             {kind === "computer" ? (
               <span>
-                There: <span className="font-mono">director cloud join - --repo &lt;empty folder&gt;</span>, then paste it.
+                There: <span className="font-mono">octopus cloud join - --repo &lt;empty folder&gt;</span>, then paste it.
               </span>
             ) : (
               "Open it in the phone's browser."
@@ -898,7 +898,7 @@ export function CatalogDialog({ client, onClose }: { client: Client; onClose: ()
       .catch((e: Error) => setError(e.message));
   }, [client]);
   const how: Record<CatalogEntry["support"], string> = {
-    provisioned: "Director can create machines here",
+    provisioned: "Octopus can create machines here",
     over_ssh: "Create the machine there, then connect it with SSH",
     s3: "Connect it as S3-compatible storage",
   };

@@ -152,7 +152,7 @@ function Add({
   return (
     <Shell
       title={`Another account of ${agentName(agent)}`}
-      text="A terminal opens with the command to sign in. Press Enter there. Director never sees your password."
+      text="A terminal opens with the command to sign in. Press Enter there. Octopus never sees your password."
       action="Open the terminal"
       disabled={!fine}
       onAction={() => onAdd(n)}

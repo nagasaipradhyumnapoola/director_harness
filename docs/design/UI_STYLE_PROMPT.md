@@ -1,11 +1,11 @@
-# director_harness — UI Style Prompt
+# octopus_harness — UI Style Prompt
 
-> Visual language only. Use this as the system prompt / brief for any UI work on director_harness.
+> Visual language only. Use this as the system prompt / brief for any UI work on octopus_harness.
 > UX (flows, information architecture) is decided separately — see "UX principles" at the end for the guardrails.
 
 ## What we are building
 
-director_harness is a next-gen, all-in-one harness for vibe coders: one desktop surface where several AI coding agents work in parallel and the user directs them, like a film director running a set.
+octopus_harness is a next-gen, all-in-one harness for vibe coders: one desktop surface where several AI coding agents work in parallel and the user directs them, like a film octopus running a set.
 **Orca is the UI and interaction inspiration** (layout, component conventions, chat, palettes, review loop) — see [ORCA_UI_REFERENCE.md](ORCA_UI_REFERENCE.md). It is not a feature checklist. The visual style (colour, shape, density) comes from this brief and the user's reference images; inspired by Orca, never a copy of it.
 
 ## Style in one paragraph
@@ -66,7 +66,7 @@ Dark-first, calm, dense-but-quiet. Near-black canvas, softly lifted surfaces, ha
 
 A toggleable, always-visible island that follows the user across every tab and view so they never miss an agent that needs them.
 
-**Decided (2026-12-08): it is an always-on-top mini window**, not only an in-app element. It floats over every app on the desktop (browser, Figma, editor), pinned to the top-centre of the active screen like a notch. Inside director_harness it docks to the window's top edge; outside, it detaches and stays on top. The toggle turns it off entirely or limits it to "only when an agent needs me".
+**Decided (2026-12-08): it is an always-on-top mini window**, not only an in-app element. It floats over every app on the desktop (browser, Figma, editor), pinned to the top-centre of the active screen like a notch. Inside octopus_harness it docks to the window's top edge; outside, it detaches and stays on top. The toggle turns it off entirely or limits it to "only when an agent needs me".
 
 - **Collapsed / idle:** small black capsule, single pixel glyph or count of running agents.
 - **Working:** two-line layout (last action + glyph & verb). Several agents → stacked mini-glyphs, cycles the most recent one.

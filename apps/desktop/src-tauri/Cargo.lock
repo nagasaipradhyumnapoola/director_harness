@@ -1100,254 +1100,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "director-agents"
-version = "0.2.0"
-dependencies = [
- "director-contracts",
- "director-tools",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
- "toml",
-]
-
-[[package]]
-name = "director-browser"
-version = "0.2.0"
-dependencies = [
- "base64 0.22.1",
- "director-tools",
- "futures-util",
- "serde",
- "serde_json",
- "tokio",
- "tokio-tungstenite 0.28.0",
-]
-
-[[package]]
-name = "director-computer"
-version = "0.2.0"
-dependencies = [
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
-]
-
-[[package]]
-name = "director-connect"
-version = "0.2.0"
-dependencies = [
- "base64 0.22.1",
- "chrono",
- "director-agents",
- "director-contracts",
- "director-core",
- "director-providers",
- "director-tools",
- "futures-util",
- "getrandom 0.4.4",
- "globset",
- "reqwest",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tokio",
- "url",
-]
-
-[[package]]
-name = "director-contracts"
-version = "0.2.0"
-dependencies = [
- "chrono",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "ulid",
- "windows-registry",
-]
-
-[[package]]
-name = "director-core"
-version = "0.2.0"
-dependencies = [
- "chrono",
- "director-agents",
- "director-contracts",
- "director-providers",
- "director-tools",
- "director-vcs",
- "getrandom 0.4.4",
- "ignore",
- "jiff",
- "regex",
- "serde",
- "serde_json",
- "sqlx",
- "thiserror 2.0.21",
- "tokio",
- "tokio-util",
- "toml",
- "tracing",
- "unicode-properties",
-]
-
-[[package]]
-name = "director-desktop"
-version = "0.2.0"
-dependencies = [
- "director-core",
- "director-server",
- "keepawake",
- "serde",
- "serde_json",
- "tauri",
- "tauri-build",
- "tauri-plugin-notification",
- "tauri-plugin-updater",
- "tauri-plugin-window-state",
- "tokio",
-]
-
-[[package]]
-name = "director-orchestrator"
-version = "0.2.0"
-dependencies = [
- "chrono",
- "director-agents",
- "director-contracts",
- "director-core",
- "director-providers",
- "director-tools",
- "director-vcs",
- "getrandom 0.4.4",
- "serde",
- "serde_json",
- "sqlx",
- "thiserror 2.0.21",
- "tokio",
- "tokio-util",
-]
-
-[[package]]
-name = "director-providers"
-version = "0.2.0"
-dependencies = [
- "async-trait",
- "director-contracts",
- "futures-util",
- "keyring",
- "reqwest",
- "serde",
- "serde_json",
- "sysinfo",
- "thiserror 2.0.21",
- "tokio",
- "toml",
-]
-
-[[package]]
-name = "director-rsi"
-version = "0.2.0"
-dependencies = [
- "chrono",
- "director-contracts",
- "director-core",
- "director-orchestrator",
- "director-providers",
- "director-tools",
- "director-vcs",
- "futures-util",
- "getrandom 0.4.4",
- "regex",
- "reqwest",
- "serde",
- "serde_json",
- "sqlx",
- "thiserror 2.0.21",
- "tokio",
- "tokio-util",
-]
-
-[[package]]
-name = "director-server"
-version = "0.2.0"
-dependencies = [
- "axum",
- "base64 0.22.1",
- "chrono",
- "director-agents",
- "director-browser",
- "director-computer",
- "director-connect",
- "director-contracts",
- "director-core",
- "director-orchestrator",
- "director-providers",
- "director-rsi",
- "director-terminal",
- "director-tools",
- "director-vcs",
- "futures-util",
- "getrandom 0.4.4",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "tokio-util",
- "tower-http",
- "url",
- "windows-registry",
-]
-
-[[package]]
-name = "director-terminal"
-version = "0.2.0"
-dependencies = [
- "chrono",
- "getrandom 0.4.4",
- "portable-pty",
- "serde",
- "sysinfo",
- "thiserror 2.0.21",
- "tokio",
-]
-
-[[package]]
-name = "director-tools"
-version = "0.2.0"
-dependencies = [
- "director-contracts",
- "fancy-regex",
- "ignore",
- "regex",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
-]
-
-[[package]]
-name = "director-vcs"
-version = "0.2.0"
-dependencies = [
- "blake3",
- "chrono",
- "director-tools",
- "getrandom 0.4.4",
- "serde",
- "serde_json",
- "similar",
- "tempfile",
- "thiserror 2.0.21",
- "zstd",
-]
-
-[[package]]
 name = "dirs"
 version = "7.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3419,6 +3171,254 @@ dependencies = [
  "objc2-app-kit",
  "objc2-core-foundation",
  "objc2-foundation",
+]
+
+[[package]]
+name = "octopus-agents"
+version = "0.2.0"
+dependencies = [
+ "octopus-contracts",
+ "octopus-tools",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "toml",
+]
+
+[[package]]
+name = "octopus-browser"
+version = "0.2.0"
+dependencies = [
+ "base64 0.22.1",
+ "futures-util",
+ "octopus-tools",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite 0.28.0",
+]
+
+[[package]]
+name = "octopus-computer"
+version = "0.2.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "octopus-connect"
+version = "0.2.0"
+dependencies = [
+ "base64 0.22.1",
+ "chrono",
+ "futures-util",
+ "getrandom 0.4.4",
+ "globset",
+ "octopus-agents",
+ "octopus-contracts",
+ "octopus-core",
+ "octopus-providers",
+ "octopus-tools",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "url",
+]
+
+[[package]]
+name = "octopus-contracts"
+version = "0.2.0"
+dependencies = [
+ "chrono",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "ulid",
+ "windows-registry",
+]
+
+[[package]]
+name = "octopus-core"
+version = "0.2.0"
+dependencies = [
+ "chrono",
+ "getrandom 0.4.4",
+ "ignore",
+ "jiff",
+ "octopus-agents",
+ "octopus-contracts",
+ "octopus-providers",
+ "octopus-tools",
+ "octopus-vcs",
+ "regex",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "toml",
+ "tracing",
+ "unicode-properties",
+]
+
+[[package]]
+name = "octopus-desktop"
+version = "0.2.0"
+dependencies = [
+ "keepawake",
+ "octopus-core",
+ "octopus-server",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-notification",
+ "tauri-plugin-updater",
+ "tauri-plugin-window-state",
+ "tokio",
+]
+
+[[package]]
+name = "octopus-orchestrator"
+version = "0.2.0"
+dependencies = [
+ "chrono",
+ "getrandom 0.4.4",
+ "octopus-agents",
+ "octopus-contracts",
+ "octopus-core",
+ "octopus-providers",
+ "octopus-tools",
+ "octopus-vcs",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
+name = "octopus-providers"
+version = "0.2.0"
+dependencies = [
+ "async-trait",
+ "futures-util",
+ "keyring",
+ "octopus-contracts",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sysinfo",
+ "thiserror 2.0.21",
+ "tokio",
+ "toml",
+]
+
+[[package]]
+name = "octopus-rsi"
+version = "0.2.0"
+dependencies = [
+ "chrono",
+ "futures-util",
+ "getrandom 0.4.4",
+ "octopus-contracts",
+ "octopus-core",
+ "octopus-orchestrator",
+ "octopus-providers",
+ "octopus-tools",
+ "octopus-vcs",
+ "regex",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
+name = "octopus-server"
+version = "0.2.0"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "chrono",
+ "futures-util",
+ "getrandom 0.4.4",
+ "octopus-agents",
+ "octopus-browser",
+ "octopus-computer",
+ "octopus-connect",
+ "octopus-contracts",
+ "octopus-core",
+ "octopus-orchestrator",
+ "octopus-providers",
+ "octopus-rsi",
+ "octopus-terminal",
+ "octopus-tools",
+ "octopus-vcs",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tower-http",
+ "url",
+ "windows-registry",
+]
+
+[[package]]
+name = "octopus-terminal"
+version = "0.2.0"
+dependencies = [
+ "chrono",
+ "getrandom 0.4.4",
+ "portable-pty",
+ "serde",
+ "sysinfo",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
+name = "octopus-tools"
+version = "0.2.0"
+dependencies = [
+ "fancy-regex",
+ "ignore",
+ "octopus-contracts",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
+name = "octopus-vcs"
+version = "0.2.0"
+dependencies = [
+ "blake3",
+ "chrono",
+ "getrandom 0.4.4",
+ "octopus-tools",
+ "serde",
+ "serde_json",
+ "similar",
+ "tempfile",
+ "thiserror 2.0.21",
+ "zstd",
 ]
 
 [[package]]

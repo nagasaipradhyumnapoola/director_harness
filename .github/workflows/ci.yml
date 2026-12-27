@@ -67,15 +67,15 @@ jobs:
           targets: x86_64-unknown-linux-musl
       - uses: Swatinem/rust-cache@v2
       - run: sudo apt-get update && sudo apt-get install -y musl-tools
-      - run: cargo build --release --locked --target x86_64-unknown-linux-musl -p director-cli --no-default-features
+      - run: cargo build --release --locked --target x86_64-unknown-linux-musl -p octopus-cli --no-default-features
       - name: Binary is static and runs
         run: |
-          file target/x86_64-unknown-linux-musl/release/director
-          target/x86_64-unknown-linux-musl/release/director --version
+          file target/x86_64-unknown-linux-musl/release/octopus
+          target/x86_64-unknown-linux-musl/release/octopus --version
       - uses: actions/upload-artifact@v4
         with:
-          name: director-x86_64-linux-musl
-          path: target/x86_64-unknown-linux-musl/release/director
+          name: octopus-x86_64-linux-musl
+          path: target/x86_64-unknown-linux-musl/release/octopus
           retention-days: 14
 
   # The desktop app's React UI: types, unit tests, production build.

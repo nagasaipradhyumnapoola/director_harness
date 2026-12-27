@@ -6,7 +6,7 @@ import { ManagedNote } from "@/components/managed";
 import { Input } from "@/components/ui/input";
 import type { Account, Agent, Client, Preset } from "@/lib/api";
 
-/** What Director can talk to: model presets and accounts (keys are never
+/** What Octopus can talk to: model presets and accounts (keys are never
  *  sent here, only where each comes from) and the agent CLIs installed. */
 export function ProvidersView({ client }: { client: Client }) {
   const [p, setP] = useState<{ presets: Preset[]; accounts: Account[]; keychain: string } | null>(null);
@@ -24,7 +24,7 @@ export function ProvidersView({ client }: { client: Client }) {
         <div className="text-[14px] font-semibold text-text-1">Providers and agents</div>
         <div className="text-[12px] text-text-3">
           Keys live in {p?.keychain ?? "the system keychain"} or the environment. Add them with{" "}
-          <code className="font-mono">director providers</code>.
+          <code className="font-mono">octopus providers</code>.
         </div>
         {error && <div className="mt-3 text-danger">{error}</div>}
 
@@ -108,7 +108,7 @@ function loginLabel(l: string | null): string {
   }
 }
 
-const MODEL_KEY = "director.advisor.model";
+const MODEL_KEY = "octopus.advisor.model";
 
 /** "Connect a model": pick a provider, paste a key (or a local server's
  *  address), name the model. The key goes to the keychain. */

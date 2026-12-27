@@ -45,11 +45,11 @@ export function UpdateDialog({ client }: { client: Client }) {
   return (
     <Dialog open onOpenChange={(o) => !o && !working && showUpdate(false)}>
       <DialogContent>
-        <DialogTitle>Director {newer.version}</DialogTitle>
+        <DialogTitle>Octopus {newer.version}</DialogTitle>
         <DialogDescription>
           You have {look.current}.{" "}
           {newer.installs
-            ? "Director fetches the new version, checks who signed it and starts again with it."
+            ? "Octopus fetches the new version, checks who signed it and starts again with it."
             : "This one is not installed by itself: get it from its page."}
         </DialogDescription>
         {newer.notes.trim() && (
@@ -102,7 +102,7 @@ export function UpdatesSetting() {
   if (!inApp)
     return (
       <p className="text-[12px] text-text-3">
-        This page comes from a computer that runs Director. There, <code className="font-mono">director update</code> gets
+        This page comes from a computer that runs Octopus. There, <code className="font-mono">octopus update</code> gets
         the new version.
       </p>
     );
@@ -115,7 +115,7 @@ export function UpdatesSetting() {
         : !look.looks
           ? `This is ${look.current}, a build that does not know where new versions are.`
           : look.newer
-            ? `This is ${look.current}. Director ${look.newer.version} is out.`
+            ? `This is ${look.current}. Octopus ${look.newer.version} is out.`
             : `This is ${look.current}, and there is nothing newer.`;
   return (
     <div className="flex flex-col gap-3">

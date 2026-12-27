@@ -6,7 +6,7 @@ import { modeNow, modes } from "@/lib/how";
 import { cn } from "@/lib/utils";
 
 const OTHER = "\u0000other";
-const typedKey = (id: string) => `director.agent.models.${id}`;
+const typedKey = (id: string) => `octopus.agent.models.${id}`;
 
 /** Models that were typed in for this agent. */
 function typed(id: string): string[] {
@@ -74,7 +74,7 @@ export function HowFields({
   agent: Launcher;
   how: AgentHow;
   onChange: (h: AgentHow) => void;
-  /** Director watches over it, so it can ask nobody. */
+  /** Octopus watches over it, so it can ask nobody. */
   watched: boolean;
 }) {
   const { id, name, can } = agent;

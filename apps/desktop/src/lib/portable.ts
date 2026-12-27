@@ -11,7 +11,7 @@ import { LOOK as LOOK_KEY, PLAIN, SIZES } from "./theme";
 import { CHOICE as UPDATES_KEY } from "./update";
 import { unsavedElsewhere } from "./windows";
 
-/** The choices that are kept in `settings.json` beside Director's other
+/** The choices that are kept in `settings.json` beside Octopus's other
  *  files, to be taken to other computers (ADR-096). They stay in the
  *  browser's storage as well, where every window reads them at once, so a
  *  file with a mistake in it costs nobody a setting. Accounts, keys, folders,
@@ -197,7 +197,7 @@ export type FileState = {
   unknown: string[];
 };
 
-const AGREED = "director.settings.agreed";
+const AGREED = "octopus.settings.agreed";
 let state: FileState | null = null;
 const heard = new Set<() => void>();
 function show(next: FileState) {

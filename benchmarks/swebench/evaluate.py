@@ -1,4 +1,4 @@
-"""Score Director runs with the official SWE-bench harness and tabulate them.
+"""Score Octopus runs with the official SWE-bench harness and tabulate them.
 
     python evaluate.py eval runs/<run-id> [--dataset verified] [--workers 8]
     python evaluate.py table runs/<run-a> runs/<run-c> [--markdown out.md]
@@ -7,9 +7,9 @@
 swebench`` and Docker) on the run's ``predictions.jsonl`` and saves the report
 as ``report.json`` in the run directory.
 
-`table` joins each run's ``report.json`` with Director's own
+`table` joins each run's ``report.json`` with Octopus's own
 ``results.jsonl``: resolve rate, spend, tokens, time, and how often
-Director's Completion Gate agreed with the hidden tests.
+Octopus's Completion Gate agreed with the hidden tests.
 """
 
 from __future__ import annotations
@@ -96,7 +96,7 @@ def summarize(run: Path) -> dict[str, Any]:
         "cost_per_resolved": (cost / len(resolved)) if report and resolved else None,
         "tokens": tokens,
         "mean_minutes": (sum(r.get("duration_s", 0.0) for r in results.values()) / n / 60) if n else 0.0,
-        # Precision of Director's own VERIFIED state against the hidden tests.
+        # Precision of Octopus's own VERIFIED state against the hidden tests.
         # Only meaningful when runs carry their own acceptance checks.
         "gate_verified": len(verified),
         "gate_verified_and_resolved": len(verified & resolved) if report else None,

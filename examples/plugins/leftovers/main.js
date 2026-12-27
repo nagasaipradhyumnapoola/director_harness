@@ -13,21 +13,21 @@ function row({ path, line, text }) {
   const open = document.createElement("button");
   open.className = "quiet";
   open.textContent = "Open";
-  open.onclick = () => director.files.open(path, line);
+  open.onclick = () => octopus.files.open(path, line);
   const give = document.createElement("button");
   give.textContent = "Give to an agent";
   give.onclick = () =>
-    director.agents.start(`Do what this note in ${path}, line ${line}, asks for, and remove the note:\n\n${text.trim()}`);
+    octopus.agents.start(`Do what this note in ${path}, line ${line}, asks for, and remove the note:\n\n${text.trim()}`);
   li.append(what, open, give);
   return li;
 }
 
 async function look() {
   const which = el("which").value;
-  await director.store.set({ which });
+  await octopus.store.set({ which });
   el("said").textContent = "Looking";
   try {
-    const { found, more } = await director.files.search(which);
+    const { found, more } = await octopus.files.search(which);
     const notes = found.filter((f) => f.line !== undefined);
     el("notes").replaceChildren(...notes.map(row));
     el("said").textContent = notes.length ? (more ? "There are more than are shown." : "") : `No ${which} in this project.`;
@@ -38,7 +38,7 @@ async function look() {
 
 el("which").onchange = look;
 el("again").onclick = look;
-const { name } = await director.project();
+const { name } = await octopus.project();
 el("title").textContent = `Leftovers in ${name}`;
-el("which").value = (await director.store.get())?.which ?? "TODO";
+el("which").value = (await octopus.store.get())?.which ?? "TODO";
 await look();

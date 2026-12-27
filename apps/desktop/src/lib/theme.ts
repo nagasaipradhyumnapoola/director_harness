@@ -4,8 +4,8 @@ import type { ITheme } from "@xterm/xterm";
 export type Look = { theme: string; size: number; contrast: boolean };
 export type Named = { name: string; colors: ITheme };
 
-export const DIRECTOR: Named = {
-  name: "Director",
+export const OCTOPUS: Named = {
+  name: "Octopus",
   colors: {
     background: "#111113",
     foreground: "#f4f4f5",
@@ -32,7 +32,7 @@ export const DIRECTOR: Named = {
 };
 
 export const SIZES = [10, 11, 12, 13, 14, 16, 18, 20] as const;
-export const PLAIN: Look = { theme: DIRECTOR.name, size: 12, contrast: false };
+export const PLAIN: Look = { theme: OCTOPUS.name, size: 12, contrast: false };
 /** The least contrast of text, when the user wants one: WCAG AA. */
 export const CONTRAST = 4.5;
 
@@ -108,7 +108,7 @@ export function read(file: string, text: string): Named {
   return {
     name: (name ?? own).slice(0, 60) || "Imported",
     // What it leaves out would be another theme's: only the cursor is safe.
-    colors: { ...DIRECTOR.colors, cursorAccent: colors.background, cursor: colors.foreground, ...colors, ...veil(colors) },
+    colors: { ...OCTOPUS.colors, cursorAccent: colors.background, cursor: colors.foreground, ...colors, ...veil(colors) },
   };
 }
 
@@ -118,9 +118,9 @@ function veil(c: ITheme): ITheme {
   return s && !c.selectionForeground ? { selectionBackground: `${s}59` } : {};
 }
 
-export const LOOK = "director.terminal.look";
-const THEMES = "director.terminal.themes";
-const OTHERS = "director.terminal.themes.plugins";
+export const LOOK = "octopus.terminal.look";
+const THEMES = "octopus.terminal.themes";
+const OTHERS = "octopus.terminal.themes.plugins";
 const heard = new Set<() => void>();
 
 function stored<T>(key: string, or: T): T {
@@ -149,7 +149,7 @@ const kept = (key: string): Named[] => {
 };
 /** The user's own before those of plugins, where both have a name. */
 export function themes(): Named[] {
-  const own = [DIRECTOR, ...kept(THEMES)];
+  const own = [OCTOPUS, ...kept(THEMES)];
   return [...own, ...kept(OTHERS).filter((t) => !own.some((o) => o.name === t.name))];
 }
 /** Whether the user added it, and so can remove it here. */
@@ -165,9 +165,9 @@ export function fromPlugins(all: Named[]) {
   for (const f of heard) f();
 }
 
-/** The colours chosen, or Director's when that theme is gone. */
+/** The colours chosen, or Octopus's when that theme is gone. */
 export function colours(l: Look): ITheme {
-  return (themes().find((t) => t.name === l.theme) ?? DIRECTOR).colors;
+  return (themes().find((t) => t.name === l.theme) ?? OCTOPUS).colors;
 }
 
 export function choose(change: Partial<Look>) {
@@ -178,7 +178,7 @@ export function choose(change: Partial<Look>) {
 
 /** Keeps a theme and shows it. One of the same name is replaced. */
 export function add(t: Named) {
-  if (t.name === DIRECTOR.name) t = { ...t, name: `${t.name} (imported)` };
+  if (t.name === OCTOPUS.name) t = { ...t, name: `${t.name} (imported)` };
   const own = kept(THEMES).filter((x) => x.name !== t.name);
   localStorage.setItem(THEMES, JSON.stringify([...own, t]));
   choose({ theme: t.name });
@@ -186,7 +186,7 @@ export function add(t: Named) {
 
 export function remove(name: string) {
   localStorage.setItem(THEMES, JSON.stringify(kept(THEMES).filter((x) => x.name !== name)));
-  if (current().theme === name) choose({ theme: DIRECTOR.name });
+  if (current().theme === name) choose({ theme: OCTOPUS.name });
 }
 
 if (typeof window !== "undefined")

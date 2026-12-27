@@ -237,7 +237,7 @@ export function GoogleDialog({
             <span>
               Bots may write drafts
               <span className="block text-[11px] text-text-3">
-                Google has no permission for drafts alone, so its page speaks of sending. Director sends nothing.
+                Google has no permission for drafts alone, so its page speaks of sending. Octopus sends nothing.
               </span>
             </span>
           </label>

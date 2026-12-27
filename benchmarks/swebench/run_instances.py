@@ -1,9 +1,9 @@
-"""Run Director on SWE-bench instances and write `predictions.jsonl`.
+"""Run Octopus on SWE-bench instances and write `predictions.jsonl`.
 
 Each instance runs in its own SWE-bench instance container by default:
 the official image already holds the repository at ``/testbed`` on the
 instance's base commit, with its test environment installed. A static Linux
-``director`` binary is mounted read-only into the container, Director works
+``octopus`` binary is mounted read-only into the container, Octopus works
 on ``/testbed``, and the resulting ``git diff`` becomes the prediction.
 
 Fairness rules, enforced here:
@@ -17,8 +17,8 @@ Fairness rules, enforced here:
 Outputs, under ``<out>/<run-id>/``:
 
 * ``predictions.jsonl``: the SWE-bench prediction format.
-* ``results.jsonl``: Director's own outcome per instance (state, usage, time).
-* ``logs/<instance_id>.log``: Director's JSON event stream and stderr.
+* ``results.jsonl``: Octopus's own outcome per instance (state, usage, time).
+* ``logs/<instance_id>.log``: Octopus's JSON event stream and stderr.
 * ``config.json``: the exact settings, for the results table.
 
 Runs are resumable: instances already in ``results.jsonl`` are skipped.
@@ -48,7 +48,7 @@ DATASETS = {
 }
 
 # Ablation configurations (docs/IMPLEMENTATION_PLAN.md). A and C use the same
-# native model; only Director's machinery differs.
+# native model; only Octopus's machinery differs.
 # Fixed, never `auto`: a benchmark compares configurations under the same
 # scaffolding on every instance.
 PROFILES = {"A": "bare", "C": "standard"}
@@ -66,8 +66,8 @@ VISIBLE_FIELDS = (
 HIDDEN_FIELDS = ("FAIL_TO_PASS", "PASS_TO_PASS", "test_patch", "patch")
 
 CONTAINER_REPO = "/testbed"
-CONTAINER_TASK = "/tmp/director-task.md"
-CONTAINER_BIN = "/usr/local/bin/director"
+CONTAINER_TASK = "/tmp/octopus-task.md"
+CONTAINER_BIN = "/usr/local/bin/octopus"
 
 
 @dataclass
@@ -85,7 +85,7 @@ class RunConfig:
     price_out: float | None
     price_cached: float | None
     with_hints: bool
-    director_bin: str
+    octopus_bin: str
     image_namespace: str
     pass_env: list[str] = field(default_factory=list)
 
@@ -96,7 +96,7 @@ class RunConfig:
     @property
     def model_name(self) -> str:
         """Name used in predictions; SWE-bench uses it in report file names."""
-        return re.sub(r"[^A-Za-z0-9._-]+", "--", f"director-{self.config}-{self.backend}")
+        return re.sub(r"[^A-Za-z0-9._-]+", "--", f"octopus-{self.config}-{self.backend}")
 
 
 @dataclass
@@ -182,7 +182,7 @@ def image_name(instance_id: str, namespace: str = "swebench", arch: str = "x86_6
     return f"{namespace}/sweb.eval.{arch}.{instance_id.replace('__', '_1776_')}:latest".lower()
 
 
-# ------------------------------------------------------------- director run
+# ------------------------------------------------------------- octopus run
 
 Outcome = tuple["InstanceResult", str]
 
@@ -191,7 +191,7 @@ def failed(iid: str, started: float, error: str) -> Outcome:
     return InstanceResult(iid, "ERROR", 0, time.monotonic() - started, error=error[-500:]), ""
 
 
-def director_args(cfg: RunConfig, task_file: str, repo: str) -> list[str]:
+def octopus_args(cfg: RunConfig, task_file: str, repo: str) -> list[str]:
     """Command line for one run. Never contains any test information."""
     args = ["run", "--json", "--repo", repo, "--task-file", task_file]
     if cfg.model:
@@ -210,7 +210,7 @@ def director_args(cfg: RunConfig, task_file: str, repo: str) -> list[str]:
 
 
 def parse_result(stdout: str) -> dict[str, Any] | None:
-    """The last `{"type": "result"}` line of `director run --json`."""
+    """The last `{"type": "result"}` line of `octopus run --json`."""
     for line in reversed(stdout.splitlines()):
         line = line.strip()
         if not line.startswith("{"):
@@ -235,10 +235,10 @@ def exclude_patterns(untracked: Iterable[str]) -> str:
     return "\n".join(out) + ("\n" if out else "")
 
 
-# Shell steps run inside the repository, before and after Director.
+# Shell steps run inside the repository, before and after Octopus.
 PREPARE = (
     "git config --global --add safe.directory '*' && "
-    "git ls-files --others --exclude-standard > /tmp/director-untracked.txt"
+    "git ls-files --others --exclude-standard > /tmp/octopus-untracked.txt"
 )
 COLLECT = "git add -A >/dev/null 2>&1 && git diff --cached --binary HEAD"
 
@@ -256,7 +256,7 @@ def run_cmd(cmd: list[str], timeout: float | None = None, input_text: str | None
     )
 
 
-# Key variables per provider preset (mirrors director-providers presets.rs).
+# Key variables per provider preset (mirrors octopus-providers presets.rs).
 PRESET_KEYS = {
     "anthropic": ["ANTHROPIC_API_KEY"], "openai": ["OPENAI_API_KEY"],
     "gemini": ["GEMINI_API_KEY", "GOOGLE_API_KEY"], "openrouter": ["OPENROUTER_API_KEY"],
@@ -278,7 +278,7 @@ def env_names(explicit: list[str], model: str | None) -> list[str]:
     if model and "/" in model:
         preset = model.split("/", 1)[0].lower()
         names.update(k for k in PRESET_KEYS.get(preset, []) if k in os.environ)
-        base = f"DIRECTOR_{preset.upper().replace('-', '_')}_BASE_URL"
+        base = f"OCTOPUS_{preset.upper().replace('-', '_')}_BASE_URL"
         if base in os.environ:
             names.add(base)
     return sorted(names)
@@ -286,13 +286,13 @@ def env_names(explicit: list[str], model: str | None) -> list[str]:
 
 def run_docker(inst: dict[str, Any], cfg: RunConfig, run_id: str, log: Path) -> Outcome:
     iid = inst["instance_id"]
-    name = re.sub(r"[^a-zA-Z0-9_.-]", "-", f"director-{run_id}-{iid}")[:120]
+    name = re.sub(r"[^a-zA-Z0-9_.-]", "-", f"octopus-{run_id}-{iid}")[:120]
     started = time.monotonic()
     image = image_name(iid, cfg.image_namespace)
     envs = [x for n in cfg.pass_env for x in ("-e", n)]
     up = run_cmd(
         ["docker", "run", "-d", "--name", name, *envs,
-         "-v", f"{Path(cfg.director_bin).resolve()}:{CONTAINER_BIN}:ro",
+         "-v", f"{Path(cfg.octopus_bin).resolve()}:{CONTAINER_BIN}:ro",
          "-w", CONTAINER_REPO, image, "sleep", "infinity"],
         timeout=1800,
     )
@@ -300,7 +300,7 @@ def run_docker(inst: dict[str, Any], cfg: RunConfig, run_id: str, log: Path) -> 
         return failed(iid, started, f"docker run: {up.stderr.strip()}")
     try:
         prep = run_cmd(["docker", "exec", name, "sh", "-c",
-                        PREPARE + " && cat /tmp/director-untracked.txt"], timeout=300)
+                        PREPARE + " && cat /tmp/octopus-untracked.txt"], timeout=300)
         if prep.returncode != 0:
             raise RuntimeError(f"prepare: {prep.stderr.strip()[-500:]}")
         excl = exclude_patterns(prep.stdout.splitlines())
@@ -311,7 +311,7 @@ def run_docker(inst: dict[str, Any], cfg: RunConfig, run_id: str, log: Path) -> 
         if cp.returncode != 0:
             raise RuntimeError(f"task file: {cp.stderr.strip()[-500:]}")
 
-        args = director_args(cfg, CONTAINER_TASK, CONTAINER_REPO)
+        args = octopus_args(cfg, CONTAINER_TASK, CONTAINER_REPO)
         run = run_cmd(["docker", "exec", name, CONTAINER_BIN, *args], timeout=cfg.max_minutes * 60 + 900)
         log.write_text(run.stdout + "\n--- stderr ---\n" + run.stderr, encoding="utf-8")
 
@@ -335,7 +335,7 @@ def run_host(inst: dict[str, Any], cfg: RunConfig, work: Path, log: Path) -> Out
             got = run_cmd(["git", "clone", "--bare", f"https://github.com/{inst['repo']}.git", str(mirror)], timeout=3600)
             if got.returncode != 0:
                 return failed(iid, started, got.stderr)
-    checkout = Path(tempfile.mkdtemp(prefix=f"director-{iid}-", dir=work))
+    checkout = Path(tempfile.mkdtemp(prefix=f"octopus-{iid}-", dir=work))
     try:
         with _mirror_lock(mirror):
             add = run_cmd(["git", "-C", str(mirror), "worktree", "add", "--detach", str(checkout), inst["base_commit"]], timeout=600)
@@ -343,7 +343,7 @@ def run_host(inst: dict[str, Any], cfg: RunConfig, work: Path, log: Path) -> Out
             raise RuntimeError(f"worktree: {add.stderr.strip()[-500:]}")
         task = checkout.parent / f"{checkout.name}.task.md"
         task.write_text(task_text(inst, cfg.with_hints), encoding="utf-8")
-        run = run_cmd([cfg.director_bin, *director_args(cfg, str(task), str(checkout))], timeout=cfg.max_minutes * 60 + 900)
+        run = run_cmd([cfg.octopus_bin, *octopus_args(cfg, str(task), str(checkout))], timeout=cfg.max_minutes * 60 + 900)
         log.write_text(run.stdout + "\n--- stderr ---\n" + run.stderr, encoding="utf-8")
         run_cmd(["git", "-C", str(checkout), "add", "-A"], timeout=300)
         diff = run_cmd(["git", "-C", str(checkout), "diff", "--cached", "--binary", inst["base_commit"]], timeout=300)
@@ -429,7 +429,7 @@ def build_parser() -> argparse.ArgumentParser:
     who.add_argument("--model", help="native loop, `preset/model`")
     who.add_argument("--agent", help="external agent CLI id, e.g. claude")
     be.add_argument("--config", choices=sorted(PROFILES), default="C",
-                    help="A = bare baseline loop, C = full Director (native model only)")
+                    help="A = bare baseline loop, C = full Octopus (native model only)")
     be.add_argument("--agent-model")
     be.add_argument("--with-hints", action="store_true", help="append hints_text (not the default protocol)")
 
@@ -446,7 +446,7 @@ def build_parser() -> argparse.ArgumentParser:
     rt.add_argument("--runtime", choices=["docker", "host"], default="docker")
     rt.add_argument("--allow-host", action="store_true",
                     help="required for --runtime host: model commands then run unsandboxed")
-    rt.add_argument("--director-bin", help="static Linux binary for docker; native binary for host")
+    rt.add_argument("--octopus-bin", help="static Linux binary for docker; native binary for host")
     rt.add_argument("--image-namespace", default="swebench")
     rt.add_argument("--pass-env", nargs="*", default=[], help="extra env var names for the container")
     rt.add_argument("--workers", type=int, default=1)
@@ -465,12 +465,12 @@ def main(argv: list[str] | None = None) -> int:
     if a.agent and a.config != "C":
         print("--config A applies to native models only", file=sys.stderr)
         return 2
-    default_bin = "target/x86_64-unknown-linux-musl/release/director" if a.runtime == "docker" else "target/release/director"
+    default_bin = "target/x86_64-unknown-linux-musl/release/octopus" if a.runtime == "docker" else "target/release/octopus"
     cfg = RunConfig(
         config=a.config, model=a.model, agent=a.agent, agent_model=a.agent_model, runtime=a.runtime,
         max_calls=a.max_calls, max_minutes=a.max_minutes, max_repairs=a.max_repairs,
         max_cost_usd=a.max_cost_usd, price_in=a.price_in, price_out=a.price_out, price_cached=a.price_cached,
-        with_hints=a.with_hints, director_bin=a.director_bin or default_bin,
+        with_hints=a.with_hints, octopus_bin=a.octopus_bin or default_bin,
         image_namespace=a.image_namespace,
         pass_env=env_names(a.pass_env, a.model) if a.runtime == "docker" else [],
     )
@@ -482,12 +482,12 @@ def main(argv: list[str] | None = None) -> int:
     print(f"run {run_id}: {len(todo)} to do, {len(instances) - len(todo)} already done", file=sys.stderr)
     if a.dry_run:
         if todo:
-            print(" ".join([cfg.director_bin, *director_args(cfg, CONTAINER_TASK, CONTAINER_REPO)]))
+            print(" ".join([cfg.octopus_bin, *octopus_args(cfg, CONTAINER_TASK, CONTAINER_REPO)]))
             print(image_name(todo[0]["instance_id"], cfg.image_namespace))
         print("env passed by name:", ", ".join(cfg.pass_env) or "(none)", file=sys.stderr)
         return 0
-    if not Path(cfg.director_bin).exists():
-        print(f"director binary not found: {cfg.director_bin} (see benchmarks/README.md)", file=sys.stderr)
+    if not Path(cfg.octopus_bin).exists():
+        print(f"octopus binary not found: {cfg.octopus_bin} (see benchmarks/README.md)", file=sys.stderr)
         return 2
     (out.root / "config.json").write_text(
         json.dumps({**asdict(cfg), "dataset": a.dataset, "split": a.split, "run_id": run_id}, indent=2),

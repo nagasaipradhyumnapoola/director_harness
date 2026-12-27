@@ -1,0 +1,23 @@
+[package]
+name = "octopus-agents"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+octopus-contracts = { version = "0.2.0", path = "../octopus-contracts" }
+octopus-tools = { version = "0.2.0", path = "../octopus-tools" }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+thiserror = "2.0.21"
+toml = "1.2.3"
+tokio = { version = "1.54.1", features = ["process", "io-std", "io-util", "time", "macros", "rt", "sync", "fs"] }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+tempfile = "3.27.0"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros"] }

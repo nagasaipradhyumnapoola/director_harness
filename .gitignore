@@ -12,7 +12,8 @@ apps/desktop/src-tauri/binaries/
 apps/desktop/src-tauri/release.conf.json
 apps/desktop/e2e/shots/
 
-# Director private state (journal, objects, evidence)
+# Octopus private state (journal, objects, evidence)
+.octopus/
 .director/
 
 # Secrets and local env

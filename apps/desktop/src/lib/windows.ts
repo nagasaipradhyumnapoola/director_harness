@@ -9,8 +9,8 @@ export type Windows = Record<string, Own>;
 type Placed = { key: string; place?: string };
 
 export const MAIN = "main";
-const KEY = "director.windows";
-const ASK = "director.windows.ask";
+const KEY = "octopus.windows";
+const ASK = "octopus.windows.ask";
 const NAME = /^work-[1-9]$/;
 
 /** Which window this is. */
@@ -182,7 +182,7 @@ export function keepWindows(titleOf: (w: Own) => string, onGone: (name: string, 
   };
 }
 
-const UNSAVED = "director.unsaved";
+const UNSAVED = "octopus.unsaved";
 /** Says which files are not saved in this window, for when the app ends. */
 export function shareUnsaved(names: readonly string[]) {
   if (here !== MAIN) localStorage.setItem(ownKey(UNSAVED), JSON.stringify(names));

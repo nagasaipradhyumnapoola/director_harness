@@ -4,8 +4,8 @@ import type { Client, Launcher } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
 /** The agent or model chosen last, for the next one. */
-export const TARGET_KEY = "director.run.target";
-const TYPED_KEY = "director.models";
+export const TARGET_KEY = "octopus.run.target";
+const TYPED_KEY = "octopus.models";
 const OTHER = "\u0000other";
 
 export type Known = { agents: Launcher[]; models: string[]; seen: boolean };

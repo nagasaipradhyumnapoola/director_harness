@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { LiveDot, PixelGlyph } from "@/components/glyph";
-import type { Client, DirectorEvent, Project, TaskRow } from "@/lib/api";
+import type { Client, OctopusEvent, Project, TaskRow } from "@/lib/api";
 import { ago, eventLine, stateLook } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
@@ -9,7 +9,7 @@ const KEEP = 200;
 /** Every task of the project, and what happens as it happens. */
 export function ActivityView({ client, project }: { client: Client; project: Project }) {
   const [tasks, setTasks] = useState<TaskRow[]>([]);
-  const [events, setEvents] = useState<{ cursor: number; e: DirectorEvent }[]>([]);
+  const [events, setEvents] = useState<{ cursor: number; e: OctopusEvent }[]>([]);
   const [live, setLive] = useState(false);
   const [focus, setFocus] = useState<string | null>(null);
 

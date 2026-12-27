@@ -5,7 +5,7 @@ const ask = (question: SshAsk["question"]): SshAsk => ({ id: 1, host: "box", que
 
 describe("what ssh asks", () => {
   it("offers to sign in only where that may help", () => {
-    expect(wantsSignIn("cannot reach box: Permission denied. … with `director host sign-in box`.")).toBe(true);
+    expect(wantsSignIn("cannot reach box: Permission denied. … with `octopus host sign-in box`.")).toBe(true);
     expect(wantsSignIn("cannot reach box: Connection refused")).toBe(false);
   });
   it("finds the fingerprint to compare", () => {

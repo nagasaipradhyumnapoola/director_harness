@@ -3,7 +3,7 @@ import type { Client } from "./api";
 
 /** Speech to text (row O-J04): what is said is written where the cursor
  *  was, and nothing is ever sent off with Enter. The sound goes to
- *  Director's own API on this computer and no further. */
+ *  Octopus's own API on this computer and no further. */
 
 export type DictationModel = { id: string; name: string; about: string; size: number; there: boolean };
 export type DictationNow = {
@@ -146,7 +146,7 @@ function release() {
 
 const noMicrophone = (e: Error) =>
   e.name === "NotAllowedError"
-    ? "The microphone is not allowed. Allow it for Director in the settings of your computer."
+    ? "The microphone is not allowed. Allow it for Octopus in the settings of your computer."
     : e.name === "NotFoundError"
       ? "No microphone was found."
       : e.message;
