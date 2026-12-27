@@ -74,6 +74,15 @@ pub struct To<'a> {
     pub project: Option<&'a str>,
 }
 
+/// The chat that servers are given in.
+#[derive(Clone, Copy)]
+struct InChat<'a> {
+    /// Where a bridge writes what its server shows.
+    views: &'a Path,
+    /// Whether a server was reached with what Director has for it.
+    reached: &'a dyn Fn(&str) -> bool,
+}
+
 impl Registry {
     /// What an agent is given: its servers, and a bridge for each that needs
     /// something private.
@@ -95,30 +104,22 @@ impl Registry {
         views: &Path,
         reached: &dyn Fn(&str) -> bool,
     ) -> Self {
-        self.given_with(exe, home, to, Some((views, reached)))
+        self.given_with(exe, home, to, Some(InChat { views, reached }))
     }
 
-    fn given_with(
-        &self,
-        exe: &Path,
-        home: &Path,
-        to: To<'_>,
-        chat: Option<(&Path, &dyn Fn(&str) -> bool)>,
-    ) -> Self {
+    fn given_with(&self, exe: &Path, home: &Path, to: To<'_>, chat: Option<InChat<'_>>) -> Self {
         let servers = self
             .servers
             .iter()
             .filter(|(_, s)| s.is_for(to))
             .map(|(n, s)| {
-                let shows =
-                    |c: &(_, &dyn Fn(&str) -> bool)| s.bridged() || s.url.is_none() || c.1(n);
-                let shows = chat.filter(shows);
+                let shows = chat.filter(|c| s.bridged() || s.url.is_none() || (c.reached)(n));
                 let mut of = if s.bridged() || shows.is_some() {
                     bridge(exe, home, n, s)
                 } else {
                     s.clone()
                 };
-                if let Some((views, _)) = shows {
+                if let Some(InChat { views, .. }) = shows {
                     let at = of.args.len() - 1;
                     let more = ["--views".to_owned(), views.display().to_string()];
                     of.args.splice(at..at, more);

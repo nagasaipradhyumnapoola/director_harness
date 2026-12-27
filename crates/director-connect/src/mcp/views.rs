@@ -132,7 +132,7 @@ impl Watch {
 
     /// What the agent says, as it goes on to the server; or what the agent
     /// is told in its place.
-    pub(super) fn from_agent(&self, mut v: Value) -> Result<Value, Value> {
+    pub(super) fn agent_says(&self, mut v: Value) -> Result<Value, Value> {
         let Some(id) = v.get("id").cloned() else {
             return Ok(v);
         };
@@ -179,7 +179,7 @@ impl Watch {
 
     /// What the server says: what the agent is told of it, and what there is
     /// to show.
-    pub(super) fn from_server(&self, mut v: Value) -> (Option<Value>, Option<Shown>) {
+    pub(super) fn server_says(&self, mut v: Value) -> (Option<Value>, Option<Shown>) {
         let Some(id) = v.get("id").filter(|_| v["method"].is_null()).cloned() else {
             return (Some(v), None);
         };
@@ -492,8 +492,8 @@ mod tests {
     fn listed(dir: &Path) -> Watch {
         let w = Watch::new("s", dir.to_owned());
         let ask = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"});
-        w.from_agent(ask).expect("goes on");
-        let (to_agent, shown) = w.from_server(tools());
+        w.agent_says(ask).expect("goes on");
+        let (to_agent, shown) = w.server_says(tools());
         let v = to_agent.expect("answered");
         let names: Vec<_> = list(&v["result"]["tools"]).map(|t| &t["name"]).collect();
         assert_eq!(names, ["plain", "chart", "old", "secret"]);
@@ -507,7 +507,7 @@ mod tests {
         let w = Watch::new("s", t.path().to_owned());
         let v = json!({"id": 1, "method": "initialize",
             "params": {"capabilities": {"roots": {}}}});
-        let v = w.from_agent(v).expect("goes on");
+        let v = w.agent_says(v).expect("goes on");
         let can = &v["params"]["capabilities"];
         assert_eq!(can["extensions"][UI]["mimeTypes"], json!([PAGE]));
         assert!(can["roots"].is_object());
@@ -518,9 +518,9 @@ mod tests {
         let t = tempfile::tempdir().expect("tmp");
         let w = listed(t.path());
         let call = |name: &str| json!({"id": 3, "method": "tools/call", "params": {"name": name}});
-        assert_eq!(w.from_agent(call("more")).expect_err("no")["id"], 3);
-        w.from_agent(call("plain")).expect("goes on");
-        let (_, shown) = w.from_server(json!({"id": 3, "result": {}}));
+        assert_eq!(w.agent_says(call("more")).expect_err("no")["id"], 3);
+        w.agent_says(call("plain")).expect("goes on");
+        let (_, shown) = w.server_says(json!({"id": 3, "result": {}}));
         assert!(shown.is_none(), "it has no view");
     }
 
@@ -531,9 +531,9 @@ mod tests {
         for name in ["chart", "old"] {
             let call = json!({"id": 7, "method": "tools/call",
                 "params": {"name": name, "arguments": {"n": 1}}});
-            w.from_agent(call).expect("goes on");
+            w.agent_says(call).expect("goes on");
             let answer = json!({"id": 7, "result": {"structuredContent": {"x": 5}}});
-            let shown = w.from_server(answer).1.expect("has a view");
+            let shown = w.server_says(answer).1.expect("has a view");
             // The server answers what Director asks of it.
             let server = Arc::clone(&w);
             let say = move |v: Value| {
@@ -541,7 +541,7 @@ mod tests {
                 let page = json!({"mimeType": PAGE, "text": "<p>hi", "_meta":
                     {"ui": {"prefersBorder": true}}});
                 let r = json!({"id": v["id"], "result": {"contents": [page]}});
-                assert!(server.from_server(r).0.is_none(), "not for the agent");
+                assert!(server.server_says(r).0.is_none(), "not for the agent");
             };
             w.show(&say, shown).await;
             let new = take(t.path());
@@ -583,7 +583,7 @@ mod tests {
         let server = Arc::clone(&w);
         let say: Arc<dyn Fn(Value) + Send + Sync> = Arc::new(move |v: Value| {
             let r = json!({"id": v["id"], "result": {"got": v["params"]}});
-            server.from_server(r);
+            server.server_says(r);
         });
         let door = tokio::spawn(Arc::clone(&w).door(say));
         for _ in 0..100 {

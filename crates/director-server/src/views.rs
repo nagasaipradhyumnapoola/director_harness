@@ -211,8 +211,7 @@ fn allowed(v: &Value) -> Vec<String> {
             name.starts_with(|c: char| c.is_ascii_alphanumeric())
         }) && h
             .chars()
-            .enumerate()
-            .all(|(_, c)| c.is_ascii_alphanumeric() || ".-_:/*".contains(c))
+            .all(|c| c.is_ascii_alphanumeric() || ".-_:/*".contains(c))
             && h.matches('*').count() <= usize::from(h.contains("//*."))
     };
     let all = v.as_array().into_iter().flatten();

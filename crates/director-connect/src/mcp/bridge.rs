@@ -94,7 +94,7 @@ pub async fn run(
             continue;
         };
         if let Some(w) = &watch {
-            match w.from_agent(v) {
+            match w.agent_says(v) {
                 Ok(on) => v = on,
                 Err(back) => {
                     let _ = out.send(back);
@@ -165,7 +165,7 @@ async fn to_agent(
         let v = match &watch {
             None => Some(v),
             Some((w, say)) => {
-                let (v, shown) = w.from_server(v);
+                let (v, shown) = w.server_says(v);
                 if let Some(x) = shown {
                     let (w, say) = (Arc::clone(w), Arc::clone(say));
                     shows.spawn(async move { w.show(say.as_ref(), x).await });
