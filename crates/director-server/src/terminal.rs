@@ -234,6 +234,8 @@ async fn launchers(State(s): State<AppState>) -> ApiResult {
                 json!({"id": a.id, "name": a.name, "installed": interface(a).is_some(),
                        // It works without somebody at its terminal.
                        "runs": a.default_transport().is_some(),
+                       // It can be kept from writing, so it can plan.
+                       "plans": director_core::agent_model::can_think(a),
                        "can": director_agents::choices::offer(&s.0.home, &set, a),
                        "chat": chat})
             })

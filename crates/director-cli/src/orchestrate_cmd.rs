@@ -43,7 +43,8 @@ pub struct OrchestrateArgs {
 
 #[derive(Args, Default)]
 pub struct SettingsArgs {
-    /// The Orchestrator's model (`preset/model`).
+    /// Who plans: a model (`preset/model`), or an agent CLI of this computer
+    /// that can be kept from writing (`agent/claude`, `agent/codex`).
     #[arg(long)]
     model: Option<String>,
     /// Who does the work: a model (`preset/model`), or an agent CLI of this
@@ -181,11 +182,22 @@ pub enum OrchestrateCommand {
 }
 
 /// The models and agents of this computer, as workers.
-struct Mine {
+pub(crate) struct Mine {
     repo: PathBuf,
     state: PathBuf,
     settings: Settings,
     models: Mutex<HashMap<String, Arc<dyn ModelProvider>>>,
+}
+
+impl Mine {
+    pub(crate) fn new(repo: &std::path::Path, state: &std::path::Path, settings: Settings) -> Self {
+        Self {
+            repo: repo.to_path_buf(),
+            state: state.to_path_buf(),
+            settings,
+            models: Mutex::default(),
+        }
+    }
 }
 
 impl Hands for Mine {
@@ -397,18 +409,17 @@ pub async fn run(args: OrchestrateArgs) -> Result<std::process::ExitCode> {
             if !s.enabled {
                 bail!("the Orchestrator is disabled; run `director orchestrate enable` first");
             }
-            let model = |m: &str, by| -> Result<Arc<dyn ModelProvider>> {
-                let p = crate::costs_cmd::metered(m, s.base_url.as_deref(), by, &state)?;
-                Ok(Arc::new(p))
-            };
             let brain = s
                 .model
                 .as_deref()
-                .map(|m| model(m, By::Orchestrator))
+                .map(|m| {
+                    let url = s.base_url.as_deref();
+                    crate::costs_cmd::thinker(m, url, By::Orchestrator, &repo, &state)
+                })
                 .transpose()?;
             if goal.is_some() && brain.is_none() {
                 bail!(
-                    "a goal needs the Orchestrator's model: `director orchestrate set --model <preset/model>`"
+                    "a goal needs the Orchestrator's model: `director orchestrate set --model <preset/model or agent/claude>`"
                 );
             }
             let Some(worker_model) = s.worker_model() else {
@@ -416,12 +427,7 @@ pub async fn run(args: OrchestrateArgs) -> Result<std::process::ExitCode> {
                     "somebody must do the work: `director orchestrate set --worker <preset/model or agent/codex>`"
                 );
             };
-            let hands: Arc<dyn Hands> = Arc::new(Mine {
-                repo: repo.clone(),
-                state: state.clone(),
-                settings: s.clone(),
-                models: Mutex::default(),
-            });
+            let hands: Arc<dyn Hands> = Arc::new(Mine::new(&repo, &state, s.clone()));
             // What is wrong with the usual worker is said now, not after
             // each attempt.
             match Who::parse(worker_model).map_err(anyhow::Error::msg)? {

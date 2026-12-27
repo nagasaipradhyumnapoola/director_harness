@@ -77,6 +77,7 @@ pub fn scratch(state_dir: &Path, what: &str) -> Result<PathBuf, RsiError> {
 /// The metrics of `version`, measured in a fresh copy of it that nothing
 /// else uses, which is removed afterwards.
 pub async fn measure_version(
+    repo: &Path,
     vcs: &Vcs,
     version: &ObjectId,
     cfg: &Config,
@@ -85,9 +86,28 @@ pub async fn measure_version(
     let dir = scratch(state_dir, &format!("eval-{}", version.short()))?;
     let ws = Workspace::new(&dir).map_err(|e| RsiError::Other(e.to_string()))?;
     vcs.materialize(version, &ws)?;
+    equip(repo, &dir).await;
     let m = evaluate::measure(cfg, &dir).await;
     let _ = std::fs::remove_dir_all(&dir);
     Ok(m)
+}
+
+/// Gives a copy that is measured the packages the project works with. What
+/// is missing shows in what is measured; why is said here.
+pub async fn equip(repo: &Path, copy: &Path) {
+    if let Err(e) = director_orchestrator::integrate::equip(repo, copy).await {
+        eprintln!("warning: the copy that is measured is not complete: {e}");
+    }
+}
+
+/// Whether the project's files are those of `version`.
+pub(crate) fn unchanged(repo: &Path, vcs: &Vcs, version: &str) -> Result<bool, RsiError> {
+    let ws = Workspace::new(repo).map_err(|e| RsiError::Other(e.to_string()))?;
+    // A version that was cleaned away is measured again too.
+    let Ok(then) = vcs.resolve(version).and_then(|id| vcs.files(&id)) else {
+        return Ok(false);
+    };
+    Ok(director_vcs::tree::changes(&then, &vcs.capture(&ws)?.files).is_empty())
 }
 
 /// Records the project as it is now as a version, measures it and keeps it
@@ -103,7 +123,7 @@ pub async fn take_baseline(
     let mut cp = Checkpoint::new(CheckpointKind::Experiment, "RSI baseline");
     cp.created_by = "director".into();
     let v = vcs.checkpoint(&ws, cp)?.id;
-    let m = measure_version(&vcs, &v, cfg, state_dir).await?;
+    let m = measure_version(repo, &vcs, &v, cfg, state_dir).await?;
     let a = Archive::open(state_dir).await?;
     let b = a.add_baseline(&v.to_string(), &cfg.fingerprint(), &m).await;
     a.close().await;

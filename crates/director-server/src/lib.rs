@@ -484,6 +484,15 @@ pub fn router(state: AppState) -> Router {
             post(orchestrator_control),
         )
         .route("/projects/{id}/orchestrator/say", post(orchestrator_say))
+        .route("/projects/{id}/orchestrator/checks", get(found_checks))
+        .route(
+            "/projects/{id}/orchestrator/items/{item}",
+            get(orchestrator_look),
+        )
+        .route(
+            "/projects/{id}/orchestrator/items/{item}/retry",
+            post(orchestrator_retry),
+        )
         .route(
             "/projects/{id}/orchestrator/items/{item}/{action}",
             post(orchestrator_item),
@@ -1400,18 +1409,21 @@ async fn orchestrator(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -
     let Some(b) = board_of(&p, false).await? else {
         return Ok(Json(json!({
             "settings": director_orchestrator::Settings::default(),
-            "goal": null, "finished": null, "run": null,
-            "items": [], "workers": [], "events": [], "messages": []
+            "goal": null, "goal_at": null, "finished": null, "run": null,
+                "items": [], "workers": [], "events": [], "messages": [], "now": {}
         })));
     };
     let e = ApiError::internal;
+    let workers = b.workers().await.map_err(e)?;
     Ok(Json(json!({
         "settings": b.settings().await.map_err(e)?,
         "goal": b.goal().await.map_err(e)?,
+        "goal_at": b.goal_at().await.map_err(e)?,
         "finished": b.finished().await.map_err(e)?,
         "run": runs::orchestrating(&s, &id),
         "items": b.items().await.map_err(e)?,
-        "workers": b.workers().await.map_err(e)?,
+        "now": director_orchestrator::look::now(&workers, &p.state_dir).await,
+        "workers": workers,
         "events": b.recent_events(100).await.map_err(e)?,
         "messages": b.messages(100).await.map_err(e)?,
     })))
@@ -1477,6 +1489,67 @@ async fn orchestrator_say(
         .await
         .map_err(ApiError::internal)?;
     Ok(Json(json!({"sent": true})))
+}
+
+/// The commands that test this project, as its own files say. The user
+/// allows them, or others.
+async fn found_checks(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> ApiResult {
+    let p = project(&s, &id)?;
+    let found = tokio::task::spawn_blocking(move || {
+        let ws = director_tools::Workspace::new(&p.repo).map_err(|e| e.to_string())?;
+        let twin = director_core::twin::build(&ws, &director_tools::digest(&ws), None);
+        Ok::<_, String>(twin.test_commands)
+    })
+    .await
+    .map_err(ApiError::internal)?
+    .map_err(ApiError::internal)?;
+    Ok(Json(json!({ "checks": found })))
+}
+
+/// One work item: its attempts, changes and what its worker did last.
+async fn orchestrator_look(
+    State(s): State<AppState>,
+    UrlPath((id, item)): UrlPath<(String, String)>,
+) -> ApiResult {
+    let p = project(&s, &id)?;
+    let b = board_of(&p, false)
+        .await?
+        .ok_or_else(|| ApiError::missing("this project has no orchestration"))?;
+    let l = director_orchestrator::look::look(&b, &p.state_dir, &item)
+        .await
+        .map_err(ApiError::internal)?
+        .ok_or_else(|| ApiError::missing(format!("no work item `{item}`")))?;
+    Ok(Json(serde_json::to_value(l).map_err(ApiError::internal)?))
+}
+
+#[derive(Deserialize, Default)]
+struct SentBack {
+    #[serde(default)]
+    guidance: String,
+}
+
+/// Has one work item done again, with what the user says about it.
+async fn orchestrator_retry(
+    State(s): State<AppState>,
+    UrlPath((id, item)): UrlPath<(String, String)>,
+    Json(b): Json<SentBack>,
+) -> ApiResult {
+    let p = project(&s, &id)?;
+    if b.guidance.len() > 8000 {
+        return Err(ApiError::bad("at most 8000 characters"));
+    }
+    let board = board_of(&p, false)
+        .await?
+        .ok_or_else(|| ApiError::missing("this project has no orchestration"))?;
+    director_orchestrator::look::send_back(&board, &p.state_dir, &item, &b.guidance)
+        .await
+        .map_err(|e| match e {
+            director_orchestrator::OrchestratorError::Invalid(why) => {
+                ApiError(StatusCode::CONFLICT, why)
+            }
+            e => ApiError::internal(e),
+        })?;
+    Ok(Json(json!({"item": item, "status": "pending"})))
 }
 
 /// Approve or cancel one work item.

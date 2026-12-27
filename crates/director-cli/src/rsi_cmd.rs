@@ -13,14 +13,15 @@ use clap::{Args, Subcommand};
 use director_core::secrets::Place;
 use director_core::spending::By;
 use director_orchestrator::board::Board;
-use director_orchestrator::worker::NativeExecutor;
-use director_providers::ModelProvider;
+use director_orchestrator::{AnyExecutor, Executor, Job, NativeExecutor, Outcome, Settings, Who};
 use director_rsi::archive::{Archive, Kind};
 use director_rsi::config::{self, Config, Direction, Metric, MetricKind, OnBreak};
 use director_rsi::cycle::{self, Mode, Plan};
 use director_rsi::evolve::{HeldOutRunner, HeldOutTask, TaskResult, Variant};
 use director_rsi::strategist::ModelStrategist;
 use tokio_util::sync::CancellationToken;
+
+use crate::orchestrate_cmd::Mine;
 
 #[derive(Args)]
 pub struct RsiArgs {
@@ -39,7 +40,8 @@ struct SetArgs {
     /// The objective, in your words: "Reduce token consumption".
     #[arg(long)]
     objective: Option<String>,
-    /// RSI's own model, `preset/model` or `account@preset/model`.
+    /// Who thinks and tries: `preset/model`, `account@preset/model`, or an
+    /// agent CLI of this computer (`agent/claude`, `agent/codex`).
     #[arg(long)]
     model: Option<String>,
     /// Let research read public web pages.
@@ -201,7 +203,8 @@ enum StrategyCommand {
 /// Runs a held-out task as `director run` would, in the copy it is given,
 /// with its own state folder.
 struct CliRunner {
-    model: String,
+    who: Who,
+    repo: PathBuf,
     /// The project's state, for the profile it runs with now.
     state: PathBuf,
     minutes: u64,
@@ -224,14 +227,26 @@ impl HeldOutRunner for CliRunner {
             .arg(&state)
             .arg("--task")
             .arg(&task.task)
-            .arg("--model")
-            .arg(&self.model)
             .arg("--json")
             .arg("--no-sync")
             .arg("--max-minutes")
             .arg(self.minutes.to_string())
             .arg("--max-calls")
             .arg(self.calls.to_string());
+        match &self.who {
+            Who::Model(m) => {
+                cmd.arg("--model").arg(m);
+            }
+            Who::Agent(a) => {
+                cmd.arg("--agent").arg(a.id);
+                for (flag, v) in [("--agent-model", &a.model), ("--agent-effort", &a.effort)] {
+                    if let Some(v) = v {
+                        cmd.arg(flag).arg(v);
+                    }
+                }
+            }
+        }
+        director_rsi::equip(&self.repo, copy).await;
         for c in &task.checks {
             cmd.arg("--check").arg(c);
         }
@@ -272,6 +287,20 @@ impl HeldOutRunner for CliRunner {
             Ok(Ok(o)) => result_of(&String::from_utf8_lossy(&o.stdout)),
             _ => TaskResult::default(),
         }
+    }
+}
+
+/// An agent CLI makes RSI's experiments, as it does the Orchestrator's work.
+struct ByAgent {
+    who: String,
+    inner: AnyExecutor,
+}
+
+#[director_providers::async_trait]
+impl Executor for ByAgent {
+    async fn run(&self, mut job: Job, cancel: CancellationToken) -> Outcome {
+        job.who = Some(self.who.clone());
+        self.inner.run(job, cancel).await
     }
 }
 
@@ -509,10 +538,12 @@ pub async fn run(args: RsiArgs) -> Result<std::process::ExitCode> {
                 bail!("RSI is off: `director rsi enable`");
             }
             let model = c.model.clone().ok_or_else(|| {
-                anyhow!("RSI needs a model: `director rsi set --model <preset/model>`")
+                anyhow!(
+                    "RSI needs a model: `director rsi set --model <preset/model or agent/claude>`"
+                )
             })?;
-            let provider: Arc<dyn ModelProvider> =
-                Arc::new(crate::costs_cmd::metered(&model, None, By::Rsi, &state)?);
+            let provider = crate::costs_cmd::thinker(&model, None, By::Rsi, &repo, &state)?;
+            let who = Who::parse(&model).map_err(anyhow::Error::msg)?;
             let strategist = ModelStrategist {
                 provider: provider.clone(),
                 repo: repo.clone(),
@@ -520,10 +551,18 @@ pub async fn run(args: RsiArgs) -> Result<std::process::ExitCode> {
                 max_turns: 30,
                 max_output_tokens: 8192,
             };
-            let executor = Arc::new(NativeExecutor {
-                provider,
-                secrets: crate::secrets_cmd::for_checks(&state, Place::Here)?,
-            });
+            let secrets = crate::secrets_cmd::for_checks(&state, Place::Here)?;
+            let executor: Arc<dyn Executor> = match &who {
+                Who::Model(_) => Arc::new(NativeExecutor { provider, secrets }),
+                Who::Agent(_) => {
+                    let hands = Mine::new(&repo, &state, Settings::default());
+                    let hands = Arc::new(hands);
+                    Arc::new(ByAgent {
+                        who: model.clone(),
+                        inner: AnyExecutor { hands, secrets },
+                    })
+                }
+            };
             // With the Orchestrator on, it decides (spec §50).
             let board = Board::open(&state).await?;
             let mode = if board.settings().await?.enabled {
@@ -551,7 +590,8 @@ pub async fn run(args: RsiArgs) -> Result<std::process::ExitCode> {
                 policy_protected: policies.protect.clone(),
                 deny_commands: policies.deny_commands.clone(),
                 held_out: Some(Arc::new(CliRunner {
-                    model: model.clone(),
+                    who,
+                    repo: repo.clone(),
                     state: state.clone(),
                     minutes: c.budget.worker_minutes,
                     calls: c.budget.worker_calls,

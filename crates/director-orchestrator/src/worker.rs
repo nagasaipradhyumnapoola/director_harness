@@ -21,6 +21,9 @@ pub struct Job {
     pub worker: String,
     /// The worker's copy of the project.
     pub workspace: PathBuf,
+    /// The project the copy was made from, when it is on this computer: its
+    /// installed packages are shared with the copy.
+    pub repo: Option<PathBuf>,
     /// The worker's own state: journal and evidence.
     pub state_dir: PathBuf,
     /// The message bus, as tools of the run.
@@ -39,6 +42,10 @@ pub struct Job {
 pub struct Outcome {
     /// The Completion Gate verified the work in the worker's copy.
     pub verified: bool,
+    /// It ended well, and there was no check to verify it with: somebody
+    /// has to look at it.
+    #[serde(default)]
+    pub unchecked: bool,
     pub state: String,
     pub summary: String,
     pub usage: Usage,
@@ -86,6 +93,11 @@ async fn attempt(
     secrets: &SecretEnv,
 ) -> Result<Outcome, String> {
     let native = matches!(backend, Backend::Native(_));
+    // Without its packages the checks of most projects cannot pass.
+    let mut lacks = None;
+    if let Some(repo) = &job.repo {
+        lacks = crate::integrate::outfit(repo, &job.workspace).await.err();
+    }
     let ws = Workspace::new(&job.workspace).map_err(|e| e.to_string())?;
     let toolbox = Toolbox::new(ws, ToolLimits::default()).denying(&job.deny_commands);
     std::fs::create_dir_all(&job.state_dir).map_err(|e| e.to_string())?;
@@ -138,7 +150,8 @@ async fn attempt(
         .await
         .map_err(|e| e.to_string())?;
     let verified = r.state == TaskState::Verified;
-    let failure = (!verified).then(|| {
+    let unchecked = job.item.checks.is_empty() && r.state == TaskState::CompletedWithLimitations;
+    let failure = (!verified && !unchecked).then(|| {
         let mut why = format!(
             "ended {}: {} of {} checks passed",
             r.state, r.gate.passed, r.gate.mandatory
@@ -147,10 +160,15 @@ async fn attempt(
             why.push_str("; ");
             why.push_str(b);
         }
+        if let Some(l) = &lacks {
+            why.push_str("; its copy is not complete: ");
+            why.push_str(l);
+        }
         why
     });
     Ok(Outcome {
         verified,
+        unchecked,
         state: r.state.to_string(),
         summary: r.summary,
         usage: r.usage,

@@ -437,6 +437,7 @@ pub async fn serve(
             item: start.item,
             worker: start.worker,
             workspace: copy.clone(),
+            repo: None,
             state_dir: scratch.0.join("state"),
             bus: Arc::new(FarTools {
                 line: line.clone(),
@@ -456,7 +457,7 @@ pub async fn serve(
         };
         let outcome = exec.run(job, line.gone.clone()).await;
         let (mut version, sent) = (None, start.version);
-        if outcome.verified {
+        if outcome.verified || outcome.unchecked {
             let (vcs, new, v) = blocking(move || {
                 let had: HashSet<ObjectId> = needs(&vcs, &sent)?.into_iter().collect();
                 let v = checkpoint(&vcs, &copy, CheckpointKind::Verified)?;
@@ -687,7 +688,7 @@ pub async fn drive(
             Frame::Message(FromWorker::Done { outcome, version }) => break (outcome, version),
         }
     };
-    if outcome.verified {
+    if outcome.verified || outcome.unchecked {
         let Some(v) = version else {
             return Err(Failed::Lost("it did not send its files back".into()));
         };
@@ -1204,6 +1205,7 @@ mod tests {
             item,
             worker: "t1-w1".into(),
             workspace: copy.clone(),
+            repo: None,
             state_dir: s.state.join("w"),
             bus: Arc::new(NoTools),
             max_calls: 2,
@@ -1307,6 +1309,7 @@ mod tests {
             item: s.board.item("t1").await.expect("item").expect("t1"),
             worker: "t1-w1".into(),
             workspace: s.repo.clone(),
+            repo: None,
             state_dir: s.state.join("w"),
             bus: Arc::new(NoTools),
             max_calls: 4,

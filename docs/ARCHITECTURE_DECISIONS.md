@@ -1088,3 +1088,17 @@ Format: context → decision → consequences. Status `accepted` unless noted. D
   - **What a page tells of its state goes with the user's next message,** once, and marked as coming from the page.
   - **Tools for the page only are kept from the agent.**
 - **Consequences:** Servers that an agent has in its own settings go past the bridge, and show nothing. Terminals show no pages.
+
+## ADR-101 An agent CLI can plan, and the Orchestrator talks with its user
+
+- **Date:** 2026-12-27. **Context:** the Orchestrator and RSI needed a model with an API key to plan, while ADR-099 let people who have only a plan of Claude Code or Codex do the work. Used for a day, the Orchestrator also forgot its conversation at each start, gave up at the first failed call, stood still while it thought, and could not take work back.
+- **Decision:**
+  - **An agent stands in for a model.** It is asked in the mode Director uses for reviews, in which it can read and nothing else, and answers with one JSON object: what it says, and which of the planner's tools it calls. The tools are run by Director, with the limits they have for a model. Only agents that have such a mode can plan: Claude Code and Codex.
+  - **An answer that cannot be read is asked for once more.** Words without an object are an answer too.
+  - **A copy gets what the project needs to run.** Ignored files the user's workspace file names are copied, and installed packages (`node_modules`, `vendor`, `.venv`) are linked, not copied. What is in a linked folder is never taken for a change by the worker.
+  - **Work without a check waits for the user.** Where the user allowed no command, the Orchestrator may plan work all the same, and nobody but the user brings it in.
+  - **The conversation is kept.** It goes on after a restart. When it grows too long, results that can be read again are left out first.
+  - **A question ends the turn.** The Orchestrator is not called again before the answer, since it could only guess.
+  - **A failed call is tried again,** three times and with growing waits, when trying again can help. Workers go on meanwhile, as they do while it thinks.
+  - **The user can send work back,** also work that waits for approval or was dropped, with a word about it. The next attempt is shown the words and what was changed before.
+- **Consequences:** An agent that plans can read what its program may read, which can be more than the project. Its tokens are not counted against the Orchestrator's budget, only its calls are. A worker that writes into a linked package folder writes into the project's own. Tested with a stand-in for the agent, from the first word to the finished project; no real agent was asked.

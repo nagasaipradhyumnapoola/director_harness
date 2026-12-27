@@ -566,6 +566,84 @@ async fn run_all(commands: &[String], dir: &Path, vars: &[(String, String)]) -> 
     out
 }
 
+/// What a copy of the project was given beside the files Director keeps.
+#[derive(Debug, Default)]
+pub struct Outfit {
+    /// Folders that are the project's own, linked. They are no part of what
+    /// is done in the copy.
+    pub shared: Vec<String>,
+    /// The setup commands, when the user trusts them.
+    pub setup: Vec<Ran>,
+}
+
+/// Folders of installed packages next to the file that asks for them, and
+/// a Python environment: ignored by git, too large to copy, and without
+/// them no check of such a project passes.
+fn packages(repo: &Path) -> Vec<String> {
+    const MOST: usize = 40;
+    let Ok(ws) = Workspace::new(repo) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for f in director_tools::scoped_files(&ws) {
+        let (dir, name) = f.rel.rsplit_once('/').unwrap_or(("", f.rel.as_str()));
+        let folder = match name {
+            "package.json" => "node_modules",
+            "composer.json" => "vendor",
+            _ => continue,
+        };
+        let rel = if dir.is_empty() {
+            folder.to_owned()
+        } else {
+            format!("{dir}/{folder}")
+        };
+        if repo.join(&rel).is_dir() && out.len() < MOST {
+            out.push(rel);
+        }
+    }
+    for v in [".venv", "venv"] {
+        if repo.join(v).join("pyvenv.cfg").is_file() {
+            out.push(v.to_owned());
+        }
+    }
+    out
+}
+
+/// Gives `path`, a copy of the files of `repo`, what a workspace gets: the
+/// ignored files and shared folders the workspace file names, and its setup
+/// commands once the user trusts them. Installed packages are shared
+/// whether it names them or not.
+pub async fn outfit(home: Option<&Path>, repo: &Path, path: &Path) -> Result<Outfit, String> {
+    let (c, text) = load(repo)?;
+    let mut out = Outfit::default();
+    // A project without git has no list of ignored files.
+    let more = matching(repo, &c.patterns).await.unwrap_or_default();
+    for item in c.copy.iter().chain(&more) {
+        let Ok((src, rel)) = inside(repo, item) else {
+            continue;
+        };
+        let dst = path.join(&rel);
+        if src.exists() && std::fs::symlink_metadata(&dst).is_err() {
+            copy_all(&src, &dst).map_err(|e| format!("copying {rel}: {e}"))?;
+        }
+    }
+    let found = packages(repo);
+    for item in c.share.iter().chain(&found) {
+        let Ok((src, rel)) = inside(repo, item) else {
+            continue;
+        };
+        let dst = path.join(&rel);
+        if src.is_dir() && std::fs::symlink_metadata(&dst).is_err() {
+            link_dir(&src, &dst).map_err(|e| format!("sharing {rel}: {e}"))?;
+            out.shared.push(rel);
+        }
+    }
+    if !c.setup.is_empty() && home.is_some_and(|h| trusted(h, repo, &text)) {
+        out.setup = run_all(&c.setup, path, &told(repo, path, "worker")).await;
+    }
+    Ok(out)
+}
+
 /// A new workspace `name`, on a new branch from `from` (the checkout's
 /// current commit by default).
 pub async fn create(
@@ -839,6 +917,30 @@ pub(crate) async fn remove_one(
 #[allow(clippy::unwrap_used)]
 pub(crate) mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_copy_has_the_packages_and_loses_only_the_link() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let (repo, copy) = (tmp.path().join("repo"), tmp.path().join("copy"));
+        for d in ["node_modules/pkg", "web/node_modules/two", "docs"] {
+            std::fs::create_dir_all(repo.join(d)).expect("dir");
+        }
+        std::fs::create_dir_all(copy.join("web")).expect("dir");
+        for f in ["package.json", "web/package.json", "docs/package.json"] {
+            std::fs::write(repo.join(f), "{}").expect("write");
+        }
+        std::fs::write(repo.join(".gitignore"), "node_modules/\n").expect("write");
+        std::fs::write(repo.join("node_modules/pkg/index.js"), "x").expect("write");
+        let o = match outfit(None, &repo, &copy).await {
+            // See `link_dir`: what runs this does not allow links.
+            Err(e) if e.contains("Start Director by itself") => return,
+            o => o.expect("outfit"),
+        };
+        assert_eq!(o.shared, ["node_modules", "web/node_modules"]);
+        assert!(copy.join("node_modules/pkg/index.js").is_file());
+        std::fs::remove_dir_all(&copy).expect("remove");
+        assert!(repo.join("node_modules/pkg/index.js").is_file(), "kept");
+    }
 
     #[test]
     fn terminals_and_what_is_said_of_an_issue_wait_for_trust() {

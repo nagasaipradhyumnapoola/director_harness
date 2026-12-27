@@ -10,7 +10,8 @@ pub struct Settings {
     pub enabled: bool,
     /// Paused: running workers finish, nothing new starts.
     pub paused: bool,
-    /// The Orchestrator's model, as `preset/model`.
+    /// Who plans: a model as `preset/model`, or an agent CLI that can be
+    /// kept from writing, as `agent/claude` (ADR-101).
     pub model: Option<String>,
     /// Who does the work: a model as `preset/model`, or an agent CLI of
     /// this computer as `agent/codex:model@effort` (see [`crate::who`]).
@@ -28,7 +29,7 @@ pub struct Settings {
     pub machines: Vec<String>,
     /// Whether this computer runs workers too.
     pub work_here: bool,
-    /// Work items in all, subagents' included.
+    /// Work items for one goal, subagents' included.
     pub max_items: u32,
     /// How deep subagents may delegate: 0 lets only the Orchestrator
     /// create work.
@@ -73,7 +74,7 @@ impl Default for Settings {
             worker_model: None,
             other_workers: Vec::new(),
             base_url: None,
-            max_workers: 2,
+            max_workers: 4,
             machines: Vec::new(),
             work_here: true,
             max_items: 20,
@@ -81,10 +82,10 @@ impl Default for Settings {
             max_attempts: 2,
             worker_minutes: 30,
             worker_max_calls: 40,
-            max_tokens: 400_000,
+            max_tokens: 1_500_000,
             max_output_tokens: 4_096,
             max_turns: 12,
-            max_invocations: 30,
+            max_invocations: 60,
             max_messages_per_worker: 20,
             integration_checks: Vec::new(),
             allowed_checks: Vec::new(),
@@ -117,12 +118,8 @@ impl Settings {
         if self.max_turns == 0 || self.max_invocations == 0 || self.worker_max_calls == 0 {
             return Err("turn, invocation and call limits must be at least 1".into());
         }
-        if self
-            .model
-            .as_deref()
-            .is_some_and(|m| m.starts_with("agent/"))
-        {
-            return Err("an agent can be a worker, but a model must plan".into());
+        if let Some(m) = &self.model {
+            crate::who::check_planner(m)?;
         }
         for w in self.worker_model.iter().chain(&self.other_workers) {
             crate::Who::parse(w)?;
@@ -194,7 +191,8 @@ mod tests {
             f(&mut s);
             s.validate()
         };
-        with(&|s| s.model = Some("agent/codex".into())).expect_err("an agent cannot plan");
+        with(&|s| s.model = Some("agent/codex:gpt-5@high".into())).expect("it reads only");
+        with(&|s| s.model = Some("agent/gemini".into())).expect_err("it could write");
         with(&|s| s.other_workers = vec!["agent/nobody".into()]).expect_err("unknown");
         with(&|s| s.other_workers = vec!["agent/codex".into(); 9]).expect_err("too many");
     }

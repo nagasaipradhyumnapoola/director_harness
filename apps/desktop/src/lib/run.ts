@@ -29,6 +29,39 @@ const STATES: Record<string, string> = {
   AWAITING_APPROVAL: "Waiting for your approval",
 };
 
+/** One line an agent program printed: words, or JSON in the way of Claude
+ *  Code or Codex, of which only what it says and does is of interest. */
+function agentLine(line: string): [RunLine["kind"], string][] {
+  if (!line.startsWith("{")) return [["said", line]];
+  let v: Record<string, unknown>;
+  try {
+    v = obj(JSON.parse(line));
+  } catch {
+    // Cut, as a line with a whole file in it is.
+    const name = /"type":"tool_use".*?"name":"([^"]+)"/.exec(line)?.[1];
+    const path = /"(?:file_path|path)":"((?:[^"\\]|\\.)*)"/.exec(line)?.[1]?.replaceAll("\\\\", "\\");
+    return name ? [["did", `${name}${path ? ` ${path}` : ""}`]] : [];
+  }
+  if (v.type === "assistant") {
+    const all = obj(v.message).content;
+    return (Array.isArray(all) ? all.map(obj) : []).flatMap((c): [RunLine["kind"], string][] => {
+      if (c.type === "text") return [["said", str(c.text).trim()]];
+      if (c.type !== "tool_use") return [];
+      const a = obj(c.input);
+      const what = str(a.file_path) || str(a.path) || str(a.command) || str(a.pattern) || str(a.query) || str(a.description);
+      return [["did", `${str(c.name)}${what ? ` ${what}` : ""}`]];
+    });
+  }
+  if (v.type === "item.completed") {
+    const i = obj(v.item);
+    if (i.type === "agent_message") return [["said", str(i.text).trim()]];
+    if (i.type === "command_execution") return [["did", `Ran ${str(i.command)}`]];
+    if (i.type === "file_change" && Array.isArray(i.changes))
+      return [["did", `Changed ${i.changes.map((c) => str(obj(c).path)).join(", ")}`]];
+  }
+  return [];
+}
+
 /** A run as somebody follows it: what is only bookkeeping is left out. */
 export function runLines(events: DirectorEvent[]): RunLine[] {
   const out: RunLine[] = [];
@@ -42,7 +75,9 @@ export function runLines(events: DirectorEvent[]): RunLine[] {
         add(e, "said", str(d.text).trim());
         break;
       case "agent_output":
-        add(e, "said", str(d.line));
+        agentLine(str(d.line)).forEach(([kind, text], n) => {
+          if (text) out.push({ key: `${e.id || `${e.run_id}:${e.seq}`}:${n}`, kind, text });
+        });
         break;
       case "tool_requested": {
         const call = obj(d.call);

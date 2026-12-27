@@ -34,7 +34,8 @@ How to work:\n\
 - Read what you need (read_file, list_dir, search, board) before planning.\n\
 - plan_work creates work items. Each needs a title, a complete self-contained objective, and \
 checks that pass only when the item is done. Checks are chosen from the commands the user \
-allowed (listed with the goal), word for word: you cannot write new commands. \
+allowed (listed with the goal), word for word: you cannot write new commands. When the user \
+allowed none, leave checks out: the user then looks at each result before it is brought in. \
 Split independent work into separate items so workers can run in parallel; use depends_on when \
 one item needs another's result. Name in touches every file or folder an item will change: \
 items that share one take turns, and the rest run at the same time. So give each item files \
@@ -51,7 +52,10 @@ work has ended.\n\
 - When work fails, inspect it (inspect_work, read_worker_file), find the root cause, then \
 retry_work with concrete guidance, or cancel_work and plan a different approach.\n\
 - Answer workers' questions with message. Escalate decisions only the user can make with \
-escalate.\n\
+escalate, and only those: decide the rest yourself and say what you decided.\n\
+- The user reads what you say at the end of a turn. Keep it to a sentence or two in plain \
+words: what happens now, or what you need. The user may write at any time, also after you \
+finished; that is a part of the same conversation.\n\
 - When RSI, the improvement strategist, is on, it sends you recommendations (kind \
 recommendation): a candidate change it kept, with its measurements against the baseline and the \
 files it changed. You decide. Adopt one by planning a work item that makes that change (workers \
@@ -78,6 +82,89 @@ pub struct Turn {
     pub refused: Vec<String>,
     pub finished: Option<String>,
     pub stopped: Option<String>,
+    /// The model could not be asked, and why.
+    pub failed: Option<String>,
+    /// Asking again later may help.
+    pub again: bool,
+    /// Something was done before it failed.
+    pub did: bool,
+}
+
+/// What the conversation may hold, in characters. Each call sends all of
+/// it, so an orchestration of hours would otherwise pay for its first hour
+/// again and again, and then no longer fit the model.
+const ROOM: usize = 320_000;
+
+fn size(m: &Message) -> usize {
+    m.content
+        .iter()
+        .map(|b| match b {
+            Block::Text { text } => text.len(),
+            Block::ToolUse { input, .. } => input.to_string().len(),
+            Block::ToolResult { content, .. } => content.len(),
+        })
+        .sum()
+}
+
+/// Cuts the conversation when it is larger than `room`: first what tools
+/// answered long ago, which can be read again, then its oldest part. It is
+/// cut well below `room`, so that it does not change at every call.
+fn fit(conversation: &mut Vec<Message>, room: usize) {
+    let mut total: usize = conversation.iter().map(size).sum();
+    if total <= room {
+        return;
+    }
+    let aim = room / 2;
+    let old = conversation.len().saturating_sub(8);
+    for m in &mut conversation[..old] {
+        for b in &mut m.content {
+            if let Block::ToolResult { content, .. } = b
+                && content.len() > 300
+                && total > aim
+            {
+                let note = format!("({} characters left out; ask again for it)", content.len());
+                total = total + note.len() - content.len();
+                *content = note;
+            }
+        }
+    }
+    // A conversation starts with what somebody said, never with the answer
+    // to a call that is gone.
+    let starts = |m: &Message| {
+        m.role == Role::User && m.content.iter().any(|b| matches!(b, Block::Text { .. }))
+    };
+    let mut gone = 0;
+    let mut cut = 0;
+    for (i, m) in conversation.iter().enumerate().take(old) {
+        if total.saturating_sub(gone) <= aim {
+            break;
+        }
+        gone += size(m);
+        if conversation.get(i + 1).is_some_and(starts) {
+            cut = i + 1;
+        }
+    }
+    if cut > 0 {
+        conversation.drain(..cut);
+        if let Some(Block::Text { text }) =
+            conversation.first_mut().and_then(|m| m.content.first_mut())
+        {
+            *text = format!(
+                "(What was said before is left out. Call board for the work so far.)\n\n{text}"
+            );
+        }
+    }
+}
+
+/// Whether asking again later may help: the network or the provider, not a
+/// key or a name that is wrong.
+fn may_pass(e: &director_providers::ProviderError) -> bool {
+    use director_providers::ProviderError as E;
+    match e {
+        E::Http(_) | E::Agent(_) | E::Decode(_) => true,
+        E::Status { status, .. } => !matches!(status, 400..=407 | 422),
+        _ => false,
+    }
 }
 
 fn tool(name: &str, description: &str, props: Value, required: &[&str]) -> ToolSpec {
@@ -189,7 +276,7 @@ pub fn allowed_list(s: &Settings) -> String {
         .chain(&s.integration_checks)
         .collect();
     if all.is_empty() {
-        "none: ask the user to allow checks with `director orchestrate set --allow-check`".into()
+        "none. Leave checks out; the user looks at each result before it is brought in".into()
     } else {
         all.iter()
             .map(|c| format!("`{c}`"))
@@ -229,11 +316,23 @@ fn check_who(s: &Settings, who: &str) -> Result<(), String> {
 }
 
 async fn board_text(board: &Board) -> Result<String, String> {
-    let items = board.items().await.map_err(|e| e.to_string())?;
-    if items.is_empty() {
-        return Ok("no work items yet".into());
-    }
+    let since = board.goal_at().await.map_err(|e| e.to_string())?;
+    let (earlier, items): (Vec<_>, Vec<_>) = board
+        .items()
+        .await
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .partition(|i| i.is_earlier(since));
     let mut out = String::new();
+    if items.is_empty() {
+        out.push_str("no work items for this goal yet\n");
+    }
+    if !earlier.is_empty() {
+        out.push_str("from earlier goals:\n");
+        for i in earlier.iter().rev().take(20).rev() {
+            out.push_str(&format!("  {} [{}] {}\n", i.id, i.status, i.title));
+        }
+    }
     for i in &items {
         out.push_str(&format!(
             "{} [{}] {} (attempts {}, depends on: {}, touches: {})\n",
@@ -275,7 +374,7 @@ async fn board_text(board: &Board) -> Result<String, String> {
     Ok(out)
 }
 
-fn worker_dir(state_dir: &Path, worker: &str) -> PathBuf {
+pub(crate) fn worker_dir(state_dir: &Path, worker: &str) -> PathBuf {
     crate::dir(state_dir).join("work").join(worker)
 }
 
@@ -329,10 +428,10 @@ async fn inspect(env: &AgentEnv<'_>, id: &str) -> Result<String, String> {
         out.push_str("the worker's copy is gone\n");
         return Ok(out);
     };
-    let scan = env.vcs.capture(&ws).map_err(|e| e.to_string())?;
+    let now = crate::integrate::files_of(env.vcs, &ws, &copy)?;
     let base_id = env.vcs.resolve(base).map_err(|e| e.to_string())?;
     let before = env.vcs.files(&base_id).map_err(|e| e.to_string())?;
-    let changes = director_vcs::tree::changes(&before, &scan.files);
+    let changes = director_vcs::tree::changes(&before, &now);
     if changes.is_empty() {
         out.push_str("the worker changed no files\n");
         return Ok(out);
@@ -404,7 +503,10 @@ async fn plan(env: &AgentEnv<'_>, args: &Value) -> Result<String, String> {
         if let Some(w) = n.who.as_deref().map(str::trim).filter(|w| !w.is_empty()) {
             check_who(env.settings, w)?;
         }
-        if n.checks.is_empty() {
+        // Where the user allows no command, the user looks at the result.
+        let none =
+            env.settings.allowed_checks.is_empty() && env.settings.integration_checks.is_empty();
+        if n.checks.is_empty() && !none {
             return Err(format!(
                 "`{}` has no checks: give each item commands that pass only when it is done",
                 n.title
@@ -635,6 +737,7 @@ pub async fn invoke(
     let mut turn = Turn::default();
     conversation.push(Message::user_text(prompt));
     for n in 0.. {
+        fit(conversation, ROOM);
         if n >= env.settings.max_turns {
             turn.stopped = Some(format!("stopped after {} turns", env.settings.max_turns));
             break;
@@ -652,7 +755,11 @@ pub async fn invoke(
         let resp = match provider.complete(&req).await {
             Ok(r) => r,
             Err(e) => {
-                turn.stopped = Some(format!("model call failed: {e}"));
+                let why = format!("model call failed: {e}");
+                turn.again = may_pass(&e);
+                turn.did = n > 0;
+                turn.stopped = Some(why.clone());
+                turn.failed = Some(why);
                 break;
             }
         };
@@ -661,6 +768,26 @@ pub async fn invoke(
         if resp.tool_calls.is_empty() {
             turn.text = resp.text;
             break;
+        }
+        // What it says while it hands work out is for the user; what it
+        // says while it only looks is not worth their time, and what it
+        // says as it finishes is in the summary.
+        let does = |name: &str| {
+            !matches!(
+                name,
+                "read_file" | "list_dir" | "search" | "board" | "inspect_work" | "read_worker_file"
+            )
+        };
+        let text = resp.text.trim();
+        if !text.is_empty()
+            && resp.tool_calls.iter().any(|c| does(&c.name))
+            && !resp.tool_calls.iter().any(|c| c.name == "finish")
+        {
+            // The work itself matters more than the word about it.
+            let _ = env
+                .board
+                .send("orchestrator", "user", "said", text, None)
+                .await;
         }
         let mut results = Vec::new();
         for tc in &resp.tool_calls {
@@ -694,4 +821,56 @@ pub async fn invoke(
         });
     }
     turn
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_conversation_loses_what_can_be_read_again_first() {
+        let user = |t: &str| Message::user_text(t);
+        let answer = |n: usize| Message {
+            role: Role::User,
+            content: vec![Block::ToolResult {
+                id: n.to_string(),
+                name: "read_file".into(),
+                content: "x".repeat(1_000),
+                is_error: false,
+            }],
+        };
+        let asks = |n: usize| Message {
+            role: Role::Assistant,
+            content: vec![Block::ToolUse {
+                id: n.to_string(),
+                name: "read_file".into(),
+                input: json!({"path": "a"}),
+                meta: None,
+            }],
+        };
+        let mut talk = Vec::new();
+        for n in 0..20 {
+            talk.extend([user(&format!("event {n}")), asks(n), answer(n)]);
+        }
+        let mut same = talk.clone();
+        fit(&mut same, 100_000);
+        assert_eq!(same, talk, "it fits");
+
+        // Old answers go, what was said stays.
+        let mut some = talk.clone();
+        fit(&mut some, 15_000);
+        assert_eq!(some.len(), talk.len());
+        assert_eq!(some[0], talk[0]);
+        assert_eq!(some.last(), talk.last(), "the newest is whole");
+        assert!(some.iter().map(size).sum::<usize>() <= 7_500);
+
+        // Then the oldest part, and it still starts with what was said.
+        let mut few = talk.clone();
+        fit(&mut few, 3_000);
+        assert!(few.len() < talk.len());
+        let Block::Text { text } = &few[0].content[0] else {
+            panic!("starts with {:?}", few[0]);
+        };
+        assert!(text.contains("left out") && text.contains("event"));
+    }
 }

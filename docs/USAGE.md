@@ -206,13 +206,17 @@ director connect linear; director issues --on linear start ENG-12
 
 An optional project head that plans work, gives it to workers, supervises them and integrates what they verify. It never changes the project itself.
 
-- **It has no way to write.** Its tools read the project and manage work: plan, inspect, message, retry, cancel, escalate, finish. A request for any other tool is refused and logged as a policy violation. Checks of the work it plans must be commands you allowed, word for word.
+- **It has no way to write.** Its tools read the project and manage work: plan, inspect, message, retry, cancel, escalate, finish. A request for any other tool is refused and logged as a policy violation. Checks of the work it plans must be commands you allowed, word for word. If you allowed none, each piece of work waits for you to look at it.
 - **Workers work in copies.** Each work item runs as a Director run in its own copy of the project, taken from a version. Workers can message the Orchestrator and other items, and delegate a sub-item to a subagent, within limits on depth, items and messages.
-- **A model or an agent does the work.** `--worker agent/codex:gpt-5@high` has Codex do it, with its own login, on this computer; a name such as `anthropic/claude-sonnet-4-5` is a model. With `--other-worker` you name others the Orchestrator may choose for a piece of work, and nobody else gets one. You can give an item to anybody yourself with `plan --worker` and `retry --worker`. Whoever does it, it is done in a copy, checked and brought in the same way. A model has to plan.
+- **A model or an agent does the work.** `--worker agent/codex:gpt-5@high` has Codex do it, with its own login, on this computer; a name such as `anthropic/claude-sonnet-4-5` is a model. With `--other-worker` you name others the Orchestrator may choose for a piece of work, and nobody else gets one. You can give an item to anybody yourself with `plan --worker` and `retry --worker`. Whoever does it, it is done in a copy, checked and brought in the same way.
+- **A model or an agent plans.** `--model agent/claude` or `--model agent/codex` has that agent plan with its own login, so no API key is needed. It is started in its read-only mode. Agents without such a mode cannot plan.
+- **You talk with it.** When it needs something only you can say, it asks and stops; your answer goes on with the same goal. It remembers the conversation, also after a restart. A call that fails is tried again before it gives up, and workers go on meanwhile.
+- **Copies can run your checks.** A copy gets the files `.director/workspace.toml` and `.worktreeinclude` name, and the packages you have installed.
 - **Deterministic software schedules.** Dependencies, leases, replacing a failed or stalled worker, blocking work behind a failure, and recovering after a crash need no model. The Orchestrator's model is called only when judgement is needed: the goal, a failure, a conflict, a rejected merge, a question, your message.
 - **Nothing unverified reaches the project.** Verified work is merged with what the project became meanwhile, and its checks plus your integration checks run on the merged result first. Overlapping changes are a conflict and a failing check is a rejection; neither touches the project. Integrated work is a merge version by its worker. Integration can also wait for your approval.
 
 ```powershell
+director orchestrate enable --model agent/claude            # no key: Claude Code plans
 director orchestrate enable --model anthropic/claude-sonnet-4-5 --check "cargo test" --allow-check "cargo test -p api" --max-workers 3
 director orchestrate run --goal "Add rate limiting to the API"
 director orchestrate status
@@ -223,7 +227,7 @@ director orchestrate set --worker agent/codex --other-worker agent/claude:opus@h
 director orchestrate retry t3 --worker anthropic/claude-opus-4-1
 ```
 
-The desktop app's **Orchestrator** view shows the plan as a tree of items and workers, the messages between agents and the events. From it you can pause, approve, cancel, and message the Orchestrator.
+The desktop app's **Orchestrator** tile shows the conversation, the plan as a tree of items, and what each worker does right now. Click an item to see its worker's last steps and its changes, live. There you can approve it, send it back with a word about what should be different, or drop it. Set up for the first time, it proposes the test commands it finds in the project.
 
 ### RSI
 
@@ -235,6 +239,7 @@ An optional strategist that works towards one objective you give it, such as "re
 - **Nothing reaches the project on its own.** Without the Orchestrator you promote a candidate yourself, after Director measures it again merged with the project as it is now. With the Orchestrator on, RSI sends it recommendations with the evidence, and the Orchestrator decides.
 
 ```powershell
+director rsi set --objective "Make the parser faster" --model agent/claude   # or a model
 director rsi set --objective "Make the parser faster" --model anthropic/claude-sonnet-4-5 --protect benches/
 director rsi metric add speed --command "cargo bench -q parse" --number --pattern "time: (\d+)" --lower --primary --min-effect 2
 director rsi metric add tests --command "cargo test -q" --mandatory
@@ -253,7 +258,7 @@ director rsi strategy trial k-20261223-...
 director automations add nightly-rsi --schedule "0 2 * * *" --rsi
 ```
 
-RSI's tile in the desktop app shows the objective, the baseline, every candidate with its verdict, the strategy and what cycles learned. From it you can turn RSI on or off, start a cycle, apply a kept candidate and try a strategy.
+RSI's tile in the desktop app shows the objective, the baseline, every candidate with its verdict, the strategy and what cycles learned. Click a candidate to see what it measured before and after, and all it would change; apply it from there. You can also turn RSI on or off, start a cycle and try a strategy.
 
 ### Desktop app and local API
 

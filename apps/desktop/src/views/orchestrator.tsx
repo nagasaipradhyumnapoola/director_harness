@@ -1,18 +1,22 @@
-import { Check, CornerDownLeft, CornerDownRight, Pause, Play, Plus, Power, Settings2, X } from "lucide-react";
-import { useCallback, useState } from "react";
+import { ChevronDown, ChevronRight, CornerDownLeft, CornerDownRight, Pause, Play, Plus, Power, Settings2, Target, X } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Field, Lines, Shell, linesOf, useRequest } from "@/components/form";
 import { LiveDot, PixelGlyph } from "@/components/glyph";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { DropdownMenuItem } from "@/components/ui/menu";
 import { IconButton } from "@/components/ui/tip";
-import { HowFields } from "@/components/how";
-import { type Known, WhoField, remember, useKnown } from "@/components/who";
-import type { BoardEvent, Client, Launcher, OrchestratorBoard, WorkItem, WorkerRow } from "@/lib/api";
+import { WorkerField, firstThinker } from "@/components/worker";
+import { remember, useKnown } from "@/components/who";
+import type { BoardEvent, BoardMessage, DirectorEvent, Launcher, OrchestratorBoard, WorkItem, WorkerRow } from "@/lib/api";
 import { type Tone, ago, endOf, togglePlace, workLook, workTree } from "@/lib/format";
 import { same, usePoll } from "@/lib/hooks";
-import { workerLine, workerName, workerOf } from "@/lib/how";
+import { workerName } from "@/lib/how";
+import { runLines } from "@/lib/run";
+import { askedNow, byGoal, goalOpen, talkOf } from "@/lib/team";
+import { cn } from "@/lib/utils";
 import { type Frame, TileFrame, useFault, useGrid } from "@/views/tile";
+import { WorkDialog } from "@/views/work";
 
 /** The Orchestrator (spec §45, §50), one of the agents on the grid: it plans
  *  the goal, and its workers change isolated copies that Director
@@ -24,6 +28,10 @@ export function OrchestratorTile({ frame }: { frame: Frame }) {
   const [error, setError] = useState<string | null>(null);
   const [text, setText] = useState("");
   const [setting, setSetting] = useState(false);
+  /** The next words are another goal, although this one is not finished. */
+  const [fresh, setFresh] = useState(false);
+  const [looking, setLooking] = useState<string | null>(null);
+  const [old, setOld] = useState(false);
   const act = useRequest();
   const { agents } = useKnown(client);
   const fault = useFault("orchestrator");
@@ -45,7 +53,10 @@ export function OrchestratorTile({ frame }: { frame: Frame }) {
   const waiting = b?.items.filter((i) => i.status === "awaiting_approval").length ?? 0;
   const open = b?.items.some((i) => ["pending", "running", "awaiting_approval", "approved"].includes(i.status)) ?? false;
   const busy = !!b?.run || working > 0;
-  const look: { tone: Tone; verb: string } = waiting
+  const end = b && !busy && !b.finished ? endOf(b.events) : null;
+  const going = !!b && goalOpen(b);
+  const talk = b ? talkOf(b.messages) : [];
+  const look: { tone: Tone; verb: string } = waiting || (b && askedNow(b.messages)) || end
     ? { tone: "warning", verb: "Needs you" }
     : busy
       ? s?.paused
@@ -53,7 +64,7 @@ export function OrchestratorTile({ frame }: { frame: Frame }) {
         : { tone: "creating", verb: working ? `${working} working` : "Planning" }
       : { tone: "idle", verb: b?.finished ? "Finished" : "Idle" };
 
-  const end = b && !busy && !b.finished ? endOf(b.events) : null;
+  const { now, earlier } = byGoal(b?.items ?? [], b?.goal_at ?? null);
 
   const does = (f: () => Promise<unknown>) =>
     act.run(async () => {
@@ -64,14 +75,17 @@ export function OrchestratorTile({ frame }: { frame: Frame }) {
     does(async () => {
       await client.orchestratorStart(project.id, goal);
       setText("");
+      setFresh(false);
     });
   const send = () => {
     const t = text.trim();
     if (!t || act.busy) return;
-    if (busy) {
+    if (busy || (going && !fresh && s?.model)) {
       void does(async () => {
         await client.orchestratorSay(project.id, t);
         setText("");
+        // It stopped to ask: the answer wakes it, with all it knew.
+        if (!busy) await client.orchestratorStart(project.id);
       });
     } else if (s?.model) void start(t);
     // It needs a model first; the goal stays until there is one.
@@ -100,6 +114,11 @@ export function OrchestratorTile({ frame }: { frame: Frame }) {
           <DropdownMenuItem onSelect={() => setSetting(true)}>
             <Settings2 /> Settings
           </DropdownMenuItem>
+          {going && !busy && !fresh && (
+            <DropdownMenuItem onSelect={() => setFresh(true)}>
+              <Target /> New goal
+            </DropdownMenuItem>
+          )}
           {s?.enabled && (
             <DropdownMenuItem onSelect={() => void does(() => client.orchestratorControl(project.id, "disable"))}>
               <Power /> Turn off
@@ -122,24 +141,46 @@ export function OrchestratorTile({ frame }: { frame: Frame }) {
         )}
         <div className="flex min-h-0 flex-1">
           <div className="min-h-0 min-w-0 flex-1 overflow-y-auto p-1.5">
-            {end?.said && <div className="whitespace-pre-wrap p-2 text-[12px] leading-relaxed text-text-1">{end.said}</div>}
-            {b?.items.length === 0 && !end && (
+            {b?.items.length === 0 && talk.length === 0 && !end && (
               <div className="p-2 text-[12px] leading-relaxed text-text-3">
                 Give it a goal. It splits the work so that no two workers change the same files, and brings in what they
                 verified.
               </div>
             )}
             {b &&
-              workTree(b.items).map(({ item, depth }) => (
+              workTree(now).map(({ item, depth }) => (
+                <ItemRow
+                  key={item.id}
+                  item={item}
+                  depth={depth}
+                  workers={b.workers.filter((w) => w.item === item.id)}
+                  now={b.now?.[item.id]}
+                  agents={agents}
+                  onLook={() => setLooking(item.id)}
+                />
+              ))}
+            {b && earlier.length > 0 && (
+              <button
+                type="button"
+                aria-expanded={old}
+                onClick={() => setOld(!old)}
+                className="flex items-center gap-1 px-2 py-1.5 text-[11px] text-text-3 outline-none hover:text-text-1 focus-visible:text-text-1"
+              >
+                {old ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />}
+                Work of earlier goals
+                <span className="font-mono">{earlier.length}</span>
+              </button>
+            )}
+            {b &&
+              old &&
+              workTree(earlier).map(({ item, depth }) => (
                 <ItemRow
                   key={item.id}
                   item={item}
                   depth={depth}
                   workers={b.workers.filter((w) => w.item === item.id)}
                   agents={agents}
-                  busy={act.busy}
-                  onApprove={() => void does(() => client.workItem(project.id, item.id, "approve"))}
-                  onCancel={() => void does(() => client.workItem(project.id, item.id, "cancel"))}
+                  onLook={() => setLooking(item.id)}
                 />
               ))}
             {b && !busy && open && (
@@ -147,9 +188,11 @@ export function OrchestratorTile({ frame }: { frame: Frame }) {
                 <Play /> Go on with this work
               </Button>
             )}
+            <Talk all={talk} />
           </div>
           <aside className="hidden min-h-0 w-72 shrink-0 overflow-y-auto border-l border-line px-3 py-2 @2xl:block">
             {b?.messages
+              .filter((m) => !talk.includes(m))
               .slice(-30)
               .reverse()
               .map((m) => (
@@ -182,8 +225,8 @@ export function OrchestratorTile({ frame }: { frame: Frame }) {
             <Input
               value={text}
               onChange={(e) => setText(e.target.value)}
-              placeholder={busy ? "Tell it something" : "A goal for the team"}
-              aria-label={busy ? "Tell the Orchestrator" : "Goal for the Orchestrator"}
+              placeholder={busy ? "Tell it something" : going && !fresh ? "Answer it, or say what to do next" : "A goal for the team"}
+              aria-label={busy || (going && !fresh) ? "Tell the Orchestrator" : "Goal for the Orchestrator"}
             />
             <Button type="submit" size="icon" variant="ghost" aria-label="Send" disabled={!b || !text.trim() || act.busy}>
               <CornerDownLeft />
@@ -191,10 +234,24 @@ export function OrchestratorTile({ frame }: { frame: Frame }) {
           </div>
         </form>
       </div>
+      {looking && (
+        <WorkDialog
+          client={client}
+          project={project.id}
+          id={looking}
+          agents={agents}
+          onClose={() => setLooking(null)}
+          onDone={async (goOn) => {
+            // Nobody would bring it in or do it again otherwise.
+            if (goOn && !b?.run) await client.orchestratorStart(project.id);
+            await Promise.all([load(), g.refresh()]);
+          }}
+        />
+      )}
       {setting && b && (
         <SettingsDialog
           board={b}
-          goal={busy ? "" : text.trim()}
+          goal={busy || (going && !fresh) ? "" : text.trim()}
           onClose={() => setSetting(false)}
           onSaved={(goal) => {
             setSetting(false);
@@ -223,7 +280,8 @@ function SettingsDialog({
   const { client, project } = useGrid();
   const known = useKnown(client);
   const s = board.settings;
-  const [model, setModel] = useState(s.model ?? "");
+  const [chosen, setModel] = useState(s.model);
+  const model = chosen ?? firstThinker(known);
   const [worker, setWorker] = useState(s.worker_model ?? "");
   const [others, setOthers] = useState(s.other_workers);
   const [most, setMost] = useState(String(s.max_workers));
@@ -233,6 +291,21 @@ function SettingsDialog({
   const [places, setPlaces] = useState({ machines: s.machines, work_here: s.work_here });
   const [hosts, setHosts] = useState<string[]>([]);
   const { busy, error, run } = useRequest();
+  // Set up for the first time: what the project itself says it is tested
+  // with, for the user to keep or change.
+  const first = !s.model && !s.allowed_checks.length && !s.integration_checks.length;
+  useEffect(() => {
+    if (!first) return;
+    let gone = false;
+    client.foundChecks(project.id).then(
+      (c) => !gone && setAllowed((now) => now || c.join("\n")),
+      // It is only a proposal.
+      () => {},
+    );
+    return () => {
+      gone = true;
+    };
+  }, [client, project.id, first]);
   usePoll(
     useCallback(() => client.hosts().then((h) => setHosts(h.hosts.map((x) => x.name))), [client]),
     60_000,
@@ -264,17 +337,25 @@ function SettingsDialog({
           if (places.work_here !== s.work_here || places.machines.join() !== s.machines.join()) {
             await client.workerMachines(project.id, places.machines, places.work_here);
           }
-          remember(model);
+          if (!model.startsWith("agent/")) remember(model);
           onSaved(goal);
         })
       }
     >
-      <WhoField label="Model that plans" known={known} agents={false} value={model} onChange={setModel} />
+      <WorkerField
+        client={client}
+        known={known}
+        label="Who plans"
+        plans
+        value={model}
+        onChange={setModel}
+        hint="It only reads the project. An agent works with its own login, without a key."
+      />
       <WorkerField
         client={client}
         known={known}
         label="Who does the work"
-        none="The model that plans"
+        none="Who plans does the work too"
         value={worker}
         onChange={setWorker}
       />
@@ -343,7 +424,7 @@ function SettingsDialog({
         value={allowed}
         onChange={setAllowed}
         placeholder="npm test"
-        hint="One command a line. It cannot run others."
+        hint="One command a line. It cannot run others. Without any, you look at each result before it is brought in."
       />
       <label className="flex items-center gap-2 text-text-1">
         <input type="checkbox" checked={ask} onChange={(e) => setAsk(e.target.checked)} />
@@ -353,113 +434,91 @@ function SettingsDialog({
   );
 }
 
-/** A model or an agent of this computer, and how the agent works. */
-function WorkerField({
-  client,
-  known,
-  label,
-  value,
-  onChange,
-  none,
-  bare,
-}: {
-  client: Client;
-  known: Known;
-  label: string;
-  value: string;
-  onChange: (line: string) => void;
-  none?: string;
-  bare?: boolean;
-}) {
-  const { who, how } = workerOf(value);
-  // Only agents that work without somebody at their terminal.
-  const able = { ...known, agents: known.agents.filter((a) => a.runs) };
-  const agent = able.agents.find((a) => a.id === who);
-  return (
-    <div className="min-w-0 flex-1 space-y-1">
-      <WhoField
-        label={label}
-        bare={bare}
-        known={able}
-        value={who}
-        onChange={(w) => onChange(workerLine(w, {}))}
-        none={none}
-      />
-      {agent && (
-        <HowFields
-          client={client}
-          // What it may do is set for the agent, for all its work.
-          agent={{ ...agent, can: { ...agent.can, edits: false, full: false, accounts: [] } }}
-          how={how}
-          onChange={(h) => onChange(workerLine(who, h))}
-          watched={false}
-        />
-      )}
-    </div>
-  );
-}
-
 function ItemRow({
   item,
   depth,
   workers,
+  now,
   agents,
-  busy,
-  onApprove,
-  onCancel,
+  onLook,
 }: {
   item: WorkItem;
   depth: number;
   workers: WorkerRow[];
+  /** What its worker did last. */
+  now?: DirectorEvent[];
   agents: Launcher[];
-  busy: boolean;
-  onApprove: () => void;
-  onCancel: () => void;
+  onLook: () => void;
 }) {
   const look = workLook(item.status);
   const last = workers.at(-1);
-  const stops = ["pending", "running", "awaiting_approval"].includes(item.status);
   const touches = item.touches ?? [];
   const beside = item.beside ?? [];
+  const step = item.status === "running" ? runLines(now ?? []).at(-1) : undefined;
   return (
-    <div className="group rounded-[8px] px-2 py-1.5 hover:bg-surface-2" style={{ marginLeft: Math.min(depth, 4) * 12 }}>
-      <div className="flex items-center gap-2 text-[12px]">
+    <button
+      type="button"
+      onClick={onLook}
+      className="block w-full rounded-[8px] px-2 py-1.5 text-left outline-none hover:bg-surface-2 focus-visible:ring-2 focus-visible:ring-info/60"
+      // The indent shows whose part it is.
+      style={{ paddingLeft: 8 + Math.min(depth, 4) * 12 }}
+    >
+      <span className="flex items-center gap-2 text-[12px]">
         {depth > 0 && <CornerDownRight className="size-3 shrink-0 text-text-3" />}
         {item.status === "running" ? <PixelGlyph tone={look.tone} size={10} /> : <LiveDot tone={look.tone} />}
-        <span className="min-w-0 flex-1 truncate text-text-1" title={item.objective}>
-          {item.title}
+        <span className="min-w-0 flex-1 truncate text-text-1">{item.title}</span>
+        <span className={cn("shrink-0 text-[11px]", item.status === "awaiting_approval" ? "text-warning" : "text-text-3")}>
+          {look.label}
         </span>
-        <span className="shrink-0 text-[11px] text-text-3">{look.label}</span>
-        {item.status === "awaiting_approval" && (
-          <Button size="sm" variant="default" className="h-6" disabled={busy} onClick={onApprove}>
-            <Check /> Approve
-          </Button>
-        )}
-        {stops && (
-          <button
-            type="button"
-            aria-label={`Cancel ${item.title}`}
-            disabled={busy}
-            onClick={onCancel}
-            className="rounded-full p-0.5 text-text-3 opacity-0 outline-none hover:text-text-1 focus-visible:opacity-100 group-hover:opacity-100"
-          >
-            <X className="size-3" />
-          </button>
-        )}
-      </div>
-      <div className="truncate pl-3.5 text-[11px] text-text-3">
+      </span>
+      <span className="block truncate pl-3.5 text-[11px] text-text-3">
         {last?.who && `${workerName(last.who, agents)} · `}
         {last?.machine && `on ${last.machine} · `}
         {touches.length > 0 && <span className="font-mono">{touches.join(", ")}</span>}
         {item.redone > 0 && ` · done again${beside.length ? ` after ${beside.join(", ")} landed` : ""}`}
-      </div>
-      {item.note && item.status !== "integrated" && (
-        <div
-          className={`line-clamp-2 pl-3.5 text-[11px] ${look.tone === "danger" ? "text-danger" : look.tone === "warning" ? "text-warning" : "text-text-3"}`}
+      </span>
+      {step && <span className="block truncate pl-3.5 text-[11px] text-text-2">{step.text}</span>}
+      {item.note && !step && item.status !== "integrated" && (
+        <span
+          className={cn(
+            "line-clamp-2 pl-3.5 text-[11px]",
+            look.tone === "danger" ? "text-danger" : look.tone === "warning" ? "text-warning" : "text-text-3",
+          )}
         >
           {item.note}
-        </div>
+        </span>
       )}
+    </button>
+  );
+}
+
+/** What the user and the Orchestrator said, the newest at the end. */
+function Talk({ all }: { all: BoardMessage[] }) {
+  const end = useRef<HTMLDivElement>(null);
+  const last = all.at(-1)?.id;
+  useEffect(() => {
+    if (last !== undefined) end.current?.scrollIntoView({ block: "nearest" });
+  }, [last]);
+  if (!all.length) return null;
+  return (
+    <div role="log" aria-label="Conversation with the Orchestrator" className="mt-1.5 space-y-2 border-t border-line px-2 pt-2.5">
+      {all.slice(-40).map((m) => (
+        <div
+          key={m.id}
+          title={ago(m.at)}
+          className={cn(
+            "w-fit max-w-[92%] whitespace-pre-wrap break-words text-[12px] leading-relaxed",
+            m.from === "user"
+              ? "ml-auto rounded-[12px] bg-surface-3 px-2.5 py-1.5 text-text-1"
+              : m.kind === "escalation"
+                ? "text-warning"
+                : "text-text-1",
+          )}
+        >
+          {m.body}
+        </div>
+      ))}
+      <div ref={end} />
     </div>
   );
 }
@@ -471,6 +530,8 @@ function said(e: BoardEvent): string {
   switch (e.kind) {
     case "held":
       return `waits for ${text(d.until)}: both change ${text(d.path)}`;
+    case "model_failed":
+      return `${text(d.why)}${typeof d.again_in_seconds === "number" ? ", asked again soon" : ""}`;
     case "redone":
       return `done again, ${text(d.beside) || "other work"} landed first`;
     default:
@@ -479,7 +540,7 @@ function said(e: BoardEvent): string {
 }
 
 const BAD = ["policy_violation", "task_failed", "integration_rejected"];
-const LOOK = ["conflict", "escalation", "deadlock", "outside_change", "machine_failed"];
+const LOOK = ["model_failed", "conflict", "escalation", "deadlock", "outside_change", "machine_failed"];
 
 function EventLine({ e }: { e: BoardEvent }) {
   const tone: Tone = BAD.includes(e.kind)

@@ -3,6 +3,7 @@
 //! decides.
 
 pub mod advisor;
+pub mod agent_model;
 pub mod annotations;
 pub mod automations;
 pub mod bot_kit;

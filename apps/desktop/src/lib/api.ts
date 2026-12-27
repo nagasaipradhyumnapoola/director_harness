@@ -439,6 +439,8 @@ export type RsiCandidate = {
   verdict: RsiVerdict | null;
   started_at: string;
 };
+/** A candidate with all it would change, as git writes it. */
+export type CandidateLook = { candidate: RsiCandidate; before: RsiMeasurement[]; diff: string; cut: boolean };
 export type RsiStrategy = { id: string; text: string; since: string };
 export type RsiState = {
   config: RsiConfig | null;
@@ -536,6 +538,7 @@ export type OrchestratorSettings = {
 export type OrchestratorBoard = {
   settings: OrchestratorSettings;
   goal: string | null;
+  goal_at: string | null;
   finished: string | null;
   /** The run that carries it, when this Director started it. */
   run: string | null;
@@ -543,6 +546,17 @@ export type OrchestratorBoard = {
   workers: WorkerRow[];
   events: BoardEvent[];
   messages: BoardMessage[];
+  /** What the workers of this computer do now, by work item. */
+  now: Record<string, DirectorEvent[]>;
+};
+/** One work item with its attempts, changes and last steps. */
+export type WorkLook = {
+  item: WorkItem;
+  workers: WorkerRow[];
+  /** As git writes it. */
+  diff: string;
+  cut: boolean;
+  steps: DirectorEvent[];
 };
 
 /** Cloud, hosts and machines (spec Part X). */
@@ -878,6 +892,8 @@ export type Launcher = {
   installed: boolean;
   /** It can work without somebody at its terminal. */
   runs: boolean;
+  /** It can be kept from writing, so it can plan. */
+  plans: boolean;
   /** What it can be told, the accounts there are, and what is chosen now. */
   can: {
     model: boolean;
@@ -1668,6 +1684,8 @@ export class Client {
   rsiSetup = (project: string, b: RsiSetup) =>
     this.call<{ config: RsiConfig }>("POST", `/projects/${project}/rsi/setup`, b);
   rsiRun = (project: string) => this.call<RunInfo>("POST", `/projects/${project}/rsi/run`, {});
+  rsiCandidate = (project: string, candidate: string) =>
+    this.call<CandidateLook>("GET", `/projects/${project}/rsi/candidates/${encodeURIComponent(candidate)}`);
   rsiPromote = (project: string, candidate: string, accept_escalated: boolean) =>
     this.call<{ applied: string }>(
       "POST",
@@ -1701,6 +1719,17 @@ export class Client {
   ) => this.call<{ settings: OrchestratorSettings }>("POST", `/projects/${project}/orchestrator/settings`, b);
   orchestratorSay = (project: string, message: string) =>
     this.call<{ sent: boolean }>("POST", `/projects/${project}/orchestrator/say`, { message });
+  /** The commands that test the project, as its own files say. */
+  foundChecks = async (project: string) =>
+    (await this.call<{ checks: string[] }>("GET", `/projects/${project}/orchestrator/checks`)).checks;
+  workLook = (project: string, item: string) =>
+    this.call<WorkLook>("GET", `/projects/${project}/orchestrator/items/${encodeURIComponent(item)}`);
+  workRetry = (project: string, item: string, guidance: string) =>
+    this.call<{ item: string; status: WorkStatus }>(
+      "POST",
+      `/projects/${project}/orchestrator/items/${encodeURIComponent(item)}/retry`,
+      { guidance },
+    );
   workItem = (project: string, item: string, action: "approve" | "cancel") =>
     this.call<{ item: string; status: WorkStatus }>(
       "POST",

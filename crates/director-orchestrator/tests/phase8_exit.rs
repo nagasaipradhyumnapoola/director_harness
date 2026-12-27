@@ -596,8 +596,12 @@ async fn an_end_without_work_is_told_with_its_reason() {
         Arc::new(FnProvider::new(|_: &ModelRequest| say("Which shop?")));
     // It has no answers left from the start, so each call fails.
     let fails: Arc<dyn ModelProvider> = Arc::new(ScriptedProvider::new([]));
+    let idles: Arc<dyn ModelProvider> = Arc::new(FnProvider::new(|_: &ModelRequest| {
+        say("I will look at it.")
+    }));
     let cases = [
-        (talks, "planned nothing more", Some("Which shop?")),
+        (talks, "waits for your answer", Some("Which shop?")),
+        (idles, "planned nothing more", Some("I will look at it.")),
         (fails, "model call failed", None),
     ];
     for (n, (brain, why, said)) in cases.into_iter().enumerate() {

@@ -300,6 +300,17 @@ impl Journal {
             .collect()
     }
 
+    /// The last `limit` events, oldest first.
+    pub async fn latest(&self, limit: u32) -> Result<Vec<Event>, JournalError> {
+        let last: i64 = sqlx::query("SELECT COALESCE(MAX(rowid), 0) AS n FROM events")
+            .fetch_one(&self.pool)
+            .await?
+            .get("n");
+        let from = last.saturating_sub(i64::from(limit));
+        let found = self.events_since(from, limit).await?;
+        Ok(found.into_iter().map(|(_, e)| e).collect())
+    }
+
     /// The goal contract a task was created with.
     pub async fn task_goal(&self, task: TaskId) -> Result<Option<GoalContract>, JournalError> {
         let json: Option<String> = sqlx::query_scalar("SELECT goal_json FROM tasks WHERE id = ?")

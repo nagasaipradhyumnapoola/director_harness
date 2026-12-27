@@ -153,6 +153,13 @@ pub struct Item {
     pub updated_at: DateTime<Utc>,
 }
 
+impl Item {
+    /// Whether it ended as a part of a goal before the one given `since`.
+    pub fn is_earlier(&self, since: Option<DateTime<Utc>>) -> bool {
+        self.status.is_terminal() && since.is_some_and(|t| self.created_at < t)
+    }
+}
+
 /// What [`Board::add_items`] takes.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct NewItem {
@@ -200,7 +207,7 @@ pub struct Message {
     pub from: String,
     pub to: String,
     /// `question`, `answer`, `status`, `handoff`, `artifact`, `report`,
-    /// `direction` or `escalation`.
+    /// `direction`, `escalation` or `said` (its words to the user).
     pub kind: String,
     pub body: String,
     pub item: Option<String>,
@@ -383,7 +390,18 @@ impl Board {
     }
 
     pub async fn set_goal(&self, goal: &str) -> Result<()> {
+        self.set_meta("goal_at", &Utc::now().to_rfc3339()).await?;
         self.set_meta("goal", goal).await
+    }
+
+    /// When the goal was given. Work that ended before belongs to earlier
+    /// ones.
+    pub async fn goal_at(&self) -> Result<Option<DateTime<Utc>>> {
+        Ok(self
+            .meta("goal_at")
+            .await?
+            .and_then(|s| DateTime::parse_from_rfc3339(&s).ok())
+            .map(|t| t.with_timezone(&Utc)))
     }
 
     /// The last event the Orchestrator has been shown.
@@ -487,10 +505,11 @@ impl Board {
             return Err(OrchestratorError::Invalid("no work items given".into()));
         }
         let existing = self.items().await?;
-        if existing.len() + batch.len() > max_items as usize {
+        let since = self.goal_at().await?;
+        let count = existing.iter().filter(|i| !i.is_earlier(since)).count() + batch.len();
+        if count > max_items as usize {
             return Err(OrchestratorError::Invalid(format!(
-                "the plan would have {} work items; the limit is {max_items}",
-                existing.len() + batch.len()
+                "the plan would have {count} work items; the limit is {max_items}"
             )));
         }
         let touches = batch
@@ -815,8 +834,32 @@ impl Board {
             .await?;
         if moved {
             self.update(id, Some(guidance), None).await?;
+            self.unblock_after(id).await?;
         }
         Ok(moved)
+    }
+
+    /// What was blocked because `id` did not make it waits for it again.
+    /// Work that is blocked by something else too is blocked once more by
+    /// [`Self::block_dependents`].
+    pub async fn unblock_after(&self, id: &str) -> Result<()> {
+        let items = self.items().await?;
+        let mut after = vec![id.to_owned()];
+        let mut n = 0;
+        while let Some(at) = after.get(n).cloned() {
+            n += 1;
+            for i in &items {
+                if i.status == Status::Blocked
+                    && i.depends_on.contains(&at)
+                    && !after.contains(&i.id)
+                {
+                    self.transition(&i.id, &[Status::Blocked], Status::Pending, None)
+                        .await?;
+                    after.push(i.id.clone());
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Puts an item whose work met other work back in line, to be done
@@ -1001,6 +1044,17 @@ impl Board {
             .await?;
         tx.commit().await?;
         Ok(rows.iter().map(Self::message_from).collect())
+    }
+
+    /// Messages that were taken and then not used are unread again.
+    pub async fn put_back(&self, messages: &[Message]) -> Result<()> {
+        for m in messages {
+            sqlx::query("UPDATE messages SET read = 0 WHERE id = ?")
+                .bind(m.id)
+                .execute(&self.pool)
+                .await?;
+        }
+        Ok(())
     }
 
     /// Whether `to` has unread messages.

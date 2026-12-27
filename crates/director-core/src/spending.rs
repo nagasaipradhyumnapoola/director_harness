@@ -235,7 +235,9 @@ impl<P: ModelProvider> ModelProvider for Metered<P> {
             model_calls: 1,
             ..r.usage
         };
-        let cost_usd = cost(self.price, &used);
+        // Some agents say what a call cost.
+        let cost_usd =
+            cost(self.price, &used).or(Some(r.usage.cost_usd_estimate).filter(|c| *c > 0.0));
         if let Some(c) = cost_usd {
             r.usage.cost_usd_estimate = c;
         }

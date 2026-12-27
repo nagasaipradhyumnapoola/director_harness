@@ -17,6 +17,7 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/projects/{id}/rsi/control", post(control))
         .route("/projects/{id}/rsi/setup", post(setup))
         .route("/projects/{id}/rsi/run", post(run))
+        .route("/projects/{id}/rsi/candidates/{candidate}", get(look))
         .route(
             "/projects/{id}/rsi/candidates/{candidate}/promote",
             post(promote),
@@ -106,9 +107,7 @@ async fn setup(
     Json(b): Json<Setup>,
 ) -> ApiResult {
     let p = project(&s, &id)?;
-    if !runs::is_model(&b.model) {
-        return Err(ApiError::bad("a model is given as preset/model"));
-    }
+    runs::thinks(&b.model)?;
     if b.max_iterations == Some(0) || b.max_minutes == Some(0) {
         return Err(ApiError::bad("a limit must be more than 0"));
     }
@@ -247,6 +246,19 @@ pub(super) async fn start_cycle(s: &AppState, p: &Project) -> Result<RunInfo, Ap
 struct Promote {
     #[serde(default)]
     accept_escalated: bool,
+}
+
+/// A candidate with its changes and measures, to decide on it.
+async fn look(
+    State(s): State<AppState>,
+    UrlPath((id, candidate)): UrlPath<(String, String)>,
+) -> ApiResult {
+    let p = project(&s, &id)?;
+    let seen = cycle::look(&p.repo, &p.state_dir, &candidate)
+        .await
+        .map_err(rsi_error)?
+        .ok_or_else(|| ApiError::missing(format!("no candidate {candidate}")))?;
+    Ok(Json(json!(seen)))
 }
 
 async fn promote(

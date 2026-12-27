@@ -72,6 +72,22 @@ impl Who {
     }
 }
 
+/// Whether `text` can plan: a model, or an agent with a mode in which it
+/// can only read.
+pub fn check_planner(text: &str) -> Result<(), String> {
+    match Who::parse(text)? {
+        Who::Model(_) => Ok(()),
+        Who::Agent(a) => match director_agents::find(a.id) {
+            Some(s) if director_core::agent_model::can_think(s) => Ok(()),
+            _ => Err(format!(
+                "{} has no mode in which it can only read, so it cannot plan; Claude Code and \
+                 Codex can",
+                a.id
+            )),
+        },
+    }
+}
+
 /// Makes what does the work, from what the user has connected and
 /// installed.
 pub trait Hands: Send + Sync {

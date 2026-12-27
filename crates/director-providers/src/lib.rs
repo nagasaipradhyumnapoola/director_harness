@@ -41,6 +41,9 @@ pub enum ProviderError {
     Keychain(String),
     #[error("{0}")]
     Managed(String),
+    /// An agent that stands in for a model did not answer.
+    #[error("{0}")]
+    Agent(String),
     #[error("HTTP error: {0}")]
     Http(String),
     #[error("provider returned HTTP {status}: {body}")]

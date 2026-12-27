@@ -349,11 +349,8 @@ async fn settings(
     Json(c): Json<Change>,
 ) -> ApiResult {
     let p = project(&s, &id)?;
-    if c.model
-        .as_ref()
-        .is_some_and(|m| !m.is_empty() && !is_model(m))
-    {
-        return Err(ApiError::bad("a model is given as preset/model"));
+    if let Some(m) = c.model.as_deref().filter(|m| !m.is_empty()) {
+        thinks(m)?;
     }
     let board = board_of(&p, true)
         .await?
@@ -390,8 +387,12 @@ async fn settings(
     Ok(Json(json!({ "settings": st })))
 }
 
-pub(super) fn is_model(t: &str) -> bool {
-    t.contains('/') && advisor::valid_target(t)
+/// Whether `t` can plan for the Orchestrator and RSI.
+pub(super) fn thinks(t: &str) -> Result<(), ApiError> {
+    if !t.starts_with("agent/") && !(t.contains('/') && advisor::valid_target(t)) {
+        return Err(ApiError::bad("a model is given as preset/model"));
+    }
+    director_orchestrator::who::check_planner(t).map_err(ApiError::bad)
 }
 
 /// Without the empty lines of a text field.

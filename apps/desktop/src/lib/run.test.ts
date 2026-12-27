@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import type { DirectorEvent } from "./api";
 import { endLine, faultOf, runLines } from "./run";
 
@@ -42,4 +42,25 @@ it("says how it ended", () => {
 it("gives the last error a program told as why it ended", () => {
   expect(faultOf(["measuring", "error: first", "error: the store is busy "])).toBe("the store is busy");
   expect(faultOf(["all fine"])).toBeNull();
+});
+
+describe("what an agent program prints", () => {
+  const line = (l: unknown) => runLines([e(1, "agent_output", { line: typeof l === "string" ? l : JSON.stringify(l) })]).map((x) => x.text);
+  it("is what it says and does, in either way of writing it", () => {
+    expect(line("Thinking about it")).toEqual(["Thinking about it"]);
+    expect(
+      line({
+        type: "assistant",
+        message: { content: [{ type: "text", text: "First the page." }, { type: "tool_use", name: "Edit", input: { file_path: "a.ts" } }] },
+      }),
+    ).toEqual(["First the page.", "Edit a.ts"]);
+    expect(line({ type: "item.completed", item: { type: "command_execution", command: "npm test" } })).toEqual(["Ran npm test"]);
+    expect(line({ type: "item.completed", item: { type: "file_change", changes: [{ path: "b.ts" }] } })).toEqual(["Changed b.ts"]);
+  });
+  it("leaves out bookkeeping, and reads what was cut", () => {
+    expect(line({ type: "system", subtype: "init" })).toEqual([]);
+    expect(line('{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Write","input":{"file_path":"C:\\\\a.ts","content":"xx')).toEqual([
+      "Write C:\\a.ts",
+    ]);
+  });
 });

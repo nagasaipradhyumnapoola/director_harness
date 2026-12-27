@@ -3,14 +3,14 @@ import { useCallback, useState } from "react";
 import { Field, Lines, Segments, Shell, linesOf, useRequest } from "@/components/form";
 import { Button } from "@/components/ui/button";
 import { DropdownMenuItem } from "@/components/ui/menu";
-import { WhoField, remember, useKnown } from "@/components/who";
+import { WorkerField, firstThinker } from "@/components/worker";
+import { remember, useKnown } from "@/components/who";
 import type { RsiCandidate, RsiConfig, RsiState } from "@/lib/api";
 import { type Tone, ago } from "@/lib/format";
 import { same, usePoll } from "@/lib/hooks";
-import { candidateTone, verdictLine } from "@/lib/rsi";
+import { candidateTone, candidateWord, isKept, measured, verdictLine } from "@/lib/rsi";
+import { CandidateDialog } from "@/views/candidate";
 import { type Frame, TileFrame, useFault, useGrid } from "@/views/tile";
-
-const KEPT = ["preserved", "recommended", "escalated"];
 
 /** RSI (spec §47–50), one of the agents on the grid: it tries to better one
  *  measured thing. A kept candidate reaches the project only when applied
@@ -22,6 +22,7 @@ export function RsiTile({ frame }: { frame: Frame }) {
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [setting, setSetting] = useState(false);
+  const [looking, setLooking] = useState<string | null>(null);
   const act = useRequest();
   const fault = useFault("rsi");
 
@@ -49,7 +50,7 @@ export function RsiTile({ frame }: { frame: Frame }) {
   const now = g.runs.find((x) => x.what === "rsi" && x.status === "running");
   const ways = r?.candidates.filter((k) => k.kind === "strategy" && k.status === "proposed") ?? [];
   const tried = r?.candidates.filter((k) => k.kind !== "strategy") ?? [];
-  const wait = tried.filter((k) => KEPT.includes(k.status)).length;
+  const wait = tried.filter((k) => isKept(k.status)).length;
   const last = r?.cycles[0];
   const ended =
     !r?.running && last?.ended_at ? `Last cycle ended ${ago(last.ended_at)}: ${last.stop ?? "stopped"}` : null;
@@ -127,12 +128,11 @@ export function RsiTile({ frame }: { frame: Frame }) {
             <div className="flex flex-wrap gap-x-3 text-text-3">
               {c.metrics.map((m) => {
                 const found = r?.baseline?.measurements.find((x) => x.metric === m.name);
-                const v = found?.values.length ? found.values.reduce((a, x) => a + x, 0) / found.values.length : null;
                 return (
                   <span key={m.name} title={m.command}>
                     {m.name}{" "}
                     <span className="font-mono text-text-2">
-                      {v === null ? "not measured" : String(Math.round(v * 1000) / 1000)}
+                      {found?.values.length ? measured(found) : "not measured"}
                     </span>
                   </span>
                 );
@@ -154,17 +154,7 @@ export function RsiTile({ frame }: { frame: Frame }) {
               </div>
             )}
             {tried.map((k) => (
-              <CandidateRow
-                key={k.id}
-                k={k}
-                busy={act.busy}
-                onApply={(accept) =>
-                  does(
-                    () => client.rsiPromote(project.id, k.id, accept),
-                    (v) => `Applied: ${v.applied}`,
-                  )
-                }
-              />
+              <CandidateRow key={k.id} k={k} onLook={() => setLooking(k.id)} />
             ))}
             {ways.map((k) => (
               <div key={k.id} className="flex items-center gap-2 px-2 py-1.5">
@@ -210,6 +200,18 @@ export function RsiTile({ frame }: { frame: Frame }) {
           )}
         </div>
       </div>
+      {looking && (
+        <CandidateDialog
+          client={client}
+          project={project.id}
+          id={looking}
+          onClose={() => setLooking(null)}
+          onApplied={async (what) => {
+            setNote(`Applied: ${what}`);
+            await Promise.all([load(), g.refresh()]);
+          }}
+        />
+      )}
       {setting && (
         <SetupDialog
           config={c ?? null}
@@ -224,27 +226,23 @@ export function RsiTile({ frame }: { frame: Frame }) {
   );
 }
 
-function CandidateRow({ k, busy, onApply }: { k: RsiCandidate; busy: boolean; onApply: (accept: boolean) => void }) {
-  const escalated = k.verdict?.verdict === "escalate";
+function CandidateRow({ k, onLook }: { k: RsiCandidate; onLook: () => void }) {
   return (
-    <div className="flex items-start gap-2 rounded-[8px] px-2 py-1.5 hover:bg-surface-2">
+    <button
+      type="button"
+      onClick={onLook}
+      className="flex w-full items-start gap-2 rounded-[8px] px-2 py-1.5 text-left outline-none hover:bg-surface-2 focus-visible:ring-2 focus-visible:ring-info/60"
+    >
       <span className={`mt-1.5 size-1.5 shrink-0 rounded-full ${candidateTone(k.status)}`} aria-hidden />
-      <div className="min-w-0 flex-1">
-        <div className="truncate text-text-1" title={k.hypothesis}>
-          {k.hypothesis.split("\n")[0]}
-        </div>
-        <div className="truncate text-[11px] text-text-3">
-          {k.status}
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-text-1">{k.hypothesis.split("\n")[0]}</span>
+        <span className="block truncate text-[11px] text-text-3">
+          {candidateWord(k.status)}
           {k.verdict ? ` · ${verdictLine(k.verdict)}` : ""}
           {k.changed.length > 0 ? ` · ${k.changed.length} file${k.changed.length === 1 ? "" : "s"}` : ""}
-        </div>
-      </div>
-      {KEPT.includes(k.status) && (
-        <Button size="sm" className="h-6" disabled={busy} onClick={() => onApply(escalated)}>
-          {escalated ? "Accept and apply" : "Apply"}
-        </Button>
-      )}
-    </div>
+        </span>
+      </span>
+    </button>
   );
 }
 
@@ -262,7 +260,8 @@ function SetupDialog({
   const known = useKnown(client);
   const main = c?.metrics.find((m) => m.primary);
   const [objective, setObjective] = useState(c?.objective ?? "");
-  const [model, setModel] = useState(c?.model ?? "");
+  const [chosen, setModel] = useState(c?.model ?? null);
+  const model = chosen ?? firstThinker(known);
   const [measure, setMeasure] = useState(main?.command ?? "");
   const [how, setHow] = useState<"pass" | "higher" | "lower">(
     main ? (main.kind.type === "number" ? main.direction : "pass") : "higher",
@@ -301,7 +300,7 @@ function SetupDialog({
             max_iterations: count(tries),
             max_minutes: count(minutes),
           });
-          remember(model);
+          if (!model.startsWith("agent/")) remember(model);
           onSaved();
         })
       }
@@ -312,7 +311,15 @@ function SetupDialog({
         onChange={(e) => setObjective(e.target.value)}
         placeholder="Make the parser faster"
       />
-      <WhoField label="Model" known={known} agents={false} value={model} onChange={setModel} />
+      <WorkerField
+        client={client}
+        known={known}
+        label="Who thinks and tries"
+        plans
+        value={model}
+        onChange={setModel}
+        hint="It reads the project to find ideas, and tries them in copies. An agent works with its own login, without a key."
+      />
       <Field
         label="Command that measures it"
         value={measure}

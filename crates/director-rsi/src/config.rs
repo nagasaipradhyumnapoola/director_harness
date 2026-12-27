@@ -148,7 +148,8 @@ pub struct Config {
     pub repeats: u32,
     #[serde(default)]
     pub budget: Budget,
-    /// RSI's own model, `account@preset/model`; the project's otherwise.
+    /// RSI's own model, `account@preset/model`, or an agent CLI that can be
+    /// kept from writing while it thinks, as `agent/claude` (ADR-101).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     /// Whether research may read the web; the project alone otherwise.
@@ -197,6 +198,9 @@ impl Config {
         let bad = |s: String| Err(RsiError::Config(s));
         if self.objective.trim().is_empty() {
             return bad("the objective is empty".into());
+        }
+        if let Some(m) = &self.model {
+            director_orchestrator::who::check_planner(m).map_err(RsiError::Config)?;
         }
         match self.metrics.iter().filter(|m| m.primary).count() {
             1 => {}
@@ -273,6 +277,9 @@ impl Config {
             "protected": self.protected,
             "repeats": self.repeats,
             "on_break": self.on_break,
+            // What was measured without the project's installed packages is
+            // not compared with what has them.
+            "packages": true,
         });
         director_tools::sha256_bytes(v.to_string().as_bytes())
     }

@@ -17,6 +17,7 @@ pub mod bus;
 pub mod claims;
 pub mod guard;
 pub mod integrate;
+pub mod look;
 pub mod remote;
 pub mod settings;
 pub mod supervisor;

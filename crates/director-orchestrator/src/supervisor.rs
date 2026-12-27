@@ -16,13 +16,16 @@ use director_tools::{SecretEnv, Workspace};
 use director_vcs::{Checkpoint, CheckpointKind, ObjectId, Vcs};
 use serde::Serialize;
 use serde_json::json;
-use tokio::task::JoinSet;
+use tokio::{
+    sync::Notify,
+    task::{JoinHandle, JoinSet},
+};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
     OrchestratorError, Result,
-    agent::{self, AgentEnv},
-    board::{Board, Event, Item, Status},
+    agent::{self, AgentEnv, Turn},
+    board::{self, Board, Event, Item, Status},
     bus::WorkerBus,
     claims,
     integrate::{self, Integration},
@@ -67,6 +70,8 @@ struct Live {
     cancel: CancellationToken,
     abort: tokio::task::AbortHandle,
     deadline: chrono::DateTime<Utc>,
+    /// The event it started with. A redirect from before is not for it.
+    since: i64,
     /// Stopped by the supervisor: a timeout, redirect or cancellation.
     stopped: Option<&'static str>,
     stopped_at: Option<chrono::DateTime<Utc>>,
@@ -89,6 +94,64 @@ const REDO_MARK: &str = "[Other work landed first]";
 
 /// How long a stopped worker has to wind down before it is aborted.
 const GRACE: chrono::TimeDelta = chrono::TimeDelta::seconds(30);
+
+/// How often the model is asked again when it cannot be reached. The first
+/// wait is ten looks at the board, and each further one four times as long.
+const TRIES: u32 = 3;
+
+/// The Orchestrator at thought. Workers go on, end and are brought in
+/// meanwhile.
+struct Thinking {
+    task: JoinHandle<(Turn, Vec<Message>)>,
+    /// The last event it was told of.
+    last: Option<i64>,
+    inbox: Vec<board::Message>,
+}
+
+/// What an invocation needs, as its own: it runs beside the supervisor.
+struct Thought {
+    brain: Arc<dyn ModelProvider>,
+    board: Board,
+    repo: PathBuf,
+    state_dir: PathBuf,
+    settings: Settings,
+    conversation: Vec<Message>,
+    prompt: String,
+    tokens_left: u64,
+}
+
+impl Thought {
+    async fn think(mut self) -> (Turn, Vec<Message>) {
+        let vcs = match Vcs::open(&director_core::versions::vcs_dir(&self.state_dir)) {
+            Ok(v) => v,
+            Err(e) => {
+                let why = Some(format!("versions: {e}"));
+                let turn = Turn {
+                    stopped: why.clone(),
+                    failed: why,
+                    ..Turn::default()
+                };
+                return (turn, self.conversation);
+            }
+        };
+        let env = AgentEnv {
+            board: &self.board,
+            repo: &self.repo,
+            state_dir: &self.state_dir,
+            vcs: &vcs,
+            settings: &self.settings,
+        };
+        let turn = agent::invoke(
+            self.brain.as_ref(),
+            &mut self.conversation,
+            &self.prompt,
+            &env,
+            self.tokens_left,
+        )
+        .await;
+        (turn, self.conversation)
+    }
+}
 
 pub struct Supervisor {
     pub repo: PathBuf,
@@ -256,7 +319,8 @@ impl Supervisor {
                 Workspace::new(&copy).map_err(|e| OrchestratorError::Invalid(e.to_string()))?;
             vcs.materialize(&head, &ws)?;
             let item = self.board.item(&item.id).await?.unwrap_or(item);
-            self.board
+            let since = self
+                .board
                 .event(
                     "task_started",
                     Some(&item.id),
@@ -277,6 +341,7 @@ impl Supervisor {
                 item: item.clone(),
                 worker: worker.clone(),
                 workspace: copy,
+                repo: Some(self.repo.clone()),
                 state_dir: dir.join("state"),
                 bus,
                 max_calls: settings.worker_max_calls,
@@ -298,6 +363,7 @@ impl Supervisor {
                     cancel,
                     abort,
                     deadline: Utc::now() + lease,
+                    since,
                     stopped: None,
                     stopped_at: None,
                 },
@@ -379,7 +445,9 @@ impl Supervisor {
         }
         // Direction the user or the Orchestrator gave stays.
         let given = item.guidance.as_deref().unwrap_or_default();
-        let given = given.split(REDO_MARK).next().unwrap_or_default().trim();
+        let given = given.split(REDO_MARK).next().unwrap_or_default();
+        let given = given.split(crate::look::BACK_MARK).next();
+        let given = given.unwrap_or_default().trim();
         let guidance = if given.is_empty() {
             say
         } else {
@@ -656,6 +724,7 @@ impl Supervisor {
         let status = match (stopped, out.verified) {
             (Some(s), _) => s,
             (None, true) => "verified",
+            (None, false) if out.unchecked => "unchecked",
             (None, false) => "failed",
         };
         let summary = out
@@ -680,14 +749,20 @@ impl Supervisor {
                 .await?;
             return Ok(());
         }
-        if out.verified && stopped.is_none() {
-            if settings.require_approval {
+        if (out.verified || out.unchecked) && stopped.is_none() {
+            // What nothing checked never reaches the project unseen.
+            if settings.require_approval || out.unchecked {
+                let note = if out.unchecked {
+                    "done, but no check ran: look at the change"
+                } else {
+                    "verified; waiting for the user's approval"
+                };
                 self.board
                     .transition(
                         &item.id,
                         &[Status::Running],
                         Status::AwaitingApproval,
-                        Some("verified; waiting for the user's approval"),
+                        Some(note),
                     )
                     .await?;
                 self.board
@@ -784,6 +859,28 @@ impl Supervisor {
         out
     }
 
+    /// The conversation with the Orchestrator so far, also that of earlier
+    /// orchestrations: an answer to its question is one after a restart too.
+    fn talk(&self) -> PathBuf {
+        crate::dir(&self.state_dir).join("conversation.json")
+    }
+
+    fn recall(&self) -> Vec<Message> {
+        std::fs::read(self.talk())
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default()
+    }
+
+    fn remember(&self, conversation: &[Message]) -> Result<()> {
+        // Whole or not at all: it is read again after a crash.
+        let to = self.talk();
+        let new = to.with_extension("new");
+        std::fs::write(&new, serde_json::to_vec(conversation)?)?;
+        std::fs::rename(new, to)?;
+        Ok(())
+    }
+
     /// Runs the orchestration until the Orchestrator finishes it, the work
     /// on the board is done (without a model), the budget runs out,
     /// orchestration is disabled, or `cancel` fires. `goal`, when given,
@@ -811,7 +908,15 @@ impl Supervisor {
             orchestrator_usage: Usage::default(),
             worker_usage: Usage::default(),
         };
-        let mut conversation: Vec<Message> = Vec::new();
+        let mut conversation = self.recall();
+        let mut thinking: Option<Thinking> = None;
+        let thought = Arc::new(Notify::new());
+        // Why the model is asked no more, and how often it failed in a row.
+        let mut down: Option<String> = None;
+        let mut tries = 0u32;
+        let mut wait_until = Utc::now();
+        // It failed in the middle of a turn, which has to be gone on with.
+        let mut cut_short: Option<String> = None;
         let mut live: BTreeMap<String, Live> = BTreeMap::new();
         let mut set: JoinSet<(String, Outcome)> = JoinSet::new();
         let mut ids: BTreeMap<tokio::task::Id, String> = BTreeMap::new();
@@ -819,6 +924,8 @@ impl Supervisor {
         // Why its last call came to nothing, if it did.
         let mut fault: Option<String> = None;
         let mut idle_reported = false;
+        // It asked the user, and nothing can happen before the answer.
+        let mut asked = false;
         let mut deadlock_reported = false;
         loop {
             if cancel.is_cancelled() {
@@ -834,16 +941,16 @@ impl Supervisor {
             let events = self.board.events_since(cursor, 500).await?;
             // Cancellations, redirects and expired leases stop workers.
             let items = self.board.items().await?;
-            let redirected: Vec<&str> = events
-                .iter()
-                .filter(|e| e.kind == "redirect")
-                .filter_map(|e| e.item.as_deref())
-                .collect();
+            let redirected = |item: &str, since: i64| {
+                events.iter().any(|e| {
+                    e.kind == "redirect" && e.seq > since && e.item.as_deref() == Some(item)
+                })
+            };
             for (w, l) in &mut live {
                 let it = items.iter().find(|i| i.id == l.item);
                 if it.is_some_and(|i| i.status == Status::Cancelled) {
                     l.stop("cancelled");
-                } else if redirected.contains(&l.item.as_str()) {
+                } else if redirected(&l.item, l.since) {
                     l.stop("redirected");
                 } else if it.is_some_and(|i| i.worker.as_deref() == Some(w.as_str()))
                     && Utc::now() > l.deadline
@@ -878,46 +985,17 @@ impl Supervisor {
                 self.dispatch(&vcs, &settings, &mut live, &mut set, &mut ids, &mut held)
                     .await?;
             }
-            // Judgement, when an event needs it.
-            let events = self.board.events_since(cursor, 500).await?;
-            let inbox_waiting = self.board.has_unread("orchestrator").await?;
-            let needs =
-                inbox_waiting || events.iter().any(|e| JUDGEMENT.contains(&e.kind.as_str()));
-            if needs && let Some(brain) = &self.brain {
-                let spent =
-                    report.orchestrator_usage.tokens_in + report.orchestrator_usage.tokens_out;
-                if report.invocations >= settings.max_invocations || spent >= settings.max_tokens {
-                    self.board
-                        .event(
-                            "resource_exhausted",
-                            None,
-                            json!({"invocations": report.invocations, "tokens": spent}),
-                        )
-                        .await?;
-                    report.stopped = Some("the Orchestrator's budget is spent".into());
-                    break;
-                }
-                let inbox = self.board.take_inbox("orchestrator").await?;
-                let goal = self.board.goal().await?;
-                let prompt = Self::digest(goal.as_deref(), &settings, &events, &inbox);
-                if let Some(last) = events.last() {
-                    self.board.set_cursor(last.seq).await?;
-                }
-                let env = AgentEnv {
-                    board: &self.board,
-                    repo: &self.repo,
-                    state_dir: &self.state_dir,
-                    vcs: &vcs,
-                    settings: &settings,
-                };
-                let turn = agent::invoke(
-                    brain.as_ref(),
-                    &mut conversation,
-                    &prompt,
-                    &env,
-                    settings.max_tokens.saturating_sub(spent),
-                )
-                .await;
+            // What it thought of meanwhile.
+            if let Some(t) = thinking.take_if(|t| t.task.is_finished()) {
+                let (turn, talk) = t.task.await.unwrap_or_else(|e| {
+                    let why = Some(format!("the Orchestrator crashed: {e}"));
+                    let turn = Turn {
+                        stopped: why.clone(),
+                        failed: why,
+                        ..Turn::default()
+                    };
+                    (turn, conversation.clone())
+                });
                 report.invocations += 1;
                 report.orchestrator_usage.add(&turn.usage);
                 let _ = std::fs::write(
@@ -925,11 +1003,61 @@ impl Supervisor {
                     serde_json::to_vec_pretty(&json!({"invocation": report.invocations,
                         "text": turn.text, "refused": turn.refused, "stopped": turn.stopped}))?,
                 );
-                fault = turn.stopped;
-                if !turn.text.trim().is_empty() {
-                    report.said = Some(turn.text.trim().to_owned());
+                cut_short = None;
+                if turn.failed.is_none() || turn.did {
+                    conversation = talk;
+                    self.remember(&conversation)?;
+                    if let Some(last) = t.last {
+                        self.board.set_cursor(last).await?;
+                    }
+                } else {
+                    // It has not seen them.
+                    self.board.put_back(&t.inbox).await?;
                 }
-                if let Some(f) = turn.finished {
+                if let Some(why) = turn.failed {
+                    tries += 1;
+                    if !turn.again || tries > TRIES {
+                        self.board
+                            .event("model_failed", None, json!({"why": why}))
+                            .await?;
+                        down = Some(why);
+                        continue;
+                    }
+                    let wait = self.tick * 10 * 4u32.pow(tries - 1);
+                    self.board
+                        .event(
+                            "model_failed",
+                            None,
+                            json!({"why": why, "again_in_seconds": wait.as_secs()}),
+                        )
+                        .await?;
+                    wait_until = Utc::now()
+                        + chrono::TimeDelta::from_std(wait).unwrap_or(chrono::TimeDelta::zero());
+                    if turn.did {
+                        cut_short = Some(why);
+                    }
+                    continue;
+                }
+                tries = 0;
+                fault = turn.stopped;
+                let text = turn.text.trim();
+                asked = text.contains(['?', '？', '؟'])
+                    || self
+                        .board
+                        .events_since(t.last.unwrap_or(0), 500)
+                        .await?
+                        .iter()
+                        .any(|e| e.kind == "escalation");
+                if !text.is_empty() {
+                    report.said = Some(text.to_owned());
+                    self.board
+                        .send("orchestrator", "user", "said", text, None)
+                        .await?;
+                }
+                // What the user wrote while it finished is not lost.
+                if let Some(f) = turn.finished
+                    && !self.board.has_unread("orchestrator").await?
+                {
                     self.board.set_finished(Some(&f)).await?;
                     self.board
                         .event("finished", None, json!({"summary": f}))
@@ -938,25 +1066,100 @@ impl Supervisor {
                     break;
                 }
                 continue;
-            } else if (needs || events.len() >= 400)
+            }
+            // Judgement, when an event needs it.
+            let events = self.board.events_since(cursor, 500).await?;
+            let inbox_waiting = self.board.has_unread("orchestrator").await?;
+            let needs = inbox_waiting
+                || cut_short.is_some()
+                || events.iter().any(|e| JUDGEMENT.contains(&e.kind.as_str()));
+            let brain = self.brain.as_ref().filter(|_| down.is_none());
+            if let Some(brain) = brain
+                && needs
+                && thinking.is_none()
+                && Utc::now() >= wait_until
+            {
+                let spent =
+                    report.orchestrator_usage.tokens_in + report.orchestrator_usage.tokens_out;
+                // An agent works on its user's plan, which has limits of its
+                // own; what it reads again at each call is not a cost here.
+                let counted = !brain.model_ref().starts_with("agent/");
+                if report.invocations >= settings.max_invocations
+                    || (counted && spent >= settings.max_tokens)
+                {
+                    self.board
+                        .event(
+                            "resource_exhausted",
+                            None,
+                            json!({"invocations": report.invocations, "tokens": spent}),
+                        )
+                        .await?;
+                    // Work under way still ends and is brought in.
+                    down = Some("the Orchestrator's budget is spent".into());
+                    continue;
+                }
+                let inbox = self.board.take_inbox("orchestrator").await?;
+                let goal = self.board.goal().await?;
+                let mut prompt = Self::digest(goal.as_deref(), &settings, &events, &inbox);
+                if let Some(why) = &cut_short {
+                    prompt = format!("Your last turn was cut short ({why}). Go on.\n\n{prompt}");
+                }
+                let job = Thought {
+                    brain: brain.clone(),
+                    board: self.board.clone(),
+                    repo: self.repo.clone(),
+                    state_dir: self.state_dir.clone(),
+                    settings: settings.clone(),
+                    conversation: conversation.clone(),
+                    prompt,
+                    tokens_left: if counted {
+                        settings.max_tokens.saturating_sub(spent)
+                    } else {
+                        u64::MAX
+                    },
+                };
+                let done = thought.clone();
+                thinking = Some(Thinking {
+                    task: tokio::spawn(async move {
+                        let r = job.think().await;
+                        done.notify_one();
+                        r
+                    }),
+                    last: events.last().map(|e| e.seq),
+                    inbox,
+                });
+            } else if brain.is_none()
+                && down.is_none()
+                && (needs || events.len() >= 400)
                 && let Some(last) = events.last()
             {
-                // Seen, with no one to judge it, or too many to keep.
+                // Seen, with no one to judge it.
+                self.board.set_cursor(last.seq).await?;
+            } else if thinking.is_none()
+                && !needs
+                && events.len() >= 400
+                && let Some(last) = events.last()
+            {
+                // Too many to keep, and none of them needs it.
                 self.board.set_cursor(last.seq).await?;
             }
+            let judging = thinking.is_some() || (needs && brain.is_some());
+            let brainless = brain.is_none();
             let items = self.board.items().await?;
             let open = items.iter().any(|i| i.status == Status::Pending);
             if open || !live.is_empty() {
-                idle_reported = false;
+                (idle_reported, asked) = (false, false);
             }
-            if live.is_empty() {
+            if live.is_empty() && !judging {
                 let waiting_user = items.iter().any(|i| i.status == Status::AwaitingApproval);
                 let ready = !self.board.ready().await?.is_empty();
                 if settings.paused || waiting_user {
                     // The user is next: wait for them.
                 } else if open && !ready {
-                    if self.brain.is_none() {
-                        report.stopped = Some("deadlock: pending work can never start".into());
+                    if brainless {
+                        report.stopped = down
+                            .take()
+                            .or_else(|| Some("deadlock: pending work can never start".into()));
                         break;
                     }
                     if !deadlock_reported {
@@ -972,8 +1175,15 @@ impl Supervisor {
                         continue;
                     }
                 } else if !open {
-                    if self.brain.is_none() {
-                        report.stopped = Some("all work on the board has ended".into());
+                    if brainless {
+                        report.stopped = down
+                            .take()
+                            .or_else(|| Some("all work on the board has ended".into()));
+                        break;
+                    }
+                    if asked {
+                        // Calling it again would only make it guess.
+                        report.stopped = Some("the Orchestrator waits for your answer".into());
                         break;
                     }
                     if idle_reported {
@@ -1016,9 +1226,14 @@ impl Supervisor {
                     let stopped = live.remove(&w).and_then(|l| l.stopped);
                     self.finished_worker(&vcs, &settings, &w, stopped, out).await?;
                 }
+                () = thought.notified() => {}
                 () = tokio::time::sleep(self.tick) => {}
                 () = cancel.cancelled() => {}
             }
+        }
+        if let Some(t) = thinking {
+            t.task.abort();
+            self.board.put_back(&t.inbox).await?;
         }
         // Stopping leaves no worker running; their items go back to the
         // queue for the next orchestration.

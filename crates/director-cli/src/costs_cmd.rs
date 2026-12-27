@@ -5,6 +5,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
+    sync::Arc,
 };
 
 use anyhow::{Context, Result};
@@ -17,10 +18,12 @@ use director_cloud::{
 use director_contracts::Pricing;
 use director_core::{
     Journal,
+    agent_model::AgentModel,
     journal::RunCost,
     spending::{self, By, Metered, Prices},
 };
-use director_providers::HttpProvider;
+use director_orchestrator::Who;
+use director_providers::{HttpProvider, ModelProvider};
 use serde::Serialize;
 
 macro_rules! say {
@@ -366,6 +369,40 @@ pub fn metered(
 ) -> Result<Metered<HttpProvider>> {
     let p = HttpProvider::from_ref(model, base_url).with_context(|| format!("model {model}"))?;
     Ok(Metered::new(p, by, state, &prices()?))
+}
+
+/// What thinks for the Orchestrator and RSI: a model, or an agent CLI in
+/// its read-only mode, with its own login (ADR-101).
+pub fn thinker(
+    who: &str,
+    base_url: Option<&str>,
+    by: By,
+    repo: &Path,
+    state: &Path,
+) -> Result<Arc<dyn ModelProvider>> {
+    director_orchestrator::who::check_planner(who).map_err(anyhow::Error::msg)?;
+    let a = match Who::parse(who).map_err(anyhow::Error::msg)? {
+        Who::Model(m) => return Ok(Arc::new(metered(&m, base_url, by, state)?)),
+        Who::Agent(a) => a,
+    };
+    let (spec, exe, _) = crate::resolve_agent(a.id, crate::TransportArg::Headless)?;
+    let (mut model, mut effort, mut env) = (a.model, a.effort, Vec::new());
+    if let Some(h) = director_core::home::director_home() {
+        use director_agents::settings;
+        model = model.or(settings::model(&h, spec.id).map_err(anyhow::Error::msg)?);
+        effort = effort.or(settings::effort(&h, spec.id).map_err(anyhow::Error::msg)?);
+        env = settings::launch_env(&h, spec.id).map_err(anyhow::Error::msg)?;
+    }
+    let p = AgentModel {
+        spec,
+        exe,
+        model,
+        effort,
+        env,
+        repo: repo.to_path_buf(),
+        name: format!("agent/{}", spec.id),
+    };
+    Ok(Arc::new(Metered::new(p, by, state, &prices()?)))
 }
 
 /// `, about $0.12` for a known cost.

@@ -251,6 +251,26 @@ async fn independent_rsi_researches_experiments_and_evaluates_within_bounds() {
     assert_eq!(read(&repo.join("score.txt")), "10");
     assert_eq!(read(&repo.join("bench").join("limits.txt")), "strict");
 
+    // The user sees all that would change, of the whole line.
+    let seen = cycle::look(&repo, &state, &again.id)
+        .await
+        .expect("look")
+        .expect("there");
+    assert!(
+        seen.diff
+            .contains("diff --git a/score.txt b/score.txt\n--- a/score.txt"),
+        "{}",
+        seen.diff
+    );
+    assert!(
+        seen.diff.contains("\n-10") && seen.diff.contains("\n+25"),
+        "{}",
+        seen.diff
+    );
+    assert!(!seen.before.is_empty() && !seen.cut);
+    let none = cycle::look(&repo, &state, "k-none").await.expect("look");
+    assert!(none.is_none());
+
     // The user promotes the best line: the merged result is measured
     // again before anything is written.
     cycle::promote(&repo, &state, &cfg, &again.id, false)
@@ -258,6 +278,16 @@ async fn independent_rsi_researches_experiments_and_evaluates_within_bounds() {
         .expect("promote");
     assert_eq!(read(&repo.join("score.txt")), "25");
     assert!(repo.join("tests_ok").exists());
+    // What the project is worth now is known without measuring it again.
+    let a = Archive::open(&state).await.expect("archive");
+    let b = a.latest_baseline().await.expect("read").expect("baseline");
+    a.close().await;
+    assert!(
+        b.measurements
+            .iter()
+            .any(|m| m.values.first() == Some(&25.0)),
+        "{b:?}"
+    );
     // A rejected one cannot be promoted.
     let rejected = by("raise the score and break the tests").id;
     let e = cycle::promote(&repo, &state, &cfg, &rejected, true)

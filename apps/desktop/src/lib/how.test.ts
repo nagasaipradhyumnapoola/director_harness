@@ -34,7 +34,7 @@ describe("how an agent starts", () => {
       id,
       name: id,
       installed,
-      runs: true,
+      runs: true, plans: false,
       can: { ...can, accounts: ["work"] },
       chat: { ready: true, install: null },
     });

@@ -8,6 +8,59 @@ use std::{path::Path, time::Duration};
 use director_tools::{SecretEnv, Workspace, run_check};
 use director_vcs::{Checkpoint, CheckpointKind, ObjectId, Vcs};
 
+/// Where the shared folders of a copy are listed, next to it.
+const SHARED: &str = "shared.json";
+
+/// Gives `copy` the packages and ignored files the project works with (see
+/// [`director_core::worktrees::outfit`]).
+pub async fn outfit(repo: &Path, copy: &Path) -> Result<(), String> {
+    let o = equipped(repo, copy).await?;
+    if let Some(dir) = copy.parent().filter(|_| !o.shared.is_empty()) {
+        let list = serde_json::to_vec(&o.shared).map_err(|e| e.to_string())?;
+        std::fs::write(dir.join(SHARED), list).map_err(|e| e.to_string())?;
+    }
+    set_up(&o)
+}
+
+/// The same for files that are only tried: nothing is taken from there, so
+/// what is shared need not be known afterwards.
+pub async fn equip(repo: &Path, place: &Path) -> Result<(), String> {
+    set_up(&equipped(repo, place).await?)
+}
+
+async fn equipped(repo: &Path, at: &Path) -> Result<director_core::worktrees::Outfit, String> {
+    let home = director_core::home::director_home();
+    director_core::worktrees::outfit(home.as_deref(), repo, at).await
+}
+
+fn set_up(o: &director_core::worktrees::Outfit) -> Result<(), String> {
+    match o.setup.iter().find(|r| !r.ok) {
+        Some(r) => Err(format!("the setup command `{}` failed: {}", r.command, {
+            director_core::prompt::clip(r.output.trim(), 600)
+        })),
+        None => Ok(()),
+    }
+}
+
+/// The files of a worker's copy, without the folders shared with it: a link
+/// to them is not its work.
+pub fn files_of(vcs: &Vcs, copy: &Workspace, dir: &Path) -> Result<director_vcs::Flat, String> {
+    let mut files = vcs.capture(copy).map_err(|e| e.to_string())?.files;
+    let shared: Vec<String> = dir
+        .parent()
+        .and_then(|d| std::fs::read(d.join(SHARED)).ok())
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+    files.retain(|p, _| {
+        !shared.iter().any(|s| {
+            p == s
+                || p.strip_prefix(s.as_str())
+                    .is_some_and(|r| r.starts_with('/'))
+        })
+    });
+    Ok(files)
+}
+
 /// What integration did.
 #[derive(Debug, Clone)]
 pub enum Integration {
@@ -47,7 +100,7 @@ pub async fn integrate(
 ) -> Result<Integration, String> {
     let ws = Workspace::new(repo).map_err(|e| e.to_string())?;
     let worker_ws = Workspace::new(worker_dir).map_err(|e| e.to_string())?;
-    let theirs = vcs.capture(&worker_ws).map_err(|e| e.to_string())?.files;
+    let theirs = files_of(vcs, &worker_ws, worker_dir)?;
     let plan = vcs
         .plan_integration(&ws, base, &theirs, label)
         .map_err(|e| e.to_string())?;
@@ -67,6 +120,12 @@ pub async fn integrate(
     let staged = Workspace::new(staging).map_err(|e| e.to_string())?;
     vcs.materialize_files(&plan.result, &staged)
         .map_err(|e| e.to_string())?;
+    // What it lacks shows in the checks.
+    let lacks = if checks.is_empty() {
+        None
+    } else {
+        equip(repo, staging).await.err()
+    };
     let mut failed = Vec::new();
     for c in checks {
         let out = run_check(c, staged.root(), check_timeout, secrets)
@@ -80,6 +139,10 @@ pub async fn integrate(
                     .find(|i| t.is_char_boundary(*i))
                     .unwrap_or(t.len());
                 t[start..].to_owned()
+            };
+            let tail = match &lacks {
+                Some(l) => format!("{tail}\n(The merged copy is not complete: {l})"),
+                None => tail,
             };
             failed.push((c.clone(), tail));
         }

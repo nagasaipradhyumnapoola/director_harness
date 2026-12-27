@@ -65,6 +65,11 @@ harness = false
 name = "chat_for"
 harness = false
 
+# It stands in for the agent that plans and works.
+[[test]]
+name = "team_by_agents"
+harness = false
+
 [[test]]
 name = "server_views"
 harness = false

@@ -18,6 +18,7 @@ use chrono::Utc;
 use director_contracts::Usage;
 use director_core::context::HostTools;
 use director_orchestrator::board::{Board, Item, Status};
+use director_orchestrator::integrate;
 use director_orchestrator::worker::{Executor, Job};
 use director_tools::Workspace;
 use director_vcs::{Checkpoint, CheckpointKind, Flat, ObjectId, Vcs};
@@ -404,6 +405,7 @@ async fn experiment(s: &Shared<'_>, h: Hypothesis) -> Result<(String, Verdict), 
         item,
         worker: id.clone(),
         workspace: copy.clone(),
+        repo: Some(plan.repo.to_path_buf()),
         state_dir: dir.join("state"),
         bus: Arc::new(NoBus),
         max_calls: cfg.budget.worker_calls,
@@ -414,7 +416,7 @@ async fn experiment(s: &Shared<'_>, h: Hypothesis) -> Result<(String, Verdict), 
     let outcome = plan.executor.run(job, plan.cancel.child_token()).await;
     s.spent.lock().await.tokens += tokens(&outcome.usage);
 
-    let cand = s.vcs.capture(&ws)?.files;
+    let cand = integrate::files_of(s.vcs, &ws, &copy).map_err(RsiError::Other)?;
     let ch = director_vcs::tree::changes(&s.base.files, &cand);
     let changed: Vec<String> = ch
         .added
@@ -449,6 +451,7 @@ async fn experiment(s: &Shared<'_>, h: Hypothesis) -> Result<(String, Verdict), 
     let eval = scratch(plan.state_dir, &format!("eval-{id}"))?;
     let ews = Workspace::new(&eval).map_err(|e| RsiError::Other(e.to_string()))?;
     s.vcs.materialize_files(&cand, &ews)?;
+    crate::equip(plan.repo, &eval).await;
     let m = evaluate::measure(cfg, &eval).await;
     let _ = std::fs::remove_dir_all(&eval);
 
@@ -503,7 +506,9 @@ pub async fn run(plan: Plan<'_>) -> Result<Report, RsiError> {
     }
     let fp = cfg.fingerprint();
     let baseline = match archive.latest_baseline().await? {
-        Some(b) if b.fingerprint == fp => b,
+        // The user has worked since: improving what was there before would
+        // end in changes that no longer fit.
+        Some(b) if b.fingerprint == fp && crate::unchanged(plan.repo, &vcs, &b.version)? => b,
         _ => crate::take_baseline(plan.repo, plan.state_dir, cfg).await?,
     };
     let base_id = baseline
@@ -952,6 +957,7 @@ pub async fn promote(
     let eval = scratch(state_dir, &format!("promote-{candidate}"))?;
     let ews = Workspace::new(&eval).map_err(|e| RsiError::Other(e.to_string()))?;
     vcs.materialize_files(&plan.result, &ews)?;
+    crate::equip(repo, &eval).await;
     let m = evaluate::measure(cfg, &eval).await;
     let _ = std::fs::remove_dir_all(&eval);
     if let Some(broken) = cfg
@@ -973,6 +979,86 @@ pub async fn promote(
     cp.created_by = "rsi".into();
     let v = vcs.apply_integration(&ws, &plan, cp)?;
     archive.set_status(candidate, "promoted").await?;
+    // It was measured on just these files: that is what the project is worth
+    // now, and what the next cycle has to beat.
+    archive
+        .add_baseline(&v.to_string(), &cfg.fingerprint(), &m)
+        .await?;
     archive.close().await;
     Ok(v)
+}
+
+/// What the user sees of a candidate before it is applied.
+#[derive(Debug, Serialize)]
+pub struct CandidateLook {
+    pub candidate: crate::archive::Candidate,
+    /// What the project measured when it was tried.
+    pub before: Vec<Measurement>,
+    /// All it would change in the project, in git's form.
+    pub diff: String,
+    pub cut: bool,
+}
+
+pub async fn look(
+    repo: &Path,
+    state_dir: &Path,
+    id: &str,
+) -> Result<Option<CandidateLook>, RsiError> {
+    let archive = Archive::open(state_dir).await?;
+    let found = async {
+        let Some(c) = archive.candidate(id).await? else {
+            return Ok(None);
+        };
+        let cycles = archive.cycles().await?;
+        let before = match cycles.iter().find(|x| x.id == c.cycle) {
+            Some(x) => archive.baseline(&x.baseline).await?,
+            None => None,
+        };
+        // It is applied with those it was built on.
+        let line = archive.lineage(id).await?;
+        let root = line
+            .first()
+            .map_or(c.base_version.clone(), |r| r.base_version.clone());
+        Ok::<_, RsiError>(Some((c, before, root)))
+    }
+    .await;
+    archive.close().await;
+    let Some((candidate, before, root)) = found? else {
+        return Ok(None);
+    };
+    let (mut diff, mut cut) = (String::new(), false);
+    if candidate.kind == Kind::Project && files_path(state_dir, id).is_file() {
+        let vcs = crate::versions(repo, state_dir)?;
+        let files = load_files(state_dir, id)?;
+        let base = vcs.files(&vcs.resolve(&root)?)?;
+        let ch = director_vcs::tree::changes(&base, &files);
+        let some: Flat = files
+            .iter()
+            .filter(|(p, _)| ch.added.contains(p) || ch.modified.contains(p))
+            .map(|(p, f)| (p.clone(), f.clone()))
+            .collect();
+        // Two may look at the same time.
+        let nonce = Utc::now().timestamp_nanos_opt().unwrap_or_default();
+        let dir = scratch(state_dir, &format!("look-{id}-{nonce}"))?;
+        let text = (|| {
+            let ws = Workspace::new(&dir).map_err(|e| RsiError::Other(e.to_string()))?;
+            vcs.materialize_files(&some, &ws)?;
+            director_orchestrator::look::in_git_form(
+                &vcs,
+                &ws,
+                &root,
+                &files,
+                director_orchestrator::look::DIFF,
+            )
+            .map_err(|e| RsiError::Other(e.to_string()))
+        })();
+        let _ = std::fs::remove_dir_all(&dir);
+        (diff, cut) = text?;
+    }
+    Ok(Some(CandidateLook {
+        candidate,
+        before: before.map(|b| b.measurements).unwrap_or_default(),
+        diff,
+        cut,
+    }))
 }
