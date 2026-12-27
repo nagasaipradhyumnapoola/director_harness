@@ -136,6 +136,9 @@ How much of Octopus's scaffolding a run uses is a versioned profile, not a fixed
 - **Chat with an agent.** Under New agent, choose Chat or Terminal. In a chat it answers in a tile beside the others, with what it changes, what it asks and its plan. The model, the effort, plan mode and what it may do without asking are in the message box. Messages wait in a queue while it works, `/` has its commands and `@` your files.
 - **Several chats at once.** Ctrl Shift O opens one more, with the cursor in it; the `+` of an agent's tile does too and lets you choose which agent. Each is a tab in the same tile and works in a workspace of its own, so they do not get in each other's way. Drag a tab out to see two side by side.
 - **In a chat**: `/usage` shows what is left of the agent's limits. Messages that wait can be sent as one. Under Settings, choose whether Enter, Ctrl+Enter or Shift+Enter sends. "Open a copy in its terminal" (Claude Code and Codex) tries something else in the terminal while the chat stays as it is.
+- **Writing a message**: the up arrow shows what you said before. Ctrl S puts aside what you have typed; Ctrl S in an empty message, or `/stash`, shows what is put aside. `@` names files and other chats, `#` issues and pull requests of the repository. Any file can go along, dropped, pasted or chosen, and a text of more than 32 KB goes along as a file unless you paste it with Ctrl Shift V. Alt and the up arrow take back the last message that waits, to change it. These files are kept in `~/.octopus/dropped`, not in your project. Mark a passage of an answer and press Quote to reply to it.
+- **Reading a chat**: Ctrl F finds words in it. An answer can be read aloud where your computer has a voice of its own; nothing is sent anywhere for that. Settings has a choice of how much of an agent's steps is shown, down to only the last answer.
+- **Say it differently.** The pencil beside a message of yours goes back to before it, with its text in the message box. The agent is told only what was said until then. Files stay as they are, and the conversation as it was is among what was closed (Ctrl Shift T).
 - **Closed by mistake?** Ctrl Shift T opens again what was closed last: a chat with its conversation, an agent, or a shell, and its workspace when that went too. The last twelve of a project are kept.
 - **Chat or Terminal, one conversation.** The switch at the top of a tile takes the conversation to the agent's own terminal and back, as long as it is not at work.
 - **Claude Code, Codex, Aider, Amp and Crush chat as they are.** Octopus runs their own command once for each message, so they cannot ask in the middle of a step: Octopus asks before a message, and after it for what was refused. For Claude Code and Codex one more program, which New agent names, lets them ask while they work.
@@ -331,6 +334,7 @@ cd apps/desktop; npm ci; npm run tauri dev
 | `browser.openLinksAs` | `"tile"`, `"tab"` |
 | `browser.noteDetails` | `"few"`, `"all"` |
 | `chat.sendWith` | `"enter"`, `"ctrl"`, `"shift"` |
+| `chat.steps` | `"all"`, `"failed"`, `"none"`, `"answers"` |
 | `editor.autoSave`, `editor.formatOnSave`, `editor.wrapLines`, `editor.vim` | `false`, `true` |
 | `editor.markdownAsPage`, `editor.jsonSchemas` | `true`, `false` |
 | `keys.palette`, `keys.files`, `keys.new`, `keys.chat`, `keys.reopen`, `keys.big`, `keys.float`, `keys.inbox`, `keys.next`, `keys.dictate`, `keys.settings` | `"default"`, keys such as `"Ctrl Shift K"`, or `""` for none |
@@ -349,7 +353,7 @@ Six or seven agents can work on one project at once, and you never get a merge c
 - **A race** gives one task to several agents. Compare what they made and pick one: it lands, the others are put away.
 - **One task over several projects**: the agent gets a folder with a worktree of each, and its work lands in all of them or in none.
 - **Hand over** lets another agent go on where one stopped, with what was said so far.
-- **Running** lists the agents of all projects, here and on your other machines: who needs you, who works, who is done.
+- **Running** lists the agents of all projects, here and on your other machines: who needs you, who works, who is done. The clock on a card puts an agent off for an hour, until tomorrow or for a week; it comes back sooner when something is new.
 - **Windows**: put one agent, or the whole project, in a window of its own, for a second screen. An agent is in one window at a time, closing the window brings it back, and the windows open again where they were.
 - An agent can say where it is with `octopus note "tests pass, now the docs"`.
 - **What is new elsewhere** shows for a moment in the corner while you look at another agent, and as a notification while you are in another program. Ctrl Shift E goes to the agent that has waited longest for you, and pressed again to the next. An answer you saw in its chat is not news in the inbox.

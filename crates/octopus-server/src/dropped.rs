@@ -20,11 +20,38 @@ const KEPT: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const LONGEST_NAME: usize = 80;
 
 pub(super) fn routes() -> Router<AppState> {
-    Router::new().route(
-        "/projects/{id}/terminals/{terminal}/dropped",
-        // Counted as it arrives instead.
-        post(take).layer(DefaultBodyLimit::disable()),
-    )
+    Router::new()
+        .route(
+            "/projects/{id}/terminals/{terminal}/dropped",
+            // Counted as it arrives instead.
+            post(take).layer(DefaultBodyLimit::disable()),
+        )
+        .route(
+            "/projects/{id}/chats/{chat}/dropped",
+            post(take_for).layer(DefaultBodyLimit::disable()),
+        )
+}
+
+/// The same for a chat: the message names it by its path.
+async fn take_for(
+    State(s): State<AppState>,
+    UrlPath((id, chat)): UrlPath<(String, String)>,
+    Query(q): Query<Named>,
+    body: Body,
+) -> ApiResult {
+    super::chats::one(&s, &id, &chat)?;
+    let path = keep_for(&s, &chat, &q.name, body).await?;
+    Ok(Json(json!({ "path": path })))
+}
+
+/// Whether a file is one that was given to this chat.
+pub(super) fn is_of(s: &AppState, chat: &str, file: &str) -> bool {
+    let its = s.0.home.join("dropped").join(chat);
+    let real = |p: &Path| std::fs::canonicalize(p).ok();
+    match (real(&its), real(Path::new(file))) {
+        (Some(its), Some(f)) => f.is_file() && f.starts_with(its),
+        _ => false,
+    }
 }
 
 #[derive(Deserialize)]
@@ -92,7 +119,8 @@ fn named(name: &str) -> Result<String, ApiError> {
 async fn here(s: &AppState, whose: &str, name: &str, body: Body) -> Result<String, ApiError> {
     let root = s.0.home.join("dropped");
     std::fs::create_dir_all(&root).map_err(ApiError::internal)?;
-    let there: Vec<String> = s.0.terminals.list().into_iter().map(|t| t.id).collect();
+    let mut there: Vec<String> = s.0.terminals.list().into_iter().map(|t| t.id).collect();
+    there.extend(super::chats::heads(s).into_iter().map(|h| h.about.id));
     sweep(&root, &there);
     let to = format!("{whose}/{name}");
     files::store_here(&root, &to, false, None, body, files::MAX_THERE).await?;

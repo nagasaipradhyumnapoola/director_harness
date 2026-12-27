@@ -39,10 +39,35 @@ export function narrowed(all: AgentNow[], by: Narrow, pulls: Pulls = {}): AgentN
   });
 }
 
+/** What the user put off: when it comes back, if not before with news. */
+export type Off = Record<string, { until: number; at: string }>;
+const OFF_KEY = "octopus.running.off";
+export const idOf = (a: AgentNow) => `${a.kind}:${a.id}`;
+export function putOff(text: string | null = localStorage.getItem(OFF_KEY)): Off {
+  try {
+    const all = JSON.parse(text ?? "{}") as Off;
+    return Object.fromEntries(Object.entries(all).filter(([, x]) => typeof x?.until === "number" && typeof x.at === "string"));
+  } catch {
+    return {};
+  }
+}
+/** Without those whose time is over. */
+export const keepOff = (off: Off, now = Date.now()) =>
+  localStorage.setItem(OFF_KEY, JSON.stringify(Object.fromEntries(Object.entries(off).filter(([, x]) => x.until > now))));
+/** Something new of it, such as a question, brings it back at once. */
+export function isOff(a: AgentNow, off: Off, now = Date.now()): boolean {
+  const x = off[idOf(a)];
+  return !!x && x.until > now && a.at <= x.at;
+}
+/** Tomorrow at nine, where the user is. */
+export function tomorrow(now = new Date()): number {
+  return new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 9).getTime();
+}
+
 /** Who has waited longest for the user, after the one that is in front: so
  *  that the same key goes through all of them. */
-export function nextOf(all: AgentNow[], front: string | null): AgentNow | null {
-  const waits = all.filter((a) => a.state === "needs_you").sort((a, b) => a.at.localeCompare(b.at));
+export function nextOf(all: AgentNow[], front: string | null, off: Off = {}): AgentNow | null {
+  const waits = all.filter((a) => a.state === "needs_you" && !isOff(a, off)).sort((a, b) => a.at.localeCompare(b.at));
   const at = waits.findIndex((a) => tileOf(a) === front);
   return waits[(at + 1) % waits.length] ?? null;
 }

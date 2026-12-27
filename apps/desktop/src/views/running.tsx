@@ -1,12 +1,14 @@
-import { GitPullRequest, Monitor, Search, Server } from "lucide-react";
+import { AlarmClock, GitPullRequest, Monitor, Search, Server } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { LiveDot, PixelGlyph } from "@/components/glyph";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/menu";
+import { IconButton } from "@/components/ui/tip";
 import type { AgentNow, Client } from "@/lib/api";
 import { ago } from "@/lib/format";
 import { same, usePoll } from "@/lib/hooks";
-import { COLUMNS, NARROW, PULLS, type Narrow, type Pulls, narrowed, pullOf, stateVerb } from "@/lib/running";
+import { COLUMNS, NARROW, PULLS, type Narrow, type Pulls, idOf, isOff, keepOff, narrowed, pullOf, putOff, stateVerb, tomorrow } from "@/lib/running";
 import { cn } from "@/lib/utils";
 
 const pickLook =
@@ -34,6 +36,30 @@ function PullMark({ a, pulls }: { a: AgentNow; pulls: Pulls }) {
   ) : null;
 }
 
+const HOUR = 3_600_000;
+/** Leaves an agent out until later. */
+function PutOff({ onPick }: { onPick: (until: number) => void }) {
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <IconButton
+          label="Put it off"
+          className="absolute bottom-1.5 right-1.5 bg-surface-3 opacity-0 focus-visible:opacity-100 group-hover:opacity-100 data-[state=open]:opacity-100"
+        >
+          <AlarmClock />
+        </IconButton>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        <DropdownMenuLabel>It comes back sooner when something is new.</DropdownMenuLabel>
+        <DropdownMenuItem onSelect={() => onPick(Date.now() + HOUR)}>For an hour</DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => onPick(Date.now() + 3 * HOUR)}>For three hours</DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => onPick(tomorrow())}>Until tomorrow at nine</DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => onPick(Date.now() + 7 * 24 * HOUR)}>For a week</DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
 /** Every agent in every project, here and on the user's machines, by who
  *  needs the user (ADR-060). */
 export function RunningView({ client, onOpen }: { client: Client; onOpen: (a: AgentNow) => void }) {
@@ -43,6 +69,12 @@ export function RunningView({ client, onOpen }: { client: Client; onOpen: (a: Ag
   useEffect(() => localStorage.setItem(KEPT, JSON.stringify({ ...by, text: "" })), [by]);
   const [pulls, setPulls] = useState<Pulls>({});
   const [idle, setIdle] = useState(false);
+  const [off, setOff] = useState(() => putOff());
+  const [showOff, setShowOff] = useState(false);
+  const change = (next: typeof off) => {
+    setOff(next);
+    keepOff(next);
+  };
   const load = useCallback(async () => {
     try {
       const v = await client.agentsNow();
@@ -61,7 +93,9 @@ export function RunningView({ client, onOpen }: { client: Client; onOpen: (a: Ag
   }, [client, projects]);
   usePoll(ask, 60_000);
 
-  const rows = narrowed(all ?? [], by, pulls);
+  const fits = narrowed(all ?? [], by, pulls);
+  const later = fits.filter((a) => isOff(a, off));
+  const rows = showOff && later.length ? later : fits.filter((a) => !isOff(a, off));
   const quiet = rows.filter((a) => a.state === "idle").length;
   const narrows = Object.values(by).some(Boolean);
   const choices = (of: (a: AgentNow) => [string, string]) =>
@@ -109,6 +143,11 @@ export function RunningView({ client, onOpen }: { client: Client; onOpen: (a: Ag
           </Button>
         )}
         <span className="flex-1" />
+        {later.length > 0 && (
+          <Button size="sm" variant="ghost" aria-pressed={showOff} onClick={() => setShowOff(!showOff)}>
+            {showOff ? "Show the others" : `${later.length} put off`}
+          </Button>
+        )}
         {quiet > 0 && (
           <Button size="sm" variant="ghost" aria-pressed={idle} onClick={() => setIdle(!idle)}>
             {idle ? "Hide idle ones" : `${quiet} idle`}
@@ -137,12 +176,12 @@ export function RunningView({ client, onOpen }: { client: Client; onOpen: (a: Ag
                 </h2>
                 <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-2">
                   {its.map((a) => (
+                    <div key={idOf(a)} className="group relative shrink-0">
                     <button
-                      key={`${a.kind}:${a.id}`}
                       type="button"
                       onClick={() => onOpen(a)}
                       className={cn(
-                        "shrink-0 rounded-[12px] border bg-surface-2 px-3 py-2.5 text-left outline-none hover:bg-surface-3 focus-visible:ring-2 focus-visible:ring-info/60",
+                        "w-full rounded-[12px] border bg-surface-2 px-3 py-2.5 text-left outline-none hover:bg-surface-3 focus-visible:ring-2 focus-visible:ring-info/60",
                         c.state === "needs_you" ? "border-warning/40" : "border-line",
                       )}
                     >
@@ -163,6 +202,18 @@ export function RunningView({ client, onOpen }: { client: Client; onOpen: (a: Ag
                         </span>
                       </span>
                     </button>
+                    {isOff(a, off) ? (
+                      <Button
+                        size="sm"
+                        className="absolute bottom-1.5 right-1.5"
+                        onClick={() => change(Object.fromEntries(Object.entries(off).filter(([k]) => k !== idOf(a))))}
+                      >
+                        Bring it back
+                      </Button>
+                    ) : (
+                      a.state !== "working" && <PutOff onPick={(until) => change({ ...off, [idOf(a)]: { until, at: a.at } })} />
+                    )}
+                    </div>
                   ))}
                 </div>
               </section>

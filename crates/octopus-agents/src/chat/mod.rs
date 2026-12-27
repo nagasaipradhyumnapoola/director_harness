@@ -238,7 +238,7 @@ impl Chat {
     /// Says something to the agent, after what already waits; or now, before
     /// that and instead of what it is doing.
     pub fn say(&self, m: Message, now: bool) -> Result<(), String> {
-        if m.text.trim().is_empty() && m.images.is_empty() {
+        if m.text.trim().is_empty() && m.images.is_empty() && m.files.is_empty() {
             return Err("there is nothing to say".into());
         }
         self.with(|t, n| {
@@ -370,6 +370,26 @@ impl Chat {
         });
         self.go_on();
         Ok(())
+    }
+
+    /// Goes back to before the user said `entry`, to say something else
+    /// there. What it was until then is given back, to be kept.
+    pub async fn back_to(&self, entry: u64) -> Result<Talk, String> {
+        let was = self.with(|t, _| {
+            if t.head.status.is_busy() {
+                return Err("it is at work: stop it first");
+            }
+            let said = |e: &Kept| e.n == entry && matches!(e.entry, Entry::User { .. });
+            if !t.entries.iter().any(said) {
+                return Err("that message is not kept any more");
+            }
+            let was = t.clone();
+            t.head.status = Status::Asleep;
+            Ok(was)
+        })?;
+        self.end().await;
+        self.with(|t, _| t.before(entry));
+        Ok(was)
     }
 
     /// Whether it goes on by itself once its account begins anew.

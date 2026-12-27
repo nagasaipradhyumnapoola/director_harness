@@ -200,6 +200,46 @@ async fn a_chat_is_talked_to_and_is_there_again_after_a_restart() {
     api.act(&c, say(json!({"files": ["list.txt"]}))).await;
     api.says(&c, "you said look").await;
 
+    // A file of no folder is given to the chat, and to no other.
+    let to = api.at(&format!("/chats/{chat}/dropped?name=../notes.txt"));
+    let path = api.post(&to, json!("what I noted")).await["path"].clone();
+    let file = std::path::PathBuf::from(path.as_str().expect("path"));
+    assert_eq!(std::fs::read(&file).expect("kept"), b"\"what I noted\"");
+    assert!(
+        file.starts_with(tmp.path().join("home/dropped").join(chat)) || cfg!(target_os = "macos")
+    );
+    api.act(&c, say(json!({"text": "read it", "files": [path]})))
+        .await;
+    let v = api.says(&c, "you said read it").await;
+    assert!(v["entries"].to_string().contains("notes.txt"));
+
+    // Back to an earlier message: what came after it is kept as closed.
+    let of = |v: &Value, t: &str| {
+        let all = v["entries"].as_array().expect("entries");
+        let e = all.iter().find(|e| e["kind"] == "user" && e["text"] == t);
+        e.map(|e| e["n"].clone())
+    };
+    let n = of(&v, "look").expect("said");
+    api.act(&c, json!({"act": "rewind", "entry": n})).await;
+    let again = api.refused(&c, json!({"act": "rewind", "entry": n})).await;
+    assert!(again.contains("not kept any more"), "{again}");
+    api.act(&c, json!({"act": "say", "text": "other"})).await;
+    let v = api.says(&c, "--- Now the user says").await;
+    assert!(of(&v, "hello").is_some() && of(&v, "other").is_some());
+    assert!(of(&v, "look").is_none() && of(&v, "read it").is_none());
+    let closed = api.get(&api.at("/closed")).await;
+    let key = closed[0]["key"].as_str().expect("key").to_owned();
+    let path = api.at(&format!("/closed/{key}"));
+    let old = api.post(&path, json!({"cols": 80, "rows": 24})).await["chat"].clone();
+    assert_ne!(old["id"], c["id"]);
+    let v = api
+        .until(&old, "kept", |v| {
+            v["entries"].to_string().contains("you said read it")
+        })
+        .await;
+    assert!(of(&v, "look").is_some());
+    api.act(&old, json!({"act": "close"})).await;
+
     let named = api.at(&format!("/chats/{chat}/files?q=list"));
     assert_eq!(api.get(&named).await, json!(["list.txt"]));
 

@@ -9,7 +9,7 @@
 //! before it, and what the agent was refused is asked after it: when the
 //! user allows that, it goes on.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -73,6 +73,8 @@ struct State {
     trusted: bool,
     /// What else it may use in this chat.
     allowed: Vec<String>,
+    /// Folders of files the user gave it that are not of its own.
+    beside: BTreeSet<PathBuf>,
     /// How many runs there were.
     runs: u64,
 }
@@ -323,6 +325,7 @@ impl Bridge {
             return cancelled();
         }
         let (mut text, pictures) = message(p);
+        self.state().beside.extend(beside(p));
         if !can_resume(self.given.spec.id) {
             text = with_said(its["said"].as_str().unwrap_or_default(), &text)?;
         } else if its["retell"] == true && text.len() <= LINE {
@@ -505,6 +508,11 @@ impl Bridge {
         };
         if self.is_claude() {
             extra.args.push("--include-partial-messages".into());
+            let beside = s
+                .beside
+                .iter()
+                .map(|d| format!("--add-dir={}", d.display()));
+            extra.args.extend(beside);
             // In one word each: it takes what follows for more of them.
             let rules = s.allowed.iter().chain(&may.once);
             if may.permissions == AgentPermissions::Edits && may.args.is_none() {
@@ -600,6 +608,17 @@ fn message(p: &Value) -> (String, Vec<Value>) {
         text = format!("{text}\n\nFiles: {}", files.join(", "));
     }
     (text, pictures)
+}
+
+/// The folders of the files in a message that Octopus keeps for the chat.
+fn beside(p: &Value) -> Vec<PathBuf> {
+    let blocks = p["prompt"].as_array().into_iter().flatten();
+    blocks
+        .filter(|b| b["type"] == "resource_link")
+        .filter_map(|b| Some(Path::new(b["name"].as_str()?)))
+        .filter(|f| f.is_absolute())
+        .filter_map(|f| Some(f.parent()?.to_owned()))
+        .collect()
 }
 
 /// A message to an agent that keeps no conversation.
@@ -1424,6 +1443,10 @@ mod tests {
             {"type": "image", "mimeType": "image/png", "data": "aGk="}]});
         let (text, pictures) = message(&p);
         assert_eq!(text, "see @a.rs\n\nFiles: b.rs");
+        assert!(beside(&p).is_empty(), "they are in its folder");
+        let kept = std::env::temp_dir().join("c1").join("x.csv");
+        let p = json!({"prompt": [{"type": "resource_link", "name": kept}]});
+        assert_eq!(beside(&p), [kept.parent().expect("folder")]);
         assert_eq!(from_base64("aGk="), Some(b"hi".to_vec()));
         let kept = Pictures::keep(OutputDialect::CodexJsonl, pictures.clone()).expect("files");
         let mut extra = Extra::default();

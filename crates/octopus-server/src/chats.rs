@@ -885,6 +885,10 @@ enum Act {
         on: bool,
     },
     Fork,
+    /// Back to before one of the user's messages, by its number.
+    Rewind {
+        entry: u64,
+    },
     Close,
 }
 
@@ -905,7 +909,7 @@ async fn accounts(
 }
 
 /// Whether the message can go to the agent as it is.
-fn check(h: &Head, m: &Message) -> Result<(), ApiError> {
+fn check(s: &AppState, h: &Head, m: &Message) -> Result<(), ApiError> {
     if m.files.len() > FILES || m.images.len() > PICTURES {
         return Err(ApiError::bad(format!(
             "at most {FILES} files and {PICTURES} pictures go with a message"
@@ -914,7 +918,8 @@ fn check(h: &Head, m: &Message) -> Result<(), ApiError> {
     let ws =
         octopus_tools::Workspace::new(&h.about.folder).map_err(|e| ApiError::bad(e.to_string()))?;
     for f in &m.files {
-        if !ws.resolve(f).is_ok_and(|p| p.exists()) {
+        let here = ws.resolve(f).is_ok_and(|p| p.exists());
+        if !here && !dropped::is_of(s, &h.about.id, f) {
             return Err(ApiError::bad(format!("{f} is not in its folder")));
         }
     }
@@ -946,7 +951,7 @@ async fn act(
     let c = one(&s, &id, &chat)?;
     let done = match b {
         Act::Say { message, now } => {
-            check(&c.head(), &message)?;
+            check(&s, &c.head(), &message)?;
             c.say(message, now)
         }
         Act::Edit { message, text } => {
@@ -1014,6 +1019,13 @@ async fn act(
                 new.rename(&another(&title, &taken));
             }
             return Ok(Json(json!(new.head())));
+        }
+        Act::Rewind { entry } => {
+            let mut was = c.back_to(entry).await.map_err(ApiError::bad)?;
+            was.head.about.id = new_id()?;
+            was.queue.clear();
+            closed::chat(&s, was);
+            Ok(())
         }
         Act::Close => {
             close(&s, &c).await;

@@ -414,6 +414,27 @@ impl Talk {
         t
     }
 
+    /// As it was before the user said `entry`. The agent's own record goes
+    /// on after that, so it begins anew and is told what is left.
+    pub(super) fn before(&mut self, entry: u64) {
+        self.entries.retain(|e| e.n < entry);
+        let said = |e: &Kept| matches!(e.entry, Entry::User { .. });
+        self.retell = self.entries.iter().any(said);
+        self.from = None;
+        let h = &mut self.head;
+        h.session = None;
+        h.limited = None;
+        h.problem = None;
+        h.done_at = None;
+        h.used = None;
+        h.plan.clear();
+        self.settle();
+        self.notice(
+            "You went back to here. Files stay as they are; what was said after this is among what was closed.",
+            false,
+        );
+    }
+
     /// What came since the user's last message.
     fn since(&self) -> impl Iterator<Item = &Entry> {
         let all = self.entries.iter().rev().map(|e| &e.entry);
@@ -506,6 +527,8 @@ impl Talk {
         let mut v = json!(self.head);
         v["rev"] = json!(self.rev);
         v["first"] = json!(self.entries.first().map_or(self.next, |e| e.n));
+        // What came after a message the user went back to is gone.
+        v["last"] = json!(self.entries.last().map_or(0, |e| e.n));
         v["queue"] = self
             .queue
             .iter()

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AgentNow } from "./api";
-import { NARROW as ANY, type Pulls, narrowed, nextOf, pullOf, tileOf } from "./running";
+import { NARROW as ANY, type Pulls, idOf, isOff, narrowed, nextOf, pullOf, putOff, tileOf, tomorrow } from "./running";
 
 const agent = (id: string, more: Partial<AgentNow> = {}): AgentNow => ({
   id,
@@ -25,6 +25,20 @@ it("goes from one that waits for the user to the next, the longest first", () =>
   expect(nextOf(all, "chat:3")?.id).toBe("2");
   expect(nextOf(all, "chat:2")?.id).toBe("3");
   expect(nextOf([agent("1")], null)).toBeNull();
+});
+
+it("leaves out what was put off until its time comes or something is new", () => {
+  const a = agent("1", { kind: "chat", state: "needs_you" });
+  const off = { [idOf(a)]: { until: 2000, at: a.at } };
+  expect(isOff(a, off, 1000)).toBe(true);
+  expect(isOff(a, off, 2000)).toBe(false);
+  expect(isOff({ ...a, at: "2026-12-23T10:00:01Z" }, off, 1000)).toBe(false);
+  const later = { [idOf(a)]: { until: Date.now() + 60_000, at: a.at } };
+  expect(nextOf([a], null, later)).toBeNull();
+  expect(putOff(JSON.stringify(later))).toEqual(later);
+  expect(putOff('{"chat:1":3}')).toEqual({});
+  expect(putOff("no")).toEqual({});
+  expect(tomorrow(new Date(2026, 11, 31, 23))).toBe(new Date(2027, 0, 1, 9).getTime());
 });
 
 describe("every running agent", () => {

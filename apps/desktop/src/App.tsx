@@ -118,7 +118,7 @@ import {
 } from "@/lib/windows";
 import { type PluginTab, refreshPlugins, tabOf, usePlugins, viewOf } from "@/lib/plugins";
 import { looksAt } from "@/lib/focus";
-import { nextOf, tileOf } from "@/lib/running";
+import { nextOf, putOff, tileOf } from "@/lib/running";
 import { syncSettings } from "@/lib/portable";
 import { type Place, SECTIONS } from "@/lib/settings";
 import { cn } from "@/lib/utils";
@@ -779,7 +779,7 @@ function Workbench({ conn }: { conn: Connection }) {
   };
   const next = async () => {
     const all = await client.agentsNow().catch((e: Error) => setError(e.message));
-    const a = all && nextOf(all, active);
+    const a = all && nextOf(all, active, putOff());
     if (a) openAgent(a);
     // There it says that nobody does.
     else if (all) setPage("running");

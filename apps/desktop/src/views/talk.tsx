@@ -747,6 +747,8 @@ function Composer({
   const [given, setGiven] = useState<string[]>([]);
   const [recalled, setRecalled] = useState<number | null>(null);
   const [aside, setAside] = useState(false);
+  /** Ctrl Shift V puts a long text into the message as it is. */
+  const whole = useRef(false);
   const host = useRef<Promise<"github" | "gitlab" | null> | null>(null);
   const [idea, setIdea] = useState(0);
   const [hushed, setHushed] = useState<string | null>(null);
@@ -1073,7 +1075,7 @@ function Composer({
         onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
         onPaste={(e) => {
           const long = e.clipboardData.getData("text/plain");
-          if (long.length > LONG_PASTE) {
+          if (long.length > LONG_PASTE && !whole.current) {
             e.preventDefault();
             return void add([new File([long], "pasted.txt", { type: "text/plain" })]);
           }
@@ -1083,6 +1085,7 @@ function Composer({
         }}
         onKeyDown={(e) => {
           if (e.nativeEvent.isComposing) return;
+          whole.current = e.shiftKey && e.key.toLowerCase() === "v";
           const send = sends(e, keys);
           if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "s") {
             e.preventDefault();
@@ -1109,6 +1112,11 @@ function Composer({
               e.preventDefault();
               return ideas[chosen] && take(ideas[chosen]);
             }
+          }
+          const last = now.queue.at(-1);
+          if (e.key === "ArrowUp" && e.altKey && !text.trim() && last && !last.images) {
+            e.preventDefault();
+            return void act({ act: "remove", message: last.id }).then((ok) => ok && write.current(last.text, "instead", last.files));
           }
           const step = { ArrowUp: 1, ArrowDown: -1 }[e.key] as 1 | -1 | undefined;
           if (step && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {

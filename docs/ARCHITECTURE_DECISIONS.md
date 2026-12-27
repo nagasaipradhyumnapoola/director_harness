@@ -1103,6 +1103,18 @@ Format: context → decision → consequences. Status `accepted` unless noted. D
   - **The user can send work back,** also work that waits for approval or was dropped, with a word about it. The next attempt is shown the words and what was changed before.
 - **Consequences:** An agent that plans can read what its program may read, which can be more than the project. Its tokens are not counted against the Orchestrator's budget, only its calls are. A worker that writes into a linked package folder writes into the project's own. Tested with a stand-in for the agent, from the first word to the finished project; no real agent was asked.
 
+## ADR-102 What helps to write and read a chat
+
+- **Date:** 2026-12-27. **Context:** Chat is the usual way to work in Octopus. The desktop apps of Claude and Codex, Orca and T3 Code have small things around the message box that were missing here.
+- **Decision:**
+  - **What is typed is never lost.** A recalled message replaces only an empty box or another recalled one. Going back to an earlier message puts a draft aside first.
+  - **Files that are not of the project go beside Octopus's own,** in a folder for each chat, and the message names them by path. A chat may name only its own: the server checks the real path, so another chat's files and links that lead elsewhere are refused. Claude Code is given that folder with `--add-dir`; others ask when they want to read it.
+  - **Going back begins the agent's conversation anew.** No agent offers to cut its own record at a message, so it is told what was said until there, as after a change of account. Files are not turned back, because other agents and the user may have changed them since, and the chat says so. The conversation as it was is kept as a closed chat with an id of its own.
+  - **Another chat is named with the command that reads it,** not with its text: the agent reads as much of it as it needs.
+  - **Only voices of this computer read aloud.** The others send the text to a service.
+  - **Fewer steps never hide a question or a failure,** except where the user asks for answers only; then questions still show.
+- **Consequences:** Files given to a chat are removed a week after the last one, once the chat is closed. A conversation that is told again uses more tokens than one the agent remembers.
+
 ## ADR-103 Director is called Octopus
 
 - **Date:** 2026-12-27. **Context:** the user renamed the product. Versions 0.1.0 and 0.2.0 were published under the old name, and people have projects, keys and settings from them.
