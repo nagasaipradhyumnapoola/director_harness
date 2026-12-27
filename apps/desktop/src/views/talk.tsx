@@ -65,6 +65,7 @@ import { MicButton } from "@/views/dictation";
 import { AtLimit } from "@/views/accounts";
 import { LimitCard } from "@/views/limits";
 import { AskCard, Changed, Folder } from "@/views/talk-ask";
+import { type Around, ServerViewCard, ViewsOf } from "@/views/talk-view";
 
 const useChoice = <T extends string>(c: Choice<T>) => useSyncExternalStore(c.on, c.now);
 
@@ -152,6 +153,11 @@ export default function Talk({
   );
 
   const rows = useMemo(() => rowsOf(now?.entries ?? []), [now?.entries]);
+  const { name = "", permissions = "ask", place } = now ?? {};
+  const around = useMemo<Around>(
+    () => ({ client, project, chat, name, permissions, place: place ?? undefined, say: (text) => act({ act: "say", text }) }),
+    [client, project, chat, name, permissions, place, act],
+  );
   const toEnd = () => {
     const el = list.current;
     if (el) el.scrollTop = el.scrollHeight;
@@ -179,6 +185,7 @@ export default function Talk({
   const busy = isBusy(now);
   return (
     <Folder value={now.folder}>
+    <ViewsOf value={around}>
     <div data-short={short || undefined} style={look} className="chat-look group/talk flex h-full flex-col">
       <div className="relative min-h-0 flex-1">
         <div
@@ -300,6 +307,7 @@ export default function Talk({
         </Shell>
       )}
     </div>
+    </ViewsOf>
     </Folder>
   );
 }
@@ -379,6 +387,8 @@ function EntryView({ entry: e, onPage }: { entry: Entry; onPage: (url: string) =
       return (
         <div className={cn("whitespace-pre-wrap break-words text-[12px]", e.bad ? "text-warning" : "text-text-3")}>{e.text}</div>
       );
+    case "view":
+      return <ServerViewCard id={e.id} server={e.server} title={e.title} />;
     case "asked":
       return (
         <div className="flex items-start gap-2 text-[12px] text-text-3">

@@ -1076,3 +1076,15 @@ Format: context → decision → consequences. Status `accepted` unless noted. D
   - **Agents work on this computer only.** On the user's other machines a worker has no key and no login, and a model reaches it through this computer; an agent would need its own login there.
   - **Agents that already run in a terminal are not used as workers.** They work in a folder of the user's with a conversation of their own, and two pieces of work there would collide.
 - **Consequences:** Limits on model calls do not hold for an agent, which is bound by minutes only. Its cost is known only where the agent tells it.
+
+## ADR-100 What an MCP server shows is in the chat
+
+- **Date:** 2026-12-27. **Context:** with MCP Apps (SEP-1865, version 2026-01-26) a tool can name a page that shows its result. Agents over ACP do not pass such pages on.
+- **Decision:**
+  - **The bridge sees it.** Agents reach MCP servers through Director's bridge (ADR-070), so it tells the server that pages are shown, reads the page of a tool that was used, and writes both down for the chat. This works with every agent that is given the servers, and none has to know of it.
+  - **A page uses the server the agent has.** What a server keeps in memory is then the same for both. When the agent sleeps, the server is started for the one question.
+  - **The page has no origin and no token.** It is in a sandboxed frame with a policy of its own, and reaches only the hosts that its server names.
+  - **The user decides on what leaves it.** Messages, links, and tools that do not say they only read are asked about. A chat with full rights is not asked about tools.
+  - **What a page tells of its state goes with the user's next message,** once, and marked as coming from the page.
+  - **Tools for the page only are kept from the agent.**
+- **Consequences:** Servers that an agent has in its own settings go past the bridge, and show nothing. Terminals show no pages.

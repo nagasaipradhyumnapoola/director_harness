@@ -2152,5 +2152,15 @@
  "Like the app": "Como la aplicación",
  "Like the terminal": "Como el terminal",
  "Contrast": "Contraste",
- "High": "Alto"
+ "High": "Alto",
+ "It did not answer": "No respondió",
+ "Director does not know {0}": "Director no conoce {0}",
+ "Allow": "Permitir",
+ "Not now": "Ahora no",
+ "It wants to use {0} of {1}.": "Quiere usar {0} de {1}.",
+ "It wants to open this page.": "Quiere abrir esta página.",
+ "It wants to say this to {0}.": "Quiere decirle esto a {0}.",
+ "It reaches {0}": "Se conecta con {0}",
+ "Back into the chat": "Volver al chat",
+ "{0}, from {1}": "{0}, de {1}"
 }

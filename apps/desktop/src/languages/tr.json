@@ -2152,5 +2152,15 @@
  "Like the app": "Uygulama gibi",
  "Like the terminal": "Terminal gibi",
  "Contrast": "Karşıtlık",
- "High": "Yüksek"
+ "High": "Yüksek",
+ "It did not answer": "Yanıt vermedi",
+ "Director does not know {0}": "Director {0} öğesini tanımıyor",
+ "Allow": "İzin ver",
+ "Not now": "Şimdi değil",
+ "It wants to use {0} of {1}.": "{1} içindeki {0} aracını kullanmak istiyor.",
+ "It wants to open this page.": "Bu sayfayı açmak istiyor.",
+ "It wants to say this to {0}.": "Bunu {0} aracısına söylemek istiyor.",
+ "It reaches {0}": "Şuraya bağlanır: {0}",
+ "Back into the chat": "Sohbete geri al",
+ "{0}, from {1}": "{0}, {1} sunucusundan"
 }

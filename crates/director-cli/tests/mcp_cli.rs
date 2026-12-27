@@ -124,6 +124,58 @@ async fn an_agent_uses_a_server_whose_key_it_never_sees() {
     assert!(c.wait().await.expect("ends").success());
 }
 
+/// A server on the web whose tool comes with a view.
+async fn chart(Json(v): Json<Value>) -> Response {
+    let result = match v["method"].as_str() {
+        Some("initialize") => json!({"protocolVersion": "2025-06-18", "capabilities": {}}),
+        Some("tools/list") => json!({"tools": [{"name": "chart",
+            "_meta": {"ui": {"resourceUri": "ui://far/chart"}}}]}),
+        Some("tools/call") => json!({"content": []}),
+        Some("resources/read") => json!({"contents": [{"text": "<p>chart",
+            "mimeType": "text/html;profile=mcp-app"}]}),
+        _ => return StatusCode::ACCEPTED.into_response(),
+    };
+    Json(json!({"jsonrpc": "2.0", "id": v["id"], "result": result})).into_response()
+}
+
+#[tokio::test]
+async fn what_a_server_shows_is_written_down_before_the_bridge_ends() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let t = tmp.path();
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let url = format!("http://{}/mcp", l.local_addr().expect("addr"));
+    tokio::spawn(async move { axum::serve(l, Router::new().route("/mcp", post(chart))).await });
+    ok(t, &["mcp", "add", "far", "--url", &url]).await;
+    let (home, views) = (t.join("home"), t.join("views"));
+    let (h, v) = (home.to_str().expect("home"), views.to_str().expect("views"));
+    let mut c = director(t, &["mcp", "bridge", "--home", h, "--views", v, "far"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("bridge");
+    let mut to = c.stdin.take().expect("stdin");
+    let mut from = BufReader::new(c.stdout.take().expect("stdout")).lines();
+    for (id, method) in [(1, "initialize"), (2, "tools/list"), (3, "tools/call")] {
+        let q = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": {"name": "chart"}});
+        to.write_all(format!("{q}\n").as_bytes())
+            .await
+            .expect("write");
+        let line = from.next_line().await.expect("read").expect("line");
+        let a: Value = serde_json::from_str(&line).expect("json");
+        assert_eq!(a["id"], id);
+    }
+    // The agent is done at once, as one that is started for each message.
+    drop(to);
+    let rest = from.next_line().await.expect("read");
+    assert_eq!(rest, None, "the agent hears nothing of the page");
+    assert!(c.wait().await.expect("ends").success());
+    let new = director_connect::mcp::views::take(&views);
+    assert_eq!(new.len(), 1, "{new:?}");
+    assert_eq!(new[0].1.html, "<p>chart");
+}
+
 #[tokio::test]
 async fn servers_are_pasted_found_and_kept_where_an_agent_reads_them() {
     let tmp = tempfile::tempdir().expect("tmp");

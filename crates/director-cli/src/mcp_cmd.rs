@@ -115,6 +115,9 @@ enum McpCommand {
     Bridge {
         #[arg(long)]
         home: PathBuf,
+        /// The chat's folder for what the server shows.
+        #[arg(long)]
+        views: Option<PathBuf>,
         name: String,
     },
 }
@@ -144,8 +147,9 @@ fn projects(home: &Path) -> Vec<(String, PathBuf)> {
 pub async fn run(args: McpArgs) -> Result<ExitCode> {
     let keys: Arc<dyn KeyStore> = Arc::from(default_store());
     let home = match &args.command {
-        McpCommand::Bridge { home, name } => {
-            let code = bridge::run(home, keys, name).await.map_err(e)?;
+        McpCommand::Bridge { home, views, name } => {
+            let run = bridge::run(home, keys, name, views.clone());
+            let code = run.await.map_err(e)?;
             return Ok(ExitCode::from(u8::try_from(code).unwrap_or(1)));
         }
         _ => director_core::home::director_home()

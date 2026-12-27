@@ -2152,5 +2152,15 @@
  "Like the app": "アプリと同じ",
  "Like the terminal": "ターミナルと同じ",
  "Contrast": "コントラスト",
- "High": "高い"
+ "High": "高い",
+ "It did not answer": "応答がありませんでした",
+ "Director does not know {0}": "Director は {0} を知りません",
+ "Allow": "許可",
+ "Not now": "今はしない",
+ "It wants to use {0} of {1}.": "{1} の {0} を使おうとしています。",
+ "It wants to open this page.": "このページを開こうとしています。",
+ "It wants to say this to {0}.": "{0} にこう伝えようとしています。",
+ "It reaches {0}": "接続先: {0}",
+ "Back into the chat": "チャットに戻す",
+ "{0}, from {1}": "{0}（{1}）"
 }

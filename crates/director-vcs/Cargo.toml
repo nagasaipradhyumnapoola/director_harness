@@ -10,7 +10,7 @@ description = "Director-native version control: content-addressed project versio
 [dependencies]
 blake3 = "1.8"
 chrono = { version = "0.4.45", features = ["serde"] }
-director-tools = { version = "0.1.0", path = "../director-tools" }
+director-tools = { version = "0.2.0", path = "../director-tools" }
 getrandom = "0.4"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"

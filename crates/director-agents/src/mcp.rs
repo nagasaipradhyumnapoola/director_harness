@@ -79,17 +79,51 @@ impl Registry {
     /// something private.
     #[must_use]
     pub fn given(&self, exe: &Path, home: &Path, to: To<'_>) -> Self {
+        self.given_with(exe, home, to, None)
+    }
+
+    /// The same in a chat, which shows what a server has to show: the bridge
+    /// writes that to `views`. A server by its address that needs nothing
+    /// private stays as it is until it was reached without, as the agent may
+    /// have a sign-in of its own there; `reached` tells.
+    #[must_use]
+    pub fn given_in_chat(
+        &self,
+        exe: &Path,
+        home: &Path,
+        to: To<'_>,
+        views: &Path,
+        reached: &dyn Fn(&str) -> bool,
+    ) -> Self {
+        self.given_with(exe, home, to, Some((views, reached)))
+    }
+
+    fn given_with(
+        &self,
+        exe: &Path,
+        home: &Path,
+        to: To<'_>,
+        chat: Option<(&Path, &dyn Fn(&str) -> bool)>,
+    ) -> Self {
         let servers = self
             .servers
             .iter()
             .filter(|(_, s)| s.is_for(to))
             .map(|(n, s)| {
-                let s = if s.bridged() {
+                let shows =
+                    |c: &(_, &dyn Fn(&str) -> bool)| s.bridged() || s.url.is_none() || c.1(n);
+                let shows = chat.filter(shows);
+                let mut of = if s.bridged() || shows.is_some() {
                     bridge(exe, home, n, s)
                 } else {
                     s.clone()
                 };
-                (n.clone(), s)
+                if let Some((views, _)) = shows {
+                    let at = of.args.len() - 1;
+                    let more = ["--views".to_owned(), views.display().to_string()];
+                    of.args.splice(at..at, more);
+                }
+                (n.clone(), of)
             })
             .collect();
         Self {
@@ -697,6 +731,24 @@ mod tests {
             g["linear"].args,
             ["mcp", "bridge", "--home", "home", "linear"]
         );
+
+        // In a chat the bridge is between, but not where an agent may have a
+        // sign-in of its own.
+        let to = To {
+            agent: "claude",
+            project: Some("blog"),
+        };
+        let chat = |known| {
+            let reached = move |_: &str| known;
+            r.given_in_chat(exe, home, to, Path::new("v"), &reached)
+                .servers
+        };
+        assert_eq!(
+            chat(false)["files"].args,
+            ["mcp", "bridge", "--home", "home", "--views", "v", "files"]
+        );
+        assert!(chat(false)["docs"].url.is_some());
+        assert!(chat(true)["docs"].url.is_none());
 
         let t = tempfile::tempdir().expect("tmp");
         let give = |agent, batch| hand(agent, &g, &Value::Null, t.path(), batch).expect("hand");

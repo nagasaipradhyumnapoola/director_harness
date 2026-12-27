@@ -12,22 +12,33 @@ use director_agents::{detect, shim};
 use director_providers::keys::KeyStore;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
-use super::{client, note, sign_in, unreachable, vault};
+use super::{client, note, sign_in, unreachable, vault, views};
 
 pub const VERSION: &str = "2025-06-18";
 /// What a server says of a request that Director could not pass on.
 const NOT_PASSED: i64 = -32001;
 
-/// Serves one agent until it hangs up.
-pub async fn run(home: &Path, keys: Arc<dyn KeyStore>, name: &str) -> Result<i32, String> {
+/// How long what is to be shown may still take when the agent is done.
+const LAST: Duration = Duration::from_secs(8);
+
+type Say = Arc<dyn Fn(Value) + Send + Sync>;
+
+/// Serves one agent until it hangs up. One in a chat has a folder for what
+/// its server shows (see [`views`]).
+pub async fn run(
+    home: &Path,
+    keys: Arc<dyn KeyStore>,
+    name: &str,
+    chat: Option<PathBuf>,
+) -> Result<i32, String> {
     let all = mcp::load(home)?;
     let s = all
         .servers
         .get(name)
         .ok_or_else(|| format!("there is no server called {name}"))?;
-    if s.url.is_none() {
+    if s.url.is_none() && chat.is_none() {
         let started =
             command(&keys, name, s).and_then(|mut c| c.spawn().map_err(|e| e.to_string()));
         note(
@@ -38,21 +49,61 @@ pub async fn run(home: &Path, keys: Arc<dyn KeyStore>, name: &str) -> Result<i32
         let end = started?.wait().await.map_err(|e| e.to_string())?;
         return Ok(end.code().unwrap_or(1));
     }
-    let far = Arc::new(Far::new(home, keys, name, s)?);
-    let (out, mut lines) = mpsc::unbounded_channel::<Value>();
-    let writer = tokio::spawn(async move {
-        let mut o = tokio::io::stdout();
-        while let Some(v) = lines.recv().await {
-            let line = format!("{v}\n");
-            if o.write_all(line.as_bytes()).await.is_err() || o.flush().await.is_err() {
-                break;
-            }
-        }
-    });
+    let watch = chat.map(|d| Arc::new(views::Watch::new(name, d)));
+    let (out, lines) = mpsc::unbounded_channel::<Value>();
+    let (far, mut near, say): (_, _, Say) = if s.url.is_some() {
+        let far = Arc::new(Far::new(home, keys, name, s)?);
+        let (f, o) = (Arc::clone(&far), out.clone());
+        let say = move |v: Value| {
+            let (f, o) = (Arc::clone(&f), o.clone());
+            tokio::spawn(async move { f.pass(&v, &o).await });
+        };
+        (Some(far), None, Arc::new(say))
+    } else {
+        let near = command(&keys, name, s).and_then(|c| Near::start(c, out.clone()));
+        note(
+            home,
+            name,
+            &near.as_ref().map(|_| None).map_err(Clone::clone),
+        );
+        let near = near?;
+        let to = near.to.clone();
+        (None, Some(near), Arc::new(move |v| drop(to.send(v))))
+    };
+    let door = watch
+        .as_ref()
+        .map(|w| tokio::spawn(Arc::clone(w).door(Arc::clone(&say))));
+    let (bye, hung_up) = oneshot::channel();
+    let shows = watch.clone().map(|w| (w, Arc::clone(&say)));
+    let writer = tokio::spawn(to_agent(lines, shows, hung_up));
     let mut input = BufReader::new(tokio::io::stdin()).lines();
     let mut tasks = tokio::task::JoinSet::new();
-    while let Ok(Some(l)) = input.next_line().await {
-        let Ok(v) = serde_json::from_str::<Value>(&l) else {
+    let mut code = 0;
+    loop {
+        let l = tokio::select! {
+            l = input.next_line() => match l {
+                Ok(Some(l)) => l,
+                _ => break,
+            },
+            c = ended(&mut near) => {
+                code = c;
+                break;
+            }
+        };
+        let Ok(mut v) = serde_json::from_str::<Value>(&l) else {
+            continue;
+        };
+        if let Some(w) = &watch {
+            match w.from_agent(v) {
+                Ok(on) => v = on,
+                Err(back) => {
+                    let _ = out.send(back);
+                    continue;
+                }
+            }
+        }
+        let Some(far) = &far else {
+            say(v);
             continue;
         };
         let method = v["method"].as_str().map(str::to_owned);
@@ -61,19 +112,146 @@ pub async fn run(home: &Path, keys: Arc<dyn KeyStore>, name: &str) -> Result<i32
             far.pass(&v, &out).await;
             continue;
         }
-        let (f, o) = (Arc::clone(&far), out.clone());
+        let (f, o) = (Arc::clone(far), out.clone());
         tasks.spawn(async move { f.pass(&v, &o).await });
         if method.as_deref() == Some("notifications/initialized") {
-            let (f, o) = (Arc::clone(&far), out.clone());
+            let (f, o) = (Arc::clone(far), out.clone());
             tasks.spawn(async move { f.listen(&o).await });
         }
         while tasks.try_join_next().is_some() {}
     }
     tasks.shutdown().await;
-    far.leave().await;
-    drop(out);
+    let _ = bye.send(());
     let _ = writer.await;
-    Ok(0)
+    if let Some(d) = door {
+        d.abort();
+    }
+    if let Some(f) = far {
+        f.leave().await;
+    }
+    if let Some(n) = near {
+        n.end().await;
+    }
+    Ok(code)
+}
+
+/// Tells the agent what its server says, and has shown what is to be shown.
+async fn to_agent(
+    mut lines: mpsc::UnboundedReceiver<Value>,
+    watch: Option<(Arc<views::Watch>, Say)>,
+    mut hung_up: oneshot::Receiver<()>,
+) {
+    let mut o = tokio::io::stdout();
+    let mut shows = tokio::task::JoinSet::new();
+    let mut until: Option<tokio::time::Instant> = None;
+    loop {
+        if until.is_some() && shows.is_empty() && lines.is_empty() {
+            break;
+        }
+        let over = until.unwrap_or_else(|| tokio::time::Instant::now() + LAST);
+        let v = tokio::select! {
+            biased;
+            v = lines.recv() => match v {
+                Some(v) => v,
+                None => break,
+            },
+            Some(_) = shows.join_next() => continue,
+            _ = &mut hung_up, if until.is_none() => {
+                until = Some(tokio::time::Instant::now() + LAST);
+                continue;
+            }
+            () = tokio::time::sleep_until(over), if until.is_some() => break,
+        };
+        let v = match &watch {
+            None => Some(v),
+            Some((w, say)) => {
+                let (v, shown) = w.from_server(v);
+                if let Some(x) = shown {
+                    let (w, say) = (Arc::clone(w), Arc::clone(say));
+                    shows.spawn(async move { w.show(say.as_ref(), x).await });
+                }
+                v
+            }
+        };
+        let Some(v) = v else { continue };
+        let line = format!("{v}\n");
+        // It may be gone while there is still something to show.
+        if o.write_all(line.as_bytes()).await.is_ok() {
+            let _ = o.flush().await;
+        }
+    }
+}
+
+/// The program of a server, spoken to line by line.
+struct Near {
+    child: tokio::process::Child,
+    to: mpsc::UnboundedSender<Value>,
+    writer: tokio::task::JoinHandle<()>,
+}
+
+/// When it ends by itself, and how; never for one that is no program.
+async fn ended(n: &mut Option<Near>) -> i32 {
+    match n {
+        Some(n) => n
+            .child
+            .wait()
+            .await
+            .ok()
+            .and_then(|s| s.code())
+            .unwrap_or(1),
+        None => std::future::pending().await,
+    }
+}
+
+impl Near {
+    fn start(
+        mut c: tokio::process::Command,
+        out: mpsc::UnboundedSender<Value>,
+    ) -> Result<Self, String> {
+        // `kill_tree` ends a group, so the server has to lead one of its own.
+        #[cfg(unix)]
+        c.process_group(0);
+        let mut child = c
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        let (Some(mut i), Some(o)) = (child.stdin.take(), child.stdout.take()) else {
+            return Err("it was not started".into());
+        };
+        let (to, mut say) = mpsc::unbounded_channel::<Value>();
+        let writer = tokio::spawn(async move {
+            while let Some(v) = say.recv().await {
+                let line = format!("{v}\n");
+                if i.write_all(line.as_bytes()).await.is_err() || i.flush().await.is_err() {
+                    break;
+                }
+            }
+        });
+        tokio::spawn(async move {
+            let mut o = BufReader::new(o).lines();
+            while let Ok(Some(l)) = o.next_line().await {
+                if let Ok(v) = serde_json::from_str(&l) {
+                    let _ = out.send(v);
+                }
+            }
+        });
+        Ok(Self { child, to, writer })
+    }
+
+    /// Hangs up, and ends it when it does not end by itself.
+    async fn end(mut self) {
+        self.writer.abort();
+        let _ = self.writer.await;
+        let by_itself = tokio::time::timeout(Duration::from_secs(2), self.child.wait());
+        if by_itself.await.is_err() {
+            if let Some(p) = self.child.id() {
+                director_tools::kill_tree(p).await;
+            }
+            let _ = self.child.wait().await;
+        }
+    }
 }
 
 /// The program of a server, with its values in its own environment only.
@@ -444,6 +622,10 @@ impl Events {
     }
 }
 
+fn initialized() -> Value {
+    json!({"jsonrpc": "2.0", "method": "notifications/initialized"})
+}
+
 /// Starts the server as an agent would and asks for its tools.
 pub async fn tools(
     home: &Path,
@@ -451,16 +633,12 @@ pub async fn tools(
     name: &str,
     s: &McpServer,
 ) -> Result<Vec<String>, String> {
-    let ask = async {
-        if s.url.is_some() {
-            far_tools(&Far::new(home, keys, name, s)?).await
-        } else {
-            near_tools(command(&keys, name, s)?).await
-        }
-    };
+    let list = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"});
+    let ask = talk(home, keys, name, s, [hello(), initialized(), list]);
     let r = tokio::time::timeout(Duration::from_secs(45), ask)
         .await
-        .unwrap_or_else(|_| Err("it did not answer in 45 seconds".into()));
+        .unwrap_or_else(|_| Err("it did not answer in 45 seconds".into()))
+        .map(|v| names(&v));
     note(
         home,
         name,
@@ -469,43 +647,76 @@ pub async fn tools(
     r
 }
 
+/// Starts the server for one question of a view, when no agent has it.
+pub async fn ask(
+    home: &Path,
+    keys: Arc<dyn KeyStore>,
+    name: &str,
+    method: &str,
+    params: &Value,
+) -> Result<Value, String> {
+    let all = mcp::load(home)?;
+    let s = all
+        .servers
+        .get(name)
+        .ok_or_else(|| format!("there is no server called {name}"))?;
+    let mut hello = hello();
+    hello["params"]["capabilities"] =
+        json!({"extensions": {views::UI: {"mimeTypes": [views::PAGE]}}});
+    let q = json!({"jsonrpc": "2.0", "id": 2, "method": method, "params": params});
+    let ask = talk(home, keys, name, s, [hello, initialized(), q]);
+    tokio::time::timeout(Duration::from_secs(300), ask)
+        .await
+        .unwrap_or_else(|_| Err("it did not answer in time".into()))
+}
+
+/// Says all of these, and gives what the last one is answered. One that is
+/// refused ends it.
+async fn talk(
+    home: &Path,
+    keys: Arc<dyn KeyStore>,
+    name: &str,
+    s: &McpServer,
+    say: [Value; 3],
+) -> Result<Value, String> {
+    if s.url.is_some() {
+        far_talk(&Far::new(home, keys, name, s)?, say).await
+    } else {
+        near_talk(command(&keys, name, s)?, say).await
+    }
+}
+
 fn hello() -> Value {
     json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
         "protocolVersion": VERSION, "capabilities": {},
         "clientInfo": {"name": "director", "version": env!("CARGO_PKG_VERSION")}}})
 }
 
-fn names(m: &Value) -> Result<Vec<String>, String> {
-    if let Some(e) = m.get("error") {
-        return Err(crate::cut(e["message"].as_str().unwrap_or("it refused"), 300).to_string());
-    }
-    let all = m["result"]["tools"].as_array().into_iter().flatten();
-    Ok(all
-        .filter_map(|t| t["name"].as_str().map(str::to_owned))
-        .collect())
+fn names(list: &Value) -> Vec<String> {
+    let all = list["tools"].as_array().into_iter().flatten();
+    all.filter_map(|t| t["name"].as_str().map(str::to_owned))
+        .collect()
 }
 
-async fn far_tools(far: &Far) -> Result<Vec<String>, String> {
+async fn far_talk(far: &Far, say: [Value; 3]) -> Result<Value, String> {
     let (out, mut got) = mpsc::unbounded_channel();
-    let mut last = Value::Null;
-    for v in [
-        hello(),
-        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
-        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
-    ] {
+    let mut last = Ok(Value::Null);
+    for v in say {
         far.pass(&v, &out).await;
         while let Ok(m) = got.try_recv() {
             if m["id"] == v["id"] && m["method"].is_null() {
-                names(&m)?;
-                last = m;
+                last = views::outcome(m);
             }
+        }
+        if last.is_err() {
+            break;
         }
     }
     far.leave().await;
-    names(&last)
+    last
 }
 
-async fn near_tools(mut c: tokio::process::Command) -> Result<Vec<String>, String> {
+async fn near_talk(mut c: tokio::process::Command, say: [Value; 3]) -> Result<Value, String> {
     // `kill_tree` ends a group, so the server has to lead one of its own.
     #[cfg(unix)]
     c.process_group(0);
@@ -546,10 +757,12 @@ async fn near_tools(mut c: tokio::process::Command) -> Result<Vec<String>, Strin
         }
         Ok(Value::Null)
     };
-    let r = async {
-        names(&answer(hello()).await?)?;
-        answer(json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).await?;
-        names(&answer(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})).await?)
+    let r: Result<Value, String> = async {
+        let mut last = Value::Null;
+        for v in say {
+            last = views::outcome(answer(v).await?)?;
+        }
+        Ok(last)
     }
     .await;
     if let Some(p) = child.id() {

@@ -98,6 +98,8 @@ struct Now {
     replays: Option<bool>,
     /// Questions without an answer: the id of its call, by ours.
     calls: BTreeMap<u64, (Value, bool)>,
+    /// What views say of themselves, told with the next message.
+    seen: BTreeMap<String, String>,
 }
 
 struct State {
@@ -208,6 +210,29 @@ impl Chat {
     #[must_use]
     pub fn view(&self, since: u64) -> Value {
         self.state().talk.view(since)
+    }
+
+    /// Shows what an MCP server has to show, kept under `id`.
+    pub fn show(&self, id: String, server: String, title: String) {
+        self.with(|t, _| t.show(id, server, title));
+    }
+
+    #[must_use]
+    pub fn shows(&self, id: &str) -> bool {
+        let is = |e: &talk::Kept| matches!(&e.entry, Entry::View { id: x, .. } if x == id);
+        self.state().talk.entries.iter().any(is)
+    }
+
+    /// What the user sees or did in a view now. The agent is told with the
+    /// next message, and only the newest of each view.
+    pub fn context(&self, view: &str, server: &str, tool: &str, text: String) {
+        let mut s = self.state();
+        if text.trim().is_empty() {
+            s.now.seen.remove(view);
+        } else {
+            let of = format!("The view of the tool {tool} (MCP server {server}) tells");
+            s.now.seen.insert(view.to_owned(), format!("{of}:\n{text}"));
+        }
     }
 
     /// Says something to the agent, after what already waits; or now, before
@@ -985,13 +1010,19 @@ impl Chat {
             t.head.limited = None;
             t.head.plan.clear();
             n.steer = false;
-            Some((l, m, also, before))
+            let seen = std::mem::take(&mut n.seen)
+                .into_values()
+                .collect::<Vec<_>>();
+            Some((l, m, also, before, seen))
         });
-        let Some((l, m, also, before)) = next else {
+        let Some((l, m, also, before, seen)) = next else {
             return self.rest_status();
         };
         let folder = self.state().talk.head.about.folder.clone();
-        let text = before.map_or_else(|| m.text.clone(), |b| bridge::after(&b, &m.text));
+        let mut text = before.map_or_else(|| m.text.clone(), |b| bridge::after(&b, &m.text));
+        for v in seen {
+            text = format!("{text}\n\n{v}");
+        }
         let mut prompt = vec![json!({"type": "text", "text": text})];
         prompt.extend(m.files.iter().map(
             |f| json!({"type": "resource_link", "name": f, "uri": file_uri(&folder.join(f))}),

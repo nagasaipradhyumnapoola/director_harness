@@ -98,6 +98,10 @@ impl Api {
         api
     }
 
+    pub fn base(&self) -> &str {
+        &self.base
+    }
+
     pub async fn send(&self, path: &str, body: Option<Value>) -> (u16, Value) {
         let url = format!("{}{path}", self.base);
         let c = reqwest::Client::new();

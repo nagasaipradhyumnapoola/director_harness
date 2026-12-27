@@ -480,6 +480,8 @@ Each call replaces the earlier choice. `--checks` is also for runs nobody watche
 
 `director mcp add github --env GITHUB_TOKEN -- npx -y @modelcontextprotocol/server-github` adds an MCP server once for every agent; the token's value stays in your environment. With `--private NAME` it is kept in the OS keychain instead, and with `--sign-in` you sign in once in the browser (`director mcp sign-in NAME`): agents use the server through Director and never see the key. `director mcp paste` takes what a server's documentation shows, `director mcp find` lists the servers your agents already have, and `director mcp check NAME` says what is wrong with one. In the app all of this is on the MCP servers page.
 
+Some servers have pages of their own for what a tool gives back, such as a chart or a form (MCP Apps). In a chat such a page is shown in the conversation, and can be made larger. It uses the server the agent uses. Before it sends a message, opens a link, or uses a tool that does not say it only reads, it asks you; a tool you allowed is not asked about again until the app is closed, and a chat that may do everything is not asked about tools.
+
 `director workspace new NAME` makes a git worktree on its own branch for a parallel task, with the ignored files and shared folders `.director/workspace.toml` names; its setup commands run once you have trusted that file (`director workspace trust --yes`).
 
 A workspace can have a machine of its own. The project says in `.director/workspace.toml` how one is made and ended, with the command line of whichever provider you have:

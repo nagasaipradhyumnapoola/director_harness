@@ -101,6 +101,13 @@ pub enum Entry {
         text: String,
         bad: bool,
     },
+    /// What an MCP server shows beside an answer, by the name it is kept
+    /// under.
+    View {
+        id: String,
+        server: String,
+        title: String,
+    },
     /// What it asked, and what the user said to that.
     Asked {
         title: String,
@@ -455,6 +462,13 @@ impl Talk {
         }
     }
 
+    /// Shows something without breaking the text off that is being written.
+    pub(super) fn show(&mut self, id: String, server: String, title: String) {
+        let open = self.open.take();
+        self.push(Entry::View { id, server, title });
+        self.open = open;
+    }
+
     pub(super) fn notice(&mut self, text: impl Into<String>, bad: bool) {
         let text = text.into();
         self.push(Entry::Notice { text, bad });
@@ -707,7 +721,7 @@ impl Talk {
                 Entry::Agent { text } => ("Assistant", text.clone()),
                 Entry::Tool { title, status, .. } => ("Tool", format!("{title} ({status})")),
                 Entry::Asked { title, answer } => ("Question", format!("{title}: {answer}")),
-                Entry::Thought { .. } | Entry::Notice { .. } => continue,
+                Entry::Thought { .. } | Entry::Notice { .. } | Entry::View { .. } => continue,
             };
             let piece = format!("--- {who}\n{}\n", cut(text.trim(), budget / 4));
             used += piece.len();

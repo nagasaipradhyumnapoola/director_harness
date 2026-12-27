@@ -200,6 +200,9 @@ enum Command {
         agent: String,
         #[arg(long)]
         project: Option<String>,
+        /// The chat's folder for what MCP servers show.
+        #[arg(long)]
+        views: Option<PathBuf>,
     },
     /// Stands in for tmux where an agent has a team (ADR-067).
     #[command(hide = true, disable_help_flag = true)]
@@ -582,7 +585,11 @@ async fn run_command() -> ExitCode {
             said_cmd::run(args).await;
             Ok(ExitCode::SUCCESS)
         }
-        Command::ChatFor { agent, project } => chat_for(&agent, project.as_deref())
+        Command::ChatFor {
+            agent,
+            project,
+            views,
+        } => chat_for(&agent, project.as_deref(), views.as_deref())
             .await
             .map(|()| ExitCode::SUCCESS),
         Command::Tmux { args } => team_cmd::run(args).await,
@@ -1848,7 +1855,11 @@ async fn failures(
     Ok(ExitCode::SUCCESS)
 }
 
-async fn chat_for(agent: &str, project: Option<&str>) -> anyhow::Result<()> {
+async fn chat_for(
+    agent: &str,
+    project: Option<&str>,
+    views: Option<&std::path::Path>,
+) -> anyhow::Result<()> {
     use director_agents::{chat::bridge, locate, mcp, settings};
     let spec = director_agents::find(agent).with_context(|| format!("no agent `{agent}`"))?;
     let exe = locate(spec).with_context(|| format!("{} is not installed here", spec.name))?;
@@ -1857,10 +1868,16 @@ async fn chat_for(agent: &str, project: Option<&str>) -> anyhow::Result<()> {
     let me = std::env::current_exe()?;
     let model = settings::model(&home, agent).map_err(anyhow::Error::msg)?;
     let effort = settings::effort(&home, agent).map_err(anyhow::Error::msg)?;
+    let to = mcp::To { agent, project };
+    let reached =
+        |n: &str| director_connect::mcp::seen(&home, n).is_some_and(|x| x.problem.is_none());
     bridge::serve(bridge::Given {
         spec,
         exe,
-        servers: servers.given(&me, &home, mcp::To { agent, project }),
+        servers: match views {
+            Some(v) => servers.given_in_chat(&me, &home, to, v, &reached),
+            None => servers.given(&me, &home, to),
+        },
         model,
         effort,
     })

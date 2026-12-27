@@ -2152,5 +2152,15 @@
  "Like the app": "與應用程式相同",
  "Like the terminal": "與終端機相同",
  "Contrast": "對比度",
- "High": "高"
+ "High": "高",
+ "It did not answer": "它沒有回應",
+ "Director does not know {0}": "Director 不認識 {0}",
+ "Allow": "允許",
+ "Not now": "暫不",
+ "It wants to use {0} of {1}.": "它想使用 {1} 的 {0}。",
+ "It wants to open this page.": "它想開啟這個頁面。",
+ "It wants to say this to {0}.": "它想對 {0} 說這句話。",
+ "It reaches {0}": "它會連接 {0}",
+ "Back into the chat": "回到聊天中",
+ "{0}, from {1}": "{0}，來自 {1}"
 }

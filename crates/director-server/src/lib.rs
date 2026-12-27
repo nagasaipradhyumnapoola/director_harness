@@ -48,6 +48,7 @@ mod said;
 mod ssh;
 mod terminal;
 pub mod usage;
+mod views;
 mod wsl;
 
 pub use cloud::show_page;
@@ -526,6 +527,7 @@ pub fn router(state: AppState) -> Router {
         .merge(wsl::routes())
         .merge(asleep::routes())
         .merge(chats::routes())
+        .merge(views::routes())
         .merge(closed::routes())
         .merge(terminal::routes())
         .merge(usage::routes())
@@ -538,7 +540,8 @@ pub fn router(state: AppState) -> Router {
         .nest(
             "/api/v1",
             api.merge(channels::open_routes())
-                .merge(plugins::open_routes()),
+                .merge(plugins::open_routes())
+                .merge(views::open_routes()),
         )
         .layer(middleware::from_fn_with_state(state.clone(), require_host))
         .layer(cors)

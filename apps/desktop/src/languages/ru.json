@@ -2152,5 +2152,15 @@
  "Like the app": "Как в приложении",
  "Like the terminal": "Как в терминале",
  "Contrast": "Контраст",
- "High": "Высокий"
+ "High": "Высокий",
+ "It did not answer": "Ответа не было",
+ "Director does not know {0}": "Director не знает {0}",
+ "Allow": "Разрешить",
+ "Not now": "Не сейчас",
+ "It wants to use {0} of {1}.": "Хочет использовать {0} из {1}.",
+ "It wants to open this page.": "Хочет открыть эту страницу.",
+ "It wants to say this to {0}.": "Хочет сказать это {0}.",
+ "It reaches {0}": "Обращается к {0}",
+ "Back into the chat": "Вернуть в чат",
+ "{0}, from {1}": "{0}, от {1}"
 }

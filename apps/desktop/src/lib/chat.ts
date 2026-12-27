@@ -11,6 +11,7 @@ export type Entry = { n: number; rev: number } & (
   | { kind: "agent" | "thought"; text: string }
   | Tool
   | { kind: "notice"; text: string; bad: boolean }
+  | { kind: "view"; id: string; server: string; title: string }
   | { kind: "asked"; title: string; answer: string }
 );
 export type Tool = {

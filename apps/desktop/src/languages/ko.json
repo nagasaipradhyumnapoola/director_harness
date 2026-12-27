@@ -2152,5 +2152,15 @@
  "Like the app": "앱과 같게",
  "Like the terminal": "터미널과 같게",
  "Contrast": "대비",
- "High": "높게"
+ "High": "높게",
+ "It did not answer": "응답하지 않았습니다",
+ "Director does not know {0}": "Director는 {0}을(를) 알지 못합니다",
+ "Allow": "허용",
+ "Not now": "나중에",
+ "It wants to use {0} of {1}.": "{1}의 {0}을(를) 사용하려고 합니다.",
+ "It wants to open this page.": "이 페이지를 열려고 합니다.",
+ "It wants to say this to {0}.": "{0}에게 이렇게 말하려고 합니다.",
+ "It reaches {0}": "연결 대상: {0}",
+ "Back into the chat": "채팅으로 돌아가기",
+ "{0}, from {1}": "{0}, {1} 제공"
 }

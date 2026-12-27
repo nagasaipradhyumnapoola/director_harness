@@ -134,7 +134,7 @@ const FIRST: &str = "<script>for (const k of ['RTCPeerConnection', \
 'webkitRTCPeerConnection', 'WebTransport']) delete window[k];</script>";
 
 /// Puts [`FIRST`] behind the doctype, without which a page looks different.
-fn guarded(html: &str) -> String {
+pub(super) fn guarded(html: &str) -> String {
     let start = html.trim_start_matches('\u{feff}').trim_start();
     let begins = start
         .get(..9)

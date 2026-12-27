@@ -2,6 +2,7 @@
 // carries the per-install token; the stream passes it as a WebSocket
 // subprotocol because browsers cannot set headers on one.
 
+import type { ServerView } from "./server-view";
 import type { WebDo, WebNote, WebOpen, WebState, WebTab } from "./browser";
 import type { ChatAct, ChatHead } from "./chat";
 import type { Answer, ComputerState, Grant, Phone, PhoneDo } from "./computer";
@@ -1906,6 +1907,13 @@ export class Client {
   ) => this.call<ChatHead>("POST", `/projects/${project}/chats`, b);
   chatDo = (project: string, chat: string, b: ChatAct) =>
     this.call<unknown>("POST", `/projects/${project}/chats/${chat}`, b);
+  /** What an MCP server shows in a chat. */
+  chatView = (project: string, chat: string, view: string) =>
+    this.call<ServerView>("GET", `/projects/${project}/chats/${chat}/views/${view}`);
+  chatViewAsk = (project: string, chat: string, view: string, method: string, params: unknown) =>
+    this.call<unknown>("POST", `/projects/${project}/chats/${chat}/views/${view}`, { method, params });
+  /** Its page, for a frame. */
+  viewPage = (view: string) => `${this.conn.base}/view/${view}`;
   /** The accounts it could go on as at a limit. */
   chatAccounts = (project: string, chat: string) =>
     this.call<{ now: string | null; others: (string | null)[]; switch: boolean }>(

@@ -1,5 +1,8 @@
 [
  "/mnt/nas/director",
+ "0 0 0 1px {0}",
+ "0 1px 2px rgb(0 0 0 / 0.3)",
+ "0 4px 12px rgb(0 0 0 / 0.35)",
  "1 cookie",
  "1 site",
  "A note",
@@ -99,6 +102,7 @@
  "app/build/outputs/apk/debug/app-debug.apk",
  "callouts and tasks",
  "cargo test",
+ "color-mix(in srgb, {0} {1}%, transparent)",
  "director cloud join - --repo <empty folder>",
  "director providers",
  "director update",

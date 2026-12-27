@@ -10,6 +10,7 @@ pub mod bridge;
 pub mod list;
 pub mod sign_in;
 pub mod vault;
+pub mod views;
 
 /// How a server did when it was last used, for the user to see.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -147,12 +147,27 @@ async fn keeper(s: std::sync::Weak<Inner>, c: std::sync::Weak<Chat>) {
     };
     let limit_of = |c: &Chat| c.head().limited.map(|l| l.at);
     let mut limit = c.upgrade().and_then(|c| limit_of(&c));
-    while seen.changed().await.is_ok() {
-        tokio::time::sleep(WRITE).await;
-        seen.borrow_and_update();
+    loop {
+        // What a server shows is written down by its bridge, which tells
+        // nobody.
+        let changed = tokio::select! {
+            r = seen.changed() => match r {
+                Ok(()) => true,
+                Err(_) => return,
+            },
+            () = tokio::time::sleep(views::LOOK), if views::is_live(&c) => false,
+        };
+        if changed {
+            tokio::time::sleep(WRITE).await;
+            seen.borrow_and_update();
+        }
         let (Some(s), Some(c)) = (s.upgrade().map(AppState), c.upgrade()) else {
             return;
         };
+        views::look(&s, &c).await;
+        if !changed {
+            continue;
+        }
         // What comes after this is a change that is heard of again.
         let now = limit_of(&c);
         if now.is_some() && now != limit {
@@ -273,6 +288,8 @@ pub(super) fn restore(s: &AppState) {
             Err(e) => support::log(&s.0.home, &format!("a chat cannot be read: {e}")),
         }
     }
+    let open: Vec<String> = heads(s).into_iter().map(|h| h.about.id).collect();
+    views::tidy(&s.0.home, &open);
 }
 
 /// Writes them all down and ends their programs, before Director ends.
@@ -412,7 +429,12 @@ fn launch(s: &AppState, a: &About) -> Result<Launch, ApiError> {
         project: Some(&a.owner),
     };
     let servers = director_agents::mcp::load(&s.0.home).map_err(ApiError::bad)?;
-    let servers = servers.given(&plain(&s.0.exe), &s.0.home, to).servers;
+    let shown = plain(&views::dir(&s.0.home, &a.id));
+    let reached =
+        |n: &str| director_connect::mcp::seen(&s.0.home, n).is_some_and(|x| x.problem.is_none());
+    let exe = plain(&s.0.exe);
+    let servers = servers.given_in_chat(&exe, &s.0.home, to, &shown, &reached);
+    let servers = servers.servers;
     Ok(match way_to(spec)? {
         Way::Speaks(exe) => Launch {
             exe,
@@ -426,9 +448,16 @@ fn launch(s: &AppState, a: &About) -> Result<Launch, ApiError> {
         // It takes the servers itself, in the way this agent reads them.
         Way::Bridged(_) => Launch {
             exe: plain(&s.0.exe),
-            args: ["chat-for", spec.id, "--project", &a.owner]
-                .map(str::to_owned)
-                .to_vec(),
+            args: [
+                "chat-for",
+                spec.id,
+                "--project",
+                &a.owner,
+                "--views",
+                &shown.display().to_string(),
+            ]
+            .map(str::to_owned)
+            .to_vec(),
             env,
             servers: BTreeMap::new(),
             bridged: true,
