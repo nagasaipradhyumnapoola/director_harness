@@ -13,7 +13,6 @@ Sources: the Orca parity matrix (`docs/ORCA_PARITY_MATRIX.md`, generated from it
 | B-03 | §136 token efficiency on real models | Same keys and cap as B-02; the evaluation harness (`octopus eval`) runs it. |
 | B-04 | Real cloud accounts | Provisioning, S3 storage and the relay were tested against stand-ins only (§149). |
 | B-05 | Installer signing | Windows code-signing certificate, Apple Developer ID and notarization. Installers are built unsigned. |
-| B-06 | First release | Pushing a `v*` tag publishes binaries and installers (`.github/workflows/release.yml`); it is the owner's call when. |
 
 ## Technical debt
 
@@ -28,9 +27,8 @@ Sources: the Orca parity matrix (`docs/ORCA_PARITY_MATRIX.md`, generated from it
 |---|---|---|
 | R-01 | Every agent CLI launch (46 commands) | Stand-in programs |
 | R-02 | Every model provider preset | Stand-in HTTP servers |
-| R-03 | RSI cycles and held-out tasks | A scripted model and worker on real metric commands |
+| R-03 | RSI cycles and held-out tasks, and a day of its persistent mode | A stand-in agent and a scripted model on real metric commands |
 | R-04 | `octopus update` | A local stand-in of the releases API |
-| R-05 | The release workflow | Not run yet (needs a tag or a manual run) |
 | R-06 | Desktop app on macOS and Linux | Installers built by CI; not opened by hand |
 | R-07 | Exported environment Dockerfile | Not built: Docker was not running |
 | R-08 | GitHub, GitLab, Linear and Jira (`octopus pr`, `issues`) | Stand-in `gh` and `glab`, stand-in servers |

@@ -120,6 +120,8 @@ enum Command {
     },
     /// Inspect and correct project memory.
     Memory(memory_cmd::MemoryArgs),
+    /// Print what lets a shell complete `octopus` commands with Tab.
+    Completions { shell: clap_complete::Shell },
     /// The skill library: list, import, pin, exclude, trust, route.
     Skills(skills_cmd::SkillsArgs),
     /// Project Advisor: a read-only conversation about the project; what it
@@ -600,6 +602,11 @@ async fn run_command() -> ExitCode {
             json,
         } => failures(task_id.as_deref(), &repo, state_dir, limit, json).await,
         Command::Memory(args) => memory_cmd::run(args).await,
+        Command::Completions { shell } => {
+            let mut all = <Cli as clap::CommandFactory>::command();
+            clap_complete::generate(shell, &mut all, "octopus", &mut std::io::stdout());
+            Ok(ExitCode::SUCCESS)
+        }
         Command::Skills(args) => skills_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
         Command::Sessions(args) => sessions_cmd::run(args).await,
         Command::Advisor(args) => advisor_cmd::run(args).await,

@@ -58,6 +58,6 @@ What [Herdr](https://herdr.dev) has, from its documentation and source of Decemb
 | Plugins | The same, with rights the user grants |
 | Plugins hear of events | **Open.** Which events a plugin may hear needs a decision of its own |
 | Updates that wait for agents | **Open.** An update is started by the user |
-| Completion for shells | **Open** |
+| Completion for shells | `octopus completions bash`, and zsh, fish, PowerShell, elvish |
 | A light theme | **Open**, with the new design |
 | Modes, prefix keys and exact pane sizes as in tmux; attach and detach; named sessions | Not planned: they are for work inside one terminal |

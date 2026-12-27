@@ -69,3 +69,12 @@ fn the_skill_for_agents_says_what_is_so() {
     let (ok, said) = octopus(&home, &["skills", "import", &file.display().to_string()]);
     assert!(ok && said.contains("octopus"), "{said}");
 }
+
+#[test]
+fn shells_are_told_the_commands() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    for shell in ["bash", "zsh", "fish", "powershell"] {
+        let (ok, text) = octopus(tmp.path(), &["completions", shell]);
+        assert!(ok && text.contains("orchestrate"), "{shell}: {text}");
+    }
+}

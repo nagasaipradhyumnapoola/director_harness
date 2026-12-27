@@ -32,6 +32,8 @@ Or drive an agent CLI you already have logged in (Claude Code, Codex, Gemini, Op
 octopus run --repo . --agent claude --task "..." --check "npm test"
 ```
 
+Tab completes commands after one line in your shell's start file: `eval "$(octopus completions bash)"`, `eval "$(octopus completions zsh)"`, `octopus completions fish | source`, or in PowerShell `octopus completions powershell | Out-String | Invoke-Expression`.
+
 How a run ends:
 
 - **VERIFIED** only when every mandatory criterion has fresh evidence for the final workspace contents, and at least one executed check proves the change. The agent's own "done" is never trusted.
