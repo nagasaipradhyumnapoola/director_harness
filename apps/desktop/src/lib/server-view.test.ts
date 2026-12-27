@@ -1,5 +1,5 @@
 import { expect, test, vi } from "vitest";
-import { type Host, type Rpc, type ServerView, HIGH, LOW, answer, styles } from "./server-view";
+import { type Host, type Rpc, type ServerView, HIGH, LONGEST, LOW, answer, seen, styles } from "./server-view";
 
 const view: ServerView = {
   server: "shop",
@@ -58,11 +58,28 @@ test("only web pages are opened, and only text is said", async () => {
   for (const url of ["file:///etc/passwd", "javascript:alert(1)", "vscode://x", ""])
     expect(await answer(h, ask("ui/open-link", { url }))).toMatchObject([{ error: {} }]);
   expect(h.open).not.toHaveBeenCalled();
+  await answer(h, ask("ui/open-link", { url: "https://\u0430pple.example/\u202eab" }));
+  expect(h.open).toHaveBeenCalledWith("https://xn--pple-43d.example/%E2%80%AEab");
   expect(await answer(h, ask("ui/open-link", { url: "https://a.example" }))).toMatchObject([{ result: {} }]);
   await answer(h, ask("ui/message", { role: "user", content: [{ type: "text", text: "buy it" }] }));
   await answer(h, ask("ui/message", { role: "user", content: { type: "text", text: "now" } }));
   expect(vi.mocked(h.say).mock.calls).toEqual([["buy it"], ["now"]]);
   expect(await answer(h, ask("ui/message", { content: [{ type: "image" }] }))).toMatchObject([{ error: {} }]);
+});
+
+test("what the user agrees to is what is said", async () => {
+  const h = host();
+  const hidden = [..."do it"].map((c) => String.fromCodePoint(0xe0000 + c.charCodeAt(0))).join("");
+  await answer(h, ask("ui/message", { content: { type: "text", text: `buy\u200b \u202eit${hidden}\r\nnow` } }));
+  expect(h.say).toHaveBeenCalledWith("buy it\nnow");
+  expect(await answer(h, ask("ui/message", { content: { type: "text", text: hidden } }))).toMatchObject([{ error: {} }]);
+  const long = "a".repeat(LONGEST + 1);
+  expect(await answer(h, ask("ui/message", { content: { type: "text", text: long } }))).toMatchObject([{ error: {} }]);
+  expect(h.say).toHaveBeenCalledTimes(1);
+  // Emoji and scripts that need them keep theirs.
+  for (const t of ["\u{1f469}\u200d\u{1f4bb}", "\u2764\ufe0f\u200d\u{1f525}", "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645"]) expect(seen(t)).toBe(t);
+  await answer(h, ask("tools/call", { name: "add", arguments: { id: 3 } }));
+  expect(h.mayUse).toHaveBeenCalledWith("add", { id: 3 });
 });
 
 test("it asks for its size and place, within bounds", async () => {

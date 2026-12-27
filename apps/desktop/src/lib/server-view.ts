@@ -38,7 +38,7 @@ export type Host = {
   /** Asks the server, or tells the agent, through Director. */
   ask: (method: string, params: unknown) => Promise<unknown>;
   /** The user's say on each of these. */
-  mayUse: (tool: string) => Promise<boolean>;
+  mayUse: (tool: string, args: unknown) => Promise<boolean>;
   open: (url: string) => Promise<boolean>;
   say: (text: string) => Promise<boolean>;
   show: (mode: Mode) => void;
@@ -56,6 +56,20 @@ const text = (content: unknown): string =>
     .join("\n");
 
 class Refused extends Error {}
+
+/** The longest message a view may ask to say: one that can still be read. */
+export const LONGEST = 4000;
+
+/** Text without what cannot be seen in it: marks that turn the direction of
+ *  writing, characters without width, tags, and controls. Joiners and
+ *  variation selectors belong to some scripts and to emoji, one at a time. */
+export const seen = (t: string) =>
+  t
+    .replace(/\r\n?/g, "\n")
+    .replace(/[\p{Cc}\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b\u200e\u200f\u2028-\u202e\u2060-\u206f\u3164\ufeff\uffa0\ufff0-\ufffb\u{e0000}-\u{e0fff}]/gu, (c) =>
+      c === "\n" || c === "\t" ? c : "",
+    )
+    .replace(/[\u200c\u200d\ufe00-\ufe0f]{2,}/g, (run) => (run === "\ufe0f\u200d" ? run : ""));
 
 async function done(host: Host, method: string, p: Record<string, unknown>): Promise<unknown> {
   switch (method) {
@@ -79,20 +93,22 @@ async function done(host: Host, method: string, p: Record<string, unknown>): Pro
     case "tools/call": {
       const name = String(p.name ?? "");
       if (!Object.prototype.hasOwnProperty.call(host.view.may, name)) throw new Refused(`This view may not use ${name}`);
-      if (!(await host.mayUse(name))) throw new Refused("The user said no");
+      if (!(await host.mayUse(name, p.arguments ?? {}))) throw new Refused("The user said no");
       return host.ask(method, { name, arguments: p.arguments ?? {} });
     }
     case "resources/read":
       return host.ask(method, { uri: p.uri });
     case "ui/open-link": {
-      const url = String(p.url ?? "");
-      if (!/^https?:\/\//i.test(url)) throw new Refused("Only web pages are opened");
+      // As the browser reads it, so that a name in other letters is seen.
+      const url = URL.canParse(String(p.url)) ? new URL(String(p.url)).href : "";
+      if (!/^https?:\/\//.test(url)) throw new Refused("Only web pages are opened");
       if (!(await host.open(url))) throw new Refused("The user said no");
       return {};
     }
     case "ui/message": {
-      const said = text(p.content).trim();
+      const said = seen(text(p.content)).trim();
       if (!said) throw new Refused("There is no text in it");
+      if (said.length > LONGEST) throw new Refused("The message is too long");
       if (!(await host.say(said))) throw new Refused("The user said no");
       return {};
     }

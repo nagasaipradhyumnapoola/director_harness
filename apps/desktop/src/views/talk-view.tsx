@@ -5,7 +5,7 @@ import { IconButton } from "@/components/ui/tip";
 import type { Client } from "@/lib/api";
 import { openLink } from "@/lib/app";
 import type { Permissions } from "@/lib/chat";
-import { type Host, type Mode, type Rpc, type ServerView, HIGH, LOW, answer, styles } from "@/lib/server-view";
+import { type Host, type Mode, type Rpc, type ServerView, HIGH, LOW, answer, seen, styles } from "@/lib/server-view";
 import { cn } from "@/lib/utils";
 
 export type Around = {
@@ -99,10 +99,10 @@ export function ServerViewCard({ id, server, title }: { id: string; server: stri
       view,
       context,
       ask: (method, params) => a().client.chatViewAsk(a().project, a().chat, id, method, params),
-      mayUse: async (tool) => {
+      mayUse: async (tool, args) => {
         const key = `${view.server}/${tool}`;
         if (view.may[tool] || a().permissions === "full" || agreed.has(key)) return true;
-        const yes = await ask({ text: `It wants to use ${tool} of ${view.server}.`, detail: "", yes: "Allow" });
+        const yes = await ask({ text: `It wants to use ${tool} of ${view.server}.`, detail: seen(JSON.stringify(args, null, 1)), yes: "Allow" });
         if (yes) agreed.add(key);
         return yes;
       },
@@ -203,7 +203,11 @@ export function ServerViewCard({ id, server, title }: { id: string; server: stri
         <div key={i} role="alertdialog" aria-label={q.text} className="flex shrink-0 flex-wrap items-center gap-2 border-t border-line px-3 py-2 text-[12px]">
           <div className="min-w-0 flex-1">
             <div className="text-text-1">{q.text}</div>
-            {q.detail && <div className="line-clamp-4 break-words text-text-3">{q.detail}</div>}
+            {q.detail && (
+              <div tabIndex={0} dir="auto" className="max-h-48 overflow-y-auto whitespace-pre-wrap break-words text-text-3">
+                {q.detail}
+              </div>
+            )}
           </div>
           <Button size="sm" variant="ghost" onClick={() => q.done(false)}>
             Not now
