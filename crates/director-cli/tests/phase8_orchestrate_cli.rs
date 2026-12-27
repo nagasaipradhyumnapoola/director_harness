@@ -309,8 +309,8 @@ async fn an_agent_cli_is_a_worker() {
         let (ok, _, err) = env.director(&["set", "--worker", bad]).await;
         assert!(!ok, "{bad}: {err}");
     }
-    let (ok, _, err) = env.director(&["set", "--model", "agent/codex"]).await;
-    assert!(!ok && err.contains("a model must plan"), "{err}");
+    let (ok, _, err) = env.director(&["set", "--model", "agent/aider"]).await;
+    assert!(!ok && err.contains("cannot plan"), "{err}");
     let who = "agent/codex:gpt-5@high";
     env.ok(&["enable", "--worker", who, "--allow-check", &check])
         .await;

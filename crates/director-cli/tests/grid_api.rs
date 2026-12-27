@@ -396,7 +396,7 @@ async fn the_orchestrator_and_rsi_are_set_up_and_started_from_the_app() {
         .await;
     assert_eq!(v["settings"]["integration_checks"], json!(["echo ok"]));
     assert_eq!(v["settings"]["enabled"], false);
-    // Agents may work, but only those there are, and none may plan.
+    // Agents may work, but only those there are, and only some may plan.
     let who =
         json!({ "worker_model": "agent/codex:gpt-5@high", "other_workers": [" ", "agent/claude"] });
     let v = w.post(&set, who).await;
@@ -405,7 +405,7 @@ async fn the_orchestrator_and_rsi_are_set_up_and_started_from_the_app() {
     for wrong in [
         json!({ "worker_model": "agent/nobody" }),
         json!({ "other_workers": ["agent/nobody"] }),
-        json!({ "model": "agent/codex" }),
+        json!({ "model": "agent/aider" }),
     ] {
         let (code, v) = w.send(&set, Some(wrong)).await;
         assert_eq!(code, 400, "{v}");

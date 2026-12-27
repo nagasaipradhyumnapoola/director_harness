@@ -401,7 +401,7 @@ async fn without_checks_the_user_looks_before_it_is_brought_in() {
     let r = p
         .run(Some("A poem"), Some(b), Arc::new(Hands::default()))
         .await;
-    assert!(user.await.expect("user").contains("look at it"));
+    assert!(user.await.expect("user").contains("look at the change"));
     assert_eq!(r.finished.as_deref(), Some("A poem."));
     assert!(p.repo.join("poem.txt").is_file());
 }
