@@ -711,6 +711,21 @@ impl Talk {
         Some(cut(line.trim(), 200).into_owned())
     }
 
+    /// All the agent said since the user's last message.
+    #[must_use]
+    pub fn answer(&self) -> String {
+        let since = self.entries.iter().rev();
+        let since = since.take_while(|e| !matches!(e.entry, Entry::User { .. }));
+        let mut said: Vec<&str> = since
+            .filter_map(|e| match &e.entry {
+                Entry::Agent { text } => Some(text.trim()),
+                _ => None,
+            })
+            .collect();
+        said.reverse();
+        said.join("\n\n")
+    }
+
     /// What was said, for another agent to go on with: the newest that fits.
     #[must_use]
     pub fn told(&self, budget: usize) -> String {

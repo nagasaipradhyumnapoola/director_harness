@@ -6,7 +6,7 @@ import { Segments } from "@/components/form";
 import { Button } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/tip";
 import type { Client } from "@/lib/api";
-import { AWAKE, CHAT_CONTRAST, CHAT_LETTERS, CHAT_SIZE, CHAT_WIDTH, CLOSING, type Choice, FIRST, GUESS, LINKS_AS } from "@/lib/choice";
+import { AWAKE, CHAT_CONTRAST, CHAT_LETTERS, CHAT_SIZE, CHAT_STEPS, CHAT_WIDTH, CLOSING, type Choice, FIRST, GUESS, LINKS_AS } from "@/lib/choice";
 import { SENDS, type SendKeys, chooseSendKeys, onSendKeys, sendKeys } from "@/lib/chat";
 import { ISLAND_MODE_KEY, type IslandMode, readIslandMode } from "@/lib/format";
 import { type Action, SHORTCUTS, chord, keysOf, refused, setKeys, useKeys } from "@/lib/keys";
@@ -241,6 +241,8 @@ function ChatsSetting() {
       <Pick of={CHAT_LETTERS} label="Letters" names={{ app: "Like the app", terminal: "Like the terminal" }} />
       <span>Contrast</span>
       <Pick of={CHAT_CONTRAST} label="Contrast" names={{ usual: "Usual", high: "High" }} />
+      <span>Steps of agents</span>
+      <Pick of={CHAT_STEPS} label="Steps of agents" names={{ all: "All", failed: "Only what went wrong", none: "None", answers: "Only the last answer" }} />
     </div>
   );
 }

@@ -266,6 +266,133 @@ async fn a_chat_is_talked_to_and_is_there_again_after_a_restart() {
     assert_eq!(api.get(&api.at("/terminals")).await, json!([]));
 }
 
+/// `octopus` as an agent or a script calls it, in `folder`: what it returned
+/// and what it printed.
+fn call(tmp: &Path, folder: &Path, by: Option<&str>, args: &[&str]) -> (i32, String) {
+    let bin = std::env::var_os("OCTOPUS_TEST_BIN")
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_octopus").into());
+    let mut c = std::process::Command::new(bin);
+    c.args(args)
+        .current_dir(folder)
+        .env("OCTOPUS_HOME", tmp.join("home"))
+        .env_remove("OCTOPUS_CHAT")
+        .env_remove("OCTOPUS_TERMINAL")
+        .env_remove("OCTOPUS_AGENT")
+        .stdin(std::process::Stdio::null());
+    if let Some(id) = by {
+        c.env("OCTOPUS_CHAT", id);
+    }
+    let o = c.output().expect("octopus");
+    let said = [o.stdout, o.stderr].concat();
+    let said = String::from_utf8_lossy(&said).into_owned();
+    (o.status.code().unwrap_or(-1), said)
+}
+
+/// One agent begins others, waits for them and reads what they did, without
+/// a terminal's screen.
+#[tokio::test(flavor = "multi_thread")]
+async fn chats_are_led_from_the_command_line() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let api = Api::start(tmp.path(), &["opencode"]).await;
+    let repo = tmp.path().join("app");
+    let run = |args: &[&str]| call(tmp.path(), &repo, None, args);
+
+    let (code, said) = run(&["chat", "new", "opencode", "hello", "you", "--wait"]);
+    assert_eq!(code, 0, "{said}");
+    assert!(said.contains("you said hello you"), "{said}");
+    let (_, all) = run(&["chat", "list", "--json"]);
+    let all: Value = serde_json::from_str(&all).expect("JSON");
+    let id = all[0]["id"].as_str().expect("id").to_owned();
+    assert_eq!(all[0]["state"], "idle", "{all}");
+
+    // By the start of its id, and by its title.
+    assert_eq!(run(&["chat", "rename", &id[..6], "The", "one"]).0, 0);
+    let (code, said) = run(&["chat", "say", "the one", "look", "--wait"]);
+    assert_eq!((code, said.trim()), (0, "you said look"));
+    let (code, said) = run(&["chat", "say", "another", "look"]);
+    assert!(code == 2 && said.contains("there is no chat another"));
+
+    // What it asks is for the user to allow, and for another agent to refuse.
+    let (code, said) = run(&["chat", "say", &id, "ask", "--wait"]);
+    assert_eq!(code, 3, "{said}");
+    assert!(said.contains("Run the tests") && said.contains("1. Allow"));
+    let (code, said) = call(
+        tmp.path(),
+        &repo,
+        Some("other"),
+        &["chat", "reply", &id, "1"],
+    );
+    assert!(code == 2 && said.contains("only the user"), "{said}");
+    assert_eq!(run(&["chat", "reply", &id, "allow"]).0, 0);
+    let (code, said) = run(&["chat", "wait", &id]);
+    assert!(code == 0 && said.contains("selected"), "{said}");
+
+    // One that works on, and what ends it.
+    let (code, _) = run(&["chat", "say", &id, "wait", "--wait", "--timeout", "1"]);
+    assert_eq!(code, 4);
+    let (code, said) = call(tmp.path(), &repo, Some(&id), &["chat", "wait", &id]);
+    assert!(code == 2 && said.contains("wait for itself"), "{said}");
+    assert_eq!(run(&["chat", "stop", &id]).0, 0);
+    let (_, said) = run(&["chat", "read", &id, "--last", "2"]);
+    assert!(said.contains("waiting"), "{said}");
+    assert!(!said.contains("you said look"), "{said}");
+
+    // One in a workspace of its own begins the next in the same.
+    let args = ["chat", "new", "opencode", "hi", "--new-workspace", "--wait"];
+    let (code, said) = run(&args);
+    assert_eq!(code, 0, "{said}");
+    let (_, all) = run(&["chat", "list", "--json"]);
+    let all: Value = serde_json::from_str(&all).expect("JSON");
+    let place = all[1]["place"].as_str().expect("place").to_owned();
+    let lanes = api.get(&api.at("/lanes")).await;
+    let lane = lanes["lanes"].as_array().expect("lanes");
+    let lane = lane.iter().find(|l| l["name"] == *place).expect("lane");
+    let there = Path::new(lane["path"].as_str().expect("path")).to_owned();
+    let (code, said) = call(tmp.path(), &there, None, &["chat", "new", "opencode"]);
+    assert_eq!(code, 0, "{said}");
+    let c = api.get(&api.at(&format!("/chats/{}", said.trim()))).await;
+    assert_eq!(c["place"], json!(place));
+
+    // What an agent says of itself shows on its tile, and what it tells the
+    // user in the inbox.
+    let (code, said) = call(tmp.path(), &repo, Some(&id), &["note", "half", "way"]);
+    assert_eq!(code, 0, "{said}");
+    let lanes = api.get(&api.at("/lanes")).await;
+    assert_eq!(lanes["notes"][&id]["text"], "half way");
+    let tell = [
+        "notify",
+        "Look",
+        "at it",
+        "--body",
+        "It is\nready",
+        "--needs-you",
+    ];
+    let (code, said) = call(tmp.path(), &repo, Some(&id), &tell);
+    assert_eq!(code, 0, "{said}");
+    let inbox = api.get("/inbox").await;
+    let e = inbox["entries"].as_array().expect("entries").iter();
+    let e = e
+        .clone()
+        .find(|e| e["title"] == "Look at it")
+        .expect("entry");
+    assert_eq!(e["detail"], "It is ready");
+    assert_eq!((&e["source"], &e["of"]), (&json!("chat"), &json!(id)));
+    let (_, said) = run(&["inbox"]);
+    assert!(said.contains("Look at it"), "{said}");
+    assert_eq!(run(&["inbox", "read", "--all"]).0, 0);
+    let inbox = api.get("/inbox").await;
+    assert_eq!(inbox["needs_you"], 0, "{inbox}");
+    for _ in 0..12 {
+        run(&["notify", "again"]);
+    }
+    let (code, said) = run(&["notify", "again"]);
+    assert!(code == 2 && said.contains("enough for now"), "{said}");
+
+    assert_eq!(run(&["chat", "close", &id]).0, 0);
+    let (_, said) = run(&["chat", "list"]);
+    assert!(!said.contains(&id), "{said}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn chats_side_by_side_settle_what_collides() {
     let tmp = tempfile::tempdir().expect("tmp");

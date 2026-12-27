@@ -1,5 +1,5 @@
 import { GitPullRequest, Monitor, Search, Server } from "lucide-react";
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { LiveDot, PixelGlyph } from "@/components/glyph";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -11,6 +11,18 @@ import { cn } from "@/lib/utils";
 
 const pickLook =
   "h-8 max-w-44 rounded-full border border-line bg-surface-2 px-3 text-[12px] text-text-2 outline-none focus-visible:ring-2 focus-visible:ring-info/60";
+
+const KEPT = "octopus.running.only";
+/** As the user left it, but for the words they looked for. */
+function wasNarrowed(): Narrow {
+  try {
+    const v = JSON.parse(localStorage.getItem(KEPT) ?? "{}") as Record<string, unknown>;
+    const kept = Object.keys(NARROW).filter((k) => typeof v[k] === "string");
+    return { ...NARROW, ...Object.fromEntries(kept.map((k) => [k, v[k]])) };
+  } catch {
+    return NARROW;
+  }
+}
 
 function PullMark({ a, pulls }: { a: AgentNow; pulls: Pulls }) {
   const p = pullOf(a, pulls);
@@ -27,7 +39,8 @@ function PullMark({ a, pulls }: { a: AgentNow; pulls: Pulls }) {
 export function RunningView({ client, onOpen }: { client: Client; onOpen: (a: AgentNow) => void }) {
   const [all, setAll] = useState<AgentNow[] | null>(null);
   const [lost, setLost] = useState<string | null>(null);
-  const [by, setBy] = useState<Narrow>(NARROW);
+  const [by, setBy] = useState<Narrow>(wasNarrowed);
+  useEffect(() => localStorage.setItem(KEPT, JSON.stringify({ ...by, text: "" })), [by]);
   const [pulls, setPulls] = useState<Pulls>({});
   const [idle, setIdle] = useState(false);
   const load = useCallback(async () => {

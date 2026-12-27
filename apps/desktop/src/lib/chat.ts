@@ -87,7 +87,7 @@ export type ChatHead = {
   /** The plan of its account has nothing left. */
   limited: { at: number; until: number | null; goes_on: boolean } | null;
 };
-export type ChatNow = ChatHead & { rev: number; first: number; queue: Waiting[]; entries: Entry[] };
+export type ChatNow = ChatHead & { rev: number; first: number; last: number; queue: Waiting[]; entries: Entry[] };
 
 export type Picture = { mime: string; data: string };
 export type ChatAct =
@@ -102,7 +102,8 @@ export type ChatAct =
   | { act: "reply"; ask: number; reply: "decline" | { pick: string } | { fill: Record<string, unknown> } }
   | { act: "rename"; title: string }
   | { act: "account"; account: string | null; always: boolean }
-  | { act: "at_new_limit"; on: boolean };
+  | { act: "at_new_limit"; on: boolean }
+  | { act: "rewind"; entry: number };
 
 /** The agents a chat can be opened with right now, `first` before the
  *  others. */
@@ -149,7 +150,7 @@ export function merged(old: ChatNow | null, now: ChatNow): ChatNow {
   if (!old || old.id !== now.id || now.rev < old.rev) return now;
   const all = new Map(old.entries.map((e) => [e.n, e]));
   for (const e of now.entries) all.set(e.n, e);
-  const entries = [...all.values()].filter((e) => e.n >= now.first).sort((a, b) => a.n - b.n);
+  const entries = [...all.values()].filter((e) => e.n >= now.first && e.n <= now.last).sort((a, b) => a.n - b.n);
   return { ...now, entries };
 }
 
@@ -337,18 +338,19 @@ export function ownCommands(h: ChatHead): Own[] {
   if (planMode(h.settings)) own.push({ name: "plan", about: "Have it plan first, and change nothing", hint: "what to plan" });
   if (workMode(h.settings)) own.push({ name: "default", about: "Let it work again instead of planning", hint: "what to do" });
   own.push({ name: "usage", about: "What is left of its limits", hint: null });
+  own.push({ name: "stash", about: "Messages you put aside", hint: null });
   // One of the agent's own is what the user knows by that name.
   return own.filter((o) => !h.commands.some((c) => c.name === o.name));
 }
 
 /** What is being typed before the caret: a command, which is all there is
- *  so far, or the name of a file. */
-export function typing(text: string, caret: number): { what: "command" | "file"; word: string; from: number } | null {
+ *  so far, the name of a file or a chat, or an issue. */
+export function typing(text: string, caret: number): { what: "command" | "file" | "issue"; word: string; from: number } | null {
   const before = text.slice(0, caret);
   const command = /^\/(\S*)$/.exec(before);
   if (command) return { what: "command", word: command[1]!, from: 0 };
-  const file = /(?:^|\s)@([^\s@]*)$/.exec(before);
-  return file ? { what: "file", word: file[1]!, from: caret - file[1]!.length - 1 } : null;
+  const named = /(?:^|\s)([@#])([^\s@#]*)$/.exec(before);
+  return named ? { what: named[1] === "@" ? "file" : "issue", word: named[2]!, from: caret - named[2]!.length - 1 } : null;
 }
 
 /** Those of the picked files that the message still names. */

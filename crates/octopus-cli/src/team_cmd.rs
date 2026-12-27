@@ -27,6 +27,15 @@ pub(crate) async fn tell_for(
     body: &serde_json::Value,
     patience: Duration,
 ) -> Result<String> {
+    call(path, Some(body), patience).await
+}
+
+/// Asks it for something, and changes nothing.
+pub(crate) async fn ask(path: &str, patience: Duration) -> Result<String> {
+    call(path, None, patience).await
+}
+
+async fn call(path: &str, body: Option<&serde_json::Value>, patience: Duration) -> Result<String> {
     let home = octopus_core::home::octopus_home().context("no home folder")?;
     let dir = octopus_server::server_dir(&home);
     let info: serde_json::Value = serde_json::from_slice(
@@ -34,14 +43,20 @@ pub(crate) async fn tell_for(
     )?;
     let port = info["port"].as_u64().context("Octopus is not running")?;
     let token = std::fs::read_to_string(dir.join("token"))?;
-    let r = reqwest::Client::builder()
+    let http = reqwest::Client::builder()
         .no_proxy()
         .timeout(patience)
-        .build()?
-        .post(format!("http://127.0.0.1:{port}/api/v1{path}"))
+        .build()?;
+    let url = format!("http://127.0.0.1:{port}/api/v1{path}");
+    let r = match body {
+        Some(b) => http
+            .post(url)
+            .header("content-type", "application/json")
+            .body(b.to_string()),
+        None => http.get(url),
+    };
+    let r = r
         .bearer_auth(token.trim())
-        .header("content-type", "application/json")
-        .body(body.to_string())
         .send()
         .await
         .context("Octopus is not running")?;

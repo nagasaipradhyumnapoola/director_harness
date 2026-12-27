@@ -42,9 +42,11 @@ pub enum Source {
     Computer,
     /// RSI's goal.
     Rsi,
+    /// A script or an agent that is in no tile: `octopus notify`.
+    Said,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Entry {
     /// The same for the same event, another one when its state changes.
     pub id: String,
@@ -55,7 +57,7 @@ pub struct Entry {
     /// The task, the bot's item, the automation or the terminal.
     pub of: String,
     /// The bot it is about.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bot: Option<String>,
     pub title: String,
     pub detail: String,

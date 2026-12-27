@@ -333,7 +333,7 @@ cd apps/desktop; npm ci; npm run tauri dev
 | `chat.sendWith` | `"enter"`, `"ctrl"`, `"shift"` |
 | `editor.autoSave`, `editor.formatOnSave`, `editor.wrapLines`, `editor.vim` | `false`, `true` |
 | `editor.markdownAsPage`, `editor.jsonSchemas` | `true`, `false` |
-| `keys.palette`, `keys.files`, `keys.new`, `keys.chat`, `keys.reopen`, `keys.big`, `keys.float`, `keys.inbox`, `keys.dictate`, `keys.settings` | `"default"`, keys such as `"Ctrl Shift K"`, or `""` for none |
+| `keys.palette`, `keys.files`, `keys.new`, `keys.chat`, `keys.reopen`, `keys.big`, `keys.float`, `keys.inbox`, `keys.next`, `keys.dictate`, `keys.settings` | `"default"`, keys such as `"Ctrl Shift K"`, or `""` for none |
 
 Accounts, keys, folders, commands and what agents may do are not in the file, and are ignored there.
 
@@ -352,6 +352,22 @@ Six or seven agents can work on one project at once, and you never get a merge c
 - **Running** lists the agents of all projects, here and on your other machines: who needs you, who works, who is done.
 - **Windows**: put one agent, or the whole project, in a window of its own, for a second screen. An agent is in one window at a time, closing the window brings it back, and the windows open again where they were.
 - An agent can say where it is with `octopus note "tests pass, now the docs"`.
+- **What is new elsewhere** shows for a moment in the corner while you look at another agent, and as a notification while you are in another program. Ctrl Shift E goes to the agent that has waited longest for you, and pressed again to the next. An answer you saw in its chat is not news in the inbox.
+
+**Chats from a script or another agent.** Everything a chat does in the app, `octopus chat` does on the command line, with the Octopus that runs on this computer (ADR-105):
+
+```sh
+octopus chat new claude "Fix the failing test" --wait       # prints what it answered
+octopus chat new codex "Write the docs" --new-workspace     # prints the chat's id
+octopus chat say 3fa9 "Also the changelog"                  # by the start of its id, or its title
+octopus chat wait 3fa9 81bc --timeout 1200
+octopus chat read 3fa9 --last 5
+octopus chat reply 3fa9 2                                   # an answer by number or name, or a text
+octopus notify "The backup is done" --body "14 GB"          # a notification, also in the inbox
+octopus events --json                                       # a line each time an agent begins, is done or needs you
+```
+
+`wait`, and `new` and `say` with `--wait`, return 0 when the work is done, 3 when something is asked and 4 when the time is over. What an agent asks to be allowed, another agent cannot allow with this: it waits for you. Agents learn the commands from [`skills/octopus`](../skills/octopus/SKILL.md).
 
 ### Web pages, other apps and phones
 
@@ -361,7 +377,7 @@ A page, an emulator or a simulator is a tile beside the agents, and the agents w
 - **Other apps**: agents read a window by its accessible names and press its buttons, on Windows, macOS and Linux, while your pointer and keyboard stay yours. You allow each app for each project the first time.
 - **Phones**: Android emulators and phones through `adb`, iOS simulators through Xcode's tools. Tap, swipe and type in the tile.
 
-Agents do it with `octopus browser`, `octopus computer` and `octopus phone`. [`skills/octopus`](../skills/octopus/SKILL.md) teaches them these commands. Any installer of Agent Skills can take it from this repository, and `octopus skills import skills/octopus` gives it to Octopus's own agents.
+Agents do it with `octopus browser`, `octopus computer` and `octopus phone`. [`skills/octopus`](../skills/octopus/SKILL.md) teaches them these commands. `octopus skills guide` prints it, any installer of Agent Skills can take it from this repository, and `octopus skills import skills/octopus` gives it to Octopus's own agents.
 
 On a company's computer, an administrator can limit providers, agents, the cloud, chat services and plugins with a policy (ADR-057). When something goes wrong, `octopus report` prints versions and Octopus's own errors, without your tasks, files or keys, to send to whoever helps.
 

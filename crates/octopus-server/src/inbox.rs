@@ -17,6 +17,97 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/inbox", get(show))
         .route("/inbox/read", post(read))
         .route("/inbox/settings", post(settings))
+        .route("/notify", post(notify))
+}
+
+/// How many of these are kept, and how many may come within a minute.
+const KEPT: usize = 50;
+const A_MINUTE: usize = 10;
+
+/// What a script or an agent tells the user.
+#[derive(Deserialize)]
+struct Say {
+    /// Where who says it works.
+    folder: PathBuf,
+    title: String,
+    #[serde(default)]
+    body: String,
+    #[serde(default)]
+    needs_you: bool,
+    /// The chat or terminal it says it from.
+    chat: Option<String>,
+    terminal: Option<String>,
+}
+
+/// The start of `s` in one line, without what a terminal would act on.
+fn line(s: &str, most: usize) -> String {
+    let s: String = s
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect();
+    match s.char_indices().nth(most) {
+        Some((i, _)) => format!("{}…", &s[..i]),
+        None => s,
+    }
+}
+
+async fn notify(State(s): State<AppState>, Json(b): Json<Say>) -> ApiResult {
+    let (p, place) = browser::whose(&s, &b.folder)?;
+    let title = line(&b.title, 80);
+    if title.is_empty() {
+        return Err(ApiError::bad("there is nothing to say"));
+    }
+    let id = p.id();
+    let chat = b.chat.filter(|c| chats::one(&s, &id, c).is_ok());
+    let terminal = b.terminal.filter(|t| {
+        let mut all = s.0.terminals.list().into_iter();
+        all.any(|x| x.id == *t && x.owner == id)
+    });
+    let (source, of) = match (chat, terminal, place) {
+        (Some(c), ..) => (Source::Chat, c),
+        (_, Some(t), _) => (Source::Terminal, t),
+        (.., Some(w)) => (Source::Workspace, w),
+        _ => (Source::Said, String::new()),
+    };
+    let at = chrono::Utc::now();
+    let mut said = s.0.said.lock().map_err(ApiError::internal)?;
+    let lately = said
+        .iter()
+        .filter(|e| at - e.at < chrono::Duration::minutes(1));
+    if lately.count() >= A_MINUTE {
+        return Err(ApiError::bad(
+            "that is enough for now: the user was told ten things within a minute",
+        ));
+    }
+    let mut raw = [0u8; 6];
+    getrandom::fill(&mut raw).map_err(ApiError::internal)?;
+    let raw: String = raw.iter().map(|b| format!("{b:02x}")).collect();
+    let e = Entry {
+        id: format!("said:{raw}"),
+        project: id,
+        project_name: p.name,
+        kind: if b.needs_you {
+            Kind::NeedsYou
+        } else {
+            Kind::Done
+        },
+        source,
+        of,
+        bot: None,
+        title,
+        detail: line(&b.body, 300),
+        at,
+        read: false,
+        muted: false,
+    };
+    let v = json!(e);
+    said.push(e);
+    let over = said.len().saturating_sub(KEPT);
+    said.drain(..over);
+    Ok(Json(v))
 }
 
 /// Agents in terminals, which no journal knows of.
@@ -74,6 +165,7 @@ async fn look(s: &AppState) -> Result<(Vec<Entry>, Settings), ApiError> {
     more.extend(chats::news(s, &all));
     more.extend(computer::asking(s, &all));
     more.extend(goals::news(s, &all));
+    more.extend(s.0.said.lock().map_err(ApiError::internal)?.clone());
     let mut rows = Vec::new();
     for (p, own) in families {
         let mut tasks = Vec::new();
@@ -119,6 +211,11 @@ async fn read(State(s): State<AppState>, Json(b): Json<Read>) -> ApiResult {
         b.ids
     };
     inbox::mark_read(&s.0.home, &ids, &all).map_err(ApiError::internal)?;
+    // Nothing else says that it no longer waits for the user.
+    s.0.said
+        .lock()
+        .map_err(ApiError::internal)?
+        .retain(|e| e.kind != Kind::NeedsYou || !ids.contains(&e.id));
     let r = show(State(s.clone())).await?;
     s.0.inbox
         .send_replace(json!({ "unread": r.0["unread"], "needs_you": r.0["needs_you"] }));

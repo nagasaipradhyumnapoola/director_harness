@@ -16,7 +16,7 @@ import { type Tone, ago } from "@/lib/format";
 import { same, usePoll } from "@/lib/hooks";
 import { cn } from "@/lib/utils";
 
-const TONE: Record<InboxEntry["kind"], Tone> = { needs_you: "warning", problem: "danger", done: "success" };
+export const TONE: Record<InboxEntry["kind"], Tone> = { needs_you: "warning", problem: "danger", done: "success" };
 const FROM: Record<InboxEntry["source"], string> = {
   task: "Agent",
   bot: "Bot",
@@ -26,6 +26,7 @@ const FROM: Record<InboxEntry["source"], string> = {
   workspace: "Workspace",
   computer: "Agent",
   rsi: "RSI",
+  said: "A script",
 };
 
 /** What needs the user, went wrong or is done, in every project. */

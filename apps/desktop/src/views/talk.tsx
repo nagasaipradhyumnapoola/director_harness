@@ -10,7 +10,7 @@ import {
   CornerDownLeft,
   FileText,
   Globe,
-  ImagePlus,
+  Paperclip,
   Pencil,
   Search,
   Shield,
@@ -59,12 +59,14 @@ import {
   within,
   workMode,
 } from "@/lib/chat";
-import { CHAT_CONTRAST, CHAT_LETTERS, CHAT_SIZE, CHAT_WIDTH, type Choice } from "@/lib/choice";
+import { CHAT_CONTRAST, CHAT_LETTERS, CHAT_SIZE, CHAT_STEPS, CHAT_WIDTH, type Choice } from "@/lib/choice";
+import { LONG_PASTE, holding, isGiven, named, plainName, putAside, quoted, recall, saidBefore, shownOf } from "@/lib/compose";
 import { cn } from "@/lib/utils";
 import { MicButton } from "@/views/dictation";
 import { AtLimit } from "@/views/accounts";
 import { LimitCard } from "@/views/limits";
 import { AskCard, Changed, Folder } from "@/views/talk-ask";
+import { Aloud, Aside, FindIn, QuoteMarked } from "@/views/talk-more";
 import { type Around, ServerViewCard, ViewsOf } from "@/views/talk-view";
 
 const useChoice = <T extends string>(c: Choice<T>) => useSyncExternalStore(c.on, c.now);
@@ -72,6 +74,7 @@ const useChoice = <T extends string>(c: Choice<T>) => useSyncExternalStore(c.on,
 /** How many rows are drawn before the user asks for earlier ones. */
 const DRAWN = 150;
 const PICTURES = 6;
+const FILES = 50;
 const draftKey = (chat: string) => `octopus.chat.draft.${chat}`;
 /** What is typed for a chat that is gone is of no use. */
 export const forgetDraft = (chat: string) => localStorage.removeItem(draftKey(chat));
@@ -116,6 +119,9 @@ export default function Talk({
   const list = useRef<HTMLDivElement>(null);
   const inner = useRef<HTMLDivElement>(null);
   const look = readingLook(useChoice(CHAT_SIZE), useChoice(CHAT_WIDTH), useChoice(CHAT_LETTERS), useChoice(CHAT_CONTRAST));
+  const steps = useChoice(CHAT_STEPS);
+  const [find, setFind] = useState<{ words: string; back: number } | null>(null);
+  const write = useRef<Write>(() => {});
   const stay = useRef(true);
   const was = useRef({ top: 0, size: "" });
   const tell = useRef(onNow);
@@ -152,7 +158,36 @@ export default function Talk({
     [client, project, chat],
   );
 
-  const rows = useMemo(() => rowsOf(now?.entries ?? []), [now?.entries]);
+  const busy = !!now && isBusy(now);
+  const shown = useMemo(() => shownOf(now?.entries ?? [], steps, busy), [now?.entries, steps, busy]);
+  const rows = useMemo(() => rowsOf(shown), [shown]);
+  // The newest first, since that is what is looked for most.
+  const found = useMemo(() => (find ? holding(shown, find.words).reverse() : []), [shown, find]);
+  const foundAt = found.length ? (find?.back ?? 0) % found.length : 0;
+  const hit = found.length ? found[foundAt] : undefined;
+  const hitRow = hit === undefined ? -1 : rows.findIndex((r) => ("tools" in r ? r.tools.some((t) => t.n === hit) : r.entry.n === hit));
+  const hitKey = rows[hitRow]?.key;
+  const deep = hitRow < 0 ? 0 : rows.length - hitRow;
+  useLayoutEffect(() => {
+    if (!hitKey) return;
+    stay.current = false;
+    if (deep > drawn) return setDrawn(deep + 10);
+    inner.current?.querySelector(`[data-row="${hitKey}"]`)?.scrollIntoView({ block: "center" });
+    // Not again as more comes: only when another place is looked at.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hitKey, drawn]);
+  const workspace = now?.place ?? undefined;
+  // One that leaves for the user's browser is shown to them first.
+  const onPage = useCallback(
+    (url: string) => (opensHere(url) ? void openLink(client, url, { place: workspace }).catch((e: Error) => setError(e.message)) : setPage(url)),
+    [client, workspace],
+  );
+  const onBack = useCallback(
+    async (e: Entry & { kind: "user" }) => {
+      if (await act({ act: "rewind", entry: e.n })) write.current(e.text, "instead", e.files);
+    },
+    [act],
+  );
   const { name = "", permissions = "ask", place } = now ?? {};
   const around = useMemo<Around>(
     () => ({ client, project, chat, name, permissions, place: place ?? undefined, say: (text) => act({ act: "say", text }) }),
@@ -182,12 +217,35 @@ export default function Talk({
         <PixelGlyph tone="thinking" size={11} /> {up ? "Opening" : "Waiting for Octopus"}
       </div>
     );
-  const busy = isBusy(now);
   return (
     <Folder value={now.folder}>
     <ViewsOf value={around}>
-    <div data-short={short || undefined} style={look} className="chat-look group/talk flex h-full flex-col">
+    <div
+      data-short={short || undefined}
+      style={look}
+      className="chat-look group/talk flex h-full flex-col"
+      onKeyDown={(e) => {
+        if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || e.key.toLowerCase() !== "f") return;
+        e.preventDefault();
+        e.stopPropagation();
+        setFind(find ?? { words: "", back: 0 });
+      }}
+    >
       <div className="relative min-h-0 flex-1">
+        {find && (
+          <FindIn
+            found={found.length}
+            at={found.length - 1 - foundAt}
+            words={find.words}
+            onWords={(words) => setFind({ words, back: 0 })}
+            onStep={(by) => found.length && setFind({ ...find, back: (foundAt - by + found.length) % found.length })}
+            onClose={() => {
+              setFind(null);
+              write.current("", "add");
+            }}
+          />
+        )}
+        <QuoteMarked within={list} onQuote={(t) => write.current(quoted(t), "add")} />
         <div
           ref={list}
           tabIndex={-1}
@@ -216,16 +274,9 @@ export default function Talk({
               <p className="py-6 text-center text-text-3">Say what {now.name} should do.</p>
             )}
             {rows.slice(-drawn).map((r) => (
-              <RowView
-                key={r.key}
-                row={r}
-                // One that leaves for the user's browser is shown to them first.
-                onPage={(url) =>
-                  opensHere(url)
-                    ? void openLink(client, url, { place: now.place ?? undefined }).catch((e: Error) => setError(e.message))
-                    : setPage(url)
-                }
-              />
+              <div key={r.key} data-row={r.key} className={cn("flex min-w-0 flex-col", r.key === hitKey && "rounded-[8px] outline outline-2 outline-offset-4 outline-info/60")}>
+                <RowView row={r} onPage={onPage} onBack={busy ? undefined : onBack} />
+              </div>
             ))}
             {now.asks.map((a) => (
               <AskCard
@@ -290,7 +341,7 @@ export default function Talk({
         {left && <Left limits={left.filter((l) => l.agent === now.agent)} now={now} onClose={() => setLeft(null)} />}
         {now.plan.length > 0 && <Plan steps={now.plan} />}
         <Queue now={now} act={act} />
-        <Composer client={client} project={project} now={now} active={active} act={act} onFork={onFork} onLeft={setLeft} onError={setError} />
+        <Composer client={client} project={project} now={now} active={active} act={act} write={write} onFork={onFork} onLeft={setLeft} onError={setError} />
       </div>
       {page && (
         <Shell
@@ -341,38 +392,60 @@ function SignIn({ now, act, onSignIn }: { now: ChatNow; act: (b: ChatAct) => Pro
   );
 }
 
+type Said = Entry & { kind: "user" };
+/** Puts words into the message that is written: after what is there, or
+ *  instead of it. */
+type Write = (text: string, how: "add" | "instead", files?: string[]) => void;
+type OfRow = { onPage: (url: string) => void; onBack?: (e: Said) => void };
+
 const RowView = memo(
-  function RowView({ row, onPage }: { row: Row; onPage: (url: string) => void }) {
+  function RowView({ row, ...of }: { row: Row } & OfRow) {
     if ("tools" in row) return <Tools tools={row.tools} />;
-    return <EntryView entry={row.entry} onPage={onPage} />;
+    return <EntryView entry={row.entry} {...of} />;
   },
   (a, b) =>
     a.onPage === b.onPage &&
+    a.onBack === b.onBack &&
     ("tools" in a.row
       ? "tools" in b.row && a.row.tools.length === b.row.tools.length && a.row.tools.every((t, i) => "tools" in b.row && t === b.row.tools[i])
       : "entry" in b.row && a.row.entry === b.row.entry),
 );
 
-function EntryView({ entry: e, onPage }: { entry: Entry; onPage: (url: string) => void }) {
+function EntryView({ entry: e, onPage, onBack }: { entry: Entry } & OfRow) {
   switch (e.kind) {
     case "user":
       return (
-        <div className="mt-1.5 max-w-[88%] self-end rounded-[14px] bg-surface-3 px-3 py-2 text-text-1">
-          <div className="whitespace-pre-wrap break-words">{e.text}</div>
-          {e.images > 0 && <div className="mt-1 text-[11px] text-text-3">{e.images === 1 ? "1 picture" : `${e.images} pictures`}</div>}
+        <div className="group mt-1.5 flex max-w-[92%] items-end gap-1 self-end">
+          {onBack && (
+            <IconButton
+              label="Go back to here and say it differently"
+              className="opacity-0 focus-visible:opacity-100 group-hover:opacity-100"
+              onClick={() => onBack(e as Said)}
+            >
+              <Pencil />
+            </IconButton>
+          )}
+          <div className="min-w-0 rounded-[14px] bg-surface-3 px-3 py-2 text-text-1">
+            <div className="whitespace-pre-wrap break-words">{e.text}</div>
+            {e.files.filter(isGiven).map((f) => (
+              <div key={f} className="mt-1 flex items-center gap-1 text-[11px] text-text-3">
+                <FileText className="size-3 shrink-0" /> <span className="min-w-0 truncate">{plainName(f)}</span>
+              </div>
+            ))}
+            {e.images > 0 && <div className="mt-1 text-[11px] text-text-3">{e.images === 1 ? "1 picture" : `${e.images} pictures`}</div>}
+          </div>
         </div>
       );
     case "agent":
       return (
         <div className="group relative">
           <Markdown text={e.text} className="md-chat" onPage={onPage} />
-          <IconButton
-            label="Copy"
-            className="absolute -bottom-1 right-0 bg-surface-1 opacity-0 focus-visible:opacity-100 group-hover:opacity-100"
-            onClick={() => void navigator.clipboard.writeText(e.text)}
-          >
-            <Copy />
-          </IconButton>
+          <div className="absolute -bottom-1 right-0 flex rounded-full bg-surface-1 opacity-0 focus-within:opacity-100 group-hover:opacity-100 has-[[aria-pressed=true]]:opacity-100">
+            <Aloud text={e.text} />
+            <IconButton label="Copy" onClick={() => void navigator.clipboard.writeText(e.text)}>
+              <Copy />
+            </IconButton>
+          </div>
         </div>
       );
     case "thought":
@@ -642,7 +715,7 @@ function QueueCard({
   );
 }
 
-type Idea = { key: string; name: string; about?: string; put: string };
+type Idea = { key: string; name: string; about?: string; put: string; file?: boolean };
 
 function Composer({
   client,
@@ -650,6 +723,7 @@ function Composer({
   now,
   active,
   act,
+  write,
   onFork,
   onLeft,
   onError,
@@ -659,6 +733,7 @@ function Composer({
   now: ChatNow;
   active: boolean;
   act: (b: ChatAct) => Promise<boolean>;
+  write: React.RefObject<Write>;
   onFork: (say?: string) => Promise<void>;
   onLeft: (limits: AccountLimits[]) => void;
   onError: (why: string | null) => void;
@@ -667,7 +742,12 @@ function Composer({
   const [caret, setCaret] = useState(0);
   const [picked, setPicked] = useState<string[]>([]);
   const [pictures, setPictures] = useState<Picture[]>([]);
-  const [files, setFiles] = useState<string[]>([]);
+  const [found, setFound] = useState<Idea[]>([]);
+  /** Files it is given that are not of its folder, by path. */
+  const [given, setGiven] = useState<string[]>([]);
+  const [recalled, setRecalled] = useState<number | null>(null);
+  const [aside, setAside] = useState(false);
+  const host = useRef<Promise<"github" | "gitlab" | null> | null>(null);
   const [idea, setIdea] = useState(0);
   const [hushed, setHushed] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
@@ -704,27 +784,81 @@ function Composer({
   }, [active]);
 
   const at = typing(text, caret);
-  const word = at?.what === "file" ? at.word : "";
+  const what = at && at.what !== "command" && at.word ? at.what : null;
+  const word = what ? at!.word : "";
   useEffect(() => {
-    if (!word) return setFiles([]);
+    if (!what) return setFound([]);
     let gone = false;
-    const timer = setTimeout(() => {
-      client.chatFiles(project, now.id, word).then(
-        (f) => !gone && setFiles(f),
-        () => {},
+    const look = async (): Promise<Idea[]> => {
+      if (what === "file") {
+        const [files, chats] = await Promise.all([client.chatFiles(project, now.id, word), client.chats(project).catch(() => [])]);
+        const like = chats.filter((c) => c.id !== now.id && c.title?.toLowerCase().includes(word.toLowerCase()));
+        return [
+          ...files.map((f) => ({ key: f, name: f, put: `@${f} `, file: true })),
+          ...like.slice(0, 5).map((c) => ({
+            key: `chat:${c.id}`,
+            name: c.title!,
+            about: `Chat with ${c.name}`,
+            put: `the chat "${c.title}" (octopus chat read ${c.id}) `,
+          })),
+        ];
+      }
+      host.current ??= client.git(project, now.place ?? "").then(
+        (g) => g.host,
+        () => null,
       );
-    }, 120);
+      const at = await host.current;
+      if (!at) return [];
+      const [issues, pulls] = await Promise.all([
+        client.issues(project, at, word).catch(() => []),
+        client.pulls(project, now.place ?? "", word).then(
+          (p) => p.pulls,
+          () => [],
+        ),
+      ]);
+      return [
+        ...issues.slice(0, 10).map((i) => ({ key: i.url, name: i.key, about: i.title, put: named(i) })),
+        ...pulls.slice(0, 10).map((p) => ({ key: p.url, name: `#${p.number}`, about: p.title, put: named({ ...p, key: `#${p.number}` }) })),
+      ];
+    };
+    const timer = setTimeout(
+      () =>
+        look().then(
+          (f) => !gone && setFound(f),
+          () => {},
+        ),
+      what === "file" ? 120 : 350,
+    );
     return () => {
       gone = true;
       clearTimeout(timer);
     };
-  }, [client, project, now.id, word]);
+  }, [client, project, now.id, now.place, what, word]);
+
+  const put = (next: string) => {
+    setText(next);
+    setCaret(next.length);
+    requestAnimationFrame(() => {
+      box.current?.focus();
+      box.current?.setSelectionRange(next.length, next.length);
+    });
+  };
+  write.current = (t, how, files) => {
+    // What is there already is not lost for it.
+    if (how === "instead") {
+      if (text.trim()) putAside(text);
+      setPicked(files?.filter((f) => !isGiven(f)) ?? []);
+      setGiven(files?.filter(isGiven) ?? []);
+      return put(t);
+    }
+    put(t && text.trim() ? `${text.trimEnd()}\n\n${t}` : text + t);
+  };
 
   const own = ownCommands(now);
   const ideas: Idea[] = !at
     ? []
-    : at.what === "file"
-      ? files.map((f) => ({ key: f, name: f, put: `@${f} ` }))
+    : at.what !== "command"
+      ? found
       : [...own, ...now.commands]
           .filter((c) => c.name.toLowerCase().includes(at.word.toLowerCase()))
           .sort((a, b) => Number(b.name.startsWith(at.word)) - Number(a.name.startsWith(at.word)))
@@ -750,7 +884,7 @@ function Composer({
   const take = (i: Idea) => {
     if (!at) return;
     const next = text.slice(0, at.from) + i.put + text.slice(caret);
-    if (at.what === "file") setPicked([...picked, i.key]);
+    if (i.file) setPicked([...picked, i.key]);
     setText(next);
     const end = at.from + i.put.length;
     setCaret(end);
@@ -762,30 +896,38 @@ function Composer({
 
   const add = async (all: Iterable<File>) => {
     onError(null);
-    const found = [...all].filter((f) => f.type.startsWith("image/"));
-    if (!found.length) return onError("Only pictures can be added. Name a file of the project with @.");
-    if (!now.can.images) return onError(`${now.name} takes no pictures.`);
-    if (pictures.length + found.length > PICTURES) return onError(`At most ${PICTURES} pictures go with a message.`);
+    const seen = (f: File) => now.can.images && /^image\/(png|jpeg|gif|webp)$/.test(f.type);
+    const shown = [...all].filter(seen);
+    const others = [...all].filter((f) => !seen(f));
+    if (pictures.length + shown.length > PICTURES) return onError(`At most ${PICTURES} pictures go with a message.`);
+    if (given.length + others.length > FILES) return onError(`At most ${FILES} files go with a message.`);
     try {
-      const read = await Promise.all(found.map(pictureOf));
+      const read = await Promise.all(shown.map(pictureOf));
       setPictures((p) => [...p, ...read].slice(0, PICTURES));
+      for (const f of others) {
+        const path = await client.chatDrop(project, now.id, f, f.name);
+        setGiven((g) => [...g, path]);
+      }
     } catch (e) {
       onError((e as Error).message);
     }
   };
 
+  const empty = !text.trim() && !pictures.length && !given.length;
   const say = async (first: boolean) => {
     const said = text.trim();
-    if (sending || (!said && !pictures.length)) return;
+    if (sending || empty) return;
     setSending(true);
     onError(null);
-    const was = { text, pictures, picked };
+    const was = { text, pictures, picked, given };
     setText("");
     setPictures([]);
     setPicked([]);
+    setGiven([]);
+    setRecalled(null);
     let sent = false;
     try {
-      const command = /^\/(fork|plan|default|usage)(?:\s+([\s\S]*))?$/.exec(said);
+      const command = /^\/(fork|plan|default|usage|stash)(?:\s+([\s\S]*))?$/.exec(said);
       const mine = command && own.some((o) => o.name === command[1]) ? command[1] : null;
       const rest = command?.[2]?.trim() ?? "";
       const images = was.pictures;
@@ -795,14 +937,18 @@ function Composer({
       } else if (mine === "usage") {
         onLeft((await client.usage(1)).limits);
         sent = true;
+      } else if (mine === "stash") {
+        if (rest) putAside(rest);
+        setAside(true);
+        sent = true;
       } else {
         const mode = mine === "plan" ? planMode(now.settings) : mine === "default" ? workMode(now.settings) : null;
         const words = mode ? rest : said;
         const set = !mode || (await act({ act: "set", setting: mode.setting.id, value: mode.value }));
         sent =
           set &&
-          ((!words && !images.length) ||
-            (await act({ act: "say", text: words, files: stillNamed(words, was.picked), images, now: first })));
+          ((!words && !images.length && !was.given.length) ||
+            (await act({ act: "say", text: words, files: [...stillNamed(words, was.picked), ...was.given], images, now: first })));
       }
     } catch (e) {
       onError((e as Error).message);
@@ -812,11 +958,13 @@ function Composer({
       setText((t) => (t ? `${was.text}\n${t}` : was.text));
       setPictures(was.pictures);
       setPicked(was.picked);
+      setGiven(was.given);
     }
     setSending(false);
   };
 
   const full = fullness(now);
+  const roomy = (full?.part ?? 0) > 0.7 && !isBusy(now) && now.commands.some((c) => c.name === "compact");
   const order = ["model", "mode", "thought_level"];
   const rank = (s: Setting) => (order.indexOf(s.category ?? "") + order.length + 1) % (order.length + 1);
   const settings = [...now.settings].sort((a, b) => rank(a) - rank(b));
@@ -840,7 +988,7 @@ function Composer({
           ref={list}
           id={`ideas-${now.id}`}
           role="listbox"
-          aria-label={at?.what === "file" ? "Files" : "Commands"}
+          aria-label={at?.what === "file" ? "Files and chats" : at?.what === "issue" ? "Issues and pull requests" : "Commands"}
           className="absolute inset-x-0 bottom-full z-20 mb-1 overflow-y-auto rounded-[12px] border border-line-strong bg-surface-2 p-1 shadow-[var(--shadow-float)]"
           style={{ maxHeight: room }}
         >
@@ -861,6 +1009,33 @@ function Composer({
             >
               <span className={cn("font-mono", i.about ? "shrink-0" : "min-w-0 truncate")}>{i.name}</span>
               {i.about && <span className="min-w-0 truncate text-text-3">{i.about}</span>}
+            </li>
+          ))}
+        </ul>
+      )}
+      {aside && (
+        <div className="w-full px-1.5 pt-1.5">
+          <Aside
+            onTake={(t) => {
+              setAside(false);
+              put(text.trim() ? `${text.trimEnd()}\n\n${t}` : t);
+            }}
+            onClose={() => {
+              setAside(false);
+              box.current?.focus();
+            }}
+          />
+        </div>
+      )}
+      {given.length > 0 && (
+        <ul aria-label="Files that go along" className="flex w-full flex-wrap gap-1.5 px-2.5 pt-2.5">
+          {given.map((f) => (
+            <li key={f} className="flex h-7 max-w-full items-center gap-1.5 rounded-[8px] border border-line bg-surface-2 pl-2 text-[12px] text-text-2">
+              <FileText className="size-3.5 shrink-0 text-text-3" />
+              <span className="min-w-0 truncate">{plainName(f)}</span>
+              <IconButton label="Leave this file out" className="size-6" onClick={() => setGiven(given.filter((x) => x !== f))}>
+                <X />
+              </IconButton>
             </li>
           ))}
         </ul>
@@ -897,6 +1072,11 @@ function Composer({
         }}
         onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
         onPaste={(e) => {
+          const long = e.clipboardData.getData("text/plain");
+          if (long.length > LONG_PASTE) {
+            e.preventDefault();
+            return void add([new File([long], "pasted.txt", { type: "text/plain" })]);
+          }
           if (!e.clipboardData.files.length || e.clipboardData.types.includes("text/plain")) return;
           e.preventDefault();
           void add(e.clipboardData.files);
@@ -904,6 +1084,13 @@ function Composer({
         onKeyDown={(e) => {
           if (e.nativeEvent.isComposing) return;
           const send = sends(e, keys);
+          if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "s") {
+            e.preventDefault();
+            e.stopPropagation();
+            if (!text.trim()) return setAside(!aside);
+            putAside(text);
+            return put("");
+          }
           if (offers) {
             const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
             if (step) {
@@ -923,6 +1110,18 @@ function Composer({
               return ideas[chosen] && take(ideas[chosen]);
             }
           }
+          const step = { ArrowUp: 1, ArrowDown: -1 }[e.key] as 1 | -1 | undefined;
+          if (step && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
+            const el = e.currentTarget;
+            // Within several lines the arrows move as they always do.
+            const edge = el.selectionStart === el.selectionEnd && (step > 0 ? !text.slice(0, el.selectionStart).includes("\n") : !text.slice(el.selectionEnd).includes("\n"));
+            const r = edge ? recall(saidBefore(now.entries), recalled, text, step) : null;
+            if (r) {
+              e.preventDefault();
+              setRecalled(r.at < 0 ? null : r.at);
+              return put(r.text);
+            }
+          }
           if (send) {
             e.preventDefault();
             void say(send === "now");
@@ -936,24 +1135,21 @@ function Composer({
       />
       <div className="flex w-full items-end gap-0.5 px-1.5 pb-1.5 group-data-[short]/talk:w-auto group-data-[short]/talk:group-focus-within/say:w-full">
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-0.5 group-data-[short]/talk:hidden group-data-[short]/talk:group-focus-within/say:flex">
-          {now.can.images && (
-            <>
-              <input
-                ref={choose}
-                type="file"
-                hidden
-                multiple
-                accept="image/png,image/jpeg,image/gif,image/webp"
-                onChange={(e) => {
-                  if (e.target.files) void add(e.target.files);
-                  e.target.value = "";
-                }}
-              />
-              <IconButton label="Add pictures" onClick={() => choose.current?.click()}>
-                <ImagePlus />
-              </IconButton>
-            </>
-          )}
+          <input
+            ref={choose}
+            type="file"
+            hidden
+            multiple
+            onChange={(e) => {
+              // The list empties with the field.
+              const all = [...(e.target.files ?? [])];
+              e.target.value = "";
+              void add(all);
+            }}
+          />
+          <IconButton label="Add files or pictures" onClick={() => choose.current?.click()}>
+            <Paperclip />
+          </IconButton>
           <Pill
             name="What it may do without asking"
             icon={<Shield />}
@@ -972,6 +1168,13 @@ function Composer({
           ))}
         </div>
         <MicButton field={box} />
+        {roomy && (
+          <Tip text="Have it sum up what was said, to go on with room" side="top">
+            <Button size="sm" variant="ghost" className="h-7 shrink-0" onClick={() => void act({ act: "say", text: "/compact" })}>
+              Make room
+            </Button>
+          </Tip>
+        )}
         {full && (
           <Tip text={full.text} side="top">
             <span tabIndex={0} role="img" aria-label={full.text} className="grid size-7 shrink-0 place-items-center rounded-full">
@@ -1002,7 +1205,7 @@ function Composer({
             variant="default"
             className="size-7 shrink-0"
             aria-label="Send"
-            disabled={sending || (!text.trim() && !pictures.length)}
+            disabled={sending || empty}
             onClick={() => void say(false)}
           >
             <CornerDownLeft className="size-3.5" />

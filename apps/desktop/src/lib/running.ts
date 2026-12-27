@@ -39,6 +39,14 @@ export function narrowed(all: AgentNow[], by: Narrow, pulls: Pulls = {}): AgentN
   });
 }
 
+/** Who has waited longest for the user, after the one that is in front: so
+ *  that the same key goes through all of them. */
+export function nextOf(all: AgentNow[], front: string | null): AgentNow | null {
+  const waits = all.filter((a) => a.state === "needs_you").sort((a, b) => a.at.localeCompare(b.at));
+  const at = waits.findIndex((a) => tileOf(a) === front);
+  return waits[(at + 1) % waits.length] ?? null;
+}
+
 /** What is said of one that said nothing of itself. */
 export function stateVerb(a: AgentNow): string {
   switch (a.state) {

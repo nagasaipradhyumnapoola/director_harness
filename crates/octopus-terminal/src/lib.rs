@@ -357,6 +357,10 @@ impl Terminals {
         cmd.env("COLORTERM", "truecolor");
         // For `octopus note`, so that a note finds its way back.
         cmd.env("OCTOPUS_TERMINAL", &id);
+        // What only the user may do is not for who works in there.
+        if spec.kind == "agent" {
+            cmd.env("OCTOPUS_AGENT", "1");
+        }
         if spec.team || spec.lead.is_some() {
             cmd.env("TMUX_PANE", pane(&id));
         }

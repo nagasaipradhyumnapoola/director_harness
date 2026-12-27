@@ -11,6 +11,10 @@ use serde::{Deserialize, Serialize};
 
 /// Set in every terminal Octopus opens: which one it is.
 pub const TERMINAL: &str = "OCTOPUS_TERMINAL";
+/// Set for the agent of a chat: which one it is.
+pub const CHAT: &str = "OCTOPUS_CHAT";
+/// Set in a terminal that was opened for an agent.
+pub const AGENT: &str = "OCTOPUS_AGENT";
 /// It has to be read at a glance.
 const LONGEST: usize = 160;
 /// Of a terminal nobody has any more.
@@ -50,7 +54,8 @@ impl On {
         })
     }
 
-    /// Who works in `folder`: the workspace it is in, or else the terminal.
+    /// Who works in `folder`: the workspace it is in, or else the terminal
+    /// or chat.
     pub fn here(home: &Path, folder: &Path, terminal: Option<&str>) -> Option<Self> {
         let within = || {
             let base = home.join("worktrees").canonicalize().ok()?;

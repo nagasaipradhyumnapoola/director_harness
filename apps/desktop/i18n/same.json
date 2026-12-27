@@ -1,4 +1,6 @@
 [
+ "the chat \"{0}\" (octopus chat read {1})",
+ "/compact",
  "/mnt/nas/octopus",
  "0 0 0 1px {0}",
  "0 1px 2px rgb(0 0 0 / 0.3)",
@@ -33,6 +35,7 @@
  "Ctrl P",
  "Ctrl S",
  "Ctrl Shift D",
+ "Ctrl Shift E",
  "Ctrl Shift I",
  "Ctrl Shift M",
  "Ctrl Shift N",

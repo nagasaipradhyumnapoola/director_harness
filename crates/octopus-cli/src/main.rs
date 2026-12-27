@@ -7,6 +7,7 @@ mod automations_cmd;
 mod bots_cmd;
 mod browser_cmd;
 mod carry;
+mod chat_cmd;
 mod cloud_cmd;
 mod commands_cmd;
 mod computer_cmd;
@@ -167,6 +168,25 @@ enum Command {
     Usage(usage_cmd::UsageArgs),
     /// The project's files, here or with --host on one of your machines.
     Files(files_cmd::FilesArgs),
+    /// The app's chats with agents, for scripts and other agents: begin one,
+    /// say something, wait for the answer, read and reply.
+    Chat(chat_cmd::ChatArgs),
+    /// Tell the user something: a notification, which the inbox keeps.
+    Notify {
+        #[arg(required = true)]
+        title: Vec<String>,
+        /// What there is to say about it.
+        #[arg(long)]
+        body: Option<String>,
+        /// It waits for the user.
+        #[arg(long)]
+        needs_you: bool,
+    },
+    /// A line each time an agent begins, is done or needs the user.
+    Events {
+        #[arg(long)]
+        json: bool,
+    },
     /// Leave a line on your own tile in the desktop app: agents say with it
     /// where they are. Run it in the workspace or terminal you work in.
     Note {
@@ -610,6 +630,15 @@ async fn run_command() -> ExitCode {
         Command::Browser(args) => browser_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
         Command::Computer(args) => computer_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
         Command::Phone(args) => phone_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
+        Command::Chat(args) => chat_cmd::run(args).await,
+        Command::Notify {
+            title,
+            body,
+            needs_you,
+        } => chat_cmd::notify(&title.join(" "), body.as_deref(), needs_you)
+            .await
+            .map(|()| ExitCode::SUCCESS),
+        Command::Events { json } => chat_cmd::events(json).await.map(|()| ExitCode::SUCCESS),
         Command::Note { text } => note(&text.join(" ")).map(|()| ExitCode::SUCCESS),
         Command::Terminal(args) => files_cmd::terminal(args).await.map(|()| ExitCode::SUCCESS),
         Command::Ports(args) => files_cmd::ports(args).await.map(|()| ExitCode::SUCCESS),
@@ -1903,7 +1932,8 @@ async fn chat_for(
 fn note(text: &str) -> anyhow::Result<()> {
     use octopus_core::notes::{self, On};
     let home = octopus_core::home::octopus_home().context("no home folder")?;
-    let terminal = std::env::var(notes::TERMINAL).ok();
+    let var = |k: &str| std::env::var(k).ok();
+    let terminal = var(notes::CHAT).or_else(|| var(notes::TERMINAL));
     let on = On::here(&home, &std::env::current_dir()?, terminal.as_deref())
         .context("this is neither a workspace of Octopus's nor one of its terminals")?;
     match notes::write(&home, &on, text).map_err(anyhow::Error::msg)? {

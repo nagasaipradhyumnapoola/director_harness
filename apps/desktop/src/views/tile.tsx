@@ -155,7 +155,7 @@ export function TileFrame({
   close?: { label: string; run: () => void };
   /** Its work goes on, so it cannot land yet. */
   busy?: boolean;
-  /** Its terminal, if it works in one. */
+  /** Its terminal or chat: what it says of itself is kept with that. */
   terminal?: string;
   children: React.ReactNode;
 }) {

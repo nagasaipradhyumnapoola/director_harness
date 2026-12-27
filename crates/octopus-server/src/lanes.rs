@@ -299,11 +299,13 @@ async fn show(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> ApiRes
     let machines = workspace_machines::seen(&p.state_dir).unwrap_or_default();
     bring_near(&s, &p, &machines);
     let mut notes = serde_json::Map::new();
-    for t in s.0.terminals.list() {
-        if t.owner == id
-            && let Some(n) = notes::read(&s.0.home, &notes::On::Terminal(t.id.clone()))
-        {
-            notes.insert(t.id, json!(n));
+    let terminals = s.0.terminals.list().into_iter().map(|t| (t.owner, t.id));
+    let chats = chats::heads(&s)
+        .into_iter()
+        .map(|h| (h.about.owner, h.about.id));
+    for (_, on) in terminals.chain(chats).filter(|(owner, _)| *owner == id) {
+        if let Some(n) = notes::read(&s.0.home, &notes::On::Terminal(on.clone())) {
+            notes.insert(on, json!(n));
         }
     }
     // A folder without git has no workspaces, which is no fault.

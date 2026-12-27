@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Octopus, sample 3: Gallery</title>
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Young+Serif&family=Figtree:wght@400;500;600&display=swap">
+<style>
+:root { --ink: #1c1b22; --soft: #6b6975; --pill: #ecebf0; --peri: #5f70e6; }
+* { box-sizing: border-box; margin: 0; }
+html { scroll-behavior: smooth; scroll-padding-top: 90px; }
+body { font: 17px/1.5 Figtree, system-ui, sans-serif; color: var(--ink); background: #fff; padding-bottom: 92px; overflow-x: hidden; }
+a { color: inherit; } button { font: inherit; color: inherit; border: 0; background: none; cursor: pointer; }
+:focus-visible { outline: 3px solid var(--peri); outline-offset: 3px; }
+h1, h2, h3 { font-family: "Young Serif", Georgia, serif; font-weight: 400; letter-spacing: -.022em; line-height: 1.06; text-wrap: balance; }
+h2 { font-size: clamp(34px, 4.4vw, 54px); } .wrap { max-width: 1120px; margin: 0 auto; padding: 0 28px; } section { padding: 88px 0; }
+.nav { position: sticky; top: 18px; z-index: 30; display: flex; justify-content: center; margin-top: 18px; } .nav div { display: flex; background: #ecebf0e8; backdrop-filter: blur(14px); padding: 5px; border-radius: 99px; } .nav a { text-decoration: none; padding: 9px 24px; border-radius: 99px; color: var(--soft); font-size: 16px; } .nav a.on { background: #fff; color: var(--ink); box-shadow: 0 1px 4px #0002; }
+.hero { padding: 54px 0 0; text-align: center; } .hero h1 { font-size: clamp(46px, 7vw, 84px); } .hero p { font-size: 21px; color: var(--soft); margin: 18px auto 0; max-width: 25em; text-wrap: balance; }
+
+.flow { position: relative; height: 470px; margin-top: 34px; perspective: 1500px; overflow: hidden; touch-action: pan-y; }
+.card { position: absolute; left: 50%; top: 24px; width: 410px; height: 410px; margin-left: -205px; border-radius: 26px; overflow: hidden; padding: 0; transition: transform .45s cubic-bezier(.2,.75,.25,1), opacity .3s; box-shadow: 0 0 0 1px #0000000f, 0 16px 34px -14px #1c1b2255; text-align: left; background: #ddd; }
+.card > canvas { position: absolute; inset: 0; width: 100% !important; height: 100% !important; }
+.card .shot { position: absolute; left: 34px; right: -26px; top: 92px; transform: rotate(-3.2deg); } .card .pin { position: absolute; right: 24px; top: 22px; width: 54px; height: 54px; background: #fff; border-radius: 15px; display: grid; place-items: center; box-shadow: 0 5px 14px #0003; transform: rotate(5deg); }
+.card .oct { position: absolute; left: 50%; top: 40px; transform: translateX(-50%); }
+.ticks { display: flex; justify-content: center; gap: 4px; height: 44px; align-items: center; } .ticks button { width: 24px; height: 44px; position: relative; } .ticks button::after { content: ""; position: absolute; left: 11px; top: 15px; width: 2px; height: 14px; background: #b9b7c2; transition: .2s; } .ticks .on::after { height: 28px; top: 8px; background: var(--ink); }
+.now { max-width: 1000px; margin: 22px auto 0; } .now h2 { text-align: center; } .now > p { text-align: center; color: var(--soft); font-size: 20px; margin: 12px auto 0; max-width: 28em; text-wrap: balance; }
+.now ul { list-style: none; padding: 0; columns: 3; column-gap: 44px; margin-top: 42px; text-align: left; } .now li { break-inside: avoid; padding-bottom: 22px; font-size: 16px; color: var(--soft); line-height: 1.42; } .now li b { display: block; color: var(--ink); font-weight: 600; font-size: 17px; } .tag { color: var(--peri); font-weight: 600; font-size: 14.5px; }
+
+.big { display: grid; grid-template-columns: 1fr 1.15fr; gap: 64px; align-items: center; } .big p { color: var(--soft); font-size: 19px; margin-top: 18px; max-width: 25em; }
+.art { position: relative; border-radius: 28px; overflow: hidden; height: 430px; } .art > canvas { position: absolute; inset: 0; width: 100% !important; height: 100% !important; } .art .shot { position: absolute; left: 13%; right: 13%; top: 92px; }
+.paper { position: relative; height: 520px; margin-top: 20px; } .sheet { position: absolute; width: 276px; padding: 24px 24px 28px; border-radius: 4px; box-shadow: 0 14px 30px -12px #0005; } .sheet h3 { font-size: 27px; } .sheet p { margin-top: 8px; font-size: 16.5px; line-height: 1.4; }
+.chg { max-width: 760px; margin: 0 auto; } .chg h2 { text-align: center; margin-bottom: 30px; } .chg div { display: grid; grid-template-columns: 90px 1fr; padding: 15px 0; border-top: 1px solid #e6e5ea; } .chg b { font-weight: 600; } .chg .n { color: var(--peri); }
+.dl { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; margin-top: 38px; } .dl a { position: relative; overflow: hidden; border-radius: 26px; height: 230px; text-decoration: none; display: flex; flex-direction: column; justify-content: flex-end; padding: 22px; } .dl a > canvas { position: absolute; inset: 0; width: 100% !important; height: 100% !important; transition: transform .5s cubic-bezier(.2,.75,.25,1); } .dl a:hover > canvas { transform: scale(1.05); } .dl span { position: relative; background: #fff; border-radius: 16px; padding: 13px 17px; line-height: 1.35; font-size: 15.5px; color: var(--soft); } .dl b { display: block; font: 400 25px/1.15 "Young Serif"; color: var(--ink); }
+.small { color: var(--soft); margin-top: 24px; font-size: 16px; max-width: 46em; }
+.stick { position: fixed; z-index: 40; inset: auto 0 0; background: #fff; box-shadow: 0 -1px 0 #e6e5ea, 0 -10px 30px #0000000d; padding: 14px 30px; display: flex; align-items: center; gap: 24px; } .stick b { font-weight: 500; font-size: 18px; } .stick a { text-decoration: none; } .stick .gh { margin-left: auto; color: var(--soft); } .stick .go { background: var(--ink); color: #fff; border-radius: 99px; padding: 14px 26px; font-weight: 500; } .stick .go:hover { background: #393747; }
+
+.shot { background: #0f0f12; color: #f4f4f5; padding: 36px 18px 18px; border-radius: 14px; font-size: 14px; line-height: 1.45; box-shadow: 0 20px 40px -12px #0009, 0 0 0 1px #ffffff1c; } .bar0 { position: absolute; top: 14px; left: 16px; display: flex; gap: 6px; } .bar0 i { width: 10px; height: 10px; border-radius: 50%; background: #3b3b42; }
+.shot .r { display: flex; gap: 10px; align-items: center; padding: 7px 0; } .shot .r i { width: 9px; height: 9px; border-radius: 3px; flex: none; } .shot .r b { font-weight: 500; } .shot .r span { margin-left: auto; color: #a1a1aa; } .shot .in { padding-left: 20px; } .shot .ok { color: #34D399; font-weight: 600; padding-top: 8px; }
+.tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; } .tiles .t { background: #1a1a1e; padding: 10px; border-radius: 9px; } .tiles b { font-weight: 500; display: block; } .tiles em { font-style: normal; } .tiles u { display: block; height: 4px; background: #2b2b31; margin-top: 8px; border-radius: 2px; } .tiles u:last-child { width: 60%; }
+.say { background: #1f1f24; padding: 8px 12px; border-radius: 12px; margin: 0 40px 8px 0; } .say.me { background: #33396b; margin: 0 0 8px 40px; } .df { font-family: ui-monospace, Consolas, monospace; font-size: 12.5px; background: #17171a; border-radius: 9px; padding: 8px 0; margin-top: 8px; } .df p { padding: 1px 12px; white-space: pre; overflow: hidden; } .df .p { background: #123626; color: #7ee2b4; } .df .m { background: #3d1a20; color: #f5a3ab; }
+.bar b { font-weight: 500; } .bar s { display: block; height: 7px; background: #26262b; margin: 5px 0 13px; border-radius: 4px; } .bar s i { display: block; height: 100%; border-radius: 4px; }
+@media (max-width: 900px) {
+  section { padding: 58px 0; } .wrap { padding: 0 20px; } .hero { padding-top: 34px; } .hero p { font-size: 18px; padding: 0 16px; } .nav a { padding: 9px 15px; font-size: 15px; }
+  .hero br { display: none; } .flow { height: 350px; margin-top: 22px; } .card { width: 290px; height: 290px; margin-left: -145px; border-radius: 20px; } .card .shot { left: 18px; top: 66px; font-size: 12.5px; } .card .pin { transform: scale(.75); right: 14px; top: 10px; }
+  .now ul { columns: 1; } .big { grid-template-columns: 1fr; gap: 30px; } .art { height: 350px; } .art .shot { left: 6%; right: 6%; top: 60px; } .paper { height: auto; display: grid; gap: 14px; } .sheet { position: static; width: auto; transform: none !important; } .dl { grid-template-columns: 1fr; } .dl a { height: 170px; } .stick { padding: 11px 16px; } .stick b, .stick .gh { display: none; } .stick .go { flex: 1; text-align: center; }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; scroll-behavior: auto !important; } }
+</style>
+</head>
+<body>
+<nav class="nav" aria-label="Main"><div><a class="on" href="#features">Features</a><a href="#plans">Plans</a><a href="#changes">Changes</a></div></nav>
+<header class="hero" id="features">
+  <h1>Octopus runs your<br>coding agents</h1><p>All of them, side by side, with proof that the work is done.</p>
+  <div class="flow" role="listbox" aria-label="Features"></div><div class="ticks"></div>
+  <div class="wrap"><div class="now" aria-live="polite"></div></div>
+</header>
+<section><div class="wrap big"><div><h2>Done means the checks passed</h2><p>Agents like to say they are finished. Octopus runs your tests on the final files, sends failures back with the reason, and only then says verified.</p></div><div class="art" id="proof"></div></div></section>
+<section id="plans"><div class="wrap"><h2>What comes next</h2><div class="paper"></div></div></section>
+<section id="changes"><div class="wrap chg"><h2>What changed</h2></div></section>
+<section id="download"><div class="wrap"><h2>Get Octopus <span id="ver"></span></h2><div class="dl"></div><p class="small">Windows and macOS show a warning the first time, because the installers are not signed yet. Each release lists checksums so you can compare your download.</p></div></section>
+<div class="stick"><b>Octopus for Windows, macOS and Linux</b><a class="gh">GitHub</a><a class="go" href="#download">Download Octopus</a></div>
+
+<script src="content.js"></script><script src="art.js"></script>
+<script>
+const $ = s => document.querySelector(s); $(".gh").href = REPO;
+const SKIES = [["#2f6fb5", "#4f93cf", "#8fc0e2", "#e9ead9", "#9fc7b0"], ["#d9728c", "#eb9aa4", "#f6c4b4", "#f9e3c8", "#c98fb4"], ["#1f7a63", "#3f9c7d", "#8cc7a4", "#dfe8c4", "#5fa99b"], ["#c96a2f", "#e39a4a", "#f2c878", "#f7e6b8", "#a9764f"], ["#7a6ac4", "#a08fdd", "#d1bdee", "#f3e2e4", "#8a90d6"], ["#1f4e8c", "#3d78b8", "#7fb0d8", "#d8e4e6", "#5b8aa8"], ["#197a8a", "#3fa3ae", "#8fd0cf", "#e4eed8", "#4f8f9c"], ["#3d3a8c", "#6562bf", "#a29bdf", "#f0c9cf", "#e79a9a"], ["#b8424e", "#dd6f68", "#f0a78c", "#f8dcb4", "#8f5a7c"]];
+let at = 0;
+GROUPS.forEach((x, i) => {
+  const b = document.createElement("button"); b.className = "card"; b.setAttribute("role", "option"); b.setAttribute("aria-label", x.name); b.append(painting(410, 410, SKIES[i], i + 2));
+  b.insertAdjacentHTML("beforeend", shot(x.id)); const p = document.createElement("span"); p.className = "pin"; p.append(icon(x.id, 2.8, SKIES[i][0])); b.append(p); b.onclick = () => go(i); $(".flow").append(b);
+  const t = document.createElement("button"); t.setAttribute("aria-label", x.name); t.onclick = () => go(i); $(".ticks").append(t);
+});
+function go(i) {
+  at = (i + GROUPS.length) % GROUPS.length; const narrow = innerWidth <= 900, n = GROUPS.length;
+  document.querySelectorAll(".card").forEach((c, j) => {
+    let d = j - at; if (d > n / 2) d -= n; if (d < -n / 2) d += n; const a = Math.abs(d), s = Math.sign(d);
+    c.style.transform = `translateX(${s * (a ? (narrow ? 165 : 262) + (a - 1) * (narrow ? 70 : 176) : 0)}px) translateZ(${-a * 105}px) rotateY(${d ? -s * 34 : 0}deg)`;
+    c.style.zIndex = 20 - a; c.style.opacity = a > 3 ? 0 : 1; c.setAttribute("aria-selected", !d); c.tabIndex = d ? -1 : 0;
+  });
+  document.querySelectorAll(".ticks button").forEach((t, j) => t.classList.toggle("on", j === at));
+  const x = GROUPS[at]; $(".now").innerHTML = `<h2>${x.name}</h2><p>${x.line}</p><ul>${x.items.map(f => `<li><b>${f[0]}</b>${f[1]}${f[2] ? ` <span class="tag">${stateWord(f[2])}</span>` : ""}</li>`).join("")}</ul>`;
+}
+addEventListener("keydown", e => { if (e.key === "ArrowRight") go(at + 1); if (e.key === "ArrowLeft") go(at - 1); });
+let from = null; $(".flow").addEventListener("pointerdown", e => from = e.clientX); addEventListener("pointerup", e => { if (from !== null && Math.abs(e.clientX - from) > 45) go(at + (e.clientX < from ? 1 : -1)); from = null; });
+$("#proof").append(painting(600, 430, SKIES[2], 31)); $("#proof").insertAdjacentHTML("beforeend", shot("proof"));
+const TONE = [["#fbeab0", "#3a2f0c"], ["#e0525c", "#fff"], ["#f6b4bb", "#5a1a24"], ["#cdd4ff", "#23285c"], ["#1f4e8c", "#fff"], ["#bfe6d2", "#12402f"], ["#f2c878", "#46300a"], ["#3d3a8c", "#fff"]];
+const LAY = [[0, 24, -4], [282, 74, 3], [562, 14, -2], [838, 60, 4], [10, 292, 3], [290, 330, -3], [570, 276, 4], [842, 326, -3]];
+$(".paper").innerHTML = PLANS.map((p, i) => `<div class="sheet" style="background:${TONE[i][0]};color:${TONE[i][1]};left:${LAY[i][0] / 11.2}%;top:${LAY[i][1]}px;transform:rotate(${LAY[i][2]}deg)"><h3>${p[0]}</h3><p>${p[1]}</p></div>`).join("");
+$(".chg").insertAdjacentHTML("beforeend", CHANGES.map(p => `<div><b class="${p[0] === "next" ? "n" : ""}">${p[0] === "next" ? "Next" : p[0]}</b>${p[1]}</div>`).join("")); $("#ver").textContent = RELEASE.version;
+RELEASE.files.forEach((f, i) => { const a = document.createElement("a"); a.href = RELEASE.url; a.append(painting(360, 230, SKIES[[0, 7, 3][i]], 50 + i)); a.insertAdjacentHTML("beforeend", `<span><b>${f.os}</b>${f.main}, ${f.size}. ${f.also}</span>`); $(".dl").append(a); });
+const seen = new IntersectionObserver(es => es.forEach(e => { if (e.isIntersecting) document.querySelectorAll(".nav a").forEach(a => a.classList.toggle("on", a.hash === "#" + e.target.id)); }), { rootMargin: "-40% 0px -55%" });
+["features", "plans", "changes"].forEach(i => seen.observe(document.getElementById(i)));
+addEventListener("resize", () => go(at)); go(0);
+</script>
+</body>
+</html>

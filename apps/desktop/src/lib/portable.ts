@@ -2,7 +2,7 @@ import { useSyncExternalStore } from "react";
 import type { Client } from "./api";
 import { DETAILS, LINKS_KEY } from "./browser";
 import { SEND_KEY } from "./chat";
-import { AWAKE, CHAT_CONTRAST, CHAT_LETTERS, CHAT_SIZE, CHAT_WIDTH, CLOSING, type Choice, FIRST, GUESS, LINKS_AS } from "./choice";
+import { AWAKE, CHAT_CONTRAST, CHAT_LETTERS, CHAT_SIZE, CHAT_STEPS, CHAT_WIDTH, CLOSING, type Choice, FIRST, GUESS, LINKS_AS } from "./choice";
 import { HABITS_KEY, type Habits, unsaved } from "./doc";
 import { ISLAND_MODE_KEY } from "./format";
 import { KEY as KEYS_KEY, SHORTCUTS } from "./keys";
@@ -115,6 +115,7 @@ export const ENTRIES: Entry[] = [
   chosenOf("chat.lineWidth", CHAT_WIDTH),
   chosenOf("chat.letters", CHAT_LETTERS),
   chosenOf("chat.contrast", CHAT_CONTRAST),
+  chosenOf("chat.steps", CHAT_STEPS),
   habit("editor.autoSave", "auto", false),
   habit("editor.formatOnSave", "format", false),
   habit("editor.wrapLines", "wrap", false),

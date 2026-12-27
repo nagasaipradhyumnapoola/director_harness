@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Octopus, sample 1: Stitched</title>
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bagel+Fat+One&family=Hanken+Grotesk:wght@400;500;600&display=swap">
+<style>
+:root { --cloth: #26242c; --ink: #211f27; --linen: #dcd8d2; --denim: #1d649c; --peri: #8B9CFF; --on: #f1eff4; --dim: #b9b5c2; }
+* { box-sizing: border-box; margin: 0; }
+html { scroll-behavior: smooth; scroll-padding-top: 80px; }
+body { font: 17px/1.5 "Hanken Grotesk", system-ui, sans-serif; color: var(--on); background-color: var(--cloth); overflow-x: hidden; }
+a { color: inherit; } button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; text-align: left; }
+:focus-visible { outline: 3px dashed var(--peri); outline-offset: 4px; }
+.cloth { position: absolute; z-index: -1; pointer-events: none; }
+[data-cloth] { position: relative; isolation: isolate; }
+h2 { font: 400 clamp(34px, 5vw, 58px)/1.02 "Bagel Fat One", sans-serif; letter-spacing: -.01em; text-wrap: balance; }
+h3 { font-size: 18px; font-weight: 600; line-height: 1.3; }
+.wrap { max-width: 1180px; margin: 0 auto; padding: 0 28px; }
+section { padding: 84px 0; position: relative; }
+
+nav { position: fixed; z-index: 20; top: 0; left: 0; right: 0; height: 52px; display: flex; align-items: center; gap: 24px; padding: 0 24px; background: #1c1a21; border-bottom: 2px dashed #5b5768; font-size: 15px; }
+nav a { text-decoration: none; color: var(--dim); } nav a:hover { color: #fff; }
+nav .me { display: flex; align-items: center; gap: 8px; color: #fff; font-weight: 600; } nav .get { margin-left: auto; color: var(--peri); font-weight: 600; }
+
+.hero { padding: 0; height: 900px; max-width: 1360px; margin: 0 auto; }
+.hero > canvas { position: absolute; inset: 0; pointer-events: none; }
+.mid { position: absolute; left: 50%; top: 446px; transform: translateX(-50%); width: min(560px, 92vw); text-align: center; }
+.mid h1 { height: 128px; } .mid h1 canvas { display: block; margin: 0 auto; max-width: 100%; }
+.mid h1 span { position: absolute; clip-path: inset(50%); }
+.mid p { font-size: 21px; line-height: 1.4; margin: 10px auto 26px; max-width: 24em; text-wrap: balance; text-shadow: 0 1px 8px #000; }
+.go { display: inline-block; padding: 14px 26px; color: var(--ink); font-weight: 600; text-decoration: none; margin: 0 8px 14px; transition: transform .16s ease-out; }
+.go:hover { transform: translateY(-2px) rotate(-.6deg); }
+.agent { position: absolute; width: 214px; padding: 11px 14px 13px; color: #f1eff4; font-size: 14px; }
+.agent b { display: block; font-size: 15px; font-weight: 600; } .agent span { color: #cfcbd8; } .agent em { font-style: normal; float: right; }
+.agent i { display: block; height: 5px; margin-top: 9px; background: #17151b; } .agent i::before { content: ""; display: block; height: 100%; width: var(--p); background: var(--c); }
+
+.quilt { display: grid; grid-template-columns: minmax(0, 470px) minmax(0, 1fr); gap: 44px; margin-top: 44px; align-items: start; }
+.squares { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; position: sticky; top: 84px; }
+.sq { aspect-ratio: 1; padding: 14px; display: flex; flex-direction: column; justify-content: space-between; font-size: 15px; font-weight: 600; line-height: 1.2; transition: transform .18s ease-out; }
+.sq:hover { transform: translateY(-3px); } .sq[aria-selected=true] { transform: rotate(-3deg) scale(1.05); z-index: 2; }
+.sq[aria-selected=true]::after { content: ""; position: absolute; inset: 9px; border: 2px dashed currentColor; opacity: .75; pointer-events: none; }
+.panel { color: var(--ink); padding: 34px 38px 40px; }
+.panel h3.t { font: 400 34px/1.05 "Bagel Fat One"; } .panel > p { font-size: 18px; margin: 8px 0 24px; max-width: 30em; }
+.panel ul { list-style: none; padding: 0; columns: 2; column-gap: 34px; margin-top: 28px; }
+.panel li { break-inside: avoid; padding-bottom: 16px; font-size: 15.5px; line-height: 1.42; } .panel li b { display: block; font-weight: 600; font-size: 16.5px; }
+.tag { display: inline-block; font-size: 13px; font-weight: 600; margin-top: 3px; padding: 1px 8px; border: 1.5px dashed #6e6978; }
+
+.shot { background: #0f0f12; color: #f4f4f5; padding: 34px 16px 16px; border-radius: 8px; position: relative; font-size: 13.5px; line-height: 1.45; box-shadow: 0 3px 10px #0005; }
+.bar0 { position: absolute; top: 12px; left: 14px; display: flex; gap: 6px; } .bar0 i { width: 9px; height: 9px; border-radius: 50%; background: #3b3b42; }
+.shot .r { display: flex; gap: 10px; align-items: center; padding: 6px 0; } .shot .r i { width: 9px; height: 9px; border-radius: 3px; flex: none; } .shot .r b { font-weight: 500; } .shot .r span { margin-left: auto; color: #a1a1aa; }
+.shot .in { padding-left: 20px; } .shot .ok { color: #34D399; font-weight: 600; padding-top: 8px; }
+.tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; } .tiles .t { background: #1a1a1e; padding: 10px; border-radius: 6px; } .tiles b { font-weight: 500; } .tiles em { font-style: normal; float: right; } .tiles u { display: block; height: 4px; background: #2b2b31; margin-top: 8px; border-radius: 2px; } .tiles u:last-child { width: 60%; }
+.say { background: #1f1f24; padding: 8px 12px; border-radius: 10px; margin: 0 40px 8px 0; } .say.me { background: #33396b; margin: 0 0 8px 40px; }
+.df { font-family: ui-monospace, Consolas, monospace; font-size: 12.5px; background: #17171a; border-radius: 6px; padding: 8px 0; margin-top: 8px; } .df p { padding: 1px 12px; white-space: pre; overflow: hidden; } .df .p { background: #123626; color: #7ee2b4; } .df .m { background: #3d1a20; color: #f5a3ab; }
+.bar b { font-weight: 500; } .bar s { display: block; height: 7px; background: #26262b; margin: 5px 0 12px; border-radius: 4px; } .bar s i { display: block; height: 100%; border-radius: 4px; }
+
+.proof { display: grid; grid-template-columns: 1fr 1.25fr; gap: 60px; align-items: center; } .proof p { font-size: 19px; margin-top: 18px; color: #d9d6e0; max-width: 26em; }
+.stack { padding-right: 90px; } .job { padding: 13px 18px 16px; margin-top: 8px; font-size: 16px; }
+.job:nth-child(1) { left: 90px } .job:nth-child(2) { left: 60px } .job:nth-child(3) { left: 30px }
+.job span { float: right; font-size: 14.5px; color: #d2cedb; } .job i { display: block; height: 5px; background: #17151b; margin-top: 11px; } .job i::before { content: ""; display: block; height: 100%; width: var(--p); background: var(--c); }
+
+.two { display: grid; grid-template-columns: 1.35fr 1fr; gap: 0; align-items: start; }
+.plan { padding: 40px 44px 46px; margin-right: -40px; } .plan ul { list-style: none; padding: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 20px 32px; margin-top: 28px; } .plan li { font-size: 15.5px; line-height: 1.4; color: #dcebf7; } .plan b { display: block; color: #fff; font-size: 17px; font-weight: 600; }
+.log { color: var(--ink); padding: 34px 34px 38px; margin-top: 90px; z-index: 2; } .log h2 { font-size: 34px; } .log dl { display: grid; grid-template-columns: auto 1fr; gap: 12px 18px; margin-top: 20px; font-size: 16px; line-height: 1.4; } .log dt { font-weight: 600; }
+.get3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 26px; margin-top: 42px; } .os { color: var(--ink); padding: 28px 30px 30px; text-decoration: none; transition: transform .18s ease-out; } .os:hover { transform: rotate(-1.2deg) translateY(-3px); } .os b { font: 400 32px/1 "Bagel Fat One"; display: block; margin-bottom: 14px; } .os span { display: block; font-size: 16px; }
+.note { margin-top: 30px; color: var(--dim); max-width: 44em; } footer { padding: 40px 0 60px; color: var(--dim); font-size: 15px; } footer a { margin-right: 22px; }
+
+@media (max-width: 1080px) { .agent { width: 176px; } }
+@media (max-width: 900px) {
+  nav { gap: 16px; padding: 0 16px; } nav .hide { display: none; } section { padding: 58px 0; } .wrap { padding: 0 20px; }
+  .hero { height: auto; padding: 362px 20px 40px; } .hero > canvas { height: 100%; } .mid { position: static; transform: none; width: auto; } .mid h1 { height: auto; } .mid h1 canvas { width: min(330px, 86vw) !important; height: auto !important; }
+  .agents { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 26px; } .agent { position: relative; left: auto !important; right: auto !important; top: auto !important; width: auto; font-size: 13px; }
+  .quilt, .proof, .two, .get3 { grid-template-columns: minmax(0, 1fr); gap: 28px; } .squares { position: static; } .sq { padding: 10px; font-size: 13px; } .sq canvas:not(.cloth) { width: 34px !important; height: 34px !important; } .tiles em { float: none; display: block; }
+  .panel { padding: 24px 22px; } .panel ul { columns: 1; } .stack { padding-right: 36px; } .job:nth-child(1) { left: 36px } .job:nth-child(2) { left: 24px } .job:nth-child(3) { left: 12px } .job span { float: none; display: block; }
+  .plan { margin: 0; padding: 28px 24px; } .plan ul { grid-template-columns: 1fr; } .log { margin-top: 0; padding: 26px 24px; }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; scroll-behavior: auto !important; } }
+</style>
+</head>
+<body>
+<nav aria-label="Main"><a class="me" href="#top"><span id="mark"></span>Octopus</a><a href="#features">Features</a><a class="hide" href="#plans">Plans</a><a class="hide" href="#changes">Changes</a><a class="hide" id="gh">GitHub</a><a class="get" href="#download">Download</a></nav>
+
+<header class="hero" id="top">
+  <div class="mid">
+    <h1><span>Octopus</span></h1>
+    <p>One place to run all your coding agents, with proof that the work is done.</p>
+    <a class="go" data-cloth="#8B9CFF" data-thread="#dfe4ff" href="#download">Download for Windows</a><a class="go" data-cloth="#dcd8d2" href="#download">macOS and Linux</a>
+  </div>
+  <div class="agents" id="agents"></div>
+</header>
+
+<section id="features"><div class="wrap">
+  <h2 id="fh"></h2>
+  <div class="quilt"><div class="squares" role="tablist" aria-label="Feature groups"></div><div class="panel" role="tabpanel" data-cloth="#dcd8d2"></div></div>
+</div></section>
+
+<section><div class="wrap proof">
+  <div><h2>Done means the checks passed</h2><p>Agents like to say they are finished. Octopus runs your tests on the final files, sends failures back with the reason, and only then says verified.</p></div>
+  <div class="stack">
+    <div class="job" data-cloth="#3a3642" data-thread="#a8a2b5" style="--p:100%;--c:#8B9CFF">Codex says it is done<span>4 files changed</span><i></i></div>
+    <div class="job" data-cloth="#3a3642" data-thread="#a8a2b5" style="--p:62%;--c:#F87171">Running your tests<span>3 failed</span><i></i></div>
+    <div class="job" data-cloth="#3a3642" data-thread="#a8a2b5" style="--p:82%;--c:#F5A524">Sent back with the cause<span>round 1 of 2</span><i></i></div>
+    <div class="job" data-cloth="#3a3642" data-thread="#a8a2b5" style="--p:100%;--c:#34D399">Verified<span>48 passed</span><i></i></div>
+  </div>
+</div></section>
+
+<section id="plans"><div class="wrap two">
+  <div class="plan" data-cloth="#1d649c" data-thread="#a9cdea"><h2>Still on the bench</h2><ul id="pl"></ul></div>
+  <div class="log" id="changes" data-cloth="#dcd8d2"><h2>What changed</h2><dl id="cl"></dl></div>
+</div></section>
+
+<section id="download"><div class="wrap">
+  <h2>Get Octopus <span id="ver"></span></h2>
+  <div class="get3" id="dl"></div>
+  <p class="note">Windows and macOS show a warning the first time, because the installers are not signed yet. Each release lists checksums so you can compare your download.</p>
+</div></section>
+<footer><div class="wrap"><a id="gh2">GitHub</a><a href="#features">Features</a><a href="#plans">Plans</a><a href="#changes">Changes</a></div></footer>
+
+<script src="content.js"></script><script src="art.js"></script>
+<script>
+const $ = s => document.querySelector(s);
+document.body.style.backgroundImage = `url(${weave(3, .62).toDataURL()})`; document.body.style.backgroundSize = "192px";
+$("#mark").append(icon("agents", 2, "#8B9CFF")); $("#gh").href = $("#gh2").href = REPO;
+$("#fh").textContent = `${total} things it can do`;
+
+// The eight windows its arms hold.
+const HELD = [["Claude Code", "Editing cart.ts", "", "#F472B6", "58%"], ["Codex", "Running tests", "", "#F5A524", "74%"], ["Gemini CLI", "Finished", "6 files", "#34D399", "100%"], ["OpenCode", "Needs you", "", "#FBBF24", "40%"],
+  ["Copilot CLI", "Reading", "", "#F5A524", "22%"], ["Cursor", "Thinking", "", "#8B9CFF", "35%"], ["Aider", "Finished", "2 files", "#34D399", "100%"], ["Amp", "Shipping", "", "#FACC15", "91%"]];
+const SPOT = [["left:6%", 96], ["left:1.5%", 296], ["left:4.5%", 500], ["left:9%", 716], ["right:6%", 116], ["right:1.5%", 312], ["right:4.5%", 520], ["right:9%", 730]];
+const CLOTHS = ["#4a3f55", "#2f4a5e", "#36503f", "#5a4632", "#4b3a3f", "#3a3f63", "#33514f", "#58503a"];
+$("#agents").innerHTML = HELD.map((a, i) => `<div class="agent" data-cloth="${CLOTHS[i]}" data-thread="#cfc8d8" style="${SPOT[i][0]};top:${SPOT[i][1]}px;--c:${a[3]};--p:${a[4]}"><b>${a[0]}</b><em>${a[2]}</em><span>${a[1]}</span><i></i></div>`).join("");
+
+const WORD = "Octopus";
+function wordmark() {
+  const w = 540, h = 128, c = sheet(w, h), g = c.getContext("2d"); g.scale(DPR, DPR);
+  const put = m => { m.font = '400 126px "Bagel Fat One"'; m.textAlign = "center"; m.textBaseline = "alphabetic"; m.fillText(WORD, w / 2, 100); };
+  g.save(); g.shadowColor = "#000a"; g.shadowBlur = 14 * DPR; g.shadowOffsetY = 7 * DPR; g.fillStyle = "#8d8994"; put(g); g.restore();
+  g.save(); g.strokeStyle = "#8d8994"; g.lineWidth = 5; g.lineJoin = "round"; g.font = '400 126px "Bagel Fat One"'; g.textAlign = "center"; g.strokeText(WORD, w / 2, 100); g.restore();
+  stitch(g, w, h, put, "#f3efe9", { max: 34, step: 1.5, slant: 2.4 });
+  c.setAttribute("aria-hidden", "true"); $(".mid h1 canvas")?.remove(); $(".mid h1").append(c);
+}
+function hero() {
+  const el = $(".hero"), box = el.getBoundingClientRect(), w = box.width, h = box.height, small = innerWidth <= 900;
+  el.querySelector(":scope > canvas")?.remove();
+  const c = sheet(w, h), g = c.getContext("2d"); g.scale(DPR, DPR);
+  const size = small ? 164 : 270, cx = w / 2, top = small ? 64 : 84, cy = top + size * .82;
+  const arms = small ? freeArms(cx, cy, size) : [...document.querySelectorAll(".agent")].map((a, i) => {
+    const b = a.getBoundingClientRect(), left = i < 4, k = i % 4, side = left ? -1 : 1;
+    const ex = (left ? b.right - 16 : b.left + 16) - box.left, ey = b.top - box.top + b.height / 2;
+    const x0 = cx + side * [44, 40, 32, 16][k] * size / 200, y0 = cy + [-46, -34, -26, -22][k];
+    // The lower arms leave outwards, around the words in the middle.
+    const out = [ [-.5, 96], [-.62, 100], [-.8, 104], [-1.05, 96] ][k];
+    return sample([x0, y0], [x0 + side * -out[0] * 330, y0 + out[1]], [ex - side * [120, 90, 46, 34][k], ey + [54, -40, -110, -190][k]], [ex, ey], 130);
+  });
+  arms.forEach((p, i) => cord(g, p, small ? 19 : 30, small ? 7 : 11, i % 2 ? "#8B9CFF" : "#7f8ff0", i + 1));
+  g.save(); g.translate(cx - size / 2, top); sewnHead(g, size, "#8B9CFF"); g.restore();
+  el.prepend(c);
+}
+
+const CLOTH9 = ["#8B9CFF", "#d8879f", "#4f9c78", "#d99a45", "#e0c25a", "#5b8fc4", "#4a9aa6", "#8a7bc0", "#cf6a6a"];
+$(".squares").innerHTML = GROUPS.map((x, i) => `<button class="sq" role="tab" data-i="${i}" data-cloth="${CLOTH9[i]}" data-thread="#f4f0ea" style="color:#17151f">${x.name}</button>`).join("");
+document.querySelectorAll(".sq").forEach((b, i) => b.prepend(icon(GROUPS[i].id, 4, "#f6f2ec", "cross")));
+function show(i) {
+  const x = GROUPS[i], p = $(".panel");
+  document.querySelectorAll(".sq").forEach((b, j) => b.setAttribute("aria-selected", i === j));
+  p.innerHTML = `<h3 class="t">${x.name}</h3><p>${x.line}</p>${shot(x.id)}<ul>${x.items.map(f => `<li><b>${f[0]}</b>${f[1]}${f[2] ? `<br><span class="tag">${stateWord(f[2])}</span>` : ""}</li>`).join("")}</ul>`;
+  patch(p, 40 + i);
+}
+$(".squares").onclick = e => { const b = e.target.closest(".sq"); if (b) show(+b.dataset.i); };
+$("#pl").innerHTML = PLANS.map(p => `<li><b>${p[0]}</b>${p[1]}</li>`).join("");
+$("#cl").innerHTML = CHANGES.map(p => `<dt>${p[0] === "next" ? "Next" : p[0]}</dt><dd>${p[1]}</dd>`).join("");
+$("#ver").textContent = RELEASE.version;
+$("#dl").innerHTML = RELEASE.files.map((f, i) => `<a class="os" href="${RELEASE.url}" data-cloth="${["#8B9CFF", "#dcd8d2", "#e0c25a"][i]}"><b>${f.os}</b><span>${f.main}, ${f.size}</span><span>${f.also}</span></a>`).join("");
+
+function draw() { hero(); document.querySelectorAll("[data-cloth]").forEach((e, i) => patch(e, i + 1)); }
+let wait, wide = innerWidth;
+document.fonts.load('126px "Bagel Fat One"').then(() => document.fonts.ready).then(() => { wordmark(); show(0); draw(); });
+addEventListener("resize", () => { if (innerWidth === wide) return; wide = innerWidth; clearTimeout(wait); wait = setTimeout(draw, 150); });
+</script>
+</body>
+</html>

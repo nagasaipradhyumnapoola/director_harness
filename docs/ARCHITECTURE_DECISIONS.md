@@ -1127,3 +1127,14 @@ Format: context → decision → consequences. Status `accepted` unless noted. D
   - **It gets no rights from being alone.** Measures, protected paths, copies and the user's say over what is applied are those of a single cycle.
   - **One switch, on RSI's tile.** Codex has a setting that shows a switch; two controls for one thing would be one too many here. It is off at first, and says that it can use much more of a plan.
 - **Consequences:** While it is at a goal, the setup cannot be changed, but the goal can. Stopping its run pauses the goal, since it would be started again otherwise. Tested with a stand-in for the agent; no real agent was left working for a day.
+
+## ADR-105 Chats are led from the command line as well
+
+- **Date:** 2026-12-27. **Context:** In [Herdr](https://herdr.dev) an agent runs others: it starts them, sends them text, waits for their state and reads their screen. Octopus had this for agents in terminals, through the stand-in for tmux, and not for chats, which are the usual way to work here.
+- **Decision:**
+  - **`octopus chat` is a thin client of the API the app uses.** Three routes are new: every chat with how it stands, what was said last, and a request that waits until a chat is done or asks. There is no second way to run an agent.
+  - **States and answers, not screens.** A chat knows when a turn is over and what was asked, so nothing has to be guessed from what a terminal shows.
+  - **A chat is named by its id, the start of it, or its title.** If two fit, it is refused with the ids: words must not reach the wrong agent.
+  - **An agent does not allow what another agent asks.** `reply` refuses that where `OCTOPUS_CHAT` or `OCTOPUS_AGENT` says that an agent calls it, and `new` has no option for more rights than the user gave the agent. This keeps honest agents to it. It is no wall: a program of the same user can read the token and call the API.
+  - **`octopus notify` is held to ten a minute,** and goes away as "needs you" once it is read, as nothing else would settle it.
+- **Consequences:** Without a running Octopus the commands say so and do nothing. Chats on another machine are not reached with them.

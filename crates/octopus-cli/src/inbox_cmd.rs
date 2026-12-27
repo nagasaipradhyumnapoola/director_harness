@@ -1,7 +1,9 @@
 //! `octopus inbox`: what wants the user, went wrong or is done, across
-//! projects (ADR-053). Agents in the app's terminals show in the app only.
+//! projects (ADR-053). Chats and agents in terminals are there while Octopus
+//! runs, which knows of them.
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Args, Subcommand};
@@ -9,6 +11,8 @@ use octopus_core::home;
 use octopus_core::inbox::{self, Entry, Kind};
 use octopus_core::journal::Journal;
 use serde_json::json;
+
+use crate::team_cmd::{ask, tell};
 
 #[derive(Debug, Args)]
 pub struct InboxArgs {
@@ -68,8 +72,16 @@ pub async fn run(args: InboxArgs) -> Result<()> {
         };
         rows.push((p, tasks));
     }
-    let look = || inbox::collect(&home, &rows, Vec::new(), chrono::Utc::now()).map_err(e);
-    let (all, mut settings) = look()?;
+    let (own, mut settings) =
+        inbox::collect(&home, &rows, Vec::new(), chrono::Utc::now()).map_err(e)?;
+    // Without it there are no chats and terminals either.
+    let runs = ask("/inbox", Duration::from_secs(10)).await.ok();
+    let runs = runs.and_then(|t| {
+        let mut v: serde_json::Value = serde_json::from_str(&t).ok()?;
+        serde_json::from_value::<Vec<Entry>>(v["entries"].take()).ok()
+    });
+    let served = runs.is_some();
+    let all = runs.unwrap_or(own);
     match args.command {
         None => {
             let shown: Vec<(usize, &Entry)> = (1..)
@@ -120,7 +132,11 @@ pub async fn run(args: InboxArgs) -> Result<()> {
                     })
                     .collect::<Result<Vec<_>>>()?
             };
-            inbox::mark_read(&home, &ids, &all).map_err(e)?;
+            if served {
+                tell("/inbox/read", &json!({ "ids": ids })).await?;
+            } else {
+                inbox::mark_read(&home, &ids, &all).map_err(e)?;
+            }
             println!("{} read.", ids.len());
             return Ok(());
         }

@@ -3,7 +3,7 @@ import { FIRST } from "./choice";
 
 /** The app's shortcuts. In a terminal most keys are the program's, so there
  *  only those that programs do not use. The user can choose others. */
-export type Action = "palette" | "files" | "new" | "chat" | "reopen" | "big" | "inbox" | "float" | "settings" | "dictate";
+export type Action = "palette" | "files" | "new" | "chat" | "reopen" | "big" | "inbox" | "next" | "float" | "settings" | "dictate";
 export type AppKey = { do: Action } | { do: "tile"; n: number };
 
 type Shortcut = { id: Action; name: string; keys: string[] };
@@ -19,6 +19,7 @@ export const SHORTCUTS: Shortcut[] = [
   { id: "big", name: "Fill the window with a tile", keys: ["Ctrl Shift M"] },
   { id: "float", name: "Floating terminal", keys: ["Ctrl `"] },
   { id: "inbox", name: "Inbox", keys: ["Ctrl Shift I"] },
+  { id: "next", name: "Go to who needs you", keys: ["Ctrl Shift E"] },
   { id: "dictate", name: "Dictate", keys: ["Ctrl Shift D"] },
   { id: "settings", name: "Settings", keys: ["Ctrl ,"] },
 ];

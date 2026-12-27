@@ -123,6 +123,8 @@ struct Inner {
     ended: tokio::sync::broadcast::Sender<String>,
     /// What the app is to tell the user, as messages of its stream.
     notices: tokio::sync::broadcast::Sender<Value>,
+    /// What `octopus notify` said, the newest last.
+    said: std::sync::Mutex<Vec<octopus_core::inbox::Entry>>,
     goals: goals::Goals,
     /// How the landing of each workspace goes, by project and name.
     landings: std::sync::Mutex<std::collections::BTreeMap<(String, String), lanes::Step>>,
@@ -310,6 +312,7 @@ pub async fn bind(cfg: Config) -> std::io::Result<(TcpListener, AppState)> {
         runs: std::sync::Mutex::default(),
         ended: tokio::sync::broadcast::channel(64).0,
         notices: tokio::sync::broadcast::channel(64).0,
+        said: std::sync::Mutex::default(),
         goals: std::sync::Mutex::default(),
         landings: std::sync::Mutex::default(),
         names: std::sync::Mutex::default(),

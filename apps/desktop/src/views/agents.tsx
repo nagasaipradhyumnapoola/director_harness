@@ -20,6 +20,7 @@ import { LiveDot, PixelGlyph } from "@/components/glyph";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { DropdownMenuItem } from "@/components/ui/menu";
+import { looksAt } from "@/lib/focus";
 import type { Client, OctopusEvent, Launcher, Project, RunInfo, RunOutput, TerminalInfo } from "@/lib/api";
 import { type ChatHead, type ChatNow, copies, isBusy, staysChat } from "@/lib/chat";
 import { keyOf, onUnsaved, unsaved } from "@/lib/doc";
@@ -745,6 +746,19 @@ function ChatTile({ tile, chat, frame }: { tile: Tile; chat: ChatHead; frame: Fr
   const [name, setName] = useState<string | null>(null);
   const naming = useRequest();
   const busy = isBusy(h);
+  // What the user sees here is no news in the inbox.
+  const done = frame.active && !busy ? h.done_at : null;
+  useEffect(() => {
+    if (done === null) return;
+    const seen = () => {
+      if (!looksAt(tile.key)) return;
+      window.removeEventListener("focus", seen);
+      void client.inboxRead({ ids: [`chat:${chat.id}:done:${done}`] }).catch(() => {});
+    };
+    window.addEventListener("focus", seen);
+    seen();
+    return () => window.removeEventListener("focus", seen);
+  }, [client, chat.id, done, tile.key]);
   const act = (f: () => Promise<unknown>) => void f().then(refresh).catch(fail);
   const fork = useCallback(
     async (say?: string) => {
@@ -761,6 +775,7 @@ function ChatTile({ tile, chat, frame }: { tile: Tile; chat: ChatHead; frame: Fr
       title={tileTitle({ key: tile.key, kind: "chat", chat: h })}
       verb={look.verb}
       asks={h.asks[0]?.title}
+      terminal={chat.id}
       place={tile.place}
       busy={busy}
       actions={

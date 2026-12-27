@@ -51,4 +51,6 @@ export const CLOSING = choice<"end" | "stay">("octopus.closing", ["end", "stay"]
 export const CHAT_SIZE = choice<"12" | "13" | "14" | "16" | "18">("octopus.chat.size", ["12", "13", "14", "16", "18"], "13");
 export const CHAT_WIDTH = choice<"narrow" | "usual" | "full">("octopus.chat.width", ["narrow", "usual", "full"], "usual");
 export const CHAT_LETTERS = choice<"app" | "terminal">("octopus.chat.letters", ["app", "terminal"], "app");
+/** What chats show of the steps an agent takes. */
+export const CHAT_STEPS = choice<"all" | "failed" | "none" | "answers">("octopus.chat.steps", ["all", "failed", "none", "answers"], "all");
 export const CHAT_CONTRAST = choice<"usual" | "high">("octopus.chat.contrast", ["usual", "high"], "usual");

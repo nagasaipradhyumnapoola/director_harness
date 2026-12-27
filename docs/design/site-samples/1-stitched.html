@@ -1,0 +1,647 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Octopus, sample 1: Stitched</title>
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bagel+Fat+One&family=Hanken+Grotesk:wght@400;500;600&display=swap">
+<style>
+:root { --cloth: #26242c; --ink: #211f27; --linen: #dcd8d2; --denim: #1d649c; --peri: #8B9CFF; --on: #f1eff4; --dim: #b9b5c2; }
+* { box-sizing: border-box; margin: 0; }
+html { scroll-behavior: smooth; scroll-padding-top: 80px; }
+body { font: 17px/1.5 "Hanken Grotesk", system-ui, sans-serif; color: var(--on); background-color: var(--cloth); overflow-x: hidden; }
+a { color: inherit; } button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; text-align: left; }
+:focus-visible { outline: 3px dashed var(--peri); outline-offset: 4px; }
+.cloth { position: absolute; z-index: -1; pointer-events: none; }
+[data-cloth] { position: relative; isolation: isolate; }
+h2 { font: 400 clamp(34px, 5vw, 58px)/1.02 "Bagel Fat One", sans-serif; letter-spacing: -.01em; text-wrap: balance; }
+h3 { font-size: 18px; font-weight: 600; line-height: 1.3; }
+.wrap { max-width: 1180px; margin: 0 auto; padding: 0 28px; }
+section { padding: 84px 0; position: relative; }
+
+nav { position: fixed; z-index: 20; top: 0; left: 0; right: 0; height: 52px; display: flex; align-items: center; gap: 24px; padding: 0 24px; background: #1c1a21; border-bottom: 2px dashed #5b5768; font-size: 15px; }
+nav a { text-decoration: none; color: var(--dim); } nav a:hover { color: #fff; }
+nav .me { display: flex; align-items: center; gap: 8px; color: #fff; font-weight: 600; } nav .get { margin-left: auto; color: var(--peri); font-weight: 600; }
+
+.hero { padding: 0; height: 900px; max-width: 1360px; margin: 0 auto; }
+.hero > canvas { position: absolute; inset: 0; pointer-events: none; }
+.mid { position: absolute; left: 50%; top: 446px; transform: translateX(-50%); width: min(560px, 92vw); text-align: center; }
+.mid h1 { height: 128px; } .mid h1 canvas { display: block; margin: 0 auto; max-width: 100%; }
+.mid h1 span { position: absolute; clip-path: inset(50%); }
+.mid p { font-size: 21px; line-height: 1.4; margin: 10px auto 26px; max-width: 24em; text-wrap: balance; text-shadow: 0 1px 8px #000; }
+.go { display: inline-block; padding: 14px 26px; color: var(--ink); font-weight: 600; text-decoration: none; margin: 0 8px 14px; transition: transform .16s ease-out; }
+.go:hover { transform: translateY(-2px) rotate(-.6deg); }
+.agent { position: absolute; width: 214px; padding: 11px 14px 13px; color: #f1eff4; font-size: 14px; }
+.agent b { display: block; font-size: 15px; font-weight: 600; } .agent span { color: #cfcbd8; } .agent em { font-style: normal; float: right; }
+.agent i { display: block; height: 5px; margin-top: 9px; background: #17151b; } .agent i::before { content: ""; display: block; height: 100%; width: var(--p); background: var(--c); }
+
+.quilt { display: grid; grid-template-columns: minmax(0, 470px) minmax(0, 1fr); gap: 44px; margin-top: 44px; align-items: start; }
+.squares { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; position: sticky; top: 84px; }
+.sq { aspect-ratio: 1; padding: 14px; display: flex; flex-direction: column; justify-content: space-between; font-size: 15px; font-weight: 600; line-height: 1.2; transition: transform .18s ease-out; }
+.sq:hover { transform: translateY(-3px); } .sq[aria-selected=true] { transform: rotate(-3deg) scale(1.05); z-index: 2; }
+.sq[aria-selected=true]::after { content: ""; position: absolute; inset: 9px; border: 2px dashed currentColor; opacity: .75; pointer-events: none; }
+.panel { color: var(--ink); padding: 34px 38px 40px; }
+.panel h3.t { font: 400 34px/1.05 "Bagel Fat One"; } .panel > p { font-size: 18px; margin: 8px 0 24px; max-width: 30em; }
+.panel ul { list-style: none; padding: 0; columns: 2; column-gap: 34px; margin-top: 28px; }
+.panel li { break-inside: avoid; padding-bottom: 16px; font-size: 15.5px; line-height: 1.42; } .panel li b { display: block; font-weight: 600; font-size: 16.5px; }
+.tag { display: inline-block; font-size: 13px; font-weight: 600; margin-top: 3px; padding: 1px 8px; border: 1.5px dashed #6e6978; }
+
+.shot { background: #0f0f12; color: #f4f4f5; padding: 34px 16px 16px; border-radius: 8px; position: relative; font-size: 13.5px; line-height: 1.45; box-shadow: 0 3px 10px #0005; }
+.bar0 { position: absolute; top: 12px; left: 14px; display: flex; gap: 6px; } .bar0 i { width: 9px; height: 9px; border-radius: 50%; background: #3b3b42; }
+.shot .r { display: flex; gap: 10px; align-items: center; padding: 6px 0; } .shot .r i { width: 9px; height: 9px; border-radius: 3px; flex: none; } .shot .r b { font-weight: 500; } .shot .r span { margin-left: auto; color: #a1a1aa; }
+.shot .in { padding-left: 20px; } .shot .ok { color: #34D399; font-weight: 600; padding-top: 8px; }
+.tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; } .tiles .t { background: #1a1a1e; padding: 10px; border-radius: 6px; } .tiles b { font-weight: 500; } .tiles em { font-style: normal; float: right; } .tiles u { display: block; height: 4px; background: #2b2b31; margin-top: 8px; border-radius: 2px; } .tiles u:last-child { width: 60%; }
+.say { background: #1f1f24; padding: 8px 12px; border-radius: 10px; margin: 0 40px 8px 0; } .say.me { background: #33396b; margin: 0 0 8px 40px; }
+.df { font-family: ui-monospace, Consolas, monospace; font-size: 12.5px; background: #17171a; border-radius: 6px; padding: 8px 0; margin-top: 8px; } .df p { padding: 1px 12px; white-space: pre; overflow: hidden; } .df .p { background: #123626; color: #7ee2b4; } .df .m { background: #3d1a20; color: #f5a3ab; }
+.bar b { font-weight: 500; } .bar s { display: block; height: 7px; background: #26262b; margin: 5px 0 12px; border-radius: 4px; } .bar s i { display: block; height: 100%; border-radius: 4px; }
+
+.proof { display: grid; grid-template-columns: 1fr 1.25fr; gap: 60px; align-items: center; } .proof p { font-size: 19px; margin-top: 18px; color: #d9d6e0; max-width: 26em; }
+.stack { padding-right: 90px; } .job { padding: 13px 18px 16px; margin-top: 8px; font-size: 16px; }
+.job:nth-child(1) { left: 90px } .job:nth-child(2) { left: 60px } .job:nth-child(3) { left: 30px }
+.job span { float: right; font-size: 14.5px; color: #d2cedb; } .job i { display: block; height: 5px; background: #17151b; margin-top: 11px; } .job i::before { content: ""; display: block; height: 100%; width: var(--p); background: var(--c); }
+
+.two { display: grid; grid-template-columns: 1.35fr 1fr; gap: 0; align-items: start; }
+.plan { padding: 40px 44px 46px; margin-right: -40px; } .plan ul { list-style: none; padding: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 20px 32px; margin-top: 28px; } .plan li { font-size: 15.5px; line-height: 1.4; color: #dcebf7; } .plan b { display: block; color: #fff; font-size: 17px; font-weight: 600; }
+.log { color: var(--ink); padding: 34px 34px 38px; margin-top: 90px; z-index: 2; } .log h2 { font-size: 34px; } .log dl { display: grid; grid-template-columns: auto 1fr; gap: 12px 18px; margin-top: 20px; font-size: 16px; line-height: 1.4; } .log dt { font-weight: 600; }
+.get3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 26px; margin-top: 42px; } .os { color: var(--ink); padding: 28px 30px 30px; text-decoration: none; transition: transform .18s ease-out; } .os:hover { transform: rotate(-1.2deg) translateY(-3px); } .os b { font: 400 32px/1 "Bagel Fat One"; display: block; margin-bottom: 14px; } .os span { display: block; font-size: 16px; }
+.note { margin-top: 30px; color: var(--dim); max-width: 44em; } footer { padding: 40px 0 60px; color: var(--dim); font-size: 15px; } footer a { margin-right: 22px; }
+
+@media (max-width: 1080px) { .agent { width: 176px; } }
+@media (max-width: 900px) {
+  nav { gap: 16px; padding: 0 16px; } nav .hide { display: none; } section { padding: 58px 0; } .wrap { padding: 0 20px; }
+  .hero { height: auto; padding: 362px 20px 40px; } .hero > canvas { height: 100%; } .mid { position: static; transform: none; width: auto; } .mid h1 { height: auto; } .mid h1 canvas { width: min(330px, 86vw) !important; height: auto !important; }
+  .agents { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 26px; } .agent { position: relative; left: auto !important; right: auto !important; top: auto !important; width: auto; font-size: 13px; }
+  .quilt, .proof, .two, .get3 { grid-template-columns: minmax(0, 1fr); gap: 28px; } .squares { position: static; } .sq { padding: 10px; font-size: 13px; } .sq canvas:not(.cloth) { width: 34px !important; height: 34px !important; } .tiles em { float: none; display: block; }
+  .panel { padding: 24px 22px; } .panel ul { columns: 1; } .stack { padding-right: 36px; } .job:nth-child(1) { left: 36px } .job:nth-child(2) { left: 24px } .job:nth-child(3) { left: 12px } .job span { float: none; display: block; }
+  .plan { margin: 0; padding: 28px 24px; } .plan ul { grid-template-columns: 1fr; } .log { margin-top: 0; padding: 26px 24px; }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; scroll-behavior: auto !important; } }
+</style>
+</head>
+<body>
+<nav aria-label="Main"><a class="me" href="#top"><span id="mark"></span>Octopus</a><a href="#features">Features</a><a class="hide" href="#plans">Plans</a><a class="hide" href="#changes">Changes</a><a class="hide" id="gh">GitHub</a><a class="get" href="#download">Download</a></nav>
+
+<header class="hero" id="top">
+  <div class="mid">
+    <h1><span>Octopus</span></h1>
+    <p>One place to run all your coding agents, with proof that the work is done.</p>
+    <a class="go" data-cloth="#8B9CFF" data-thread="#dfe4ff" href="#download">Download for Windows</a><a class="go" data-cloth="#dcd8d2" href="#download">macOS and Linux</a>
+  </div>
+  <div class="agents" id="agents"></div>
+</header>
+
+<section id="features"><div class="wrap">
+  <h2 id="fh"></h2>
+  <div class="quilt"><div class="squares" role="tablist" aria-label="Feature groups"></div><div class="panel" role="tabpanel" data-cloth="#dcd8d2"></div></div>
+</div></section>
+
+<section><div class="wrap proof">
+  <div><h2>Done means the checks passed</h2><p>Agents like to say they are finished. Octopus runs your tests on the final files, sends failures back with the reason, and only then says verified.</p></div>
+  <div class="stack">
+    <div class="job" data-cloth="#3a3642" data-thread="#a8a2b5" style="--p:100%;--c:#8B9CFF">Codex says it is done<span>4 files changed</span><i></i></div>
+    <div class="job" data-cloth="#3a3642" data-thread="#a8a2b5" style="--p:62%;--c:#F87171">Running your tests<span>3 failed</span><i></i></div>
+    <div class="job" data-cloth="#3a3642" data-thread="#a8a2b5" style="--p:82%;--c:#F5A524">Sent back with the cause<span>round 1 of 2</span><i></i></div>
+    <div class="job" data-cloth="#3a3642" data-thread="#a8a2b5" style="--p:100%;--c:#34D399">Verified<span>48 passed</span><i></i></div>
+  </div>
+</div></section>
+
+<section id="plans"><div class="wrap two">
+  <div class="plan" data-cloth="#1d649c" data-thread="#a9cdea"><h2>Still on the bench</h2><ul id="pl"></ul></div>
+  <div class="log" id="changes" data-cloth="#dcd8d2"><h2>What changed</h2><dl id="cl"></dl></div>
+</div></section>
+
+<section id="download"><div class="wrap">
+  <h2>Get Octopus <span id="ver"></span></h2>
+  <div class="get3" id="dl"></div>
+  <p class="note">Windows and macOS show a warning the first time, because the installers are not signed yet. Each release lists checksums so you can compare your download.</p>
+</div></section>
+<footer><div class="wrap"><a id="gh2">GitHub</a><a href="#features">Features</a><a href="#plans">Plans</a><a href="#changes">Changes</a></div></footer>
+
+<script>
+// What every sample shows. In the real site this file is generated from the
+// repository (docs, releases, commits), so nobody edits it by hand.
+// State of a feature: none = in the latest release, "next" = pushed, not
+// released yet, "part" = works, with a gap named under PLANS.
+const REPO = "https://github.com/nagasaipradhyumnapoola/director_harness";
+
+const RELEASE = {
+  version: "0.2.0",
+  date: "27 December 2026",
+  url: REPO + "/releases/latest",
+  files: [
+    { os: "Windows", main: "Installer", size: "33 MB", also: "MSI, 45 MB" },
+    { os: "macOS", main: "Disk image", size: "87 MB", also: "Apple silicon and Intel" },
+    { os: "Linux", main: "AppImage", size: "122 MB", also: "Debian package, 48 MB" },
+  ],
+};
+
+const GROUPS = [
+  {
+    id: "agents", name: "Agents side by side", color: "#8B9CFF",
+    line: "Run several coding agents at once, each in its own copy of the project.",
+    items: [
+      ["46 agent CLIs", "Claude Code, Codex, Gemini CLI, OpenCode, Cursor, Copilot and more start in the app with your own login.", "part"],
+      ["One grid", "Agents, terminals, files and pages share one page. Drag, resize, or stack them as tabs."],
+      ["A workspace per task", "Each agent gets its own Git worktree, so they never edit the same files."],
+      ["Races", "Give two to six agents one task, compare the results, and keep the best."],
+      ["Status island", "A small bar on top of every app shows who is working, done, or waiting for you."],
+      ["Running", "Every agent across all projects and machines, with search and filters."],
+      ["Hand over", "Pass a conversation to a different agent, with what was said and done."],
+      ["Several projects in one task", "Change up to six repositories together. All of it lands, or none."],
+      ["Claude agent teams", "Each teammate Claude Code starts gets its own tile.", "part"],
+      ["Sleeping agents", "Idle agents stop using memory and wake in the same conversation.", "part"],
+    ],
+  },
+  {
+    id: "chat", name: "Chat", color: "#F472B6",
+    line: "Talk to any agent in the same chat, or switch to its terminal midway.",
+    items: [
+      ["Chat or terminal", "One switch moves the same conversation between both."],
+      ["Several chats at once", "Each chat is a tab with its own workspace."],
+      ["Queue", "Write the next messages while the agent works."],
+      ["Commands and files", "Type / for the agent's commands and @ for your files."],
+      ["Plan mode and questions", "Agents plan first and ask you when they are unsure."],
+      ["Pictures and diagrams", "Diagrams, drawings and pages show inside the answer."],
+      ["Views from MCP servers", "What a server shows opens in the chat and works there."],
+      ["Dictation", "Speak into any field. Your computer does the listening, not a server."],
+      ["Past sessions", "Find, search and resume old Claude Code, Codex and Gemini CLI conversations."],
+      ["Reopen what you closed", "The last twelve closed chats and agents come back."],
+      ["Advisor", "A read-only helper for planning that cannot touch your files."],
+    ],
+  },
+  {
+    id: "proof", name: "Proof", color: "#34D399",
+    line: "An agent saying it is done counts for nothing. Checks have to pass.",
+    items: [
+      ["Verified runs", "A run is verified only when your checks pass on the final files."],
+      ["Checked before and after", "A check that already passed cannot prove the change."],
+      ["Repair rounds", "Failed checks go back to the agent with the reason."],
+      ["Diagnosis", "Finds where a failure starts, not only where it shows."],
+      ["Built-in code review", "A second model reads the change and marks what is serious."],
+      ["Independent evaluator", "Judges the requirements that no command can test."],
+      ["Protected files", "Name tests the agent may not change."],
+      ["Budgets", "Set limits on calls, tokens, minutes and money."],
+      ["Profiles", "Small tasks stay quick. Risky ones get stricter checks."],
+      ["Policies", "Project rules enforced in code, once you trust them."],
+    ],
+  },
+  {
+    id: "orchestrator", name: "Orchestrator and RSI", color: "#F5A524",
+    line: "Give one goal. It plans, hands out the work and joins what passes.",
+    items: [
+      ["Orchestrator", "Splits a goal into pieces, gives them to workers and follows up."],
+      ["Cannot write by itself", "It plans and checks. Only workers change files, in copies."],
+      ["Only verified work lands", "Merged results are checked again before your project changes."],
+      ["Agents as workers", "Claude Code and Codex do the pieces with your subscription.", "next"],
+      ["Agents as planners", "Claude Code or Codex can plan too, with no API key.", "next"],
+      ["Talk with it", "It asks when only you know the answer, then carries on.", "next"],
+      ["RSI", "Give it an objective, such as a faster parser. It tries changes in copies."],
+      ["Measured gains only", "A change that breaks a must-hold measure is thrown out."],
+      ["Held-out tasks", "Judges its ideas on tasks it has never seen."],
+    ],
+  },
+  {
+    id: "models", name: "Models and accounts", color: "#FACC15",
+    line: "Bring your own subscriptions, keys or local models.",
+    items: [
+      ["Subscriptions", "Use the plans you already pay for, through each agent's own login."],
+      ["Any provider", "Anthropic, OpenAI, Gemini, OpenRouter, Groq, DeepSeek, xAI, Mistral and others."],
+      ["Local models", "Ollama, LM Studio, vLLM and llama.cpp, checked against your memory first."],
+      ["Several accounts", "Switch between Claude Code or Codex accounts without signing in again."],
+      ["Go on at a limit", "When one account runs out, the chat continues as the next."],
+      ["Usage", "Tokens, cost estimates, limits and when they reset."],
+      ["Balances", "What is left on DeepSeek, Moonshot and OpenRouter."],
+      ["Keys stay in your keychain", "Also reads from 1Password and AWS Secrets Manager."],
+    ],
+  },
+  {
+    id: "review", name: "History and review", color: "#60A5FA",
+    line: "See what changed, who changed it, and go back at any time.",
+    items: [
+      ["Time Machine", "Every version, with its author and device. Works without Git."],
+      ["Restore anything", "Going back keeps your unsaved work in a version of its own."],
+      ["Person or agent", "Every line shows who wrote it."],
+      ["Review page", "Diffs, pictures before and after, and comments on lines."],
+      ["Send comments as one task", "The agent gets all your notes together."],
+      ["Commit and push", "With a drafted message and a safe forced push."],
+      ["Pull requests", "GitHub and GitLab, with checks, stacks and merge when ready."],
+      ["Issues", "GitHub, GitLab, Linear and Jira. Start one as a workspace."],
+      ["Boards", "Drag cards between columns without leaving the app."],
+    ],
+  },
+  {
+    id: "workspace", name: "Editor, terminal, browser", color: "#22D3EE",
+    line: "The tools around the agents, in the same window.",
+    items: [
+      ["Code editor", "Autosave, format on save, and a warning when someone else changed the file."],
+      ["Terminals", "PowerShell, Git Bash, WSL and SSH, with your Ghostty or Warp theme."],
+      ["Files", "Search, preview, drop in and rename."],
+      ["Markdown pages", "Write as a page or as text."],
+      ["Viewers", "PDF, notebooks, tables, diagrams, sound and film."],
+      ["Built-in browser", "Real tabs that you and your agents share."],
+      ["Point at a page", "Click something on a page, say what to change, and send it to an agent."],
+      ["Other apps", "Agents can read and use windows of other programs."],
+      ["Phones and emulators", "See, tap and test Android and iOS from a tile."],
+      ["Find anything", "One search for projects, agents, files and actions."],
+      ["Resources", "What each program uses, with memory limits."],
+    ],
+  },
+  {
+    id: "machines", name: "Your machines and phone", color: "#A78BFA",
+    line: "Start here, carry on elsewhere. No Octopus server in between.",
+    items: [
+      ["SSH and WSL", "Run agents on another computer as if it were this one.", "part"],
+      ["Your own cloud", "Rent machines in your own Hetzner or DigitalOcean account."],
+      ["A machine per workspace", "Made for one task, gone afterwards."],
+      ["Continue elsewhere", "Push the project, then catch up on another computer."],
+      ["From your phone", "Send tasks, read results and see changes in a web app."],
+      ["Private relay", "Host it yourself. It only ever sees encrypted data."],
+      ["Keeps going", "Work on a machine continues when you close the app."],
+      ["Shutdown times", "Rented machines delete themselves when you say so."],
+      ["Notifications", "On your computer and your phone, with quiet projects."],
+    ],
+  },
+  {
+    id: "extend", name: "Bots, skills and plugins", color: "#FB7185",
+    line: "Make it yours, and let it work while you are away.",
+    items: [
+      ["Bots", "In Telegram, Slack, Discord, Lark, iMessage, GitHub and Linear."],
+      ["24 bot templates", "From bug hunting to watching a deployment."],
+      ["Schedules and webhooks", "Start work at a time, or when something happens."],
+      ["Skills", "A library that picks the right one for each task."],
+      ["Memory", "The project remembers what worked, with the evidence."],
+      ["MCP servers", "Set up and sign in once. Every agent can use them."],
+      ["Plugins", "Views, commands and themes from a folder or a Git address."],
+      ["Eleven languages", "The app and the phone page."],
+      ["Command line", "Everything in the app is also a command."],
+      ["No telemetry", "Octopus sends nothing about how you use it."],
+    ],
+  },
+];
+
+const PLANS = [
+  ["Signed installers", "So Windows and macOS stop warning when you open them."],
+  ["Updates by themselves", "The app fetches and checks new versions."],
+  ["Homebrew", "Install with one command on a Mac."],
+  ["Every agent tried for real", "All 46 with real accounts, not only test copies."],
+  ["Benchmark results", "SWE-bench runs, published as they come out."],
+  ["More agents that sleep", "OpenCode, Antigravity, Grok and Devin in terminals."],
+  ["Claude teams on Windows", "A tile for each teammate, as on macOS and Linux."],
+  ["Phone apps in the stores", "The web app does this job until then."],
+];
+
+const CHANGES = [
+  ["next", "The Orchestrator and RSI work with the agents you have installed"],
+  ["next", "Agents that can only read may plan"],
+  ["0.2.0", "What MCP servers show is in the chat, and works there"],
+  ["0.2.0", "What a view asks for is shown whole before you agree"],
+  ["0.1.0", "First release for Windows, macOS and Linux"],
+];
+
+// One icon set for all samples: 12 by 12 pixels. Sewn, it is cross-stitch.
+const ICONS = {
+  agents: "............|.####..####.|.#..#..#..#.|.#..#..#..#.|.####..####.|............|............|.####..####.|.#..#..####.|.#..#..####.|.####..####.|............",
+  chat: "............|.##########.|.#........#.|.#.######.#.|.#........#.|.#.####...#.|.#........#.|.##########.|...##.......|...#........|............|............",
+  proof: "............|..........#.|.........##.|........##..|.#.....##...|.##...##....|..##.##.....|...###......|....#.......|............|.##########.|............",
+  orchestrator: "............|....####....|....####....|.....##.....|.....##.....|.##########.|.#...##...#.|.#...##...#.|###.####.###|###.####.###|............|............",
+  models: "............|..########..|.#........#.|.#..####..#.|.#.#....#.#.|.#.#.##.#.#.|.#.#.##.#.#.|.#.#....#.#.|.#..####..#.|.#........#.|..########..|............",
+  review: "............|...######...|..#..#...#..|.#...#....#.|.#...#....#.|.#...####.#.|.#........#.|.#........#.|..#......#..|...######...|............|............",
+  workspace: "............|############|#..........#|############|#..........#|#.#........#|#..#.......#|#.#..###...#|#..........#|############|............|............",
+  machines: "............|.########...|.#......#...|.#......#...|.#...#######.|.#...#....#.|.#####....#.|...#.#....#.|..####....#.|.....#.##.#.|.....######.|............",
+  extend: "............|....##......|....##......|.########...|.#......#...|.#......###.|.#......###.|.#......#...|.#......#...|.########...|............|............",
+};
+
+// Small drawings of the app. The real site takes screenshots from a build.
+const row = (dot, a, b) => `<div class="r"><i style="background:${dot}"></i><b>${a}</b><span>${b}</span></div>`;
+const SHOTS = {
+  agents: `<div class="tiles">${[["Claude Code", "Editing", "#F472B6"], ["Codex", "Thinking", "#8B9CFF"], ["Gemini CLI", "Done", "#34D399"], ["OpenCode", "Needs you", "#FBBF24"]].map(t => `<div class="t"><b>${t[0]}</b><em style="color:${t[2]}">${t[1]}</em><u></u><u></u><u></u></div>`).join("")}</div>`,
+  chat: `<div class="say me">Make the cart remember its items</div><div class="say">I will keep them in the browser and test a reload.</div><div class="df"><p class="m">let items = []</p><p class="p">let items = load("cart")</p></div>`,
+  proof: `${row("#34D399", "npm test", "48 passed")}${row("#34D399", "npm run lint", "clean")}${row("#34D399", "API unchanged", "agreed")}<div class="ok">Verified</div>`,
+  orchestrator: `${row("#F5A524", "Add rate limiting", "3 pieces")}<div class="in">${row("#34D399", "Middleware", "landed")}${row("#F472B6", "Settings page", "Codex")}${row("#71717A", "Docs", "waits")}</div>`,
+  models: `<div class="bar"><b>Claude Max</b><s><i style="width:64%;background:#FACC15"></i></s></div><div class="bar"><b>Codex Plus</b><s><i style="width:31%;background:#8B9CFF"></i></s></div><div class="bar"><b>Local model</b><s><i style="width:12%;background:#34D399"></i></s></div>`,
+  review: `${row("#34D399", "Verified: cart test", "Codex")}${row("#60A5FA", "Before the refactor", "you")}${row("#60A5FA", "New header", "Claude Code")}${row("#71717A", "First version", "you")}`,
+  workspace: `<div class="df"><p>fn total(cart: &Cart) {</p><p class="m">  cart.sum()</p><p class="p">  cart.sum() - cart.discount()</p><p>}</p></div><div class="df"><p>$ cargo test</p><p class="p">test result: ok</p></div>`,
+  machines: `${row("#34D399", "This computer", "2 agents")}${row("#34D399", "Office PC", "1 agent")}${row("#F5A524", "Rented machine", "off at 18:00")}${row("#8B9CFF", "Phone", "paired")}`,
+  extend: `<div class="say me">@octopus why did the deploy fail?</div><div class="say">A missing setting. I can open a fix.</div>${row("#FB7185", "Nightly check", "02:00")}`,
+};
+const shot = id => `<div class="shot"><div class="bar0"><i></i><i></i><i></i></div>${SHOTS[id]}</div>`;
+const stateWord = s => s === "next" ? "Next release" : s === "part" ? "Works, still growing" : "";
+const total = GROUPS.reduce((n, g) => n + g.items.length, 0);
+</script><script>
+// Cloth, thread and the octopus, drawn in code: no image files, no licences.
+const DPR = Math.min(2, window.devicePixelRatio || 1);
+function rng(seed) {
+  return () => {
+    seed = (seed + 0x6D2B79F5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const hex = c => [1, 3, 5].map(i => parseInt(c.slice(i, i + 2), 16));
+// The colour, lighter (k > 0) or darker (k < 0).
+function shade(c, k) {
+  const to = k > 0 ? 255 : 0, a = Math.min(1, Math.abs(k));
+  return `rgb(${hex(c).map(v => Math.round(v + (to - v) * a)).join(",")})`;
+}
+function sheet(w, h, ratio = DPR) {
+  const c = document.createElement("canvas");
+  c.width = Math.max(1, Math.round(w * ratio)); c.height = Math.max(1, Math.round(h * ratio));
+  c.style.width = w + "px"; c.style.height = h + "px";
+  return c;
+}
+
+// A tile of plain weave, light and dark with alpha, to lie on any colour.
+function weave(pitch = 3, strength = 1, seed = 7) {
+  const n = 64, r = rng(seed), c = sheet(n * pitch, n * pitch, 2), g = c.getContext("2d");
+  g.scale(2, 2);
+  const warp = Array.from({ length: n }, () => r() - .5), weft = Array.from({ length: n }, () => r() - .5);
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+    const over = (x + y) % 2, k = ((over ? weft[y] : warp[x]) * .16 + (r() - .5) * .07 + (over ? .055 : -.055)) * strength;
+    g.fillStyle = k > 0 ? `rgba(255,255,255,${k})` : `rgba(0,0,0,${-k * 1.5})`;
+    g.fillRect(x * pitch, y * pitch, pitch, pitch);
+    g.fillStyle = `rgba(0,0,0,${.13 * strength})`;
+    if (over) g.fillRect(x * pitch, (y + 1) * pitch - .6, pitch, .6);
+    else g.fillRect((x + 1) * pitch - .6, y * pitch, .6, pitch);
+  }
+  return c;
+}
+
+// Fills whatever `draw` paints with satin stitches, row by row.
+function stitch(g, w, h, draw, color, o = {}) {
+  const { step = 1.5, max = 17, slant = 1.6, seed = 3, ratio = DPR } = o, r = rng(seed);
+  const m = sheet(w, h, ratio), mg = m.getContext("2d", { willReadFrequently: true });
+  mg.scale(ratio, ratio); mg.fillStyle = "#000"; draw(mg);
+  const px = mg.getImageData(0, 0, m.width, m.height).data;
+  g.lineCap = "round";
+  for (let y = 0; y < h; y += step) {
+    const line = Math.min(m.height - 1, Math.round(y * ratio)) * m.width;
+    let from = -1;
+    for (let x = 0; x <= m.width; x++) {
+      const on = x < m.width && px[(line + x) * 4 + 3] > 120;
+      if (on && from < 0) from = x;
+      if (!on && from >= 0) {
+        const a = from / ratio, b = x / ratio;
+        let s = a, first = b - a > max ? max * (.35 + .65 * ((y / step % 4) / 4)) : max;
+        while (s < b) {
+          const e = Math.min(b, s + first); first = max * (.9 + r() * .2);
+          const col = typeof color === "function" ? color(s, y) : color;
+          g.strokeStyle = shade(col, (r() - .5) * .22 - .1); g.lineWidth = step * 1.25;
+          g.beginPath(); g.moveTo(s, y + slant / 2); g.lineTo(e, y - slant / 2); g.stroke();
+          const mid = (s + e) / 2, half = (e - s) * .27;
+          g.strokeStyle = shade(col, .2 + r() * .16); g.lineWidth = step * .7;
+          g.beginPath(); g.moveTo(mid - half, y + slant * .27); g.lineTo(mid + half, y - slant * .27); g.stroke();
+          s = e;
+        }
+        from = -1;
+      }
+    }
+  }
+}
+
+function sample(p0, p1, p2, p3, n) {
+  const out = [];
+  for (let i = 0; i <= n; i++) {
+    const t = i / n, u = 1 - t;
+    out.push([u * u * u * p0[0] + 3 * u * u * t * p1[0] + 3 * u * t * t * p2[0] + t * t * t * p3[0],
+      u * u * u * p0[1] + 3 * u * u * t * p1[1] + 3 * u * t * t * p2[1] + t * t * t * p3[1]]);
+  }
+  return out;
+}
+// A sewn cord along points: short stitches across it, thinner to the end.
+function cord(g, pts, w0, w1, color, seed = 1) {
+  const r = rng(seed);
+  g.save(); g.lineCap = "round"; g.lineJoin = "round";
+  g.shadowColor = "rgba(0,0,0,.5)"; g.shadowBlur = 9 * DPR; g.shadowOffsetY = 5 * DPR;
+  for (let i = 1; i < pts.length; i += 3) {
+    const k = i / pts.length;
+    g.strokeStyle = shade(color, -.5); g.lineWidth = w0 + (w1 - w0) * k;
+    g.beginPath(); g.moveTo(...pts[i - 1]); g.lineTo(...pts[Math.min(i + 3, pts.length - 1)]); g.stroke();
+  }
+  g.restore(); g.lineCap = "round";
+  let left = 0;
+  for (let i = 1; i < pts.length; i++) {
+    const [ax, ay] = pts[i - 1], [bx, by] = pts[i], d = Math.hypot(bx - ax, by - ay) || 1;
+    const tx = (bx - ax) / d, ty = (by - ay) / d;
+    for (; left < d; left += 1.7) {
+      const k = (i + left / d) / pts.length, w = (w0 + (w1 - w0) * k) / 2;
+      const x = ax + tx * left, y = ay + ty * left, s = w * .45;
+      const l = [x - ty * w - tx * s, y + tx * w - ty * s], q = [x + ty * w + tx * s, y - tx * w + ty * s];
+      g.strokeStyle = shade(color, (r() - .5) * .2 - .16); g.lineWidth = 2;
+      g.beginPath(); g.moveTo(...l); g.lineTo(...q); g.stroke();
+      g.strokeStyle = shade(color, .16 + r() * .2); g.lineWidth = 1.1;
+      g.beginPath(); g.moveTo(l[0] * .7 + q[0] * .3, l[1] * .7 + q[1] * .3); g.lineTo(l[0] * .28 + q[0] * .72, l[1] * .28 + q[1] * .72); g.stroke();
+    }
+    left -= d;
+  }
+}
+
+// The octopus's head, in a box of 200 by 200.
+function headPath(g) {
+  g.beginPath(); g.moveTo(100, 8);
+  g.bezierCurveTo(158, 8, 184, 52, 176, 96);
+  g.bezierCurveTo(172, 120, 156, 128, 158, 150);
+  g.bezierCurveTo(158, 176, 42, 176, 42, 150);
+  g.bezierCurveTo(44, 128, 28, 120, 24, 96);
+  g.bezierCurveTo(16, 52, 42, 8, 100, 8); g.closePath();
+}
+function eyes(g, scale) {
+  for (const x of [72, 128]) {
+    g.save(); g.translate(x * scale, 108 * scale); g.shadowColor = "rgba(0,0,0,.35)"; g.shadowBlur = 4;
+    g.fillStyle = "#f4f2ee"; g.beginPath(); g.ellipse(0, 0, 15 * scale, 18 * scale, 0, 0, 7); g.fill(); g.restore();
+  }
+}
+function sewnHead(g, size, color, seed = 5) {
+  const k = size / 200;
+  g.save(); g.shadowColor = "rgba(0,0,0,.5)"; g.shadowBlur = 16 * DPR; g.shadowOffsetY = 8 * DPR;
+  g.fillStyle = shade(color, -.45); g.save(); g.scale(k, k); headPath(g); g.fill(); g.restore(); g.restore();
+  stitch(g, size, size, m => { m.scale(k, k); headPath(m); m.fill(); }, (x, y) => {
+    const d = Math.hypot(x / size - .38, y / size - .26);
+    return d < .2 ? mix(color, "#ffffff", .22) : d > .52 ? mix(color, "#1b1440", .3) : color;
+  }, { max: size * .11, seed });
+  eyes(g, k);
+  stitch(g, size, size, m => { m.scale(k, k); for (const x of [72, 128]) { m.beginPath(); m.ellipse(x, 108, 15, 18, 0, 0, 7); m.fill(); } }, "#f4f2ee", { max: 40, seed: 9 });
+  stitch(g, size, size, m => { m.scale(k, k); for (const x of [75, 125]) { m.beginPath(); m.ellipse(x, 111, 7.5, 9.5, 0, 0, 7); m.fill(); } }, "#17151f", { max: 40, seed: 11 });
+}
+function mix(a, b, k) {
+  const x = hex(a), y = hex(b);
+  return "#" + x.map((v, i) => Math.round(v + (y[i] - v) * k).toString(16).padStart(2, "0")).join("");
+}
+
+// Eight free arms with curled ends, for where there are no windows to hold.
+function freeArms(cx, cy, size) {
+  const s = size / 200, arms = [];
+  for (let i = 0; i < 8; i++) {
+    const side = i < 4 ? -1 : 1, k = i < 4 ? 3 - i : i - 4;
+    const x0 = cx + side * (12 + k * 13) * s, y0 = cy - (14 + k * 9) * s;
+    const ex = cx + side * (34 + k * 52) * s, ey = cy + (178 - k * 34) * s;
+    const p = sample([x0, y0], [x0 + side * k * 4 * s, y0 + 70 * s], [ex - side * 8 * s, ey + 34 * s], [ex, ey], 60);
+    const turn = 26; // the curl
+    for (let j = 1; j <= turn; j++) {
+      const a = j / turn * 4.4, rad = (15 - j / turn * 10) * s;
+      p.push([ex + side * (15 * s - Math.cos(a) * rad), ey - Math.sin(a) * rad]);
+    }
+    arms.push(p);
+  }
+  return arms;
+}
+function sewnOctopus(size, color) {
+  const w = size * 2.1, h = size * 1.95, c = sheet(w, h), g = c.getContext("2d");
+  g.scale(DPR, DPR);
+  freeArms(w / 2, size * .82, size).forEach((p, i) => cord(g, p, size * .115, size * .04, i % 2 ? color : mix(color, "#2a1f66", .16), i + 1));
+  g.translate(w / 2 - size / 2, 0); sewnHead(g, size, color);
+  c.setAttribute("role", "img"); c.setAttribute("aria-label", "An embroidered octopus");
+  return c;
+}
+// The same octopus in few, hard pixels.
+function pixelOctopus(cell, color) {
+  const W = 66, H = 60, m = sheet(W, H, 1), g = m.getContext("2d", { willReadFrequently: true });
+  g.lineCap = "round"; g.lineJoin = "round";
+  freeArms(W / 2, 29, 31).forEach(p => { g.lineWidth = 2.7; g.beginPath(); p.forEach((q, i) => i ? g.lineTo(...q) : g.moveTo(...q)); g.stroke(); });
+  g.save(); g.translate(W / 2 - 17, 0); g.scale(.17, .17); headPath(g); g.fill(); g.restore();
+  const px = g.getImageData(0, 0, W, H).data, on = (x, y) => x >= 0 && y >= 0 && x < W && y < H && px[(y * W + x) * 4 + 3] > 110;
+  const c = sheet(W * cell, H * cell, 1), o = c.getContext("2d");
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    if (!on(x, y)) continue;
+    const edge = !on(x - 1, y) || !on(x + 1, y) || !on(x, y - 1) || !on(x, y + 1);
+    o.fillStyle = edge ? "#17151f" : y < 9 && x < 32 ? mix(color, "#ffffff", .45) : (x + y) % 2 && x > 38 ? mix(color, "#17151f", .25) : color;
+    o.fillRect(x * cell, y * cell, cell, cell);
+  }
+  for (const x of [26, 36]) { o.fillStyle = "#fff"; o.fillRect(x * cell, 16 * cell, 5 * cell, 6 * cell); o.fillStyle = "#17151f"; o.fillRect((x + (x < 30 ? 2 : 1)) * cell, 18 * cell, 2 * cell, 3 * cell); }
+  c.setAttribute("role", "img"); c.setAttribute("aria-label", "A pixel octopus");
+  return c;
+}
+// An icon from its bitmap: "pixel" squares or "cross" stitches.
+function icon(id, cell, color, how = "pixel") {
+  const rows = ICONS[id].split("|"), c = sheet(12 * cell, 12 * cell), g = c.getContext("2d"), r = rng(id.length);
+  g.scale(DPR, DPR); g.lineCap = "round";
+  rows.forEach((l, y) => [...l].forEach((ch, x) => {
+    if (ch !== "#") return;
+    const a = x * cell, b = y * cell;
+    if (how === "pixel") { g.fillStyle = color; g.fillRect(a, b, cell + .2, cell + .2); return; }
+    g.lineWidth = cell * .36;
+    g.strokeStyle = shade(color, -.28 - r() * .1); g.beginPath(); g.moveTo(a + .8, b + .8); g.lineTo(a + cell - .8, b + cell - .8); g.stroke();
+    g.strokeStyle = shade(color, r() * .22); g.beginPath(); g.moveTo(a + cell - .8, b + .8); g.lineTo(a + .8, b + cell - .8); g.stroke();
+  }));
+  c.setAttribute("aria-hidden", "true");
+  return c;
+}
+
+// Turns an element into a cut piece of cloth with a sewn, fraying edge.
+const WEAVE = weave(2.4, 1.15, 21);
+function patch(el, seed = 1) {
+  const pad = 34, color = el.dataset.cloth || "#d9d5cf", thread = el.dataset.thread || "#eee9e1";
+  const w = el.offsetWidth, h = el.offsetHeight, r = rng(seed * 97 + 13);
+  if (!w || !h) return;
+  const c = sheet(w + pad * 2, h + pad * 2), g = c.getContext("2d"); g.scale(DPR, DPR); g.translate(pad, pad);
+  const edge = [], go = (x0, y0, x1, y1) => {
+    const n = Math.max(4, Math.round(Math.hypot(x1 - x0, y1 - y0) / 7));
+    for (let i = 0; i < n; i++) edge.push([x0 + (x1 - x0) * i / n + (r() - .5) * 1.8, y0 + (y1 - y0) * i / n + (r() - .5) * 1.8]);
+  };
+  go(0, 0, w, 0); go(w, 0, w, h); go(w, h, 0, h); go(0, h, 0, 0);
+  g.beginPath(); edge.forEach((p, i) => i ? g.lineTo(...p) : g.moveTo(...p)); g.closePath();
+  g.save(); g.shadowColor = "rgba(0,0,0,.55)"; g.shadowBlur = 22 * DPR; g.shadowOffsetY = 10 * DPR; g.shadowOffsetX = 5 * DPR; g.fillStyle = color; g.fill(); g.restore();
+  g.save(); g.clip(); g.fillStyle = g.createPattern(WEAVE, "repeat");
+  g.scale(.5, .5); g.fillRect(-20, -20, w * 2 + 40, h * 2 + 40); g.restore();
+  // The stitches that hold the edge.
+  g.lineCap = "round";
+  const side = (x, y, nx, ny, len) => {
+    for (let i = 0; i < len; i += 2.1) {
+      const px = x + ny * i, py = y + nx * i, inw = 3.5 + r() * 3.5, out = .5 + r() * 2.2;
+      g.strokeStyle = shade(thread, -r() * .3); g.globalAlpha = .62 + r() * .38; g.lineWidth = .8 + r() * .6;
+      g.beginPath(); g.moveTo(px - nx * out, py - ny * out); g.lineTo(px + nx * inw + ny * (r() - .5) * 2, py + ny * inw + nx * (r() - .5) * 2); g.stroke();
+    }
+  };
+  side(0, 0, 0, 1, w); side(0, 0, 1, 0, h);
+  for (let i = 0; i < w; i += 2.1) { g.strokeStyle = shade(thread, -.1 - r() * .35); g.globalAlpha = .62 + r() * .38; g.lineWidth = .8 + r() * .6; g.beginPath(); g.moveTo(i, h + r() * 2.4); g.lineTo(i + (r() - .5) * 2, h - 3.5 - r() * 3); g.stroke(); }
+  for (let i = 0; i < h; i += 2.1) { g.strokeStyle = shade(thread, -.1 - r() * .35); g.globalAlpha = .62 + r() * .38; g.lineWidth = .8 + r() * .6; g.beginPath(); g.moveTo(w + r() * 2.4, i); g.lineTo(w - 3.5 - r() * 3, i + (r() - .5) * 2); g.stroke(); }
+  // Loose threads, mostly at the corners.
+  for (const [x, y] of [[0, 0], [w, 0], [w, h], [0, h], [0, h * r()], [w, h * r()]]) for (let i = 0; i < 3; i++) {
+    const a = r() * 6.3, l = 7 + r() * 17;
+    g.globalAlpha = .75; g.strokeStyle = shade(thread, -r() * .25); g.lineWidth = .7;
+    g.beginPath(); g.moveTo(x, y); g.quadraticCurveTo(x + Math.cos(a) * l, y + Math.sin(a) * l, x + Math.cos(a + 1) * l, y + Math.sin(a + 1) * l); g.stroke();
+  }
+  c.className = "cloth"; c.setAttribute("aria-hidden", "true"); c.style.left = c.style.top = -pad + "px";
+  el.querySelector(":scope > .cloth")?.remove(); el.prepend(c);
+}
+
+// A painted backdrop: many strokes that follow a slow current.
+function painting(w, h, colors, seed) {
+  const c = sheet(w, h, 1), g = c.getContext("2d"), r = rng(seed);
+  g.fillStyle = colors[0]; g.fillRect(0, 0, w, h); g.lineCap = "round";
+  const n = Math.round(w * h / 95);
+  for (let i = 0; i < n; i++) {
+    const x = r() * w, y = r() * h, late = i / n;
+    const wave = Math.sin(x / w * 5 + seed) * .16 + Math.sin(x / w * 11 + seed * 2) * .05;
+    const band = Math.max(0, Math.min(.999, y / h + wave + (r() - .5) * .24));
+    const a = Math.cos(x / w * 5 + seed) * .55 + (r() - .5) * .5, l = (30 - late * 18) * (.5 + r());
+    g.strokeStyle = shade(colors[Math.floor(band * colors.length)], (r() - .5) * .3); g.globalAlpha = .5 + r() * .4;
+    g.lineWidth = (9 - late * 6) * (.5 + r() * .8);
+    g.beginPath(); g.moveTo(x, y); g.quadraticCurveTo(x + Math.cos(a) * l / 2, y + Math.sin(a) * l / 2 - 3, x + Math.cos(a) * l, y + Math.sin(a) * l); g.stroke();
+  }
+  return c;
+}
+</script>
+<script>
+const $ = s => document.querySelector(s);
+document.body.style.backgroundImage = `url(${weave(3, .62).toDataURL()})`; document.body.style.backgroundSize = "192px";
+$("#mark").append(icon("agents", 2, "#8B9CFF")); $("#gh").href = $("#gh2").href = REPO;
+$("#fh").textContent = `${total} things it can do`;
+
+// The eight windows its arms hold.
+const HELD = [["Claude Code", "Editing cart.ts", "", "#F472B6", "58%"], ["Codex", "Running tests", "", "#F5A524", "74%"], ["Gemini CLI", "Finished", "6 files", "#34D399", "100%"], ["OpenCode", "Needs you", "", "#FBBF24", "40%"],
+  ["Copilot CLI", "Reading", "", "#F5A524", "22%"], ["Cursor", "Thinking", "", "#8B9CFF", "35%"], ["Aider", "Finished", "2 files", "#34D399", "100%"], ["Amp", "Shipping", "", "#FACC15", "91%"]];
+const SPOT = [["left:6%", 96], ["left:1.5%", 296], ["left:4.5%", 500], ["left:9%", 716], ["right:6%", 116], ["right:1.5%", 312], ["right:4.5%", 520], ["right:9%", 730]];
+const CLOTHS = ["#4a3f55", "#2f4a5e", "#36503f", "#5a4632", "#4b3a3f", "#3a3f63", "#33514f", "#58503a"];
+$("#agents").innerHTML = HELD.map((a, i) => `<div class="agent" data-cloth="${CLOTHS[i]}" data-thread="#cfc8d8" style="${SPOT[i][0]};top:${SPOT[i][1]}px;--c:${a[3]};--p:${a[4]}"><b>${a[0]}</b><em>${a[2]}</em><span>${a[1]}</span><i></i></div>`).join("");
+
+const WORD = "Octopus";
+function wordmark() {
+  const w = 540, h = 128, c = sheet(w, h), g = c.getContext("2d"); g.scale(DPR, DPR);
+  const put = m => { m.font = '400 126px "Bagel Fat One"'; m.textAlign = "center"; m.textBaseline = "alphabetic"; m.fillText(WORD, w / 2, 100); };
+  g.save(); g.shadowColor = "#000a"; g.shadowBlur = 14 * DPR; g.shadowOffsetY = 7 * DPR; g.fillStyle = "#8d8994"; put(g); g.restore();
+  g.save(); g.strokeStyle = "#8d8994"; g.lineWidth = 5; g.lineJoin = "round"; g.font = '400 126px "Bagel Fat One"'; g.textAlign = "center"; g.strokeText(WORD, w / 2, 100); g.restore();
+  stitch(g, w, h, put, "#f3efe9", { max: 34, step: 1.5, slant: 2.4 });
+  c.setAttribute("aria-hidden", "true"); $(".mid h1 canvas")?.remove(); $(".mid h1").append(c);
+}
+function hero() {
+  const el = $(".hero"), box = el.getBoundingClientRect(), w = box.width, h = box.height, small = innerWidth <= 900;
+  el.querySelector(":scope > canvas")?.remove();
+  const c = sheet(w, h), g = c.getContext("2d"); g.scale(DPR, DPR);
+  const size = small ? 164 : 270, cx = w / 2, top = small ? 64 : 84, cy = top + size * .82;
+  const arms = small ? freeArms(cx, cy, size) : [...document.querySelectorAll(".agent")].map((a, i) => {
+    const b = a.getBoundingClientRect(), left = i < 4, k = i % 4, side = left ? -1 : 1;
+    const ex = (left ? b.right - 16 : b.left + 16) - box.left, ey = b.top - box.top + b.height / 2;
+    const x0 = cx + side * [44, 40, 32, 16][k] * size / 200, y0 = cy + [-46, -34, -26, -22][k];
+    // The lower arms leave outwards, around the words in the middle.
+    const out = [ [-.5, 96], [-.62, 100], [-.8, 104], [-1.05, 96] ][k];
+    return sample([x0, y0], [x0 + side * -out[0] * 330, y0 + out[1]], [ex - side * [120, 90, 46, 34][k], ey + [54, -40, -110, -190][k]], [ex, ey], 130);
+  });
+  arms.forEach((p, i) => cord(g, p, small ? 19 : 30, small ? 7 : 11, i % 2 ? "#8B9CFF" : "#7f8ff0", i + 1));
+  g.save(); g.translate(cx - size / 2, top); sewnHead(g, size, "#8B9CFF"); g.restore();
+  el.prepend(c);
+}
+
+const CLOTH9 = ["#8B9CFF", "#d8879f", "#4f9c78", "#d99a45", "#e0c25a", "#5b8fc4", "#4a9aa6", "#8a7bc0", "#cf6a6a"];
+$(".squares").innerHTML = GROUPS.map((x, i) => `<button class="sq" role="tab" data-i="${i}" data-cloth="${CLOTH9[i]}" data-thread="#f4f0ea" style="color:#17151f">${x.name}</button>`).join("");
+document.querySelectorAll(".sq").forEach((b, i) => b.prepend(icon(GROUPS[i].id, 4, "#f6f2ec", "cross")));
+function show(i) {
+  const x = GROUPS[i], p = $(".panel");
+  document.querySelectorAll(".sq").forEach((b, j) => b.setAttribute("aria-selected", i === j));
+  p.innerHTML = `<h3 class="t">${x.name}</h3><p>${x.line}</p>${shot(x.id)}<ul>${x.items.map(f => `<li><b>${f[0]}</b>${f[1]}${f[2] ? `<br><span class="tag">${stateWord(f[2])}</span>` : ""}</li>`).join("")}</ul>`;
+  patch(p, 40 + i);
+}
+$(".squares").onclick = e => { const b = e.target.closest(".sq"); if (b) show(+b.dataset.i); };
+$("#pl").innerHTML = PLANS.map(p => `<li><b>${p[0]}</b>${p[1]}</li>`).join("");
+$("#cl").innerHTML = CHANGES.map(p => `<dt>${p[0] === "next" ? "Next" : p[0]}</dt><dd>${p[1]}</dd>`).join("");
+$("#ver").textContent = RELEASE.version;
+$("#dl").innerHTML = RELEASE.files.map((f, i) => `<a class="os" href="${RELEASE.url}" data-cloth="${["#8B9CFF", "#dcd8d2", "#e0c25a"][i]}"><b>${f.os}</b><span>${f.main}, ${f.size}</span><span>${f.also}</span></a>`).join("");
+
+function draw() { hero(); document.querySelectorAll("[data-cloth]").forEach((e, i) => patch(e, i + 1)); }
+let wait, wide = innerWidth;
+document.fonts.load('126px "Bagel Fat One"').then(() => document.fonts.ready).then(() => { wordmark(); show(0); draw(); });
+addEventListener("resize", () => { if (innerWidth === wide) return; wide = innerWidth; clearTimeout(wait); wait = setTimeout(draw, 150); });
+</script>
+</body>
+</html>

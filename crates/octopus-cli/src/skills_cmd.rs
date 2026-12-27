@@ -37,6 +37,10 @@ pub enum SkillsCommand {
     List,
     /// One skill: where it came from, its files and scripts, its instructions.
     Show { name: String },
+    /// Print the skill that teaches agents `octopus chat`, `browser` and the
+    /// other commands: save it as `octopus/SKILL.md` where yours look for
+    /// skills.
+    Guide,
     /// Import from a folder or a git URL. The whole package is kept; its
     /// scripts are recorded, never run or made executable.
     Import {
@@ -317,6 +321,10 @@ fn run_library(args: SkillsArgs) -> Result<()> {
         }
     };
     match args.command {
+        SkillsCommand::Guide => {
+            print!("{}", include_str!("../../../skills/octopus/SKILL.md"));
+            Ok(())
+        }
         SkillsCommand::List => list(&lib, args.json),
         SkillsCommand::Show { name } => show(&lib, &name, args.json),
         SkillsCommand::Import { source, path, into } => {

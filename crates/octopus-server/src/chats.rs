@@ -39,10 +39,15 @@ const WRITE: Duration = Duration::from_secs(1);
 pub(super) fn routes() -> Router<AppState> {
     let limit = DefaultBodyLimit::max(PICTURE * PICTURES + 1024 * 1024);
     Router::new()
+        .route("/chats", get(everywhere))
         .route("/projects/{id}/chats", get(list).post(open))
         .route("/projects/{id}/chats/install", post(install))
         .route("/projects/{id}/chats/past", get(past).post(go_on))
-        .route("/projects/{id}/chats/{chat}", post(act).layer(limit))
+        .route(
+            "/projects/{id}/chats/{chat}",
+            get(read).post(act).layer(limit),
+        )
+        .route("/projects/{id}/chats/{chat}/wait", get(wait))
         .route("/projects/{id}/chats/{chat}/accounts", get(accounts))
         .route("/projects/{id}/chats/{chat}/files", get(files))
         .route("/projects/{id}/chats/{chat}/attach", get(attach))
@@ -361,6 +366,110 @@ pub(super) fn last_in(s: &AppState, project: &str, place: &str) -> Option<Arc<Ch
         .map(|(_, c)| c)
 }
 
+/// How a chat does, in a word: it `needs_you`, is `working`, or is `idle`.
+fn state(c: &Chat) -> &'static str {
+    // In this order: what no longer waits is worked at.
+    let waits = c.waiting() > 0;
+    let h = c.head();
+    let wrong = matches!(h.status, Status::NeedsSignIn | Status::Failed);
+    if !h.asks.is_empty() || h.paused || wrong {
+        "needs_you"
+    } else if h.status.is_busy() || waits {
+        "working"
+    } else {
+        "idle"
+    }
+}
+
+/// How it stands, for `octopus chat` and scripts.
+fn brief(c: &Chat) -> Value {
+    let h = c.head();
+    json!({
+        "id": h.about.id,
+        "project": h.about.owner,
+        "agent": h.about.agent,
+        "name": h.about.name,
+        "title": h.title,
+        "place": h.about.place,
+        "state": state(c),
+        "status": h.status,
+        "problem": h.problem,
+        "asks": h.asks,
+        "at": h.at,
+    })
+}
+
+#[derive(Deserialize)]
+struct From {
+    /// Where who asks works.
+    folder: Option<PathBuf>,
+}
+
+/// The chats of every project, and which project and workspace `folder` is
+/// of.
+async fn everywhere(State(s): State<AppState>, Query(q): Query<From>) -> ApiResult {
+    let here = q.folder.and_then(|f| browser::whose(&s, &f).ok());
+    let named: HashMap<String, String> = octopus_core::home::projects(&s.0.home)
+        .into_iter()
+        .map(|p| (p.id(), p.name))
+        .collect();
+    let mut open = all(&s);
+    open.sort_by_key(|c| c.head().about.started_at);
+    let chats: Vec<Value> = open
+        .iter()
+        .map(|c| {
+            let mut v = brief(c);
+            v["project_name"] = json!(named.get(v["project"].as_str().unwrap_or_default()));
+            v
+        })
+        .collect();
+    let here = here.map(|(p, place)| json!({"project": p.id(), "name": p.name, "place": place}));
+    Ok(Json(json!({"here": here, "chats": chats})))
+}
+
+#[derive(Deserialize)]
+struct Newest {
+    last: Option<usize>,
+}
+
+/// What was said in a chat; with `last`, only the newest of it.
+async fn read(
+    State(s): State<AppState>,
+    UrlPath((id, chat)): UrlPath<(String, String)>,
+    Query(q): Query<Newest>,
+) -> ApiResult {
+    let c = one(&s, &id, &chat)?;
+    let mut v = c.view(0);
+    v["state"] = json!(state(&c));
+    if let (Some(n), Some(e)) = (q.last, v["entries"].as_array_mut()) {
+        e.drain(..e.len().saturating_sub(n));
+    }
+    Ok(Json(v))
+}
+
+#[derive(Deserialize)]
+struct Patience {
+    /// In seconds.
+    timeout: Option<u64>,
+}
+
+/// Waits until it has nothing more to do or needs the user, and says how it
+/// stands then, with what it answered.
+async fn wait(
+    State(s): State<AppState>,
+    UrlPath((id, chat)): UrlPath<(String, String)>,
+    Query(q): Query<Patience>,
+) -> ApiResult {
+    let c = one(&s, &id, &chat)?;
+    let most = Duration::from_secs(q.timeout.unwrap_or(60).min(60 * 60));
+    let mut seen = c.watch();
+    let over = seen.wait_for(|_| state(&c) != "working");
+    let _ = tokio::time::timeout(most, over).await;
+    let mut v = brief(&c);
+    v["answer"] = json!(c.talk().answer());
+    Ok(Json(v))
+}
+
 /// Has it do `text`, and waits until it is done or asks for the user.
 /// Whether it got to the end.
 pub(super) async fn ask(c: &Chat, text: String, most: Duration) -> bool {
@@ -372,10 +481,7 @@ pub(super) async fn ask(c: &Chat, text: String, most: Duration) -> bool {
     if c.say(m, false).is_err() {
         return false;
     }
-    let done = seen.wait_for(|_| {
-        let h = c.head();
-        h.paused || (!h.status.is_busy() && c.waiting() == 0)
-    });
+    let done = seen.wait_for(|_| state(c) != "working");
     matches!(tokio::time::timeout(most, done).await, Ok(Ok(_))) && c.head().status == Status::Idle
 }
 
@@ -418,6 +524,7 @@ fn launch(s: &AppState, a: &About) -> Result<Launch, ApiError> {
         .collect();
     env.extend(a.account.iter().map(|(k, d)| (k.clone(), d.into())));
     env.push(("OCTOPUS_HOME".into(), s.0.home.clone().into()));
+    env.push((octopus_core::notes::CHAT.into(), a.id.clone().into()));
     if let Some(dir) = terminal::with_octopus(&s.0.exe) {
         let old = std::env::var_os("PATH").unwrap_or_default();
         if let Ok(all) = std::env::join_paths(std::env::split_paths(&old).chain([dir])) {

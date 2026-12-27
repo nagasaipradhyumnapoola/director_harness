@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AgentNow } from "./api";
-import { NARROW as ANY, type Pulls, narrowed, pullOf, tileOf } from "./running";
+import { NARROW as ANY, type Pulls, narrowed, nextOf, pullOf, tileOf } from "./running";
 
 const agent = (id: string, more: Partial<AgentNow> = {}): AgentNow => ({
   id,
@@ -16,6 +16,15 @@ const agent = (id: string, more: Partial<AgentNow> = {}): AgentNow => ({
 
 it("shows a chat on its project's grid", () => {
   expect(tileOf(agent("7", { kind: "chat" }))).toBe("chat:7");
+});
+
+it("goes from one that waits for the user to the next, the longest first", () => {
+  const waits = (id: string, at: string) => agent(id, { kind: "chat", state: "needs_you", at });
+  const all = [agent("1"), waits("2", "2026-12-23T12:00:00Z"), waits("3", "2026-12-23T11:00:00Z")];
+  expect(nextOf(all, null)?.id).toBe("3");
+  expect(nextOf(all, "chat:3")?.id).toBe("2");
+  expect(nextOf(all, "chat:2")?.id).toBe("3");
+  expect(nextOf([agent("1")], null)).toBeNull();
 });
 
 describe("every running agent", () => {

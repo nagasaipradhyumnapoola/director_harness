@@ -1,6 +1,7 @@
 import {
   Activity,
   AppWindow,
+  Bell,
   Bot as BotIcon,
   Boxes,
   Blocks,
@@ -116,7 +117,8 @@ import {
   without,
 } from "@/lib/windows";
 import { type PluginTab, refreshPlugins, tabOf, usePlugins, viewOf } from "@/lib/plugins";
-import { tileOf } from "@/lib/running";
+import { looksAt } from "@/lib/focus";
+import { nextOf, tileOf } from "@/lib/running";
 import { syncSettings } from "@/lib/portable";
 import { type Place, SECTIONS } from "@/lib/settings";
 import { cn } from "@/lib/utils";
@@ -143,6 +145,7 @@ import { ReportDialog } from "@/views/report";
 import { ResourcesDialog } from "@/views/resources";
 import { ReviewView } from "@/views/review";
 import { RunningView } from "@/views/running";
+import { useWords, Words } from "@/views/word";
 import { SecretsDialog } from "@/views/secrets";
 import { SessionsView } from "@/views/sessions";
 import { SettingsView } from "@/views/settings";
@@ -330,6 +333,7 @@ function Workbench({ conn }: { conn: Connection }) {
       ),
     [client],
   );
+  const { words, say, drop } = useWords();
   useEffect(() => {
     void refresh();
     void client.inbox().then(setInbox, () => {});
@@ -349,12 +353,15 @@ function Workbench({ conn }: { conn: Connection }) {
       notify: (e, sound) => {
         // Said once, however many windows there are.
         if (here !== MAIN) return;
+        // The question of an app is on the screen itself.
+        const key = `${e.source}:${e.of}`;
+        if (document.hasFocus() && e.source !== "computer" && !(latest.current.active === key && looksAt(key))) say(e);
         if (sound) chime(e.kind);
         const body = [e.detail, e.project_name].filter(Boolean).join(" · ");
         void tell("notify", { title: e.title, body, urgent: e.kind === "needs_you" }).catch(() => {});
       },
     });
-  }, [client, refresh]);
+  }, [client, refresh, say]);
   // A file dropped beside what takes files would replace the app with it.
   useEffect(() => {
     const keep = (e: DragEvent) => {
@@ -770,6 +777,15 @@ function Workbench({ conn }: { conn: Connection }) {
     if (key) focus(key);
     else go("bots");
   };
+  const next = async () => {
+    const all = await client.agentsNow().catch((e: Error) => setError(e.message));
+    const a = all && nextOf(all, active);
+    if (a) openAgent(a);
+    // There it says that nobody does.
+    else if (all) setPage("running");
+  };
+  const toNext = useRef(next);
+  toNext.current = next;
 
   useEffect(() => {
     const down = (e: KeyboardEvent) => {
@@ -798,6 +814,8 @@ function Workbench({ conn }: { conn: Connection }) {
           return void undo.current();
         case "inbox":
           return here === MAIN ? setPage("inbox") : undefined;
+        case "next":
+          return here === MAIN ? void toNext.current() : undefined;
         case "settings":
           return now.openSettings();
         case "float":
@@ -874,6 +892,7 @@ function Workbench({ conn }: { conn: Connection }) {
   if (here === MAIN)
     jumps.push(
     { group: "Go to", name: "Running agents", icon: <SquareActivity />, run: () => setPage("running") },
+    { group: "Go to", name: "Who needs you", icon: <Bell />, keys: shortcut("next"), run: () => void next() },
     { group: "Go to", name: "Inbox", icon: <InboxIcon />, keys: shortcut("inbox"), run: () => setPage("inbox") },
     { group: "Go to", name: "Sessions", icon: <History />, run: () => setPage("sessions") },
     { group: "Go to", name: "Providers", icon: <PlugZap />, run: () => setPage("providers") },
@@ -1321,6 +1340,7 @@ function Workbench({ conn }: { conn: Connection }) {
           }}
         />
       )}
+      <Words words={words} onOpen={openEntry} onDrop={drop} />
       {finding && (
         <Palette
           client={client}

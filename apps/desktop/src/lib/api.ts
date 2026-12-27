@@ -136,7 +136,7 @@ export interface InboxEntry {
   project: string;
   project_name: string;
   kind: "needs_you" | "problem" | "done";
-  source: "task" | "bot" | "automation" | "terminal" | "chat" | "workspace" | "computer" | "rsi";
+  source: "task" | "bot" | "automation" | "terminal" | "chat" | "workspace" | "computer" | "rsi" | "said";
   /** The task, bot, automation, terminal, chat, workspace or question it is about. */
   of: string;
   bot: string | null;
@@ -1977,6 +1977,17 @@ export class Client {
   /** A second chat that goes on from here. */
   forkChat = (project: string, chat: string) =>
     this.call<ChatHead>("POST", `/projects/${project}/chats/${chat}`, { act: "fork" });
+  /** Keeps a file for a chat; its path is what the agent reads it by. */
+  chatDrop = async (project: string, chat: string, file: Blob, name: string) => {
+    const r = await fetch(`${this.conn.base}/projects/${project}/chats/${chat}/dropped?${new URLSearchParams({ name })}`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${this.conn.token}`, "Content-Type": "application/octet-stream" },
+      body: file,
+    });
+    const json = (await r.json().catch(() => ({}))) as { path?: string; error?: string };
+    if (!r.ok || !json.path) throw new ApiError(r.status, json.error ?? r.statusText);
+    return json.path;
+  };
   chatFiles = (project: string, chat: string, q: string) =>
     this.call<string[]>("GET", `/projects/${project}/chats/${chat}/files?${new URLSearchParams({ q })}`);
   /** Goes on in the agent's own interface, and back. */

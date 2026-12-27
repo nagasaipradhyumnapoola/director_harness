@@ -29,3 +29,7 @@ export function goBack(dialog: Element) {
   if (now && now !== document.body) return;
   placeBefore(dialog)?.focus({ preventScroll: true });
 }
+
+/** Whether the user looks at the tile `key`, as far as the app can tell. */
+export const looksAt = (key: string): boolean =>
+  document.hasFocus() && !!document.querySelector(`[data-tile="${CSS.escape(key)}"]`)?.checkVisibility();

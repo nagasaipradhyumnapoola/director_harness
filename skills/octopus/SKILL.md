@@ -1,6 +1,6 @@
 ---
 name: octopus
-description: Use when you work inside Octopus, the desktop app for several coding agents, or when `octopus` is on the PATH and the task needs a web page, another app of the computer, an Android emulator or iOS simulator, a server's port, a file on another machine, or a word to the user about where you are.
+description: Use when you work inside Octopus, the desktop app for several coding agents, or when `octopus` is on the PATH and the task needs a web page, another app of the computer, an Android emulator or iOS simulator, a server's port, a file on another machine, another agent to do or check a part of the work, or a word to the user about where you are.
 ---
 
 # Working inside Octopus
@@ -16,6 +16,33 @@ octopus note "tests pass, now the docs"
 ```
 
 One short line on your own tile. Leave a new one when you begin something else or wait for the user. Without a text the line goes.
+
+```sh
+octopus notify "The build is green" --body "Ready for your look"
+octopus notify "Which database?" --needs-you
+```
+
+This is a notification, which the user's inbox keeps. Use it when a long task is done or stands still, not for each step.
+
+## Give work to other agents
+
+Each gets a chat the user sees beside yours, may read and can talk in.
+
+```sh
+octopus agents
+octopus chat new codex "Write tests for src/tax.rs and run them" --new-workspace
+octopus chat list
+octopus chat say 3fa9 "Also cover a negative income"
+octopus chat wait 3fa9 81bc --timeout 1200
+octopus chat read 3fa9 --last 5
+octopus chat stop 3fa9
+```
+
+- `new` prints the id. The start of an id, or the title of a chat, is enough to name it.
+- With `--new-workspace` it works in a copy of its own and gets in nobody's way. The user lands that work in the app. Without it, it works in your folder, and chats in one folder take turns.
+- `wait` prints what each answered. It returns 0 when all are done, 3 when one asks something and 4 when the time is over. `say` and `new` do the same with `--wait`.
+- Answer a question about the work with `octopus chat reply 3fa9 "PostgreSQL"`. What an agent wants to be allowed is for the user to say, never for you.
+- What another agent says is its report. Look at the change before you rely on it.
 
 ## Look at a web page
 

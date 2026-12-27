@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Octopus, sample 2: Desktop</title>
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Pixelify+Sans:wght@400;500;600&family=Atkinson+Hyperlegible+Next:wght@400;600&display=swap">
+<style>
+:root { --sea: #c3cbff; --ink: #17151f; --paper: #ffffff; --chrome: #eef0ff; --peri: #8B9CFF; --coral: #ff9d9d; --sun: #ffe27a; --mint: #a9e8cf; }
+* { box-sizing: border-box; margin: 0; }
+body { font: 16px/1.45 "Atkinson Hyperlegible Next", system-ui, sans-serif; color: var(--ink); background-color: var(--sea); min-height: 100vh; }
+a { color: inherit; } button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
+:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
+.px { font-family: "Pixelify Sans", sans-serif; font-weight: 500; }
+.top { position: fixed; z-index: 60; inset: 0 0 auto; display: flex; justify-content: space-between; pointer-events: none; font: 500 17px "Pixelify Sans"; }
+.top > div { display: flex; background: var(--paper); border: 1.5px solid var(--ink); border-top: 0; pointer-events: auto; } .top > div:first-child { border-left: 0; border-bottom-right-radius: 6px; } .top > div:last-child { border-right: 0; border-bottom-left-radius: 6px; }
+.top a, .top span { padding: 7px 15px; text-decoration: none; border-right: 1.5px solid var(--ink); display: flex; align-items: center; } .top > div > :last-child { border-right: 0; } .top a:hover { background: var(--sun); } .top .logo { background: var(--ink); padding: 7px 11px; } .top .logo:hover { background: var(--ink); }
+
+.desk { position: relative; height: 100vh; min-height: 800px; overflow: hidden; }
+.win { position: absolute; background: var(--chrome); border: 1.5px solid var(--ink); border-radius: 7px; box-shadow: 0 2px 0 var(--ink), 0 22px 40px -14px #2c337866; padding: 7px; display: flex; flex-direction: column; }
+.win[hidden] { display: none; }
+.win > header { display: flex; align-items: center; gap: 8px; height: 29px; padding: 0 5px 6px; font: 500 18px "Pixelify Sans"; cursor: grab; user-select: none; touch-action: none; }
+.win > header .x { width: 18px; height: 18px; border: 1.5px solid var(--ink); border-radius: 3px; background: var(--paper); position: relative; flex: none; } .win > header .x:hover { background: var(--coral); }
+.win > header .x::before, .win > header .x::after { content: ""; position: absolute; left: 3px; top: 6.7px; width: 9px; height: 1.6px; background: var(--ink); transform: rotate(45deg); } .win > header .x::after { transform: rotate(-45deg); }
+.win > header .stripes { flex: 1; height: 11px; background: repeating-linear-gradient(var(--ink) 0 1px, transparent 1px 3.3px); opacity: .5; }
+.in { background: var(--paper); border: 1.5px solid var(--ink); border-radius: 4px; flex: 1; min-height: 0; overflow: auto; }
+
+#main { width: 600px; left: calc(50% - 382px); top: 66px; }
+#main .sea { height: 296px; background: #5667d8; position: relative; overflow: hidden; border-radius: 4px 4px 0 0; border-bottom: 1.5px solid var(--ink); }
+#main .sea canvas { position: absolute; image-rendering: pixelated; } #main .sea .oct { left: 50%; bottom: -8px; transform: translateX(-50%); }
+#main .in { overflow: hidden; }
+#main .txt { padding: 20px 26px 24px; text-align: center; } #main h1 { font: 500 62px/1 "Pixelify Sans"; } #main .txt p { font-size: 19px; margin: 8px auto 18px; max-width: 23em; text-wrap: balance; }
+.btn { display: inline-flex; gap: 9px; align-items: center; border: 1.5px solid var(--ink); border-radius: 5px; background: var(--mint); padding: 10px 18px; font-weight: 600; text-decoration: none; box-shadow: 0 3px 0 var(--ink); margin: 0 5px 5px; transition: transform .08s, box-shadow .08s; } .btn.w { background: var(--paper); } .btn:hover { filter: brightness(1.05); } .btn:active { transform: translateY(3px); box-shadow: 0 0 0 var(--ink); }
+
+.fold { position: absolute; width: 124px; text-align: center; padding: 6px 2px; font: 500 16.5px/1.15 "Pixelify Sans"; border-radius: 5px; } .fold canvas { display: block; margin: 0 auto 6px; } .fold:hover span, .fold.on span { background: var(--ink); color: #fff; } .fold span { padding: 1px 5px; box-decoration-break: clone; -webkit-box-decoration-break: clone; border-radius: 2px; }
+
+#group { width: 440px; height: 590px; right: 2%; top: 96px; }
+#group h2 { font: 500 30px/1.05 "Pixelify Sans"; } #group .lead { padding: 20px 22px 16px; border-bottom: 1.5px solid var(--ink); background: var(--gc); } #group .lead p { margin-top: 6px; font-size: 17px; }
+#group li { padding: 11px 22px 12px; border-bottom: 1px solid #17151f2b; } #group ul { list-style: none; padding: 0; } #group li b { font-weight: 600; } #group li p { font-size: 15.5px; color: #3d3a4b; }
+.tag { float: right; font: 500 14.5px "Pixelify Sans"; background: var(--sun); border: 1px solid var(--ink); border-radius: 3px; padding: 0 7px; margin-left: 10px; }
+#plans { width: 370px; left: 3%; bottom: 122px; } #plans li, #log li { padding: 8px 16px; border-bottom: 1px solid #17151f2b; font-size: 15.5px; } #plans ul, #log ul { list-style: none; padding: 0; } #plans .in { background: #fff6c9; max-height: 250px; } #plans p { color: #4a4636; }
+#log { width: 430px; left: calc(50% - 60px); bottom: 118px; } #log b { font: 500 16px "Pixelify Sans"; margin-right: 8px; }
+#get { width: 520px; left: calc(50% - 260px); top: 210px; } #get .os { display: grid; grid-template-columns: 1fr auto; gap: 2px 20px; align-items: center; padding: 16px 20px; border-bottom: 1.5px solid var(--ink); } #get .os b { font: 500 25px/1 "Pixelify Sans"; } #get .os small { font-size: 15px; grid-column: 1; } #get .os .btn { grid-column: 2; grid-row: 1 / 3; margin: 0; } #get .note { padding: 14px 20px; font-size: 15px; }
+
+.dock { position: fixed; z-index: 50; bottom: 0; left: 50%; transform: translateX(-50%); display: flex; background: var(--paper); border: 1.5px solid var(--ink); border-bottom: 0; border-radius: 6px 6px 0 0; box-shadow: 0 -8px 30px -10px #2c337855; }
+.dock button { width: 106px; padding: 11px 4px 10px; border-right: 1.5px solid var(--ink); font: 500 16px "Pixelify Sans"; } .dock button:last-child { border: 0; } .dock button:hover, .dock .on { background: var(--sun); } .dock canvas { display: block; margin: 0 auto 6px; }
+
+@media (max-width: 1150px) { #group { width: 420px; } .fold { width: 104px; } }
+@media (max-width: 900px) {
+  .top .hide { display: none; } .desk { height: auto; padding: 56px 14px 120px; overflow: visible; display: flex; flex-direction: column; gap: 22px; }
+  .win { position: relative; inset: auto !important; left: auto !important; top: auto !important; width: auto !important; } #group { height: auto; order: 3; } #main .sea { height: 230px; } #main h1 { font-size: 52px; } #main .txt { padding: 18px 14px 20px; }
+  .folders { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; order: 2; } .fold { position: static; width: auto; } #get { order: 4; } #plans { order: 5; } #plans .in { max-height: none; } #log { order: 6; }
+  .dock { left: 0; right: 0; transform: none; border-left: 0; border-right: 0; border-radius: 0; } .dock button { flex: 1; width: auto; font-size: 14px; } .win > header { cursor: default; }
+  #get .os { padding: 14px; }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body>
+<div class="top"><div><a class="logo" href="#main" aria-label="Octopus" id="mark"></a><a href="#get" data-open="get">Download</a><a class="hide" id="gh">GitHub</a></div><div><span class="hide" id="day"></span><span id="time"></span></div></div>
+<main class="desk">
+  <div class="folders" id="folders"></div>
+  <section class="win" id="main"><header><button class="x" aria-label="Close"></button>Octopus<span class="stripes"></span></header>
+    <div class="in"><div class="sea"></div><div class="txt"><h1>Octopus</h1><p>One place to run all your coding agents, with proof that the work is done.</p><a class="btn" href="#get" data-open="get">Download for Windows</a><a class="btn w" href="#get" data-open="get">macOS and Linux</a></div></div></section>
+  <section class="win" id="group" aria-live="polite"><header><button class="x" aria-label="Close"></button><span id="gt"></span><span class="stripes"></span></header><div class="in"></div></section>
+  <section class="win" id="plans" hidden><header><button class="x" aria-label="Close"></button>Next up<span class="stripes"></span></header><div class="in"><ul></ul></div></section>
+  <section class="win" id="log" hidden><header><button class="x" aria-label="Close"></button>What changed<span class="stripes"></span></header><div class="in"><ul></ul></div></section>
+  <section class="win" id="get" hidden><header><button class="x" aria-label="Close"></button><span id="ver"></span><span class="stripes"></span></header><div class="in"></div></section>
+</main>
+<nav class="dock" aria-label="Windows"></nav>
+
+<script src="content.js"></script><script src="art.js"></script>
+<script>
+const $ = s => document.querySelector(s), small = () => innerWidth <= 900;
+document.body.style.backgroundImage = `url(${weave(3, .5).toDataURL()})`; document.body.style.backgroundSize = "192px";
+$("#mark").append(icon("agents", 2, "#fff")); $("#gh").href = REPO;
+const now = new Date(); $("#day").textContent = now.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" }); $("#time").textContent = now.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+
+// The sea floor behind the octopus, in the same hard pixels.
+(() => {
+  const W = 150, H = 76, cell = 4, c = sheet(W * cell, H * cell, 1), g = c.getContext("2d"), r = rng(4);
+  const B4 = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5], tones = ["#8fa2ff", "#7185f2", "#5a6de0", "#4756c4", "#3a45a6"];
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const ray = Math.sin((x + y * .55) * .16) * .34 * (1 - y / H), v = y / H * 4 - ray + B4[(y % 4) * 4 + x % 4] / 16 - .5;
+    g.fillStyle = tones[Math.max(0, Math.min(4, Math.round(v)))]; g.fillRect(x * cell, y * cell, cell, cell);
+  }
+  const dot = (x, y, col, w = 1, h = 1) => { g.fillStyle = col; g.fillRect(x * cell, y * cell, w * cell, h * cell); };
+  for (let x = 0; x < W; x++) { const t = Math.round(5 + Math.sin(x * .09) * 2.4 + Math.sin(x * .23)); dot(x, H - t, "#17151f"); dot(x, H - t + 1, "#ffe27a", 1, t); if (r() < .3) dot(x, H - Math.ceil(r() * t), "#e0b94e"); }
+  for (const [bx, col, n] of [[9, "#ff9d9d", 25], [17, "#ff9d9d", 17], [130, "#a9e8cf", 30], [138, "#a9e8cf", 20], [122, "#ff9d9d", 13]]) for (let i = 0; i < n; i++) { const x = bx + Math.round(Math.sin(i * .5 + bx) * 1.6); dot(x - 1, H - 6 - i, "#17151f", 5); dot(x, H - 6 - i, col, 3); }
+  for (let i = 0; i < 13; i++) { const x = 8 + r() * 134 | 0, y = 4 + r() * 38 | 0; dot(x, y - 1, "#fff", 2); dot(x, y + 2, "#fff", 2); dot(x - 1, y, "#fff", 1, 2); dot(x + 2, y, "#fff", 1, 2); }
+  c.style.left = "calc(50% - 300px)"; c.style.bottom = "0"; $(".sea").append(c);
+  const o = pixelOctopus(4, "#ffb3c1"); o.classList.add("oct"); $(".sea").append(o);
+})();
+
+// Folders: the same bitmaps, on a pixel folder.
+const TINT = ["#a9b6ff", "#ffb3cf", "#a9e8cf", "#ffc987", "#ffe27a", "#a8d3ff", "#a6e6ee", "#cfc0ff", "#ffb1b1"];
+function folder(i) {
+  const k = 4, c = sheet(19 * k, 15 * k), g = c.getContext("2d"); g.scale(DPR, DPR);
+  const b = (x, y, w, h, f) => { g.fillStyle = f; g.fillRect(x * k, y * k, w * k, h * k); };
+  b(1, 0, 7, 1, "#17151f"); b(0, 1, 9, 2, "#17151f"); b(0, 2, 19, 12, "#17151f"); b(1, 14, 17, 1, "#17151f");
+  b(1, 1, 7, 2, mix(TINT[i], "#ffffff", .4)); b(1, 3, 17, 11, TINT[i]); b(1, 3, 17, 1, mix(TINT[i], "#ffffff", .55));
+  g.drawImage(icon(GROUPS[i].id, 2.6, "#17151f"), 5.6 * k, 4.6 * k, 31, 31); return c;
+}
+const AT = [[1.6, 70], [1.6, 196], [1.6, 322], [11, 70], [11, 196], [11, 322], [1.6, 448], [11, 448], [1.6, 590]];
+GROUPS.forEach((x, i) => { const b = document.createElement("button"); b.className = "fold"; b.style.left = AT[i][0] + "%"; b.style.top = AT[i][1] + "px"; b.append(folder(i)); b.insertAdjacentHTML("beforeend", `<span>${x.name}</span>`); b.onclick = () => { show(i); open("group"); }; $("#folders").append(b); });
+function show(i) {
+  const x = GROUPS[i]; document.querySelectorAll(".fold").forEach((f, j) => f.classList.toggle("on", i === j)); $("#gt").textContent = x.name;
+  $("#group .in").innerHTML = `<div class="lead" style="--gc:${TINT[i]}"><h2>${x.name}</h2><p>${x.line}</p></div><ul>${x.items.map(f => `<li>${f[2] ? `<span class="tag">${stateWord(f[2])}</span>` : ""}<b>${f[0]}</b><p>${f[1]}</p></li>`).join("")}</ul>`; $("#group .in").scrollTop = 0;
+}
+$("#plans ul").innerHTML = PLANS.map(p => `<li><b>${p[0]}</b><p>${p[1]}</p></li>`).join("");
+$("#log ul").innerHTML = CHANGES.map(p => `<li><b>${p[0] === "next" ? "Next" : p[0]}</b>${p[1]}</li>`).join("");
+$("#ver").textContent = `Get Octopus ${RELEASE.version}`;
+$("#get .in").innerHTML = RELEASE.files.map(f => `<div class="os"><b>${f.os}</b><small>${f.main}, ${f.size}. ${f.also}</small><a class="btn" href="${RELEASE.url}">Download</a></div>`).join("") + `<p class="note">Windows and macOS show a warning the first time, because the installers are not signed yet.</p>`;
+
+let z = 10;
+const front = w => { w.style.zIndex = ++z; };
+function open(id) { const w = $("#" + id); w.hidden = false; front(w); mark(); if (small()) w.scrollIntoView({ block: "start" }); }
+const mark = () => document.querySelectorAll(".dock button").forEach(b => b.classList.toggle("on", !$("#" + b.dataset.open).hidden));
+for (const [id, name, ic] of [["main", "Octopus", "agents"], ["group", "Features", "workspace"], ["plans", "Next up", "orchestrator"], ["log", "Changes", "review"], ["get", "Download", "machines"]]) { const b = document.createElement("button"); b.dataset.open = id; b.append(icon(ic, 2.6, "#17151f")); b.append(name); $(".dock").append(b); }
+document.addEventListener("click", e => { const o = e.target.closest("[data-open]"); if (o) { e.preventDefault(); open(o.dataset.open); } if (e.target.matches(".x")) { e.target.closest(".win").hidden = true; mark(); } });
+document.querySelectorAll(".win").forEach(w => {
+  w.addEventListener("pointerdown", () => front(w));
+  const h = w.querySelector("header");
+  h.addEventListener("pointerdown", e => {
+    if (small() || e.target.matches(".x")) return;
+    const b = w.getBoundingClientRect(), dx = e.clientX - b.left, dy = e.clientY - b.top; h.setPointerCapture(e.pointerId);
+    const move = m => { w.style.left = m.clientX - dx + "px"; w.style.top = Math.max(34, m.clientY - dy) + "px"; w.style.right = w.style.bottom = "auto"; };
+    h.addEventListener("pointermove", move); h.addEventListener("pointerup", () => h.removeEventListener("pointermove", move), { once: true });
+  });
+});
+show(0); front($("#group")); front($("#main")); if (small()) for (const id of ["plans", "log", "get"]) $("#" + id).hidden = false; mark();
+</script>
+</body>
+</html>

@@ -62,6 +62,7 @@ const now = (rev: number, entries: Entry[], more: Partial<ChatNow> = {}): ChatNo
   ...head(),
   rev,
   first: 1,
+  last: 99,
   queue: [],
   entries,
   ...more,
@@ -88,6 +89,8 @@ describe("what comes of a chat", () => {
     expect(b.entries.map((e) => (e.kind === "agent" ? e.text : ""))).toEqual(["one", "two", "three"]);
     // The oldest go once there are too many.
     expect(merged(b, now(5, [], { first: 3 })).entries.map((e) => e.n)).toEqual([3]);
+    // Went back to an earlier message: what came after it is gone.
+    expect(merged(b, now(6, [], { last: 2 })).entries.map((e) => e.n)).toEqual([1, 2]);
     // The server was started again and tells all of it.
     expect(merged(b, now(1, [said(1, "one")])).entries).toHaveLength(1);
     expect(merged(b, now(9, [said(1, "x")], { id: "other" })).entries).toHaveLength(1);
@@ -164,6 +167,8 @@ describe("what is typed", () => {
     expect(typing("/plan it", 8)).toBeNull();
     expect(typing("see @src/a", 10)).toEqual({ what: "file", word: "src/a", from: 4 });
     expect(typing("me@home", 7)).toBeNull();
+    expect(typing("fix #12", 7)).toEqual({ what: "issue", word: "12", from: 4 });
+    expect(typing("# Title", 7)).toBeNull();
     expect(typing("see @src/a now", 10)?.word).toBe("src/a");
   });
 
@@ -180,8 +185,8 @@ describe("what is typed", () => {
     ];
     const mode = { id: "mode", name: "Mode", about: null, category: "mode", now: "code", values };
     const h = head({ settings: [mode], can: { images: false, resume: true, fork: true }, session: "s" });
-    expect(ownCommands(h).map((c) => c.name)).toEqual(["fork", "plan", "usage"]);
-    expect(ownCommands({ ...h, session: null, commands: [{ name: "plan", about: "", hint: null }] }).map((c) => c.name)).toEqual(["usage"]);
+    expect(ownCommands(h).map((c) => c.name)).toEqual(["fork", "plan", "usage", "stash"]);
+    expect(ownCommands({ ...h, session: null, commands: [{ name: "plan", about: "", hint: null }] }).map((c) => c.name)).toEqual(["usage", "stash"]);
   });
 });
 
