@@ -406,6 +406,66 @@ async fn without_checks_the_user_looks_before_it_is_brought_in() {
     assert!(p.repo.join("poem.txt").is_file());
 }
 
+/// The usual check of a project, its tests, passes before the work too. That
+/// it still does is no failure, and no proof: the user looks.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn checks_that_passed_before_leave_it_to_the_user() {
+    let check = if cfg!(windows) {
+        "findstr first list.txt"
+    } else {
+        "grep -q first list.txt"
+    };
+    let p = place(&[check]).await;
+    p.board
+        .add_items(
+            &[NewItem {
+                title: "note".into(),
+                objective: "Write it.".into(),
+                checks: vec![check.into()],
+                ..NewItem::default()
+            }],
+            "user",
+            None,
+            0,
+            20,
+        )
+        .await
+        .expect("items");
+    let writes = Arc::new(FnProvider::new(|r: &ModelRequest| {
+        if r.messages.len() == 1 {
+            let note = json!({"path": "note.txt", "content": "hello\n"});
+            answer("", &[("write_file", note)])
+        } else {
+            answer("", &[("finish", json!({"summary": "written"}))])
+        }
+    }));
+    let hands = Arc::new(NativeExecutor {
+        provider: writes,
+        secrets: Default::default(),
+    });
+    let (board, repo) = (p.board.clone(), p.repo.clone());
+    let user = tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let Some(i) = board.item("t1").await.expect("board") else {
+                continue;
+            };
+            assert_ne!(i.status, Status::Failed, "{:?}", i.note);
+            if i.status == Status::AwaitingApproval {
+                assert!(!repo.join("note.txt").exists(), "not before");
+                let from = [Status::AwaitingApproval];
+                let to = Status::Approved;
+                assert!(board.transition("t1", &from, to, None).await.expect("ok"));
+                return i.note.unwrap_or_default();
+            }
+        }
+    });
+    p.run(None, None, hands).await;
+    assert!(user.await.expect("user").contains("look at the change"));
+    assert_eq!(p.item("t1").await.status, Status::Integrated);
+    assert!(p.repo.join("note.txt").is_file());
+}
+
 /// The checks of most projects need what `npm install` left there, which
 /// git ignores. Workers and the merged result have it, and it is no part
 /// of what they did.
@@ -416,7 +476,12 @@ async fn checks_find_the_packages_and_the_project_gets_only_the_work() {
     } else {
         "grep -q ok node_modules/pkg/index.js"
     };
-    let p = place(&[check]).await;
+    let does = if cfg!(windows) {
+        "findstr hello note.txt"
+    } else {
+        "grep -q hello note.txt"
+    };
+    let p = place(&[check, does]).await;
     std::fs::create_dir_all(p.repo.join("node_modules/pkg")).expect("dir");
     std::fs::write(p.repo.join("node_modules/pkg/index.js"), "ok\n").expect("write");
     std::fs::write(p.repo.join("package.json"), "{}\n").expect("write");
@@ -433,7 +498,7 @@ async fn checks_find_the_packages_and_the_project_gets_only_the_work() {
             &[NewItem {
                 title: "note".into(),
                 objective: "Write it.".into(),
-                checks: vec![check.into()],
+                checks: vec![check.into(), does.into()],
                 ..NewItem::default()
             }],
             "user",

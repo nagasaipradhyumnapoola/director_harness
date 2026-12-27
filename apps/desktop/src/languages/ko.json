@@ -1845,6 +1845,7 @@
  "current": "현재",
  "unreachable": "닿지 않음",
  "Restore": "복원",
+ "Restore {0}": "{0} 복원",
  "Unsaved work is kept in a recovery version first, and the result is a new version: no history is lost. Leave the field empty to restore the whole project, or name files and folders.": "저장하지 않은 작업은 먼저 구조 버전에 보관되고, 결과는 새 버전이 됩니다: 기록은 하나도 사라지지 않습니다. 비워 두면 프로젝트 전체를 복원하고, 파일과 폴더를 적으면 그것만 복원합니다.",
  "e.g. src/app.ts, docs/": "예: src/app.ts, docs/",
  "Paths to restore": "복원할 경로",

@@ -743,6 +743,7 @@ function ChatTile({ tile, chat, frame }: { tile: Tile; chat: ChatHead; frame: Fr
   const h = live?.id === chat.id ? live : chat;
   const look = tileLook({ key: tile.key, kind: "chat", chat: h, place: tile.place }, g.lanes);
   const [name, setName] = useState<string | null>(null);
+  const naming = useRequest();
   const busy = isBusy(h);
   const act = (f: () => Promise<unknown>) => void f().then(refresh).catch(fail);
   const fork = useCallback(
@@ -841,10 +842,15 @@ function ChatTile({ tile, chat, frame }: { tile: Tile; chat: ChatHead; frame: Fr
           text="Its name is on its tile and in the list of agents."
           action="Rename"
           disabled={!name.trim()}
-          onAction={() => {
-            act(() => client.chatDo(project.id, chat.id, { act: "rename", title: name.trim() }));
-            setName(null);
-          }}
+          busy={naming.busy}
+          error={naming.error}
+          onAction={() =>
+            void naming.run(async () => {
+              await client.chatDo(project.id, chat.id, { act: "rename", title: name.trim() });
+              setName(null);
+              await refresh();
+            })
+          }
           onClose={() => setName(null)}
         >
           <Field autoFocus label="Name" value={name} onChange={(e) => setName(e.target.value)} />
@@ -1053,7 +1059,7 @@ function WorkTile({ tile, frame }: { tile: Extract<Tile, { kind: "work" }>; fram
     // It takes a while, which shows at once.
     setTimeout(g.refresh, 600);
   };
-  const { busy, error, run } = useRequest();
+  const { busy, error, run, clear } = useRequest();
   const drop = useCallback(
     (force: boolean) =>
       run(async () => {
@@ -1086,7 +1092,14 @@ function WorkTile({ tile, frame }: { tile: Extract<Tile, { kind: "work" }>; fram
             </DropdownMenuItem>
           )}
           {lane && (
-            <DropdownMenuItem danger onSelect={() => setRemoving(true)}>
+            <DropdownMenuItem
+              danger
+              onSelect={() => {
+                // An old error would offer to remove it whatever it holds.
+                clear();
+                setRemoving(true);
+              }}
+            >
               <Trash2 /> Remove workspace
             </DropdownMenuItem>
           )}

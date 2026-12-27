@@ -26,7 +26,11 @@ pub fn notify(app: AppHandle, title: &str, body: &str, urgent: bool) -> Result<(
     let Some(main) = app.get_webview_window("main") else {
         return Ok(());
     };
-    if main.is_focused().unwrap_or(false) && !main.is_minimized().unwrap_or(false) {
+    // In any of its windows but the island, which lies over other apps.
+    let looks = app.webview_windows().iter().any(|(name, w)| {
+        name != "island" && w.is_focused().unwrap_or(false) && !w.is_minimized().unwrap_or(false)
+    });
+    if looks {
         return Ok(());
     }
     if urgent {

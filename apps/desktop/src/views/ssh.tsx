@@ -4,6 +4,7 @@ import { PixelGlyph } from "@/components/glyph";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import type { Client } from "@/lib/api";
+import { inApp, tell } from "@/lib/app";
 import { type SshAsk, fingerprint, onSsh, sshTitle } from "@/lib/ssh";
 
 /** Shows what `ssh` asks while the user signs in to a machine (ADR-087). */
@@ -24,6 +25,11 @@ export function SshQuestions({ client }: { client: Client }) {
     };
   }, [client]);
   const a = asks[0];
+  const id = a?.id;
+  // The user may have begun in another window.
+  useEffect(() => {
+    if (id && inApp && !document.hasFocus()) void tell("show_main").catch(() => {});
+  }, [id]);
   // A new question starts with an empty field.
   return a ? <SshQuestion key={a.id} client={client} a={a} /> : null;
 }
@@ -39,6 +45,7 @@ function SshQuestion({ client, a }: { client: Client; a: SshAsk }) {
         title={sshTitle(a)}
         text="This is what ssh asks. Your answer goes to ssh and is written nowhere."
         action="Continue"
+        keep="beside"
         busy={busy}
         error={error ?? (a.again ? "That was not right. Try again." : null)}
         onAction={() => say(text)}
@@ -50,7 +57,7 @@ function SshQuestion({ client, a }: { client: Client; a: SshAsk }) {
   const print = a.question === "trust" ? fingerprint(a.prompt) : null;
   return (
     <Dialog open onOpenChange={(o) => !o && !busy && no()}>
-      <DialogContent>
+      <DialogContent onInteractOutside={(e) => e.preventDefault()}>
         <DialogTitle>{sshTitle(a)}</DialogTitle>
         <DialogDescription>
           {a.question === "trust"

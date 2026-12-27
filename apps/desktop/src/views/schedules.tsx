@@ -238,6 +238,7 @@ function HookDialog({
       busy={busy}
       action={made ? "I have them" : "Make it"}
       leave={made ? "Close" : undefined}
+      keep={made ? "all" : false}
       onClose={onClose}
       onAction={() =>
         made ? onClose() : void run(async () => setMade(await client.makeHook(project.id, plan.name)))

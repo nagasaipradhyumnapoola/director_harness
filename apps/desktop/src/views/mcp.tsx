@@ -469,6 +469,7 @@ function SignInDialog(p: {
       text="Your browser opens the server's own page. Octopus keeps the sign-in for every agent, and renews it."
       action={waits ? "Use this address" : "Open the browser"}
       leave={waits ? "Stop" : "Cancel"}
+      keep={waits && "beside"}
       busy={busy}
       disabled={waits && !answer.trim()}
       error={error ?? (over && !worked ? (p.now?.why ?? "It did not work") : null)}

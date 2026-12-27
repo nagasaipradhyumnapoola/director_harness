@@ -467,7 +467,7 @@ function WindowDialog({ onOpen, onClose }: { onOpen: () => Promise<unknown>; onC
   const [busy, setBusy] = useState(false);
   const [bad, setBad] = useState("");
   return (
-    <Dialog open onOpenChange={(o) => !o && onClose()}>
+    <Dialog open onOpenChange={(o) => !o && !busy && onClose()}>
       <DialogContent className="w-[min(440px,92vw)]">
         <DialogTitle>Go on in a window</DialogTitle>
         <DialogDescription>
@@ -483,7 +483,7 @@ function WindowDialog({ onOpen, onClose }: { onOpen: () => Promise<unknown>; onC
           </p>
         )}
         <div className="flex justify-end gap-2">
-          <Button variant="ghost" onClick={onClose}>
+          <Button variant="ghost" onClick={onClose} disabled={busy}>
             Cancel
           </Button>
           <Button
@@ -597,12 +597,27 @@ function Asked({
   onAnswer: (yes: boolean, text?: string) => void;
 }) {
   const [text, setText] = useState("");
+  const form = useRef<HTMLFormElement>(null);
+  // It may ask while an agent works on the page and the user writes
+  // elsewhere, whose keys it does not take. None of them says yes by itself.
+  useEffect(() => {
+    const now = document.activeElement;
+    const free = !now || now === document.body || form.current?.closest("section")?.contains(now);
+    if (free) form.current?.querySelector<HTMLElement>("input, button")?.focus();
+  }, []);
   return (
-    <div className="absolute inset-0 z-10 grid place-items-center bg-black/50 p-4">
+    <div className="absolute inset-0 z-10 grid place-items-center overflow-y-auto bg-black/50 p-4">
       <form
+        ref={form}
         role="dialog"
         aria-label="The page asks"
         className="w-full max-w-sm rounded-[14px] border border-line-strong bg-surface-2 p-4"
+        onKeyDown={(e) => {
+          e.stopPropagation();
+          if (e.key !== "Escape") return;
+          e.preventDefault();
+          onAnswer(q.kind === "alert");
+        }}
         onSubmit={(e) => {
           e.preventDefault();
           onAnswer(true, q.kind === "prompt" ? text : undefined);
@@ -613,7 +628,7 @@ function Asked({
           {q.kind === "beforeunload" ? "Leave it? What you typed there may be lost." : q.text}
         </div>
         {q.kind === "prompt" && (
-          <Input autoFocus aria-label="Your answer" value={text} onChange={(e) => setText(e.target.value)} className="mt-3" />
+          <Input aria-label="Your answer" value={text} onChange={(e) => setText(e.target.value)} className="mt-3" />
         )}
         <div className="mt-4 flex justify-end gap-2">
           {q.kind !== "alert" && (
@@ -621,7 +636,7 @@ function Asked({
               {q.kind === "beforeunload" ? "Stay" : "Cancel"}
             </Button>
           )}
-          <Button type="submit" size="sm" autoFocus={q.kind !== "prompt"}>
+          <Button type="submit" size="sm">
             {q.kind === "beforeunload" ? "Leave" : "OK"}
           </Button>
         </div>

@@ -16,6 +16,12 @@ ignore = [
     # timestamps are in Octopus's stored and API formats, so replacing it
     # is a change of its own: backlog T-01.
     { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained; replacement tracked as backlog T-01" },
+    # Another program of the same user can cut the desktop app off from
+    # D-Bus: on Linux its notifications and keeping the computer awake stop
+    # until it starts again. Fixed in zbus 6.9, which is used where it can
+    # be; keepawake 0.6 and tauri-plugin-notification 2 still ask for zbus 5,
+    # which has no fix. To be removed with them: backlog T-02.
+    { id = "RUSTSEC-2026-0724", reason = "zbus 5 has no fix and two dependencies ask for it; tracked as backlog T-02" },
 ]
 
 [bans]

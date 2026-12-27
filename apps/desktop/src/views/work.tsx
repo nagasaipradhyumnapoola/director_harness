@@ -63,8 +63,8 @@ export function WorkDialog({
     });
 
   return (
-    <Dialog open onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="w-[min(960px,94vw)] gap-3">
+    <Dialog open onOpenChange={(o) => !o && !act.busy && onClose()}>
+      <DialogContent className="w-[min(960px,94vw)] gap-3" onInteractOutside={(e) => words.trim() && e.preventDefault()}>
         <div className="pr-8">
           <DialogTitle>{item?.title ?? id}</DialogTitle>
           <DialogDescription asChild>

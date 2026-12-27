@@ -11,7 +11,8 @@ import {
   Smartphone,
   Wallet,
 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Errand } from "@/components/form";
 import { LiveDot, PixelGlyph } from "@/components/glyph";
 import { Button } from "@/components/ui/button";
 import { ManagedNote, useManaged } from "@/components/managed";
@@ -44,6 +45,9 @@ type Open =
   | { what: "undeploy"; host: string }
   | { what: "price"; model: string }
   | { what: "disconnect" };
+
+/** Of a dialog that waits for the user. */
+const HERE = { away: false, error: null as string | null };
 
 /** Cloud and infrastructure (spec Part X): where this project is kept and
  *  where it runs, all on storage and machines the user owns. Nothing is
@@ -95,19 +99,37 @@ export function CloudView({ client, project }: { client: Client; project: Projec
   }, [load, loadMachines]);
 
   /** One action at a time, with its result or its error in words. */
-  const act = async (what: string, run: () => Promise<string | null>) => {
+  const act = async (what: string, run: () => Promise<string | null>): Promise<string | null> => {
     setBusy(what);
     setError(null);
     setNote(null);
     try {
       setNote(await run());
+      return null;
     } catch (e) {
-      setError((e as Error).message);
+      const why = (e as Error).message;
+      setError(why);
+      return why;
     } finally {
       setBusy(null);
       void load();
       void loadMachines();
     }
+  };
+  const [errand, setErrand] = useState(HERE);
+  const asked = useRef(open);
+  asked.current = open;
+  useEffect(() => setErrand(HERE), [open]);
+  /** The same for a dialog, which is away while it runs. What was filled in
+   *  is there again when it failed. */
+  const send = async (what: string, run: () => Promise<string | null>) => {
+    const mine = open;
+    setErrand({ away: true, error: null });
+    const why = await act(what, run);
+    if (asked.current !== mine) return;
+    if (!why) return setOpen(null);
+    setError(null);
+    setErrand({ away: false, error: why });
   };
 
   const push = (allow: string[] = [], withoutHistory = false) =>
@@ -306,6 +328,7 @@ export function CloudView({ client, project }: { client: Client; project: Projec
         )}
       </div>
 
+      <Errand.Provider value={errand}>
       {open?.what === "storage" && (
         <StorageDialog
           client={client}
@@ -346,8 +369,7 @@ export function CloudView({ client, project }: { client: Client; project: Projec
           client={client}
           onClose={() => setOpen(null)}
           onCreate={(m) => {
-            setOpen(null);
-            void act(`Creating ${m.name}`, async () => {
+            void send(`Creating ${m.name}`, async () => {
               const r = await client.createMachine(m);
               return `${r.name} is ready at ${r.address}. It is charged until ${m.delete_in_hours ? "Octopus deletes it" : "you delete it"}.`;
             });
@@ -362,8 +384,7 @@ export function CloudView({ client, project }: { client: Client; project: Projec
           onClose={() => setOpen(null)}
           onConfirm={(o, price) => {
             const host = open.host;
-            setOpen(null);
-            void act(`Starting on ${host}`, async () => {
+            void send(`Starting on ${host}`, async () => {
               if (price && o.model) await client.setPrice(o.model, price);
               const r = await client.deploy(project.id, host, o);
               const holds = r.sent.length ? ` It now holds: ${r.sent.join(", ")}.` : "";
@@ -380,8 +401,7 @@ export function CloudView({ client, project }: { client: Client; project: Projec
           onClose={() => setOpen(null)}
           onConfirm={(price) => {
             const model = open.model;
-            setOpen(null);
-            void act("Saving", async () => {
+            void send("Saving", async () => {
               await client.setPrice(model, price);
               return price ? `${model} counts at that price from now on.` : `${model} has no price any more.`;
             });
@@ -403,8 +423,7 @@ export function CloudView({ client, project }: { client: Client; project: Projec
           onClose={() => setOpen(null)}
           onSet={(at, anyway) => {
             const { name } = open.machine;
-            setOpen(null);
-            void act("Setting the time", async () => {
+            void send("Setting the time", async () => {
               await client.scheduleMachine(name, at, anyway);
               return at ? `${name} will be deleted ${at.toLocaleString(locale())}.` : `${name} stays until you delete it.`;
             });
@@ -420,8 +439,7 @@ export function CloudView({ client, project }: { client: Client; project: Projec
           onClose={() => setOpen(null)}
           onConfirm={() => {
             const { name } = open.machine;
-            setOpen(null);
-            void act(`Deleting ${name}`, async () => {
+            void send(`Deleting ${name}`, async () => {
               const r = await client.deleteMachine(name);
               return `${name} is deleted. It cost about ${money(r.estimated_cost, r.currency)}.`;
             });
@@ -437,8 +455,7 @@ export function CloudView({ client, project }: { client: Client; project: Projec
           onClose={() => setOpen(null)}
           onConfirm={(admin) => {
             const { host } = open;
-            setOpen(null);
-            void act("Removing", async () => {
+            void send("Removing", async () => {
               const r = await client.undeploy(project.id, host, admin || undefined);
               return r.token_still_valid
                 ? `Removed from ${host}, but its relay token still works. Revoke it: octopus cloud unpair ${host}`
@@ -454,14 +471,14 @@ export function CloudView({ client, project }: { client: Client; project: Projec
           action="Disconnect"
           onClose={() => setOpen(null)}
           onConfirm={() => {
-            setOpen(null);
-            void act("Disconnecting", async () => {
+            void send("Disconnecting", async () => {
               await client.cloudDisconnect(project.id);
               return "Disconnected. The cloud copy is unchanged.";
             });
           }}
         />
       )}
+      </Errand.Provider>
     </div>
   );
 }
@@ -973,13 +990,13 @@ function JobsPanel({
 }: {
   jobs: CloudJob[];
   busy: boolean;
-  onQueue: (task: string) => Promise<void>;
+  onQueue: (task: string) => Promise<string | null>;
 }) {
   const [task, setTask] = useState("");
   const now = Date.now();
   const send = () => {
     const t = task.trim();
-    if (t) void onQueue(t).then(() => setTask(""));
+    if (t) void onQueue(t).then((why) => why ?? setTask(""));
   };
   return (
     <Panel icon={ListTodo} title="Remote work">
@@ -988,7 +1005,7 @@ function JobsPanel({
           id="cloud-task"
           value={task}
           onChange={(e) => setTask(e.target.value)}
-          onKeyDown={(e) => e.key === "Enter" && !busy && send()}
+          onKeyDown={(e) => e.key === "Enter" && !e.nativeEvent.isComposing && !busy && send()}
           placeholder="What should your machines do?"
           aria-label="Task for your machines"
         />

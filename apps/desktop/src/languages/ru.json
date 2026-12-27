@@ -1845,6 +1845,7 @@
  "current": "текущая",
  "unreachable": "недостижима",
  "Restore": "Восстановить",
+ "Restore {0}": "Восстановить {0}",
  "Unsaved work is kept in a recovery version first, and the result is a new version: no history is lost. Leave the field empty to restore the whole project, or name files and folders.": "Несохранённая работа сначала попадает в спасательную версию, а итог — новая версия: история не теряется. Оставьте поле пустым, чтобы восстановить весь проект, или назовите файлы и папки.",
  "e.g. src/app.ts, docs/": "напр. src/app.ts, docs/",
  "Paths to restore": "Пути для восстановления",

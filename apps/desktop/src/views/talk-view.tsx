@@ -6,6 +6,7 @@ import type { Client } from "@/lib/api";
 import { openLink } from "@/lib/app";
 import type { Permissions } from "@/lib/chat";
 import { type Host, type Mode, type Rpc, type ServerView, HIGH, LOW, answer, seen, styles } from "@/lib/server-view";
+import { useSteady } from "@/lib/steady";
 import { cn } from "@/lib/utils";
 
 export type Around = {
@@ -24,7 +25,32 @@ export const ViewsOf = createContext<Around | null>(null);
 /** Tools the user let views use, until the app is closed. */
 const agreed = new Set<string>();
 
-type Question = { text: string; detail: string; yes: string; done: (yes: boolean) => void };
+type Question = { n: number; text: string; detail: string; yes: string; done: (yes: boolean) => void };
+
+let questions = 0;
+
+/** One question of a view. Two clicks on the last one do not answer it. */
+function ViewQuestion({ q }: { q: Question }) {
+  const steady = useSteady(q.n);
+  return (
+    <div role="alertdialog" aria-label={q.text} className="flex shrink-0 flex-wrap items-center gap-2 border-t border-line px-3 py-2 text-[12px]">
+      <div className="min-w-0 flex-1">
+        <div className="text-text-1">{q.text}</div>
+        {q.detail && (
+          <div tabIndex={0} dir="auto" className="max-h-48 overflow-y-auto whitespace-pre-wrap break-words text-text-3">
+            {q.detail}
+          </div>
+        )}
+      </div>
+      <Button size="sm" variant="ghost" disabled={!steady} onClick={() => q.done(false)}>
+        Not now
+      </Button>
+      <Button size="sm" disabled={!steady} onClick={() => q.done(true)}>
+        {q.yes}
+      </Button>
+    </div>
+  );
+}
 
 /** What an MCP server shows with an answer. */
 export function ServerViewCard({ id, server, title }: { id: string; server: string; title: string }) {
@@ -51,7 +77,7 @@ export function ServerViewCard({ id, server, title }: { id: string; server: stri
   }, [client, project, chat, id]);
 
   const ask = useCallback(
-    (q: Omit<Question, "done">) =>
+    (q: Omit<Question, "done" | "n">) =>
       new Promise<boolean>((done) =>
         setAsks((all) => {
           // One that asks without end does not fill the chat.
@@ -61,6 +87,7 @@ export function ServerViewCard({ id, server, title }: { id: string; server: stri
           }
           const mine: Question = {
             ...q,
+            n: ++questions,
             done: (yes) => {
               setAsks((x) => x.filter((o) => o !== mine));
               done(yes);
@@ -162,6 +189,7 @@ export function ServerViewCard({ id, server, title }: { id: string; server: stri
   return (
     <div
       ref={box}
+      data-over-all={full || undefined}
       className={cn(
         "flex min-w-0 flex-col overflow-hidden text-text-2",
         full
@@ -199,24 +227,7 @@ export function ServerViewCard({ id, server, title }: { id: string; server: stri
           className={cn("w-full border-0", full && "min-h-0 flex-1")}
         />
       )}
-      {asks.slice(0, 1).map((q, i) => (
-        <div key={i} role="alertdialog" aria-label={q.text} className="flex shrink-0 flex-wrap items-center gap-2 border-t border-line px-3 py-2 text-[12px]">
-          <div className="min-w-0 flex-1">
-            <div className="text-text-1">{q.text}</div>
-            {q.detail && (
-              <div tabIndex={0} dir="auto" className="max-h-48 overflow-y-auto whitespace-pre-wrap break-words text-text-3">
-                {q.detail}
-              </div>
-            )}
-          </div>
-          <Button size="sm" variant="ghost" onClick={() => q.done(false)}>
-            Not now
-          </Button>
-          <Button size="sm" onClick={() => q.done(true)}>
-            {q.yes}
-          </Button>
-        </div>
-      ))}
+      {asks[0] && <ViewQuestion key={asks[0].n} q={asks[0]} />}
     </div>
   );
 }

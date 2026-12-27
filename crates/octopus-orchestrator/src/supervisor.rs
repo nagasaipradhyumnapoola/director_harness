@@ -753,7 +753,7 @@ impl Supervisor {
             // What nothing checked never reaches the project unseen.
             if settings.require_approval || out.unchecked {
                 let note = if out.unchecked {
-                    "done, but no check ran: look at the change"
+                    "done, but no check proves it: look at the change"
                 } else {
                     "verified; waiting for the user's approval"
                 };

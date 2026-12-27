@@ -5,8 +5,8 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use octopus_contracts::{AcceptanceCriterion, BudgetLimits, GoalContract, TaskState, Usage};
 use octopus_core::{
-    Journal, Kernel, RunConfig, context::HostTools, context::TaskContext, policy::Policies,
-    run_task_with, runner::Backend,
+    FinishReason, Journal, Kernel, RunConfig, context::HostTools, context::TaskContext,
+    policy::Policies, run_task_with, runner::Backend,
 };
 use octopus_providers::ModelProvider;
 use octopus_tools::{SecretEnv, ToolLimits, Toolbox, Workspace};
@@ -42,8 +42,9 @@ pub struct Job {
 pub struct Outcome {
     /// The Completion Gate verified the work in the worker's copy.
     pub verified: bool,
-    /// It ended well, and there was no check to verify it with: somebody
-    /// has to look at it.
+    /// It ended well, and no check says whether it is what was asked for:
+    /// there is none, or all of them passed before too. Somebody has to look
+    /// at it.
     #[serde(default)]
     pub unchecked: bool,
     pub state: String,
@@ -150,7 +151,11 @@ async fn attempt(
         .await
         .map_err(|e| e.to_string())?;
     let verified = r.state == TaskState::Verified;
-    let unchecked = job.item.checks.is_empty() && r.state == TaskState::CompletedWithLimitations;
+    let unchecked = if job.item.checks.is_empty() {
+        r.state == TaskState::CompletedWithLimitations
+    } else {
+        r.ended == FinishReason::ModelDone && r.gate.only_guarded()
+    };
     let failure = (!verified && !unchecked).then(|| {
         let mut why = format!(
             "ended {}: {} of {} checks passed",

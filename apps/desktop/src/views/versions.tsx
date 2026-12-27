@@ -1,8 +1,8 @@
 import { GitBranch, GitMerge, History, RotateCcw, Save } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
+import { Field, Shell, useRequest } from "@/components/form";
 import { LiveDot } from "@/components/glyph";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import type { Client, Project, Timeline, TimelineRow } from "@/lib/api";
 import { ago, verificationLook } from "@/lib/format";
@@ -17,6 +17,7 @@ export function VersionsView({ client, project }: { client: Client; project: Pro
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
   const [restore, setRestore] = useState<TimelineRow | null>(null);
 
   const load = useCallback(
@@ -38,6 +39,7 @@ export function VersionsView({ client, project }: { client: Client; project: Pro
 
   const save = () => {
     setBusy(true);
+    setFailed(null);
     client
       .checkpoint(project.id, message.trim())
       .then((r) => {
@@ -45,7 +47,7 @@ export function VersionsView({ client, project }: { client: Client; project: Pro
         setMessage("");
         return load();
       })
-      .catch((e: Error) => setError(e.message))
+      .catch((e: Error) => setFailed(e.message))
       .finally(() => setBusy(false));
   };
 
@@ -68,7 +70,7 @@ export function VersionsView({ client, project }: { client: Client; project: Pro
           placeholder="Describe this version"
           className="w-64"
           aria-label="Version description"
-          onKeyDown={(e) => e.key === "Enter" && !busy && save()}
+          onKeyDown={(e) => e.key === "Enter" && !e.nativeEvent.isComposing && !busy && save()}
         />
         <Button variant="default" onClick={save} disabled={busy}>
           <Save /> Save version
@@ -81,7 +83,11 @@ export function VersionsView({ client, project }: { client: Client; project: Pro
         </div>
       )}
       <div className="min-h-0 flex-1 overflow-y-auto p-3">
-        {error && <div className="p-3 text-danger">{error}</div>}
+        {(failed ?? error) && (
+          <div role="alert" className="break-words p-3 text-danger">
+            {failed ?? error}
+          </div>
+        )}
         {note && <div className="px-3 pb-2 text-[12px] text-text-2">{note}</div>}
         {!t && !error && <div className="p-3 text-text-3">Reading history…</div>}
         {t?.versions.map((r) => (
@@ -93,26 +99,20 @@ export function VersionsView({ client, project }: { client: Client; project: Pro
           </button>
         )}
       </div>
-      <RestoreDialog
-        row={restore}
-        onClose={() => setRestore(null)}
-        onConfirm={(paths) => {
-          const r = restore;
-          if (!r) return;
-          setRestore(null);
-          setBusy(true);
-          client
-            .restoreVersion(project.id, r.id, paths)
-            .then((res) => {
-              setNote(
-                `${res.recovery ? `Kept unsaved work in ${res.recovery.slice(0, 12)}. ` : ""}Restored as new version ${res.version.slice(0, 12)}.`,
-              );
-              return load();
-            })
-            .catch((e: Error) => setError(e.message))
-            .finally(() => setBusy(false));
-        }}
-      />
+      {restore && (
+        <RestoreDialog
+          row={restore}
+          onClose={() => setRestore(null)}
+          onConfirm={async (paths) => {
+            const res = await client.restoreVersion(project.id, restore.id, paths);
+            setNote(
+              `${res.recovery ? `Kept unsaved work in ${res.recovery.slice(0, 12)}. ` : ""}Restored as new version ${res.version.slice(0, 12)}.`,
+            );
+            setRestore(null);
+            await load();
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -174,46 +174,38 @@ function RestoreDialog({
   onClose,
   onConfirm,
 }: {
-  row: TimelineRow | null;
+  row: TimelineRow;
   onClose: () => void;
-  onConfirm: (paths: string[]) => void;
+  onConfirm: (paths: string[]) => Promise<void>;
 }) {
   const [paths, setPaths] = useState("");
-  useEffect(() => setPaths(""), [row]);
+  const { busy, error, run } = useRequest();
   return (
-    <Dialog open={row !== null} onOpenChange={(o) => !o && onClose()}>
-      <DialogContent>
-        <DialogTitle>Restore {row?.id.slice(0, 12)}</DialogTitle>
-        <DialogDescription>
-          Unsaved work is kept in a recovery version first, and the result is a new version: no history is lost.
-          Leave the field empty to restore the whole project, or name files and folders.
-        </DialogDescription>
-        <Input
-          value={paths}
-          onChange={(e) => setPaths(e.target.value)}
-          placeholder="e.g. src/app.ts, docs/"
-          className="mt-3 font-mono"
-          aria-label="Paths to restore"
-        />
-        <div className="mt-4 flex justify-end gap-2">
-          <Button variant="ghost" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button
-            variant="primary"
-            onClick={() =>
-              onConfirm(
-                paths
-                  .split(",")
-                  .map((p) => p.trim())
-                  .filter(Boolean),
-              )
-            }
-          >
-            <RotateCcw /> Restore
-          </Button>
-        </div>
-      </DialogContent>
-    </Dialog>
+    <Shell
+      title={`Restore ${row.id.slice(0, 12)}`}
+      text="Unsaved work is kept in a recovery version first, and the result is a new version: no history is lost. Leave the field empty to restore the whole project, or name files and folders."
+      action="Restore"
+      busy={busy}
+      error={error}
+      onClose={onClose}
+      onAction={() =>
+        void run(() =>
+          onConfirm(
+            paths
+              .split(",")
+              .map((p) => p.trim())
+              .filter(Boolean),
+          ),
+        )
+      }
+    >
+      <Field
+        autoFocus
+        label="Paths to restore"
+        value={paths}
+        onChange={(e) => setPaths(e.target.value)}
+        placeholder="e.g. src/app.ts, docs/"
+      />
+    </Shell>
   );
 }

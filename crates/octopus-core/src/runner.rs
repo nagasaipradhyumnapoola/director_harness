@@ -167,6 +167,8 @@ pub struct RunResult {
     pub task_id: String,
     pub run_id: String,
     pub state: TaskState,
+    /// Why it stopped; the state follows the evidence.
+    pub ended: FinishReason,
     pub gate: GateReport,
     pub usage: Usage,
     pub attempts: u32,
@@ -607,6 +609,7 @@ pub async fn run_task_with(
         task_id: kernel.task_id().to_string(),
         run_id: kernel.run_id().to_string(),
         state,
+        ended: reason,
         gate: kernel.gate(),
         usage: kernel.budget().used(),
         attempts,

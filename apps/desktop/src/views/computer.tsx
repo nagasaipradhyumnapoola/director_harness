@@ -1,11 +1,12 @@
 import { ShieldAlert, Trash2, X } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useRequest } from "@/components/form";
 import { ManagedNote } from "@/components/managed";
 import { Button } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/tip";
 import type { Client, Project } from "@/lib/api";
 import { type Answer, type ComputerState, type Grant, askRisk, askTitle, grantText, onComputer } from "@/lib/computer";
+import { useSteady } from "@/lib/steady";
 import { cn } from "@/lib/utils";
 
 function useComputer(client: Client): ComputerState | null {
@@ -27,9 +28,6 @@ function useComputer(client: Client): ComputerState | null {
   return now;
 }
 
-/** A click that was meant for what was there before does not count. */
-const STEADY = 700;
-
 /** Asks whether an agent may use an app (ADR-082). It lies beside the work
  *  and takes no keys, so nobody allows something while typing. */
 export function PermissionCard({
@@ -44,27 +42,44 @@ export function PermissionCard({
 }) {
   const state = useComputer(client);
   const [later, setLater] = useState<string[]>([]);
-  const [steady, setSteady] = useState<string | null>(null);
+  const [tried, setTried] = useState<string | null>(null);
+  const card = useRef<HTMLElement>(null);
   const { busy, error, run } = useRequest();
   useEffect(() => setLater([]), [again]);
   const asks = (state?.asks ?? []).filter((a) => !later.includes(a.id));
   const a = asks[0];
   const id = a?.id;
+  const steady = useSteady(id);
+  // Over everything there is, a view of an MCP server too, and there again
+  // for each question.
   useEffect(() => {
-    if (!id) return;
-    const t = setTimeout(() => setSteady(id), STEADY);
-    return () => clearTimeout(t);
+    const el = card.current;
+    if (!id || !el?.showPopover) return;
+    el.showPopover();
+    return () => {
+      if (el.matches(":popover-open")) el.hidePopover();
+    };
   }, [id]);
   if (!a) return null;
   const risk = askRisk(a);
   const project = projects.find((p) => p.id === a.project)?.name;
-  const off = busy || steady !== a.id;
-  const say = (answer: Answer) => void run(async () => void (await client.answerComputer(a.id, answer)));
+  const off = busy || !steady;
+  const say = (answer: Answer) => {
+    setTried(a.id);
+    void run(async () => void (await client.answerComputer(a.id, answer)));
+  };
   return (
     <section
+      ref={card}
+      popover="manual"
       role="alertdialog"
+      aria-live="polite"
       aria-label={askTitle(a)}
-      className="fixed bottom-4 right-4 z-[55] w-[min(380px,92vw)] rounded-[18px] border border-warning/40 bg-surface-2 p-4 shadow-[var(--shadow-float)]"
+      // A dialog below takes a press beside it as the end of it, and the
+      // cursor stays where it was.
+      onPointerDown={(e) => e.stopPropagation()}
+      onMouseDown={(e) => e.preventDefault()}
+      className="pointer-events-auto fixed bottom-4 left-auto right-4 top-auto z-[55] m-0 max-h-[92vh] w-[min(380px,92vw)] overflow-y-auto rounded-[18px] border border-warning/40 bg-surface-2 p-4 text-text-1 shadow-[var(--shadow-float)]"
     >
       <div className="flex items-start gap-3">
         <ShieldAlert className="mt-0.5 size-4 shrink-0 text-warning" />
@@ -91,7 +106,7 @@ export function PermissionCard({
           <X />
         </IconButton>
       </div>
-      {error && (
+      {error && tried === a.id && (
         <p role="alert" className="mt-2 text-[12px] text-danger">
           {error}
         </p>

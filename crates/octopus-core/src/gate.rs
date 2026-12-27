@@ -124,6 +124,15 @@ impl GateReport {
             && self.passed + self.waived == self.mandatory
             && (self.proving > 0 || self.passed == 0)
     }
+
+    /// Every check passes, and all of them did before the work too: it broke
+    /// nothing, and whether it is what was asked for nobody knows.
+    pub const fn only_guarded(&self) -> bool {
+        self.passed > 0
+            && self.proving == 0
+            && self.tampered == 0
+            && self.passed + self.waived == self.mandatory
+    }
 }
 
 /// What the baseline run (before any work) found for `c`, if it ran.

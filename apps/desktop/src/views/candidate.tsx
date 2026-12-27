@@ -45,7 +45,7 @@ export function CandidateDialog({
   const escalated = k?.verdict?.verdict === "escalate";
   const bad = act.error ?? fault;
   return (
-    <Dialog open onOpenChange={(o) => !o && onClose()}>
+    <Dialog open onOpenChange={(o) => !o && !act.busy && onClose()}>
       <DialogContent className="w-[min(960px,94vw)] gap-3">
         <div className="pr-8">
           <DialogTitle>{title || id}</DialogTitle>

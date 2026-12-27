@@ -465,7 +465,7 @@ export function PeopleDialog({
       action="Let them ask"
       leave="Done"
       onClose={onClose}
-      onAction={() => void change({ allow: who.trim() }).then(() => setWho(""))}
+      onAction={() => void change({ allow: who.trim() }).then((ok) => ok && setWho(""))}
     >
       {bot.who_can_ask.map((w) => (
         <div key={w} className="flex h-8 items-center text-text-1">
@@ -571,7 +571,7 @@ export function RoomsDialog({
   };
   const add = () => {
     const old = rooms?.find((r) => r.name === name);
-    void save({ name, members: [...(old?.members ?? []), me] }).then(() => setName(""));
+    void save({ name, members: [...(old?.members ?? []), me] }).then((ok) => ok && setName(""));
   };
   return (
     <Shell

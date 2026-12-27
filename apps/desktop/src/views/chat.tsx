@@ -53,6 +53,11 @@ export function ChatView({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  useEffect(() => {
+    if (!notice) return;
+    const t = setTimeout(() => setNotice(null), 8000);
+    return () => clearTimeout(t);
+  }, [notice]);
   const [sending, setSending] = useState<Handoff | null>(null);
   const [pendingAttach, setPendingAttach] = useState<string | null>(attach);
   const end = useRef<HTMLDivElement>(null);
@@ -264,7 +269,7 @@ export function ChatView({
         <footer className="border-t border-line p-4">
           {error && <div className="mb-2 text-[12px] text-danger">{error}</div>}
           {notice && (
-            <div className="mb-2 text-[12px] text-text-3" onAnimationEnd={() => setNotice(null)}>
+            <div role="status" className="mb-2 text-[12px] text-text-3">
               {notice}
             </div>
           )}
@@ -349,7 +354,7 @@ function SendDialog({
     }
   };
   return (
-    <Dialog open onOpenChange={(o) => !o && onClose(null)}>
+    <Dialog open onOpenChange={(o) => !o && !busy && onClose(null)}>
       <DialogContent>
         <DialogTitle>Run this as a task?</DialogTitle>
         <DialogDescription>
@@ -372,9 +377,13 @@ function SendDialog({
             In its own workspace
           </label>
         </div>
-        {error && <div className="text-[12px] text-danger">{error}</div>}
+        {error && (
+          <div role="alert" className="max-h-32 overflow-y-auto break-words text-[12px] text-danger">
+            {error}
+          </div>
+        )}
         <div className="flex justify-end gap-2">
-          <Button variant="ghost" onClick={() => onClose(null)}>
+          <Button variant="ghost" onClick={() => onClose(null)} disabled={busy}>
             Cancel
           </Button>
           <Button variant="primary" onClick={() => void go()} disabled={busy}>

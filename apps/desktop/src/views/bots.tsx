@@ -710,7 +710,7 @@ function ItemCard({
   first: boolean;
   scroll: boolean;
   busy: boolean;
-  onDo: (action: "reply" | "approve" | "send" | "cancel" | "remember" | "forget", text?: string) => Promise<void>;
+  onDo: (action: "reply" | "approve" | "send" | "cancel" | "remember" | "forget", text?: string) => Promise<unknown>;
   /** Saves the file `n` of its answer. */
   onFile: (n: number, name: string) => void;
 }) {
@@ -812,7 +812,7 @@ function ItemCard({
                 value={text}
                 onChange={(e) => setText(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter" && text.trim() && !busy) void onDo("reply", text.trim());
+                  if (e.key === "Enter" && !e.nativeEvent.isComposing && text.trim() && !busy) void onDo("reply", text.trim());
                 }}
                 placeholder="Answer it"
                 aria-label="Answer it"

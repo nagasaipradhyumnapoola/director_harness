@@ -1845,6 +1845,7 @@
  "current": "目前",
  "unreachable": "不可到達",
  "Restore": "還原",
+ "Restore {0}": "還原 {0}",
  "Unsaved work is kept in a recovery version first, and the result is a new version: no history is lost. Leave the field empty to restore the whole project, or name files and folders.": "未儲存的工作會先儲存在救援版本中，結果是一個新版本：不會遺失任何歷史記錄。留空則恢復整個專案，也可以寫出檔案和資料夾。",
  "e.g. src/app.ts, docs/": "例如 src/app.ts, docs/",
  "Paths to restore": "要還原的路徑",

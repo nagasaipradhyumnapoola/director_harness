@@ -1,9 +1,13 @@
-import { useId, useState } from "react";
+import { createContext, useContext, useId, useRef, useState } from "react";
 import { PixelGlyph } from "@/components/glyph";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
+
+/** What a dialog asked for can go on without it. It is away meanwhile, and
+ *  comes back as it was left, with the error, when that failed. */
+export const Errand = createContext<{ away: boolean; error: string | null }>({ away: false, error: null });
 
 /** A dialog that is a form: its fields, one action and Cancel. */
 export function Shell(p: {
@@ -16,26 +20,38 @@ export function Shell(p: {
   danger?: boolean;
   busy?: boolean;
   disabled?: boolean;
+  /** What would end it by mistake does not: a click beside it, as whenever
+   *  something was typed, and with "all" Escape as well. */
+  keep?: "beside" | "all" | false;
   onAction: () => void;
   onClose: () => void;
   children?: React.ReactNode;
 }) {
+  const typed = useRef(false);
+  const errand = useContext(Errand);
+  const error = p.error ?? errand.error;
   return (
-    <Dialog open onOpenChange={(o) => !o && !p.busy && p.onClose()}>
-      <DialogContent>
+    <Dialog open={!errand.away} onOpenChange={(o) => !o && !p.busy && p.onClose()}>
+      <DialogContent
+        onInteractOutside={(e) => (p.keep || typed.current) && e.preventDefault()}
+        onEscapeKeyDown={(e) => p.keep === "all" && e.preventDefault()}
+      >
         <DialogTitle>{p.title}</DialogTitle>
         <DialogDescription>{p.text}</DialogDescription>
         <form
           className="flex min-h-0 flex-col gap-3"
+          onInput={() => {
+            typed.current = true;
+          }}
           onSubmit={(e) => {
             e.preventDefault();
             if (!p.busy && !p.disabled) p.onAction();
           }}
         >
           <div className="-mx-1 flex min-h-0 flex-col gap-3 overflow-y-auto px-1 py-0.5">{p.children}</div>
-          {p.error && (
-            <div role="alert" className="whitespace-pre-wrap text-[12px] text-danger">
-              {p.error}
+          {error && (
+            <div role="alert" className="max-h-32 shrink-0 overflow-y-auto whitespace-pre-wrap break-words text-[12px] text-danger">
+              {error}
             </div>
           )}
           <div className="flex items-center justify-end gap-2">
@@ -152,20 +168,22 @@ export function Segments<T extends string>({
 }
 
 /** Runs one request of a dialog, keeping it open with the error when it
- *  fails. */
+ *  fails. `run` says whether it worked. */
 export function useRequest() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const run = async (f: () => Promise<void>) => {
+  const run = async (f: () => Promise<void>): Promise<boolean> => {
     setBusy(true);
     setError(null);
     try {
       await f();
+      return true;
     } catch (e) {
       setError((e as Error).message);
+      return false;
     } finally {
       setBusy(false);
     }
   };
-  return { busy, error, run };
+  return { busy, error, run, clear: () => setError(null) };
 }

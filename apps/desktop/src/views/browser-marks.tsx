@@ -144,7 +144,8 @@ export function Board({
   const undo = useCallback(() => setStrokes((s) => s.slice(0, -1)), []);
   useEffect(() => {
     const f = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
+      const writes = (e.target as HTMLElement | null)?.closest?.("input, textarea, [contenteditable=true]");
+      if (!writes && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
         e.preventDefault();
         undo();
       }

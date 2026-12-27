@@ -174,6 +174,7 @@ export function GoogleDialog({
       text="You sign in to an app of your own at Google, so nobody else comes between. Bots see nothing of it until you switch it on for one."
       action={waits ? "Use this address" : "Open the browser"}
       leave={waits ? "Stop" : "Cancel"}
+      keep={waits && "beside"}
       busy={busy}
       disabled={waits ? !answer.trim() : !id.trim()}
       error={error ?? (over && !worked ? (google?.why ?? null) : null)}

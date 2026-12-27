@@ -1845,6 +1845,7 @@
  "current": "şimdiki",
  "unreachable": "ulaşılamaz",
  "Restore": "Geri yükle",
+ "Restore {0}": "{0} geri yüklensin",
  "Unsaved work is kept in a recovery version first, and the result is a new version: no history is lost. Leave the field empty to restore the whole project, or name files and folders.": "Kaydedilmemiş iş önce bir kurtarma sürümünde tutulur ve sonuç yeni bir sürümdür: geçmişten hiçbir şey kaybolmaz. Tüm projeyi geri yüklemek için alanı boş bırak ya da dosya ve klasör adı yaz.",
  "e.g. src/app.ts, docs/": "örn. src/app.ts, docs/",
  "Paths to restore": "Geri yüklenecek yollar",

@@ -1845,6 +1845,7 @@
  "current": "aktuell",
  "unreachable": "nicht erreichbar",
  "Restore": "Wiederherstellen",
+ "Restore {0}": "{0} wiederherstellen",
  "Unsaved work is kept in a recovery version first, and the result is a new version: no history is lost. Leave the field empty to restore the whole project, or name files and folders.": "Nicht gespeicherte Arbeit kommt zuerst in eine Rettungsversion, und das Ergebnis ist eine neue Version: kein Verlauf geht verloren. Lass das Feld leer, um das ganze Projekt wiederherzustellen, oder nenne Dateien und Ordner.",
  "e.g. src/app.ts, docs/": "z. B. src/app.ts, docs/",
  "Paths to restore": "Wiederherzustellende Pfade",

@@ -93,7 +93,7 @@ export function FilesView({
   const waiting = useSyncExternalStore(onUnsaved, unsaved);
   const picker = useRef<HTMLInputElement>(null);
   const searchedFor = useRef("");
-  const { busy, error: failed, run } = useRequest();
+  const { busy, error: failed, run, clear } = useRequest();
   // What is asked for now: an answer for another folder comes too late.
   const at = useRef("");
   at.current = `${host}:${dir}`;
@@ -371,7 +371,7 @@ export function FilesView({
                       aria-label={`Delete ${e.name}`}
                       title="Delete"
                       disabled={busy}
-                      onClick={() => setRemoving(e)}
+                      onClick={() => (clear(), setRemoving(e))}
                       className="rounded-full p-1.5 text-text-3 outline-none hover:bg-surface-3 hover:text-danger focus-visible:ring-2 focus-visible:ring-info/60"
                     >
                       <Trash2 className="size-3.5" />

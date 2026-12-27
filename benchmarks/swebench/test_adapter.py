@@ -106,7 +106,7 @@ def test_env_names_forward_only_the_backend_key(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setenv("OPENAI_API_KEY", "sk-other")
     monkeypatch.setenv("OCTOPUS_ANTHROPIC_BASE_URL", "http://x")
     names = ri.env_names(["EXTRA"], "anthropic/claude-sonnet-4-5")
-    assert names == ["ANTHROPIC_API_KEY", "OCTOPUS_ANTHROPIC_BASE_URL", "EXTRA"]
+    assert names == ["ANTHROPIC_API_KEY", "EXTRA", "OCTOPUS_ANTHROPIC_BASE_URL"]
     assert ri.env_names([], None) == []
 
 

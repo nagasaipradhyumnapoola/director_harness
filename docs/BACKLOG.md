@@ -20,6 +20,7 @@ Sources: the Orca parity matrix (`docs/ORCA_PARITY_MATRIX.md`, generated from it
 | ID | What | Why it waits |
 |---|---|---|
 | T-01 | Replace `chrono` | Unmaintained (RUSTSEC-2026-0543), not vulnerable; ignored in `deny.toml` with this reason. Its RFC 3339 timestamps are in stored records and the API, so the replacement must read what is already stored. |
+| T-02 | Only zbus 6.9 or later in the desktop app | RUSTSEC-2026-0724: on Linux another program of the same user can cut the app off from D-Bus, which ends its notifications and keeping awake until it starts again. zbus 5 has no fix, and keepawake 0.6 and tauri-plugin-notification 2 ask for it; ignored in `deny.toml` with this reason. When both have moved on, update them and remove the line. |
 
 ## Built, never run against the real thing
 

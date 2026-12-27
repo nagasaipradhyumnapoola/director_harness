@@ -14,7 +14,7 @@ export function DropdownMenuContent({ className, ...p }: React.ComponentProps<ty
         sideOffset={6}
         collisionPadding={8}
         className={cn(
-          "z-50 min-w-48 rounded-[12px] border border-line-strong bg-surface-2 p-1 shadow-[var(--shadow-float)] outline-none",
+          "z-50 max-h-[var(--radix-dropdown-menu-content-available-height)] min-w-48 max-w-[min(22rem,calc(100vw-16px))] overflow-y-auto rounded-[12px] border border-line-strong bg-surface-2 p-1 shadow-[var(--shadow-float)] outline-none",
           className,
         )}
         {...p}

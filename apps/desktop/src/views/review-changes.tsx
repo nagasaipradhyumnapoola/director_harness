@@ -12,7 +12,7 @@ import { DiffLines, Said } from "@/views/diff-lines";
 import { type Part, type Repo, useTarget } from "@/views/review";
 
 type Picked = { path: string; staged: boolean };
-type Run = (action: Parameters<Client["gitDo"]>[2], where: Part[], o?: Parameters<Client["gitDo"]>[3]) => Promise<void>;
+type Run = (action: Parameters<Client["gitDo"]>[2], where: Part[], o?: Parameters<Client["gitDo"]>[3]) => Promise<unknown>;
 
 const isStaged = (c: GitChange) => !!c.staged;
 

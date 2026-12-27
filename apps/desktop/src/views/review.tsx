@@ -135,7 +135,7 @@ export function ReviewView({
               <ArrowDown /> Pull
             </Button>
             {apart[0] && !pushes.length ? (
-              <Button variant="danger" disabled={act.busy} onClick={() => setForcing(apart[0]?.repo.project ?? null)}>
+              <Button variant="danger" disabled={act.busy} onClick={() => (act.clear(), setForcing(apart[0]?.repo.project ?? null))}>
                 <ArrowUp /> Replace remote
               </Button>
             ) : (
@@ -219,7 +219,7 @@ export function ReviewView({
           danger
           busy={act.busy}
           error={act.error}
-          onAction={() => void run("force-push", [forced]).then(() => setForcing(null))}
+          onAction={() => void run("force-push", [forced]).then((ok) => ok && setForcing(null))}
           onClose={() => setForcing(null)}
         />
       )}

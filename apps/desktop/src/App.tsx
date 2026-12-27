@@ -334,6 +334,13 @@ function Workbench({ conn }: { conn: Connection }) {
     void refresh();
     void client.inbox().then(setInbox, () => {});
     return client.stream(null, {
+      // What was settled while the server was away is not said again.
+      open: (up) => {
+        if (!up) return;
+        webChanged();
+        computerChanged();
+        sshChanged();
+      },
       status: setIsland,
       inbox: setInbox,
       browser: webChanged,
@@ -656,6 +663,11 @@ function Workbench({ conn }: { conn: Connection }) {
 
   const asks = useRef<(a: Ask) => void>(() => {});
   asks.current = (a) => {
+    const named = a.named && projects?.find((p) => p.name === a.named)?.id;
+    if (named) {
+      choose(named);
+      go("agents");
+    }
     if (a.project) choose(a.project);
     if (a.tile) focus(a.tile);
     if (a.file) besideAgents(a.file);
@@ -768,7 +780,9 @@ function Workbench({ conn }: { conn: Connection }) {
         e.preventDefault();
         return e.repeat ? undefined : pressed();
       }
-      if (document.querySelector('[role="dialog"]')) return;
+      // Not the find field of an editor, which stays in the page, but a dialog
+      // that is open, or what an MCP server shows over everything.
+      if (document.querySelector('[role="dialog"][data-state="open"], [data-over-all]')) return;
       e.preventDefault();
       const now = latest.current;
       switch (k.do) {
@@ -996,7 +1010,6 @@ function Workbench({ conn }: { conn: Connection }) {
             />
           )}
         </div>
-        {error && <div className="px-4 pb-2 text-[11px] text-danger">{error}</div>}
         <div className="border-t border-line p-2">
           <UpdateRow />
           <ComputerMenu page={page} onPage={setPage} onDialog={setDialog} onSettings={() => openSettings()} />
@@ -1004,6 +1017,14 @@ function Workbench({ conn }: { conn: Connection }) {
       </nav>
 
       <main className="flex min-w-0 flex-1 flex-col">
+        {error && (
+          <div role="alert" className="flex shrink-0 items-center gap-3 border-b border-line px-4 py-2 text-[12px] text-danger">
+            <span className="max-h-24 min-w-0 flex-1 overflow-y-auto whitespace-pre-wrap break-words">{error}</span>
+            <Button size="sm" variant="ghost" onClick={() => setError(null)}>
+              Dismiss
+            </Button>
+          </div>
+        )}
         {project && (
           <div className={cn("flex min-h-0 flex-1 flex-col", !shown && "hidden")}>
             <div className="flex h-12 shrink-0 items-center gap-1 border-b border-line px-3">
@@ -1430,11 +1451,18 @@ function ProjectMark({ island, name }: { island: Island | null; name: string }) 
 function AddProject({ client, onDone }: { client: Client; onDone: (p: Project | null) => void }) {
   const [repo, setRepo] = useState("");
   const [error, setError] = useState<string | null>(null);
-  const add = () =>
+  const busy = useRef(false);
+  const add = () => {
+    if (busy.current || !repo.trim()) return;
+    busy.current = true;
     client
       .addProject(repo.trim())
       .then(onDone)
-      .catch((e: Error) => setError(e.message));
+      .catch((e: Error) => setError(e.message))
+      .finally(() => {
+        busy.current = false;
+      });
+  };
   return (
     <div className="mt-1 px-1">
       <Input
@@ -1442,7 +1470,7 @@ function AddProject({ client, onDone }: { client: Client; onDone: (p: Project | 
         value={repo}
         onChange={(e) => setRepo(e.target.value)}
         onKeyDown={(e) => {
-          if (e.key === "Enter") void add();
+          if (e.key === "Enter" && !e.nativeEvent.isComposing) add();
           if (e.key === "Escape") onDone(null);
         }}
         onBlur={() => !repo.trim() && onDone(null)}
@@ -1450,7 +1478,11 @@ function AddProject({ client, onDone }: { client: Client; onDone: (p: Project | 
         aria-label="Folder of the project"
         className="font-mono text-[12px]"
       />
-      {error && <div className="mt-1 text-[11px] text-danger">{error}</div>}
+      {error && (
+        <div role="alert" className="mt-1 break-words text-[11px] text-danger">
+          {error}
+        </div>
+      )}
     </div>
   );
 }

@@ -20,6 +20,8 @@ export function ResourcesDialog({ client, onClose }: { client: Client; onClose: 
   const [all, setAll] = useState<TerminalInfo[] | null>(null);
   const [load, setLoad] = useState<Load | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // What the user asked for and did not get, which the next look leaves.
+  const [failed, setFailed] = useState<string | null>(null);
   const [after, setAfter] = useState<number | null | undefined>(undefined);
   useEffect(() => {
     void client.sleepAfter().then(
@@ -49,10 +51,13 @@ export function ResourcesDialog({ client, onClose }: { client: Client; onClose: 
     <Shell
       title="Resources"
       text="What the programs in each terminal use, with all they started. Processor use is of the whole computer it runs on."
-      error={error}
+      error={failed ?? error}
       action="Look again"
       leave="Close"
-      onAction={() => void look()}
+      onAction={() => {
+        setFailed(null);
+        void look();
+      }}
       onClose={onClose}
     >
       {!all ? (
@@ -97,7 +102,7 @@ export function ResourcesDialog({ client, onClose }: { client: Client; onClose: 
                         void client
                           .closeTerminal(t.owner, t.id)
                           .then(look)
-                          .catch((e: Error) => setError(e.message))
+                          .catch((e: Error) => setFailed(e.message))
                       }
                       className="rounded-full p-1 text-text-3 hover:bg-surface-3 hover:text-danger"
                     >
@@ -127,7 +132,7 @@ export function ResourcesDialog({ client, onClose }: { client: Client; onClose: 
               setAfter(m);
               void client.setSleepAfter(m).catch((x: Error) => {
                 setAfter(after);
-                setError(x.message);
+                setFailed(x.message);
               });
             }}
             className="h-8 rounded-full border border-line bg-surface-2 px-3 text-[12px] text-text-2 outline-none focus-visible:ring-2 focus-visible:ring-info/60"

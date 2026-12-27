@@ -100,7 +100,10 @@ export function useWindows(): Windows {
 }
 
 /** What one window wants of another. */
-export type Ask = { project?: string; tile?: string; file?: string; settings?: string | null };
+export type Ask = {
+  /** A project by its name, which is all the island knows. */
+  named?: string;
+  project?: string; tile?: string; file?: string; settings?: string | null };
 
 /** Brings a window to the front, to show something. */
 export function askWindow(to: string, ask: Ask) {

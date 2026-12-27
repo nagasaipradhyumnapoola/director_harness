@@ -145,7 +145,8 @@ function Clock({ since }: { since: number }) {
   }, []);
   const s = Math.floor((Date.now() - since) / 1000);
   return (
-    <span className="mr-1 font-mono text-[12px] text-text-3">
+    // Not read out each second.
+    <span aria-hidden className="mr-1 font-mono text-[12px] text-text-3">
       {Math.floor(s / 60)}:{String(s % 60).padStart(2, "0")}
     </span>
   );

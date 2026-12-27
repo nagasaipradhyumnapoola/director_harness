@@ -1845,6 +1845,7 @@
  "current": "現在",
  "unreachable": "到達不可",
  "Restore": "復元",
+ "Restore {0}": "{0} を復元",
  "Unsaved work is kept in a recovery version first, and the result is a new version: no history is lost. Leave the field empty to restore the whole project, or name files and folders.": "未保存の作業は先に救出用のバージョンに残り、結果は新しいバージョンになります: 履歴は何も失われません。空欄ならプロジェクト全体を復元し、ファイルやフォルダーを書けばそれだけを復元します。",
  "e.g. src/app.ts, docs/": "例: src/app.ts, docs/",
  "Paths to restore": "復元するパス",

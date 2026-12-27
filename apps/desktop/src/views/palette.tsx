@@ -1,6 +1,6 @@
 import { Command } from "cmdk";
 import { File as FileIcon, Search } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { PixelGlyph } from "@/components/glyph";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import type { Client } from "@/lib/api";
@@ -56,7 +56,12 @@ export function Palette({
   }, [client, project, asked, search]);
 
   const groups = files ? [] : [...new Set(jumps.map((j) => j.group))];
+  // Another query answers later, and Enter must not open what fits no more.
+  const words = asked.toLowerCase().split(/\s+/);
+  const paths = found.q === asked ? found.paths : found.paths.filter((p) => words.every((w) => p.toLowerCase().includes(w)));
+  const went = useRef(false);
   const pick = (f: () => void) => {
+    went.current = true;
     onClose();
     f();
   };
@@ -66,7 +71,11 @@ export function Palette({
     "[&_[cmdk-group-heading]]:px-2.5 [&_[cmdk-group-heading]]:pb-1 [&_[cmdk-group-heading]]:pt-2 [&_[cmdk-group-heading]]:text-[11px] [&_[cmdk-group-heading]]:text-text-3";
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="top-[14vh] w-[min(600px,92vw)] translate-y-0 gap-0 overflow-hidden p-0 [&>button:last-child]:hidden">
+      <DialogContent
+        // The keys go where the user went, not back to where they were.
+        onCloseAutoFocus={(e) => went.current && e.preventDefault()}
+        className="top-[14vh] w-[min(600px,92vw)] translate-y-0 gap-0 overflow-hidden p-0 [&>button:last-child]:hidden"
+      >
         <DialogTitle className="sr-only">Search</DialogTitle>
         <DialogDescription className="sr-only">Type to find an agent, a view, a project or a file.</DialogDescription>
         <Command loop label="Search" className="flex min-h-0 flex-col">
@@ -105,9 +114,9 @@ export function Palette({
                   ))}
               </Command.Group>
             ))}
-            {search && found.paths.length > 0 && (
+            {search && paths.length > 0 && (
               <Command.Group heading="Files" className={head}>
-                {found.paths.map((p) => (
+                {paths.map((p) => (
                   <Command.Item
                     key={p}
                     // The server found them; they are not to be sifted again.

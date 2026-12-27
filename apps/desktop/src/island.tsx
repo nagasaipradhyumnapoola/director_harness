@@ -2,8 +2,7 @@ import { ArrowUpRight } from "lucide-react";
 import { StrictMode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { LiveDot, PixelGlyph } from "@/components/glyph";
-import { Client, type Island, connect } from "@/lib/api";
-import { tell } from "@/lib/app";
+import { Client, type Island, type IslandItem, connect } from "@/lib/api";
 import {
   ISLAND_MODE_KEY,
   type IslandMode,
@@ -17,10 +16,15 @@ import {
   toneColor,
 } from "@/lib/format";
 import { cn } from "@/lib/utils";
+import { MAIN, askWindow } from "@/lib/windows";
+import { tell } from "@/lib/app";
 import "./styles.css";
 
 // The status island (ADR-009): its own always-on-top window, a black
 // capsule pinned to the top centre of the screen like a notch.
+
+/** The main window, with what was clicked. */
+const show = (i: IslandItem | null) => askWindow(MAIN, i ? { named: i.project } : {});
 
 function IslandApp() {
   const [snap, setSnap] = useState<Island | null>(null);
@@ -123,7 +127,7 @@ function IslandApp() {
               <div className="mt-2 flex gap-2">
                 <button
                   className="h-7 rounded-full bg-text-1 px-3 text-[12px] font-medium text-bg hover:bg-white"
-                  onClick={() => void tell("show_main")}
+                  onClick={() => show(snap.top)}
                 >
                   {shape === "needs" ? "Review" : "Open"}
                 </button>
@@ -137,7 +141,7 @@ function IslandApp() {
                   return (
                     <button
                       key={`${i.project}/${i.task_id}`}
-                      onClick={() => void tell("show_main")}
+                      onClick={() => show(i)}
                       className="flex w-full items-center gap-2.5 rounded-[8px] px-1.5 py-1.5 text-left hover:bg-surface-3"
                     >
                       <PixelGlyph tone={t} size={11} />

@@ -733,6 +733,18 @@ function Composer({
   const token = at ? `${at.what}:${at.word}` : null;
   const offers = ideas.length > 0 && hushed !== token;
   const chosen = Math.min(idea, ideas.length - 1);
+  const list = useRef<HTMLUListElement>(null);
+  const [room, setRoom] = useState(224);
+  // A low tile cuts off what is higher than it.
+  useLayoutEffect(() => {
+    const over = list.current?.parentElement;
+    const tile = over?.closest("section");
+    if (!offers || !over || !tile) return;
+    setRoom(Math.max(64, Math.min(224, over.getBoundingClientRect().top - tile.getBoundingClientRect().top - 8)));
+  }, [offers, text]);
+  useEffect(() => {
+    if (offers) document.getElementById(`idea-${now.id}-${chosen}`)?.scrollIntoView({ block: "nearest" });
+  }, [offers, chosen, now.id]);
   useEffect(() => setIdea(0), [token]);
 
   const take = (i: Idea) => {
@@ -825,10 +837,12 @@ function Composer({
     >
       {offers && (
         <ul
+          ref={list}
           id={`ideas-${now.id}`}
           role="listbox"
           aria-label={at?.what === "file" ? "Files" : "Commands"}
-          className="absolute inset-x-0 bottom-full z-20 mb-1 max-h-56 overflow-y-auto rounded-[12px] border border-line-strong bg-surface-2 p-1 shadow-[var(--shadow-float)]"
+          className="absolute inset-x-0 bottom-full z-20 mb-1 overflow-y-auto rounded-[12px] border border-line-strong bg-surface-2 p-1 shadow-[var(--shadow-float)]"
+          style={{ maxHeight: room }}
         >
           {ideas.map((i, n) => (
             <li
@@ -836,7 +850,6 @@ function Composer({
               id={`idea-${now.id}-${n}`}
               role="option"
               aria-selected={n === chosen}
-              ref={n === chosen ? (el) => el?.scrollIntoView({ block: "nearest" }) : undefined}
               onPointerDown={(e) => {
                 e.preventDefault();
                 take(i);
