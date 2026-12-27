@@ -53,7 +53,7 @@ it("reads and writes each setting where the app keeps it", () => {
     expect(e.get(), e.name).toBe(e.usual);
     expect(e.fits(e.usual), e.name).toBe(true);
     expect(e.fits(null) || e.fits({}), e.name).toBe(false);
-    const other = [true, false, "off", "none", "stay", "terminal", "tab", "screen", "never", "all", "ctrl", "de", 14, "Ctrl Y"].find(
+    const other = [true, false, "off", "none", "stay", "terminal", "narrow", "high", "18", "tab", "screen", "never", "all", "ctrl", "de", 14, "Ctrl Y"].find(
       (v) => e.fits(v) && v !== e.usual,
     )!;
     e.set(other);

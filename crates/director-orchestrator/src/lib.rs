@@ -20,12 +20,14 @@ pub mod integrate;
 pub mod remote;
 pub mod settings;
 pub mod supervisor;
+pub mod who;
 pub mod worker;
 
 pub use board::{Board, Event, Item, Message, NewItem, Status};
 pub use settings::Settings;
 pub use supervisor::{Report, Supervisor};
-pub use worker::{Executor, Job, NativeExecutor, Outcome};
+pub use who::{Hands, OneModel, Who};
+pub use worker::{AnyExecutor, Executor, Job, NativeExecutor, Outcome};
 
 /// Errors of the orchestration layer.
 #[derive(Debug, thiserror::Error)]

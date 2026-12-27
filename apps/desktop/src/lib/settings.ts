@@ -158,6 +158,12 @@ export const SECTIONS: Section[] = [
         words: "enter return ctrl shift newline keyboard composer",
       },
       {
+        id: "chats",
+        name: "How chats look",
+        about: "The text of every chat, and how wide its lines are.",
+        words: "font size letters width contrast typeface terminal readable",
+      },
+      {
         id: "apps",
         name: "Other apps and phones",
         about: "What agents may use on this computer, by project.",

@@ -1063,3 +1063,16 @@ Format: context → decision → consequences. Status `accepted` unless noted. D
   - **iMessage is read from the database of Messages, without the right to write,** with the `sqlite3` of the Mac. Words and addresses are given to `osascript` beside the script, never in it. It listens only to those who are named, since it would otherwise hear everybody who writes to the user.
   - **A schedule that did not run is made up for once,** with the time it was due and what came with it.
 - **Consequences:** Tested with stand-ins for every service, and iMessage with stand-ins for the two programs of the Mac; no message was sent through a real one. A message that arrives within the same second on Lark is told apart by its milliseconds.
+
+## ADR-099 An agent CLI can be a worker of the Orchestrator
+
+- **Date:** 2026-12-27. **Context:** workers were models that Director drives itself. Orca's orchestration gives work to any agent CLI, and people pay for Claude Code and Codex by plan.
+- **Decision:**
+  - **A worker is a name:** `provider/model`, or `agent/codex:model@effort`. The same line is used in the settings, on the command line and by the Orchestrator, and it is kept with each attempt.
+  - **The work is the same for both.** Copy, checks, evidence, merge and conflict detection do not know who worked. So an agent that says it is done is believed as little as a model.
+  - **The user decides who may work.** The Orchestrator chooses only among the usual worker and those the user listed. When one is taken off the list, items planned for it go to the usual worker. Only an item the user planned may name anybody.
+  - **A worker cannot name another.** What it delegates goes to the usual worker.
+  - **An agent has no line to the board.** It is not given Director's message tools, and is told to end with a question when it cannot go on.
+  - **Agents work on this computer only.** On the user's other machines a worker has no key and no login, and a model reaches it through this computer; an agent would need its own login there.
+  - **Agents that already run in a terminal are not used as workers.** They work in a folder of the user's with a conversation of their own, and two pieces of work there would collide.
+- **Consequences:** Limits on model calls do not hold for an agent, which is bound by minutes only. Its cost is known only where the agent tells it.

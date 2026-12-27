@@ -264,3 +264,88 @@ async fn orchestrate_from_the_command_line() {
     env.ok(&["disable"]).await;
     assert_eq!(env.status().await["settings"]["enabled"], false);
 }
+
+/// A stand-in `codex`: notes what it was told and does the work.
+fn codex(bin: &std::path::Path) {
+    std::fs::create_dir_all(bin).expect("bin");
+    let says = r#"{"type":"item.completed","item":{"id":"i","type":"agent_message","text":"notes.txt says NOTES."}}"#;
+    if cfg!(windows) {
+        let t = format!(
+            "@echo off\r\necho %*>\"%~dp0args.txt\"\r\nmore >\"%~dp0prompt.txt\"\r\n\
+             echo NOTES>notes.txt\r\necho {says}\r\n"
+        );
+        std::fs::write(bin.join("codex.cmd"), t).expect("write");
+    } else {
+        let p = bin.join("codex");
+        let t = format!(
+            "#!/bin/sh\nd=$(dirname \"$0\")\necho \"$*\" >\"$d/args.txt\"\ncat >\"$d/prompt.txt\"\n\
+             echo NOTES >notes.txt\necho '{says}'\n"
+        );
+        std::fs::write(&p, t).expect("write");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        }
+    }
+}
+
+/// An agent CLI does a piece of work in a copy, and Director checks and
+/// brings it in as any other's (ADR-099).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_cli_is_a_worker() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let repo = tmp.path().join("app");
+    std::fs::create_dir_all(&repo).expect("repo");
+    std::fs::write(repo.join("notes.txt"), "draft\n").expect("write");
+    let env = Env {
+        home: tmp.path().join("home"),
+        repo: repo.clone(),
+    };
+    let bin = tmp.path().join("bin");
+    codex(&bin);
+    let check = contains("NOTES", "notes.txt");
+    for bad in ["agent/nobody", "codex", "agent/codex:-c"] {
+        let (ok, _, err) = env.director(&["set", "--worker", bad]).await;
+        assert!(!ok, "{bad}: {err}");
+    }
+    let (ok, _, err) = env.director(&["set", "--model", "agent/codex"]).await;
+    assert!(!ok && err.contains("a model must plan"), "{err}");
+    let who = "agent/codex:gpt-5@high";
+    env.ok(&["enable", "--worker", who, "--allow-check", &check])
+        .await;
+    let objective = "Make notes.txt say NOTES";
+    let plan = ["plan", "--title", "notes", "--objective", objective];
+    env.ok(&[&plan[..], &["--check", &check]].concat()).await;
+
+    let mut path = vec![bin.clone()];
+    path.extend(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    ));
+    let mut run = env.command(&["run", "--json"]);
+    run.env("PATH", std::env::join_paths(path).expect("path"));
+    for (k, d) in [("CODEX_HOME", "codex"), ("CLAUDE_CONFIG_DIR", "claude")] {
+        run.env(k, tmp.path().join(d));
+    }
+    let out = tokio::time::timeout(Duration::from_secs(180), run.output())
+        .await
+        .expect("it ends")
+        .expect("run");
+    let st = env.status().await;
+    assert!(out.status.success(), "{out:?}\n{st:#}");
+    assert_eq!(st["items"][0]["status"], "integrated", "{st:#}");
+    assert_eq!(st["workers"][0]["who"], who, "{st:#}");
+    let text = std::fs::read_to_string(repo.join("notes.txt")).expect("read");
+    assert_eq!(text.trim_end(), "NOTES");
+    // It was told the model, the effort and the work, and where it is.
+    let read = |f: &str| std::fs::read_to_string(bin.join(f)).unwrap_or_default();
+    let (args, prompt) = (read("args.txt"), read("prompt.txt"));
+    assert!(args.contains("gpt-5"), "{args}");
+    assert!(args.contains("model_reasoning_effort"), "{args}");
+    let told = format!("{args}{prompt}");
+    assert!(told.contains(objective), "{told}");
+    assert!(
+        !told.contains("send_message"),
+        "it has no such tool: {told}"
+    );
+}

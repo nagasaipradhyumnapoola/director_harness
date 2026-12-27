@@ -293,7 +293,7 @@ async fn orchestrate(
         return Err(ApiError::bad("choose the Orchestrator's model first"));
     }
     if st.worker_model().is_none() {
-        return Err(ApiError::bad("choose the workers' model first"));
+        return Err(ApiError::bad("choose who does the work first"));
     }
     if orchestrating(&s, &id).is_some() {
         return Err(ApiError(
@@ -330,8 +330,11 @@ async fn orchestrate(
 #[derive(Deserialize)]
 struct Change {
     model: Option<String>,
-    /// Empty: the Orchestrator's own.
+    /// Who works, a model or `agent/<agent>:<model>@<effort>`. Empty: the
+    /// Orchestrator's own model.
     worker_model: Option<String>,
+    /// Who else the Orchestrator may choose.
+    other_workers: Option<Vec<String>>,
     max_workers: Option<u32>,
     require_approval: Option<bool>,
     /// Commands that must pass on the merged result before work arrives.
@@ -346,10 +349,11 @@ async fn settings(
     Json(c): Json<Change>,
 ) -> ApiResult {
     let p = project(&s, &id)?;
-    for t in [&c.model, &c.worker_model].into_iter().flatten() {
-        if !t.is_empty() && !is_model(t) {
-            return Err(ApiError::bad("a model is given as preset/model"));
-        }
+    if c.model
+        .as_ref()
+        .is_some_and(|m| !m.is_empty() && !is_model(m))
+    {
+        return Err(ApiError::bad("a model is given as preset/model"));
     }
     let board = board_of(&p, true)
         .await?
@@ -361,6 +365,9 @@ async fn settings(
     }
     if let Some(m) = c.worker_model {
         st.worker_model = some(m);
+    }
+    if let Some(v) = c.other_workers {
+        st.other_workers = commands(v);
     }
     st.max_workers = c.max_workers.unwrap_or(st.max_workers);
     st.require_approval = c.require_approval.unwrap_or(st.require_approval);

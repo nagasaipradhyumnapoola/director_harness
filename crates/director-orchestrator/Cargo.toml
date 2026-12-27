@@ -9,6 +9,7 @@ repository.workspace = true
 
 [dependencies]
 chrono = "0.4.45"
+director-agents = { version = "0.1.0", path = "../director-agents" }
 director-contracts = { version = "0.1.0", path = "../director-contracts" }
 director-core = { version = "0.1.0", path = "../director-core" }
 director-providers = { version = "0.1.0", path = "../director-providers", default-features = false }

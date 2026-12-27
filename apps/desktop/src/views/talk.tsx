@@ -48,6 +48,7 @@ import {
   ownCommands,
   pictureOf,
   planMode,
+  readingLook,
   onSendKeys,
   sendKeys,
   rowsOf,
@@ -56,12 +57,16 @@ import {
   summed,
   typing,
   within,
+  workMode,
 } from "@/lib/chat";
+import { CHAT_CONTRAST, CHAT_LETTERS, CHAT_SIZE, CHAT_WIDTH, type Choice } from "@/lib/choice";
 import { cn } from "@/lib/utils";
 import { MicButton } from "@/views/dictation";
 import { AtLimit } from "@/views/accounts";
 import { LimitCard } from "@/views/limits";
 import { AskCard, Changed, Folder } from "@/views/talk-ask";
+
+const useChoice = <T extends string>(c: Choice<T>) => useSyncExternalStore(c.on, c.now);
 
 /** How many rows are drawn before the user asks for earlier ones. */
 const DRAWN = 150;
@@ -109,6 +114,7 @@ export default function Talk({
   const [short, setShort] = useState(false);
   const list = useRef<HTMLDivElement>(null);
   const inner = useRef<HTMLDivElement>(null);
+  const look = readingLook(useChoice(CHAT_SIZE), useChoice(CHAT_WIDTH), useChoice(CHAT_LETTERS), useChoice(CHAT_CONTRAST));
   const stay = useRef(true);
   const was = useRef({ top: 0, size: "" });
   const tell = useRef(onNow);
@@ -173,7 +179,7 @@ export default function Talk({
   const busy = isBusy(now);
   return (
     <Folder value={now.folder}>
-    <div data-short={short || undefined} className="group/talk flex h-full flex-col text-[13px]">
+    <div data-short={short || undefined} style={look} className="chat-look group/talk flex h-full flex-col">
       <div className="relative min-h-0 flex-1">
         <div
           ref={list}
@@ -193,7 +199,7 @@ export default function Talk({
           }}
           className="h-full overflow-y-auto overflow-x-hidden px-3 outline-none"
         >
-          <div ref={inner} role="log" aria-label={`Conversation with ${now.name}`} className="mx-auto flex max-w-[820px] flex-col gap-2 py-3">
+          <div ref={inner} role="log" aria-label={`Conversation with ${now.name}`} className="mx-auto flex max-w-[var(--chat-width)] flex-col gap-2 py-3">
             {rows.length > drawn && (
               <Button size="sm" variant="ghost" className="self-center" onClick={() => setDrawn(drawn + DRAWN)}>
                 Show earlier
@@ -260,7 +266,7 @@ export default function Talk({
           </Button>
         )}
       </div>
-      <div className="mx-auto w-full max-w-[844px] shrink-0 px-2 pb-2">
+      <div className="mx-auto w-full max-w-[calc(var(--chat-width)+24px)] shrink-0 px-2 pb-2">
         {!up && (
           <div role="status" className="px-1.5 pb-1.5 text-[12px] text-warning">
             Lost Director. Trying again.
@@ -757,7 +763,7 @@ function Composer({
     setPicked([]);
     let sent = false;
     try {
-      const command = /^\/(fork|plan|usage)(?:\s+([\s\S]*))?$/.exec(said);
+      const command = /^\/(fork|plan|default|usage)(?:\s+([\s\S]*))?$/.exec(said);
       const mine = command && own.some((o) => o.name === command[1]) ? command[1] : null;
       const rest = command?.[2]?.trim() ?? "";
       const images = was.pictures;
@@ -768,9 +774,9 @@ function Composer({
         onLeft((await client.usage(1)).limits);
         sent = true;
       } else {
-        const plan = mine === "plan" ? planMode(now.settings) : null;
-        const words = plan ? rest : said;
-        const set = !plan || (await act({ act: "set", setting: plan.setting.id, value: plan.value }));
+        const mode = mine === "plan" ? planMode(now.settings) : mine === "default" ? workMode(now.settings) : null;
+        const words = mode ? rest : said;
+        const set = !mode || (await act({ act: "set", setting: mode.setting.id, value: mode.value }));
         sent =
           set &&
           ((!words && !images.length) ||

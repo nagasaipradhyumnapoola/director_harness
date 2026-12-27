@@ -1,4 +1,4 @@
-import { Check, CornerDownLeft, CornerDownRight, Pause, Play, Power, Settings2, X } from "lucide-react";
+import { Check, CornerDownLeft, CornerDownRight, Pause, Play, Plus, Power, Settings2, X } from "lucide-react";
 import { useCallback, useState } from "react";
 import { Field, Lines, Shell, linesOf, useRequest } from "@/components/form";
 import { LiveDot, PixelGlyph } from "@/components/glyph";
@@ -6,10 +6,12 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { DropdownMenuItem } from "@/components/ui/menu";
 import { IconButton } from "@/components/ui/tip";
-import { WhoField, remember, useKnown } from "@/components/who";
-import type { BoardEvent, OrchestratorBoard, WorkItem, WorkerRow } from "@/lib/api";
+import { HowFields } from "@/components/how";
+import { type Known, WhoField, remember, useKnown } from "@/components/who";
+import type { BoardEvent, Client, Launcher, OrchestratorBoard, WorkItem, WorkerRow } from "@/lib/api";
 import { type Tone, ago, endOf, togglePlace, workLook, workTree } from "@/lib/format";
 import { same, usePoll } from "@/lib/hooks";
+import { workerLine, workerName, workerOf } from "@/lib/how";
 import { type Frame, TileFrame, useFault, useGrid } from "@/views/tile";
 
 /** The Orchestrator (spec §45, §50), one of the agents on the grid: it plans
@@ -23,6 +25,7 @@ export function OrchestratorTile({ frame }: { frame: Frame }) {
   const [text, setText] = useState("");
   const [setting, setSetting] = useState(false);
   const act = useRequest();
+  const { agents } = useKnown(client);
   const fault = useFault("orchestrator");
 
   const load = useCallback(async () => {
@@ -133,6 +136,7 @@ export function OrchestratorTile({ frame }: { frame: Frame }) {
                   item={item}
                   depth={depth}
                   workers={b.workers.filter((w) => w.item === item.id)}
+                  agents={agents}
                   busy={act.busy}
                   onApprove={() => void does(() => client.workItem(project.id, item.id, "approve"))}
                   onCancel={() => void does(() => client.workItem(project.id, item.id, "cancel"))}
@@ -221,6 +225,7 @@ function SettingsDialog({
   const s = board.settings;
   const [model, setModel] = useState(s.model ?? "");
   const [worker, setWorker] = useState(s.worker_model ?? "");
+  const [others, setOthers] = useState(s.other_workers);
   const [most, setMost] = useState(String(s.max_workers));
   const [ask, setAsk] = useState(s.require_approval);
   const [checks, setChecks] = useState(s.integration_checks.join("\n"));
@@ -250,6 +255,7 @@ function SettingsDialog({
           await client.orchestratorSet(project.id, {
             model,
             worker_model: worker,
+            other_workers: [...new Set(others.filter((o) => o && o !== worker))],
             max_workers: n,
             require_approval: ask,
             checks: linesOf(checks),
@@ -264,14 +270,41 @@ function SettingsDialog({
       }
     >
       <WhoField label="Model that plans" known={known} agents={false} value={model} onChange={setModel} />
-      <WhoField
-        label="Model of the workers"
+      <WorkerField
+        client={client}
         known={known}
-        agents={false}
+        label="Who does the work"
+        none="The model that plans"
         value={worker}
         onChange={setWorker}
-        none="The same"
       />
+      <fieldset>
+        <legend className="mb-1 text-[12px] text-text-2">It may also give work to</legend>
+        {others.map((o, i) => (
+          // Two rows may be alike while they are chosen.
+          <div key={i} className="mb-1.5 flex items-start gap-1">
+            <WorkerField
+              client={client}
+              known={known}
+              label={`Other worker ${i + 1}`}
+              bare
+              value={o}
+              onChange={(v) => setOthers(others.map((x, n) => (n === i ? v : x)))}
+            />
+            <IconButton label={`Without other worker ${i + 1}`} onClick={() => setOthers(others.filter((_, n) => n !== i))}>
+              <X />
+            </IconButton>
+          </div>
+        ))}
+        {others.length < 8 && (
+          <Button type="button" size="sm" variant="ghost" onClick={() => setOthers([...others, ""])}>
+            <Plus /> Another worker
+          </Button>
+        )}
+        <div className="mt-1 text-[11px] text-text-3">
+          It chooses who suits a piece of work. An agent works with its own login, on this computer only.
+        </div>
+      </fieldset>
       <Field
         label="Workers at the same time"
         type="number"
@@ -320,10 +353,57 @@ function SettingsDialog({
   );
 }
 
+/** A model or an agent of this computer, and how the agent works. */
+function WorkerField({
+  client,
+  known,
+  label,
+  value,
+  onChange,
+  none,
+  bare,
+}: {
+  client: Client;
+  known: Known;
+  label: string;
+  value: string;
+  onChange: (line: string) => void;
+  none?: string;
+  bare?: boolean;
+}) {
+  const { who, how } = workerOf(value);
+  // Only agents that work without somebody at their terminal.
+  const able = { ...known, agents: known.agents.filter((a) => a.runs) };
+  const agent = able.agents.find((a) => a.id === who);
+  return (
+    <div className="min-w-0 flex-1 space-y-1">
+      <WhoField
+        label={label}
+        bare={bare}
+        known={able}
+        value={who}
+        onChange={(w) => onChange(workerLine(w, {}))}
+        none={none}
+      />
+      {agent && (
+        <HowFields
+          client={client}
+          // What it may do is set for the agent, for all its work.
+          agent={{ ...agent, can: { ...agent.can, edits: false, full: false, accounts: [] } }}
+          how={how}
+          onChange={(h) => onChange(workerLine(who, h))}
+          watched={false}
+        />
+      )}
+    </div>
+  );
+}
+
 function ItemRow({
   item,
   depth,
   workers,
+  agents,
   busy,
   onApprove,
   onCancel,
@@ -331,6 +411,7 @@ function ItemRow({
   item: WorkItem;
   depth: number;
   workers: WorkerRow[];
+  agents: Launcher[];
   busy: boolean;
   onApprove: () => void;
   onCancel: () => void;
@@ -367,6 +448,7 @@ function ItemRow({
         )}
       </div>
       <div className="truncate pl-3.5 text-[11px] text-text-3">
+        {last?.who && `${workerName(last.who, agents)} · `}
         {last?.machine && `on ${last.machine} · `}
         {touches.length > 0 && <span className="font-mono">{touches.join(", ")}</span>}
         {item.redone > 0 && ` · done again${beside.length ? ` after ${beside.join(", ")} landed` : ""}`}

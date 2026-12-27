@@ -838,6 +838,56 @@ fn resolve_agent(
     Ok((spec, exe, transport))
 }
 
+/// What is said for this work alone.
+#[derive(Default)]
+struct AgentTold {
+    model: Option<String>,
+    effort: Option<String>,
+    session: Option<String>,
+    permissions: Option<AgentPermissions>,
+}
+
+/// An agent CLI as what does the work, the way the user set it up, unless
+/// this work says otherwise.
+fn agent_backend(
+    repo: &Path,
+    (spec, exe, transport): (&'static AgentSpec, PathBuf, AgentTransport),
+    told: AgentTold,
+) -> Result<Backend<'static>> {
+    let home = director_core::home::director_home();
+    let (model, effort, chosen, env, mcp) = match &home {
+        Some(h) => (
+            director_agents::settings::model(h, spec.id).map_err(anyhow::Error::msg)?,
+            director_agents::settings::effort(h, spec.id).map_err(anyhow::Error::msg)?,
+            director_agents::settings::permissions(h, spec.id).map_err(anyhow::Error::msg)?,
+            director_agents::settings::launch_env(h, spec.id).map_err(anyhow::Error::msg)?,
+            Some({
+                let all = director_agents::mcp::load(h).map_err(anyhow::Error::msg)?;
+                let to = director_agents::mcp::To {
+                    agent: spec.id,
+                    project: Some(&mcp_cmd::project_of(h, repo)),
+                };
+                all.given(&std::env::current_exe()?, h, to)
+            }),
+        ),
+        None => (None, None, None, Vec::new(), None),
+    };
+    Ok(Backend::External {
+        spec,
+        exe,
+        transport,
+        model: told.model.or(model),
+        effort: told.effort.or(effort),
+        session: told.session,
+        permissions: told
+            .permissions
+            .or(chosen)
+            .unwrap_or(AgentPermissions::Edits),
+        env,
+        mcp,
+    })
+}
+
 /// Agent reviewers run read-only with the CLI's own login.
 const REVIEW_AGENT_TIMEOUT: Duration = Duration::from_secs(600);
 
@@ -1090,43 +1140,18 @@ async fn run(mut args: RunArgs) -> Result<ExitCode> {
     let backend = match (&provider, agent) {
         (Some(p), _) => Backend::Native(p),
         (None, Some((spec, exe, transport))) => {
-            // What the user chose for this agent, unless this run says.
-            let home = director_core::home::director_home();
-            let (model, effort, chosen, env, mcp) = match &home {
-                Some(h) => (
-                    director_agents::settings::model(h, spec.id).map_err(anyhow::Error::msg)?,
-                    director_agents::settings::effort(h, spec.id).map_err(anyhow::Error::msg)?,
-                    director_agents::settings::permissions(h, spec.id)
-                        .map_err(anyhow::Error::msg)?,
-                    director_agents::settings::launch_env(h, spec.id)
-                        .map_err(anyhow::Error::msg)?,
-                    Some({
-                        let all = director_agents::mcp::load(h).map_err(anyhow::Error::msg)?;
-                        let to = director_agents::mcp::To {
-                            agent: spec.id,
-                            project: Some(&mcp_cmd::project_of(h, &repo)),
-                        };
-                        all.given(&std::env::current_exe()?, h, to)
-                    }),
-                ),
-                None => (None, None, None, Vec::new(), None),
-            };
-            Backend::External {
-                spec,
-                exe,
-                transport,
-                model: args.agent_model.clone().or(model),
-                effort: args.agent_effort.clone().or(effort),
+            let told = AgentTold {
+                model: args.agent_model.clone(),
+                effort: args.agent_effort.clone(),
                 session: args.agent_session.clone(),
                 permissions: match args.agent_permissions {
-                    _ if args.read_only => AgentPermissions::ReadOnly,
-                    Some(Permissions::Edits) => AgentPermissions::Edits,
-                    Some(Permissions::Full) => AgentPermissions::Full,
-                    None => chosen.unwrap_or(AgentPermissions::Edits),
+                    _ if args.read_only => Some(AgentPermissions::ReadOnly),
+                    Some(Permissions::Edits) => Some(AgentPermissions::Edits),
+                    Some(Permissions::Full) => Some(AgentPermissions::Full),
+                    None => None,
                 },
-                env,
-                mcp,
-            }
+            };
+            agent_backend(&repo, (spec, exe, transport), told)?
         }
         (None, None) => bail!("pass --model or --agent"),
     };

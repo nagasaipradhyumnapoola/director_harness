@@ -41,3 +41,34 @@ export function toKeep(can: Launcher["can"], how: AgentHow): AgentHow | null {
   const same = (["model", "effort", "permissions", "account", "shared_server"] as const).every((k) => a[k] === b[k]);
   return same ? null : a;
 }
+
+const EFFORTS = ["minimal", "low", "medium", "high", "xhigh", "max"];
+
+/** Who does the Orchestrator's work, as one line: `provider/model`, or
+ *  `agent/codex:model@effort`. */
+export function workerLine(who: string, how: AgentHow): string {
+  if (!who || who.includes("/")) return who;
+  return `agent/${who}${how.model ? `:${how.model}` : ""}${how.effort ? `@${how.effort}` : ""}`;
+}
+
+/** What `workerLine` wrote: a model, or an agent's id and how it works. */
+export function workerOf(line: string): { who: string; how: AgentHow } {
+  if (!line.startsWith("agent/")) return { who: line, how: {} };
+  let rest = line.slice("agent/".length);
+  const how: AgentHow = {};
+  const at = rest.lastIndexOf("@");
+  if (at > 0 && EFFORTS.includes(rest.slice(at + 1))) {
+    how.effort = rest.slice(at + 1);
+    rest = rest.slice(0, at);
+  }
+  const colon = rest.indexOf(":");
+  if (colon > 0) how.model = rest.slice(colon + 1);
+  return { who: colon > 0 ? rest.slice(0, colon) : rest, how };
+}
+
+/** A worker's name for people. */
+export function workerName(line: string, agents: { id: string; name: string }[]): string {
+  const { who, how } = workerOf(line);
+  if (who.includes("/")) return who.slice(who.lastIndexOf("/") + 1);
+  return [agents.find((a) => a.id === who)?.name ?? who, how.model].filter(Boolean).join(" ");
+}

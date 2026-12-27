@@ -6,7 +6,7 @@ import { Segments } from "@/components/form";
 import { Button } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/tip";
 import type { Client } from "@/lib/api";
-import { AWAKE, CLOSING, type Choice, FIRST, GUESS, LINKS_AS } from "@/lib/choice";
+import { AWAKE, CHAT_CONTRAST, CHAT_LETTERS, CHAT_SIZE, CHAT_WIDTH, CLOSING, type Choice, FIRST, GUESS, LINKS_AS } from "@/lib/choice";
 import { SENDS, type SendKeys, chooseSendKeys, onSendKeys, sendKeys } from "@/lib/chat";
 import { ISLAND_MODE_KEY, type IslandMode, readIslandMode } from "@/lib/format";
 import { type Action, SHORTCUTS, chord, keysOf, refused, setKeys, useKeys } from "@/lib/keys";
@@ -37,6 +37,7 @@ const CONTROLS: Record<string, { control: React.ComponentType<{ client: Client }
   dictation: { control: DictationSetting, below: true },
   links: { control: LinksSetting },
   send: { control: SendSetting },
+  chats: { control: ChatsSetting },
   pages: { control: PagesSetting },
   profiles: { control: ProfileFields, below: true },
   apps: { control: AppsSetting, below: true },
@@ -226,6 +227,21 @@ function SendSetting() {
       onChange={chooseSendKeys}
       options={(Object.keys(SENDS) as SendKeys[]).map((k) => [k, SENDS[k][0]])}
     />
+  );
+}
+
+function ChatsSetting() {
+  return (
+    <div className="grid grid-cols-[auto_auto] items-center gap-x-3 gap-y-2 text-[12px] text-text-2 [&>*:nth-child(even)]:justify-self-end">
+      <span>Text size</span>
+      <Pick of={CHAT_SIZE} label="Text size" names={{ "12": "12", "13": "13", "14": "14", "16": "16", "18": "18" }} />
+      <span>Width of lines</span>
+      <Pick of={CHAT_WIDTH} label="Width of lines" names={{ narrow: "Narrow", usual: "Usual", full: "Full" }} />
+      <span>Letters</span>
+      <Pick of={CHAT_LETTERS} label="Letters" names={{ app: "Like the app", terminal: "Like the terminal" }} />
+      <span>Contrast</span>
+      <Pick of={CHAT_CONTRAST} label="Contrast" names={{ usual: "Usual", high: "High" }} />
+    </div>
   );
 }
 

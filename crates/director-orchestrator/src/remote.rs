@@ -36,6 +36,7 @@ use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
 
 use crate::{
     board::{Board, Item},
+    who::{Hands, Who},
     worker::{Executor, Job, NativeExecutor, Outcome},
 };
 
@@ -444,6 +445,7 @@ pub async fn serve(
             max_calls: start.max_calls,
             max_minutes: start.max_minutes,
             deny_commands: start.deny_commands,
+            who: None,
         };
         let exec = NativeExecutor {
             provider: Arc::new(FarModel {
@@ -729,7 +731,7 @@ pub struct Places {
     here: Arc<dyn Executor>,
     find: Find,
     /// The workers' model. Only this computer calls it.
-    provider: Arc<dyn ModelProvider>,
+    hands: Arc<dyn Hands>,
     board: Board,
     known: Mutex<BTreeMap<String, Arc<dyn Machine>>>,
     load: Arc<Mutex<BTreeMap<String, Load>>>,
@@ -754,14 +756,14 @@ impl Places {
     pub fn new(
         here: Arc<dyn Executor>,
         find: Find,
-        provider: Arc<dyn ModelProvider>,
+        hands: Arc<dyn Hands>,
         board: Board,
         secrets: SecretEnv,
     ) -> Self {
         Self {
             here,
             find,
-            provider,
+            hands,
             board,
             known: Mutex::default(),
             load: Arc::default(),
@@ -815,6 +817,14 @@ impl Executor for Places {
         let mut left = settings.machines;
         left.extend(settings.work_here.then(String::new));
         let mut why = Vec::new();
+        let asked = job.who.clone().unwrap_or_default();
+        if matches!(Who::parse(&asked), Ok(Who::Agent(_))) {
+            // Its login is here, and stays here.
+            left.retain(String::is_empty);
+            if left.is_empty() {
+                why.push("agents work only on this computer, which is set to do none".into());
+            }
+        }
         while let Some(seat) = self.take(&mut left) {
             if seat.1.is_empty() {
                 return self.here.run(job, cancel).await;
@@ -823,9 +833,10 @@ impl Executor for Places {
             // Shown while it works, so the user sees where.
             let _ = self.board.place_worker(&job.worker, Some(name)).await;
             let work = async {
+                let model = self.hands.model(&asked).map_err(Failed::NotStarted)?;
                 let m = self.machine(name).map_err(Failed::NotStarted)?;
                 let c = m.connect().await.map_err(Failed::NotStarted)?;
-                drive(&job, self.provider.as_ref(), c, &self.secrets).await
+                drive(&job, model.as_ref(), c, &self.secrets).await
             };
             let r = tokio::select! {
                 r = work => r,
@@ -996,6 +1007,7 @@ mod tests {
                 checks: vec![contains(w, &format!("{w}.txt"))],
                 depends_on: vec![],
                 touches: vec![],
+                who: None,
             })
             .collect();
         board
@@ -1037,7 +1049,13 @@ mod tests {
             repo: s.repo.clone(),
             state_dir: s.state.clone(),
             board: s.board.clone(),
-            executor: Arc::new(Places::new(here, find, model(), s.board.clone(), secrets)),
+            executor: Arc::new(Places::new(
+                here,
+                find,
+                Arc::new(crate::OneModel(model())),
+                s.board.clone(),
+                secrets,
+            )),
             brain: None,
             tick: Duration::from_millis(20),
             verified: None,
@@ -1108,6 +1126,7 @@ mod tests {
             checks: vec![check.into()],
             depends_on: vec![],
             touches: vec![],
+            who: None,
         };
         s.board
             .add_items(&[item], "user", None, 0, 10)
@@ -1190,6 +1209,7 @@ mod tests {
             max_calls: 2,
             max_minutes: 1,
             deny_commands: vec![],
+            who: None,
         };
         let (mine, its) = tokio::io::duplex(1 << 20);
         let (mut r, w) = tokio::io::split(its);
@@ -1292,6 +1312,7 @@ mod tests {
             max_calls: 4,
             max_minutes: 1,
             deny_commands: vec![],
+            who: None,
         };
         let heard = Arc::new(Mutex::new(Vec::new()));
         let (mine, its) = tokio::io::duplex(1 << 16);

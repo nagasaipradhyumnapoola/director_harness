@@ -145,6 +145,10 @@ pub struct Item {
     pub note: Option<String>,
     /// Extra direction for the next attempt, from a redirect or retry.
     pub guidance: Option<String>,
+    /// Who does it, as [`crate::who`] writes it; whoever does the rest,
+    /// without one.
+    #[serde(default)]
+    pub who: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -165,6 +169,9 @@ pub struct NewItem {
     /// Files and folders it will change, relative to the project.
     #[serde(default)]
     pub touches: Vec<String>,
+    /// Who does it, when it is not whoever does the rest.
+    #[serde(default)]
+    pub who: Option<String>,
 }
 
 /// A worker: one attempt at one item.
@@ -181,6 +188,8 @@ pub struct WorkerRow {
     pub task_id: Option<String>,
     /// The machine it runs or ran on; `None` is this computer.
     pub machine: Option<String>,
+    /// The model or agent that did it.
+    pub who: Option<String>,
 }
 
 /// A structured message between agents (spec §51).
@@ -313,6 +322,8 @@ impl Board {
                 "beside",
                 "ALTER TABLE items ADD COLUMN beside TEXT NOT NULL DEFAULT '[]'",
             ),
+            ("items", "who", "ALTER TABLE items ADD COLUMN who TEXT"),
+            ("workers", "who", "ALTER TABLE workers ADD COLUMN who TEXT"),
         ] {
             let has = || {
                 sqlx::query_scalar::<_, i64>(
@@ -425,6 +436,7 @@ impl Board {
             version: row.get("version"),
             note: row.get("note"),
             guidance: row.get("guidance"),
+            who: row.get("who"),
             created_at: ts(&row.get::<String, _>("created_at")),
             updated_at: ts(&row.get::<String, _>("updated_at")),
         })
@@ -550,8 +562,8 @@ impl Board {
             let n = &batch[i];
             let row = sqlx::query(
                 "INSERT INTO items (id, parent, created_by, title, objective, checks, status, \
-                 depth, touches, created_at, updated_at) \
-                 VALUES ('', ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?) \
+                 depth, touches, who, created_at, updated_at) \
+                 VALUES ('', ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?) \
                  RETURNING n",
             )
             .bind(parent)
@@ -561,6 +573,7 @@ impl Board {
             .bind(serde_json::to_string(&n.checks)?)
             .bind(i64::from(depth))
             .bind(serde_json::to_string(&touches[i])?)
+            .bind(n.who.as_deref().map(str::trim).filter(|w| !w.is_empty()))
             .bind(&now)
             .bind(&now)
             .fetch_all(&mut *tx)
@@ -685,6 +698,27 @@ impl Board {
         Ok(())
     }
 
+    /// Records which model or agent a worker is.
+    pub async fn worker_is(&self, worker: &str, who: Option<&str>) -> Result<()> {
+        sqlx::query("UPDATE workers SET who = ? WHERE id = ?")
+            .bind(who)
+            .bind(worker)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Says who does an item from its next attempt on.
+    pub async fn assign(&self, id: &str, who: &str) -> Result<()> {
+        sqlx::query("UPDATE items SET who = ?, updated_at = ? WHERE id = ?")
+            .bind(who)
+            .bind(Utc::now().to_rfc3339())
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     /// Records how a worker ended.
     pub async fn end_worker(
         &self,
@@ -722,6 +756,7 @@ impl Board {
                 summary: r.get("summary"),
                 task_id: r.get("task_id"),
                 machine: r.get("machine"),
+                who: r.get("who"),
             })
             .collect())
     }
@@ -1014,6 +1049,7 @@ mod tests {
             checks: vec![],
             depends_on: deps.iter().map(|d| (*d).to_owned()).collect(),
             touches: vec![],
+            who: None,
         }
     }
 

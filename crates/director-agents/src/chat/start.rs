@@ -70,6 +70,9 @@ const ALL: &[(&str, Speaks)] = &[
     ("kiro", itself(&["acp"])),
     ("devin", itself(&["acp"])),
     ("hermes", itself(&["acp"])),
+    ("antigravity", itself(&["acp"])),
+    ("omp", itself(&["acp"])),
+    ("mimo-code", itself(&["acp"])),
 ];
 
 /// How `agent` talks, if it does.
@@ -137,6 +140,6 @@ mod tests {
         for id in ["claude", "codex", "aider", "amp", "crush", "cursor", "pi"] {
             assert!(talks(id), "{id}");
         }
-        assert!(!talks("antigravity"), "it has only its terminal");
+        assert!(!talks("ante"), "it has only its terminal");
     }
 }

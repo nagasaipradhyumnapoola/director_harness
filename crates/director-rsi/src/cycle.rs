@@ -396,6 +396,7 @@ async fn experiment(s: &Shared<'_>, h: Hypothesis) -> Result<(String, Verdict), 
         version: None,
         note: None,
         guidance: None,
+        who: None,
         created_at: now,
         updated_at: now,
     };
@@ -408,6 +409,7 @@ async fn experiment(s: &Shared<'_>, h: Hypothesis) -> Result<(String, Verdict), 
         max_calls: cfg.budget.worker_calls,
         max_minutes: cfg.budget.worker_minutes,
         deny_commands: plan.deny_commands.clone(),
+        who: None,
     };
     let outcome = plan.executor.run(job, plan.cancel.child_token()).await;
     s.spent.lock().await.tokens += tokens(&outcome.usage);

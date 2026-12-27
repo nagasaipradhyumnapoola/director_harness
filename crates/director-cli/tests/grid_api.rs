@@ -396,6 +396,23 @@ async fn the_orchestrator_and_rsi_are_set_up_and_started_from_the_app() {
         .await;
     assert_eq!(v["settings"]["integration_checks"], json!(["echo ok"]));
     assert_eq!(v["settings"]["enabled"], false);
+    // Agents may work, but only those there are, and none may plan.
+    let who =
+        json!({ "worker_model": "agent/codex:gpt-5@high", "other_workers": [" ", "agent/claude"] });
+    let v = w.post(&set, who).await;
+    assert_eq!(v["settings"]["worker_model"], "agent/codex:gpt-5@high");
+    assert_eq!(v["settings"]["other_workers"], json!(["agent/claude"]));
+    for wrong in [
+        json!({ "worker_model": "agent/nobody" }),
+        json!({ "other_workers": ["agent/nobody"] }),
+        json!({ "model": "agent/codex" }),
+    ] {
+        let (code, v) = w.send(&set, Some(wrong)).await;
+        assert_eq!(code, 400, "{v}");
+    }
+    let usual = json!({ "worker_model": "", "other_workers": [] });
+    let v = w.post(&set, usual).await;
+    assert_eq!(v["settings"]["worker_model"], Value::Null, "{v}");
     let run = w.post(&start, json!({ "goal": "-- say hello" })).await;
     assert_eq!(run["what"], "orchestrator", "{run}");
     let (code, v) = w.send(&start, Some(json!({}))).await;

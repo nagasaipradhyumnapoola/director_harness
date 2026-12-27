@@ -279,6 +279,15 @@ export function planMode(settings: Setting[]): { setting: Setting; value: string
   return null;
 }
 
+/** The mode to go back to from planning; nothing while it does not plan. */
+export function workMode(settings: Setting[]): { setting: Setting; value: string } | null {
+  const plan = planMode(settings);
+  if (!plan || plan.setting.now !== plan.value) return null;
+  const others = plan.setting.values.filter((v) => v.value !== plan.value);
+  const usual = others.find((v) => /(^|[#/_-])(default|build|agent|code|auto)$/i.test(v.value)) ?? others[0];
+  return usual ? { setting: plan.setting, value: usual.value } : null;
+}
+
 /** The keys that send what is typed; the others begin a new line. */
 export type SendKeys = "enter" | "ctrl" | "shift";
 export const SEND_KEY = "director.chat.send";
@@ -325,6 +334,7 @@ export function ownCommands(h: ChatHead): Own[] {
   const own: Own[] = [];
   if (h.can.fork && h.session) own.push({ name: "fork", about: "Go on in a second chat from here", hint: "what to do there" });
   if (planMode(h.settings)) own.push({ name: "plan", about: "Have it plan first, and change nothing", hint: "what to plan" });
+  if (workMode(h.settings)) own.push({ name: "default", about: "Let it work again instead of planning", hint: "what to do" });
   own.push({ name: "usage", about: "What is left of its limits", hint: null });
   // One of the agent's own is what the user knows by that name.
   return own.filter((o) => !h.commands.some((c) => c.name === o.name));
@@ -421,4 +431,15 @@ export function within(path: string, folder: string) {
   if (!f || !same(p).startsWith(`${same(f)}/`)) return path;
   const rest = p.slice(f.length + 1);
   return rest.split("/").includes("..") ? path : rest;
+}
+
+const WIDTHS = { narrow: "640px", usual: "820px", full: "100%" };
+/** What the user chose for chats, as the stylesheet reads it. */
+export function readingLook(size: string, width: keyof typeof WIDTHS, letters: "app" | "terminal", contrast: "usual" | "high") {
+  return {
+    "--chat-size": `${size}px`,
+    "--chat-width": WIDTHS[width],
+    ...(letters === "terminal" && { "--chat-letters": "var(--font-mono)" }),
+    ...(contrast === "high" && { "--color-text-2": "#e4e4e7", "--color-text-3": "#b4b4bd" }),
+  } as Record<string, string>;
 }

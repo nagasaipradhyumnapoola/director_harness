@@ -137,10 +137,7 @@ async fn a_past_conversation_of_any_agent_goes_on_in_the_app() {
     );
     let (_, again) = api.send(&at, Some(on(1))).await;
     assert_eq!(again["id"], c["id"], "one conversation is open once");
-    assert_eq!(
-        api.send(&format!("{at}?agent=antigravity"), None).await.0,
-        400
-    );
+    assert_eq!(api.send(&format!("{at}?agent=ante"), None).await.0, 400);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -153,14 +150,14 @@ async fn a_chat_is_talked_to_and_is_there_again_after_a_restart() {
     assert_eq!(of("opencode")["chat"]["ready"], true);
     let more = of("claude")["chat"]["install"].as_str().expect("install");
     assert!(more.starts_with("npm install -g @agentclientprotocol/"));
-    assert!(of("antigravity")["chat"].is_null());
+    assert!(of("ante")["chat"].is_null());
 
     let c = api
         .open(json!({"agent": "opencode", "prompt": "hello"}))
         .await;
     api.says(&c, "you said hello").await;
     let (code, _) = api
-        .send(&api.at("/chats"), Some(json!({"agent": "antigravity"})))
+        .send(&api.at("/chats"), Some(json!({"agent": "ante"})))
         .await;
     assert_eq!(code, 400);
 

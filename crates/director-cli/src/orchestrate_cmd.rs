@@ -2,14 +2,20 @@
 //! The Orchestrator plans and supervises; workers change isolated copies;
 //! Director integrates what they verify. It never writes production code.
 
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand};
-use director_core::{secrets::Place, spending::By};
+use director_core::{runner::Backend, secrets::Place, spending::By};
 use director_orchestrator::{
-    Board, NativeExecutor, NewItem, Settings, Status, Supervisor,
+    AnyExecutor, Board, Hands, NewItem, Settings, Status, Supervisor, Who,
     remote::{Find, Places},
+    who::Agent,
 };
 use director_providers::ModelProvider;
 use serde_json::json;
@@ -40,9 +46,18 @@ pub struct SettingsArgs {
     /// The Orchestrator's model (`preset/model`).
     #[arg(long)]
     model: Option<String>,
-    /// The workers' model; the Orchestrator's when not given.
-    #[arg(long)]
+    /// Who does the work: a model (`preset/model`), or an agent CLI of this
+    /// computer (`agent/codex`, `agent/codex:gpt-5@high`). The
+    /// Orchestrator's model when not given.
+    #[arg(long, visible_alias = "worker")]
     worker_model: Option<String>,
+    /// Someone else the Orchestrator may choose for a piece of work, named
+    /// the same way (repeatable; replaces the current list).
+    #[arg(long = "other-worker", conflicts_with = "no_other_workers")]
+    other_workers: Vec<String>,
+    /// Only the usual worker does the work.
+    #[arg(long)]
+    no_other_workers: bool,
     /// An OpenAI-compatible endpoint for both models.
     #[arg(long)]
     base_url: Option<String>,
@@ -131,6 +146,10 @@ pub enum OrchestrateCommand {
         /// turns; the rest run at the same time.
         #[arg(long = "touches")]
         touches: Vec<String>,
+        /// Who does it, when it is not the usual worker: `preset/model` or
+        /// `agent/codex:model@effort`.
+        #[arg(long)]
+        worker: Option<String>,
     },
     /// Messages between the agents and to you.
     Messages {
@@ -154,7 +173,47 @@ pub enum OrchestrateCommand {
         item: String,
         #[arg(long)]
         guidance: Option<String>,
+        /// Gives it to somebody else: `preset/model` or
+        /// `agent/codex:model@effort`.
+        #[arg(long)]
+        worker: Option<String>,
     },
+}
+
+/// The models and agents of this computer, as workers.
+struct Mine {
+    repo: PathBuf,
+    state: PathBuf,
+    settings: Settings,
+    models: Mutex<HashMap<String, Arc<dyn ModelProvider>>>,
+}
+
+impl Hands for Mine {
+    fn model(&self, name: &str) -> Result<Arc<dyn ModelProvider>, String> {
+        let mut known = self.models.lock().map_err(|e| e.to_string())?;
+        if let Some(p) = known.get(name) {
+            return Ok(p.clone());
+        }
+        // The endpoint is for the two models it was given with.
+        let url = self.settings.base_url.as_deref();
+        let url = url.filter(|_| self.settings.worker_model() == Some(name));
+        let p = crate::costs_cmd::metered(name, url, By::Worker, &self.state)
+            .map_err(|e| format!("{e:#}"))?;
+        let p: Arc<dyn ModelProvider> = Arc::new(p);
+        known.insert(name.to_owned(), p.clone());
+        Ok(p)
+    }
+
+    fn agent(&self, a: &Agent) -> Result<Backend<'static>, String> {
+        let told = crate::AgentTold {
+            model: a.model.clone(),
+            effort: a.effort.clone(),
+            ..crate::AgentTold::default()
+        };
+        crate::resolve_agent(a.id, crate::TransportArg::Auto)
+            .and_then(|found| crate::agent_backend(&self.repo, found, told))
+            .map_err(|e| format!("{e:#}"))
+    }
 }
 
 fn apply(s: &mut Settings, a: SettingsArgs) -> Result<()> {
@@ -179,6 +238,12 @@ fn apply(s: &mut Settings, a: SettingsArgs) -> Result<()> {
     }
     if let Some(v) = a.worker_model {
         s.worker_model = Some(v);
+    }
+    if a.no_other_workers {
+        s.other_workers.clear();
+    }
+    if !a.other_workers.is_empty() {
+        s.other_workers = a.other_workers;
     }
     if let Some(v) = a.base_url {
         s.base_url = Some(v);
@@ -307,7 +372,13 @@ pub async fn run(args: OrchestrateArgs) -> Result<std::process::ExitCode> {
                     );
                     for w in workers.iter().filter(|w| w.item == i.id) {
                         let at = w.machine.as_deref().unwrap_or("this computer");
-                        say!("{indent}    worker {} [{}] on {at}", w.id, w.status);
+                        let who = w.who.as_deref().map(|w| format!(", {w}"));
+                        say!(
+                            "{indent}    worker {} [{}] on {at}{}",
+                            w.id,
+                            w.status,
+                            who.unwrap_or_default()
+                        );
                     }
                 }
                 for e in ev {
@@ -342,10 +413,21 @@ pub async fn run(args: OrchestrateArgs) -> Result<std::process::ExitCode> {
             }
             let Some(worker_model) = s.worker_model() else {
                 bail!(
-                    "workers need a model: `director orchestrate set --worker-model <preset/model>`"
+                    "somebody must do the work: `director orchestrate set --worker <preset/model or agent/codex>`"
                 );
             };
-            let workers = model(worker_model, By::Worker)?;
+            let hands: Arc<dyn Hands> = Arc::new(Mine {
+                repo: repo.clone(),
+                state: state.clone(),
+                settings: s.clone(),
+                models: Mutex::default(),
+            });
+            // What is wrong with the usual worker is said now, not after
+            // each attempt.
+            match Who::parse(worker_model).map_err(anyhow::Error::msg)? {
+                Who::Model(m) => drop(hands.model(&m).map_err(anyhow::Error::msg)?),
+                Who::Agent(a) => drop(hands.agent(&a).map_err(anyhow::Error::msg)?),
+            }
             let cancel = CancellationToken::new();
             let on_signal = cancel.clone();
             tokio::spawn(async move {
@@ -358,8 +440,8 @@ pub async fn run(args: OrchestrateArgs) -> Result<std::process::ExitCode> {
             // What may not leave this computer is missing there, and the
             // checks that need it fail there.
             let away = crate::secrets_cmd::for_checks(&state, Place::Machine)?;
-            let here = Arc::new(NativeExecutor {
-                provider: workers.clone(),
+            let here = Arc::new(AnyExecutor {
+                hands: hands.clone(),
                 secrets: secrets.clone(),
             });
             let project = repo.clone();
@@ -378,7 +460,7 @@ pub async fn run(args: OrchestrateArgs) -> Result<std::process::ExitCode> {
                 repo: repo.clone(),
                 state_dir: state.clone(),
                 board: board.clone(),
-                executor: Arc::new(Places::new(here, find, workers, board.clone(), away)),
+                executor: Arc::new(Places::new(here, find, hands, board.clone(), away)),
                 brain,
                 tick: Duration::from_millis(500),
                 verified: Some(verified),
@@ -435,8 +517,12 @@ pub async fn run(args: OrchestrateArgs) -> Result<std::process::ExitCode> {
             checks,
             depends_on,
             touches,
+            worker,
         } => {
             let s = board.settings().await?;
+            if let Some(w) = &worker {
+                Who::parse(w).map_err(anyhow::Error::msg)?;
+            }
             let made = board
                 .add_items(
                     &[NewItem {
@@ -446,6 +532,7 @@ pub async fn run(args: OrchestrateArgs) -> Result<std::process::ExitCode> {
                         checks,
                         depends_on,
                         touches,
+                        who: worker,
                     }],
                     "user",
                     None,
@@ -531,13 +618,23 @@ pub async fn run(args: OrchestrateArgs) -> Result<std::process::ExitCode> {
                 .await?;
             say!("{item} cancelled");
         }
-        OrchestrateCommand::Retry { item, guidance } => {
+        OrchestrateCommand::Retry {
+            item,
+            guidance,
+            worker,
+        } => {
             let s = board.settings().await?;
+            if let Some(w) = &worker {
+                Who::parse(w).map_err(anyhow::Error::msg)?;
+            }
             if !board
                 .retry(&item, guidance.as_deref(), s.max_attempts + 2)
                 .await?
             {
                 bail!("{item} has not ended, so it cannot be retried");
+            }
+            if let Some(w) = &worker {
+                board.assign(&item, w.trim()).await?;
             }
             board
                 .event("user_intervention", Some(&item), json!({"action": "retry"}))
@@ -554,12 +651,17 @@ fn show_settings(s: &Settings, json: bool) {
         return;
     }
     say!(
-        "Orchestrator {}{}; model {}, workers {}; up to {} workers on {}, {} attempts, depth {}; \
+        "Orchestrator {}{}; model {}, workers {}{}; up to {} workers on {}, {} attempts, depth {}; \
          integration checks: {}; allowed checks: {}{}",
         if s.enabled { "enabled" } else { "disabled" },
         if s.paused { " (paused)" } else { "" },
         s.model.as_deref().unwrap_or("none"),
         s.worker_model().unwrap_or("none"),
+        if s.other_workers.is_empty() {
+            String::new()
+        } else {
+            format!(" or {}", s.other_workers.join(", "))
+        },
         s.max_workers,
         s.machines
             .iter()

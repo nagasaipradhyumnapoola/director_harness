@@ -1216,6 +1216,7 @@ name = "director-orchestrator"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "director-agents",
  "director-contracts",
  "director-core",
  "director-providers",

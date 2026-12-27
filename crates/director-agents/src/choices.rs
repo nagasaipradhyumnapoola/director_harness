@@ -94,6 +94,22 @@ pub fn choices(agent: &str) -> Choices {
             usual: &["auto"],
             ..NONE
         },
+        "antigravity" => Choices {
+            model: &["--model", "{model}"],
+            effort: &["--effort", "{effort}"],
+            efforts: &["low", "medium", "high", "xhigh", "max"],
+            edits: &["--mode", "accept-edits"],
+            full: &["--dangerously-skip-permissions"],
+            ..NONE
+        },
+        "omp" => Choices {
+            model: &["--model", "{model}"],
+            effort: &["--thinking", "{effort}"],
+            efforts: &["minimal", "low", "medium", "high", "xhigh", "max"],
+            edits: &["--approval-mode", "write"],
+            full: &["--approval-mode", "yolo"],
+            ..NONE
+        },
         "aider" => Choices {
             model: &["--model", "{model}"],
             full: &["--yes-always"],

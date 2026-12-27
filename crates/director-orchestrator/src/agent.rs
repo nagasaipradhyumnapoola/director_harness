@@ -39,6 +39,9 @@ Split independent work into separate items so workers can run in parallel; use d
 one item needs another's result. Name in touches every file or folder an item will change: \
 items that share one take turns, and the rest run at the same time. So give each item files \
 of its own where you can, and put shared ones (a list, an index, a manifest) in one item.\n\
+- When the user allows several kinds of worker, they are listed with the goal. Name one in who, \
+word for word, where it suits an item better than the usual one; leave who out otherwise. \
+One that is an agent cannot ask you while it works, so its objective must say everything.\n\
 - When work still meets other work, Director does it again from the newest project by itself. \
 You see a conflict only when two items want things that cannot both be true: decide which \
 one holds.\n\
@@ -98,7 +101,9 @@ pub fn tools() -> Vec<ToolSpec> {
         "checks": {"type": "array", "items": {"type": "string"}},
         "depends_on": {"type": "array", "items": {"type": "string"}},
         "touches": {"type": "array", "items": {"type": "string"},
-                    "description": "Every file or folder it will change, such as src/api or README.md."}
+                    "description": "Every file or folder it will change, such as src/api or README.md."},
+        "who": {"type": "string",
+                "description": "One of the kinds of worker the user allows; the usual one without it."}
     });
     out.extend([
         tool(
@@ -136,8 +141,9 @@ pub fn tools() -> Vec<ToolSpec> {
         tool(
             "retry_work",
             "Give a failed, conflicting, rejected, blocked or cancelled item another attempt by a \
-             new worker, with guidance. A running item is redirected: its worker is replaced.",
-            json!({"item": {"type": "string"}, "guidance": {"type": "string"}}),
+             new worker, with guidance. A running item is redirected: its worker is replaced. \
+             `who` gives it to another kind of worker the user allows.",
+            json!({"item": {"type": "string"}, "guidance": {"type": "string"}, "who": {"type": "string"}}),
             &["item", "guidance"],
         ),
         tool(
@@ -189,6 +195,36 @@ pub fn allowed_list(s: &Settings) -> String {
             .map(|c| format!("`{c}`"))
             .collect::<Vec<_>>()
             .join(", ")
+    }
+}
+
+/// Who may work, for its prompt and errors.
+pub fn workers_list(s: &Settings) -> String {
+    let list = s
+        .other_workers
+        .iter()
+        .map(|w| format!("`{w}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "Workers: `{}` does what names nobody; in who you may also name {}",
+        s.worker_model().unwrap_or("nobody"),
+        if list.is_empty() {
+            "nobody else".into()
+        } else {
+            list
+        }
+    )
+}
+
+fn check_who(s: &Settings, who: &str) -> Result<(), String> {
+    if s.worker_allowed(who) {
+        Ok(())
+    } else {
+        Err(format!(
+            "`{who}` is not a worker the user allowed. {}",
+            workers_list(s)
+        ))
     }
 }
 
@@ -365,6 +401,9 @@ async fn plan(env: &AgentEnv<'_>, args: &Value) -> Result<String, String> {
                 return Err(format!("`{}`: {why}", n.title));
             }
         }
+        if let Some(w) = n.who.as_deref().map(str::trim).filter(|w| !w.is_empty()) {
+            check_who(env.settings, w)?;
+        }
         if n.checks.is_empty() {
             return Err(format!(
                 "`{}` has no checks: give each item commands that pass only when it is done",
@@ -467,6 +506,13 @@ async fn run_tool(
                 .await
                 .map_err(|e| e.to_string())?
                 .ok_or_else(|| format!("no work item `{id}`"))?;
+            let who = args["who"].as_str().map(str::trim).unwrap_or_default();
+            if !who.is_empty() {
+                check_who(env.settings, who)?;
+                if item.status.is_terminal() || item.status == Status::Running {
+                    board.assign(id, who).await.map_err(|e| e.to_string())?;
+                }
+            }
             let cap = env.settings.max_attempts + 2;
             if item.status == Status::Running {
                 // A redirect: the worker is replaced with one that has the

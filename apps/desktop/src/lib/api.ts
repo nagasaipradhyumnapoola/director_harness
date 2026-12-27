@@ -501,6 +501,8 @@ export type WorkerRow = {
   task_id: string | null;
   /** The machine it runs on; null is this computer. */
   machine: string | null;
+  /** The model or agent that did it. */
+  who: string | null;
 };
 export type BoardEvent = { seq: number; at: string; kind: string; item: string | null; detail: Record<string, unknown> };
 export type BoardMessage = {
@@ -517,7 +519,10 @@ export type OrchestratorSettings = {
   enabled: boolean;
   paused: boolean;
   model: string | null;
+  /** A model, or an agent of this computer as `agent/codex:model@effort`. */
   worker_model: string | null;
+  /** Who else it may give work to, written the same way. */
+  other_workers: string[];
   max_workers: number;
   machines: string[];
   work_here: boolean;
@@ -870,6 +875,8 @@ export type Launcher = {
   id: string;
   name: string;
   installed: boolean;
+  /** It can work without somebody at its terminal. */
+  runs: boolean;
   /** What it can be told, the accounts there are, and what is chosen now. */
   can: {
     model: boolean;
@@ -1684,6 +1691,7 @@ export class Client {
     b: {
       model?: string;
       worker_model?: string;
+      other_workers?: string[];
       max_workers?: number;
       require_approval?: boolean;
       checks?: string[];

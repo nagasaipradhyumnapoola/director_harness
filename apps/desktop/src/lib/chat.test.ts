@@ -14,16 +14,21 @@ import {
   merged,
   ownCommands,
   pictureOf,
+  readingLook,
   readSendKeys,
   rowsOf,
   type SendKeys,
+  type Setting,
   sends,
   startOf,
   staysChat,
   stillNamed,
   summed,
   typing,
-  webPage, within } from "./chat";
+  webPage,
+  within,
+  workMode,
+} from "./chat";
 
 export const head = (more: Partial<ChatHead> = {}): ChatHead => ({
   id: "c",
@@ -268,4 +273,32 @@ describe("a chat and a terminal", () => {
     expect(staysChat(head(), true)).toContain("keeps no conversation");
     expect(staysChat(head({ session: "s", status: "working" }), true)).toContain("at work");
   });
+});
+
+describe("planning and back", () => {
+  const mode = (now: string): Setting => ({
+    id: "mode",
+    name: "Mode",
+    about: null,
+    category: "mode",
+    now,
+    values: [
+      { value: "plan", name: "Plan", about: null, group: null },
+      { value: "read", name: "Read", about: null, group: null },
+      { value: "default", name: "Default", about: null, group: null },
+    ],
+  });
+  it("leads back only from planning, to its usual mode", () => {
+    expect(workMode([mode("plan")])?.value).toBe("default");
+    expect(workMode([mode("default")])).toBeNull();
+    expect(workMode([])).toBeNull();
+  });
+});
+
+it("gives the stylesheet what the user chose for chats", () => {
+  expect(readingLook("13", "usual", "app", "usual")).toEqual({ "--chat-size": "13px", "--chat-width": "820px" });
+  const own = readingLook("18", "full", "terminal", "high");
+  expect(own["--chat-width"]).toBe("100%");
+  expect(own["--chat-letters"]).toBe("var(--font-mono)");
+  expect(Object.keys(own)).toHaveLength(5);
 });

@@ -36,6 +36,7 @@ struct Hands {
     now: AtomicUsize,
     most: AtomicUsize,
     guidance: Mutex<Vec<String>>,
+    who: Mutex<Vec<(String, String)>>,
 }
 
 #[director_providers::async_trait]
@@ -46,6 +47,9 @@ impl Executor for Hands {
         if let Some(g) = &job.item.guidance {
             self.guidance.lock().expect("lock").push(g.clone());
         }
+        let who = job.who.clone().unwrap_or_default();
+        let done = (job.item.title.clone(), who);
+        self.who.lock().expect("lock").push(done);
         let words: Vec<&str> = job.item.title.split(' ').collect();
         let at = |f: &str| job.workspace.join(f);
         let read = |f: &str| std::fs::read_to_string(at(f)).unwrap_or_default();
@@ -81,6 +85,21 @@ struct Ran {
 }
 
 async fn run(items: Vec<NewItem>, integration: Vec<String>) -> Ran {
+    run_with(items, "user", integration, Vec::new(), &[]).await
+}
+
+/// What `by` planned, where the user also allows `others` to work.
+async fn run_checked(items: Vec<NewItem>, by: &str, allowed: Vec<String>, others: &[&str]) -> Ran {
+    run_with(items, by, Vec::new(), allowed, others).await
+}
+
+async fn run_with(
+    items: Vec<NewItem>,
+    by: &str,
+    integration: Vec<String>,
+    allowed: Vec<String>,
+    others: &[&str],
+) -> Ran {
     let tmp = tempfile::tempdir().expect("tmp");
     let (repo, state) = (tmp.path().join("repo"), tmp.path().join("state"));
     std::fs::create_dir_all(&repo).expect("repo");
@@ -94,11 +113,14 @@ async fn run(items: Vec<NewItem>, integration: Vec<String>) -> Ran {
         max_attempts: 1,
         check_seconds: 60,
         integration_checks: integration,
+        allowed_checks: allowed,
+        worker_model: Some("ollama/usual".into()),
+        other_workers: others.iter().map(|w| (*w).to_owned()).collect(),
         ..Settings::default()
     };
     board.save_settings(&s).await.expect("settings");
     board
-        .add_items(&items, "user", None, 0, 20)
+        .add_items(&items, by, None, 0, 20)
         .await
         .expect("items");
     let hands = Arc::new(Hands::default());
@@ -253,4 +275,37 @@ async fn wishes_that_cannot_both_hold_keep_the_first_and_ask() {
     let c = r.events("conflict").await;
     assert_eq!(c.len(), 1, "{c:?}");
     assert!(c[0]["with"][0].is_string(), "{c:?}");
+}
+
+/// Each piece of work goes to whoever it names, and only to those the user
+/// allows, unless the user named them (ADR-099).
+#[tokio::test(flavor = "multi_thread")]
+async fn work_goes_to_whom_it_names_among_those_the_user_allows() {
+    let give = |who: &[Option<&str>]| -> Vec<NewItem> {
+        let one = |(n, w): (usize, &Option<&str>)| NewItem {
+            who: w.map(Into::into),
+            ..item(
+                &format!("set f{n}.txt DONE"),
+                contains("DONE", &format!("f{n}.txt")),
+                &[],
+            )
+        };
+        who.iter().enumerate().map(one).collect()
+    };
+    let named = [None, Some("agent/codex:gpt-5@high"), Some("agent/claude")];
+    for (by, last) in [("user", "agent/claude"), ("orchestrator", "ollama/usual")] {
+        let items = give(&named);
+        let checks = items.iter().flat_map(|i| i.checks.clone()).collect();
+        let ran = run_checked(items, by, checks, &["agent/codex:gpt-5@high"]).await;
+        let mut who = ran.hands.who.lock().expect("lock").clone();
+        who.sort();
+        let who: Vec<&str> = who.iter().map(|(_, w)| w.as_str()).collect();
+        assert_eq!(
+            who,
+            ["ollama/usual", "agent/codex:gpt-5@high", last],
+            "{by}"
+        );
+        let kept = ran.board.workers().await.expect("workers");
+        assert!(kept.iter().all(|w| w.who.is_some()), "{kept:?}");
+    }
 }

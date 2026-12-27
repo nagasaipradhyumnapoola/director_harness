@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { agentsThere, modeNow, modes, toKeep } from "./how";
+import { agentsThere, modeNow, modes, toKeep, workerLine, workerName, workerOf } from "./how";
 
 const can = { model: true, edits: true, full: true, shared: false, accounts: [], efforts: [], now: {} };
 
@@ -34,11 +34,34 @@ describe("how an agent starts", () => {
       id,
       name: id,
       installed,
+      runs: true,
       can: { ...can, accounts: ["work"] },
       chat: { ready: true, install: null },
     });
     const there = agentsThere([one("claude", true), one("codex", false)], ["codex", "new-one"]);
     expect(there.map((a) => a.id)).toEqual(["codex"]);
     expect(there[0]).toMatchObject({ installed: true, chat: null, can: { accounts: [] } });
+  });
+});
+
+describe("who does the Orchestrator's work", () => {
+  it("is one line, which is read back as it was chosen", () => {
+    for (const [who, how, line] of [
+      ["codex", {}, "agent/codex"],
+      ["codex", { effort: "high" }, "agent/codex@high"],
+      ["claude", { model: "opus", effort: "max" }, "agent/claude:opus@max"],
+      ["codex", { model: "local/qwen3:8b@q4" }, "agent/codex:local/qwen3:8b@q4"],
+      ["work@openai/gpt-5", {}, "work@openai/gpt-5"],
+      ["", {}, ""],
+    ] as const) {
+      expect(workerLine(who, how)).toBe(line);
+      expect(workerOf(line)).toEqual({ who, how });
+    }
+  });
+  it("has a short name", () => {
+    const agents = [{ id: "codex", name: "Codex" }];
+    expect(workerName("agent/codex:gpt-5@high", agents)).toBe("Codex gpt-5");
+    expect(workerName("agent/other", agents)).toBe("other");
+    expect(workerName("work@openai/gpt-5", agents)).toBe("gpt-5");
   });
 });

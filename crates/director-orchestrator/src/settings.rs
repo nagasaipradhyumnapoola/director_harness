@@ -12,8 +12,13 @@ pub struct Settings {
     pub paused: bool,
     /// The Orchestrator's model, as `preset/model`.
     pub model: Option<String>,
-    /// The workers' model; the Orchestrator's when unset.
+    /// Who does the work: a model as `preset/model`, or an agent CLI of
+    /// this computer as `agent/codex:model@effort` (see [`crate::who`]).
+    /// The Orchestrator's model when unset.
     pub worker_model: Option<String>,
+    /// Who else may do a piece of work. The Orchestrator chooses among
+    /// them; only the user says who is on the list.
+    pub other_workers: Vec<String>,
     /// An OpenAI-compatible endpoint for both, if not the preset's.
     pub base_url: Option<String>,
     /// Workers at once.
@@ -66,6 +71,7 @@ impl Default for Settings {
             paused: false,
             model: None,
             worker_model: None,
+            other_workers: Vec::new(),
             base_url: None,
             max_workers: 2,
             machines: Vec::new(),
@@ -111,6 +117,22 @@ impl Settings {
         if self.max_turns == 0 || self.max_invocations == 0 || self.worker_max_calls == 0 {
             return Err("turn, invocation and call limits must be at least 1".into());
         }
+        if self
+            .model
+            .as_deref()
+            .is_some_and(|m| m.starts_with("agent/"))
+        {
+            return Err("an agent can be a worker, but a model must plan".into());
+        }
+        for w in self.worker_model.iter().chain(&self.other_workers) {
+            crate::Who::parse(w)?;
+        }
+        if self.other_workers.len() > crate::who::MAX_OTHERS {
+            return Err(format!(
+                "at most {} other kinds of worker",
+                crate::who::MAX_OTHERS
+            ));
+        }
         if self.check_seconds == 0 {
             return Err("check_seconds must be at least 1".into());
         }
@@ -135,8 +157,45 @@ impl Settings {
             .any(|a| a.trim() == c)
     }
 
-    /// The workers' model.
+    /// Whether the Orchestrator may give work to `who`: exactly one of
+    /// those the user named.
+    pub fn worker_allowed(&self, who: &str) -> bool {
+        self.other_workers
+            .iter()
+            .map(String::as_str)
+            .chain(self.worker_model())
+            .any(|w| w == who)
+    }
+
+    /// Who does work that names nobody.
     pub fn worker_model(&self) -> Option<&str> {
         self.worker_model.as_deref().or(self.model.as_deref())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_model_plans_and_the_user_says_who_works() {
+        let s = Settings {
+            model: Some("deepseek/deepseek-chat".into()),
+            worker_model: Some("agent/codex".into()),
+            other_workers: vec!["agent/claude:opus".into()],
+            ..Settings::default()
+        };
+        s.validate().expect("valid");
+        assert!(s.worker_allowed("agent/codex") && s.worker_allowed("agent/claude:opus"));
+        // Not the same agent with another model, nor the planner's.
+        assert!(!s.worker_allowed("agent/claude") && !s.worker_allowed("deepseek/deepseek-chat"));
+        let with = |f: &dyn Fn(&mut Settings)| {
+            let mut s = s.clone();
+            f(&mut s);
+            s.validate()
+        };
+        with(&|s| s.model = Some("agent/codex".into())).expect_err("an agent cannot plan");
+        with(&|s| s.other_workers = vec!["agent/nobody".into()]).expect_err("unknown");
+        with(&|s| s.other_workers = vec!["agent/codex".into(); 9]).expect_err("too many");
     }
 }

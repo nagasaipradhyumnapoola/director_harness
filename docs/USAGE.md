@@ -208,6 +208,7 @@ An optional project head that plans work, gives it to workers, supervises them a
 
 - **It has no way to write.** Its tools read the project and manage work: plan, inspect, message, retry, cancel, escalate, finish. A request for any other tool is refused and logged as a policy violation. Checks of the work it plans must be commands you allowed, word for word.
 - **Workers work in copies.** Each work item runs as a Director run in its own copy of the project, taken from a version. Workers can message the Orchestrator and other items, and delegate a sub-item to a subagent, within limits on depth, items and messages.
+- **A model or an agent does the work.** `--worker agent/codex:gpt-5@high` has Codex do it, with its own login, on this computer; a name such as `anthropic/claude-sonnet-4-5` is a model. With `--other-worker` you name others the Orchestrator may choose for a piece of work, and nobody else gets one. You can give an item to anybody yourself with `plan --worker` and `retry --worker`. Whoever does it, it is done in a copy, checked and brought in the same way. A model has to plan.
 - **Deterministic software schedules.** Dependencies, leases, replacing a failed or stalled worker, blocking work behind a failure, and recovering after a crash need no model. The Orchestrator's model is called only when judgement is needed: the goal, a failure, a conflict, a rejected merge, a question, your message.
 - **Nothing unverified reaches the project.** Verified work is merged with what the project became meanwhile, and its checks plus your integration checks run on the merged result first. Overlapping changes are a conflict and a failing check is a rejection; neither touches the project. Integrated work is a merge version by its worker. Integration can also wait for your approval.
 
@@ -218,6 +219,8 @@ director orchestrate status
 director orchestrate approve t2
 director orchestrate say "Prefer the existing middleware"
 director orchestrate set --machine box     # workers run on this machine of yours too
+director orchestrate set --worker agent/codex --other-worker agent/claude:opus@high
+director orchestrate retry t3 --worker anthropic/claude-opus-4-1
 ```
 
 The desktop app's **Orchestrator** view shows the plan as a tree of items and workers, the messages between agents and the events. From it you can pause, approve, cancel, and message the Orchestrator.

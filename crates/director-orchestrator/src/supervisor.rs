@@ -231,12 +231,21 @@ impl Supervisor {
                 }
                 continue;
             }
+            // Whoever the user no longer allows gets no more work, whatever
+            // was planned before. The user's own plan stands.
+            let who = item
+                .who
+                .as_deref()
+                .filter(|w| item.created_by == "user" || settings.worker_allowed(w))
+                .or(settings.worker_model())
+                .map(str::to_owned);
             let lease =
                 chrono::Duration::minutes(i64::try_from(settings.worker_minutes).unwrap_or(30));
             let Some(worker) = self.board.claim(&item.id, &short(&head), lease).await? else {
                 continue;
             };
             started += 1;
+            self.board.worker_is(&worker, who.as_deref()).await?;
             let dir = self.work_dir(&worker);
             if dir.exists() {
                 std::fs::remove_dir_all(&dir)?;
@@ -251,7 +260,8 @@ impl Supervisor {
                 .event(
                     "task_started",
                     Some(&item.id),
-                    json!({"worker": worker, "attempt": item.attempts, "base": short(&head)}),
+                    json!({"worker": worker, "attempt": item.attempts, "base": short(&head),
+                           "who": who}),
                 )
                 .await?;
             let bus = Arc::new(WorkerBus {
@@ -272,6 +282,7 @@ impl Supervisor {
                 max_calls: settings.worker_max_calls,
                 max_minutes: settings.worker_minutes,
                 deny_commands: deny.clone(),
+                who,
             };
             let exec = self.executor.clone();
             let c = cancel.clone();
@@ -741,9 +752,13 @@ impl Supervisor {
         if let Some(g) = goal {
             out.push_str(&format!("Goal: {g}\n"));
             out.push_str(&format!(
-                "Checks you may give work items: {}\n\n",
+                "Checks you may give work items: {}\n",
                 agent::allowed_list(settings)
             ));
+            if !settings.other_workers.is_empty() {
+                out.push_str(&format!("{}\n", agent::workers_list(settings)));
+            }
+            out.push('\n');
         }
         out.push_str("Since you were last called:\n");
         for e in events {

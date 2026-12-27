@@ -47,3 +47,8 @@ export const LINKS_AS = choice<"tile" | "tab">("director.links.as", ["tile", "ta
 export const AWAKE = choice<"never" | "work" | "screen">("director.awake", ["never", "work", "screen"], "never");
 /** What closing the main window does. */
 export const CLOSING = choice<"end" | "stay">("director.closing", ["end", "stay"], "end");
+/** How chats look. */
+export const CHAT_SIZE = choice<"12" | "13" | "14" | "16" | "18">("director.chat.size", ["12", "13", "14", "16", "18"], "13");
+export const CHAT_WIDTH = choice<"narrow" | "usual" | "full">("director.chat.width", ["narrow", "usual", "full"], "usual");
+export const CHAT_LETTERS = choice<"app" | "terminal">("director.chat.letters", ["app", "terminal"], "app");
+export const CHAT_CONTRAST = choice<"usual" | "high">("director.chat.contrast", ["usual", "high"], "usual");
