@@ -396,6 +396,44 @@ async fn it_goes_on_as_another_account_at_a_limit() {
     }
 }
 
+/// Whoever follows a chat forgets what the user went back over, although
+/// what is said next has higher numbers.
+#[tokio::test]
+async fn it_goes_back_to_an_earlier_message() {
+    let d = tempfile::tempdir().expect("dir");
+    let c = chat_in(d.path(), "", Mode::Ask);
+    for m in ["one", "two", "three"] {
+        c.say(msg(m), false).expect("say");
+        until_said(&c, &format!("you said {m}")).await;
+    }
+    let t = c.talk();
+    let is = |e: &&Kept| matches!(&e.entry, Entry::User { text, .. } if text == "two");
+    let n = t.entries.iter().find(is).expect("said").n;
+    assert!(c.back_to(n + 1).await.is_err(), "that is the agent's");
+    let was = c.back_to(n).await.expect("back");
+    assert!(says(&was, "you said three") && was.head.session.is_some());
+
+    let seen = c.view(t.rev);
+    let all = seen["entries"].to_string();
+    assert_eq!(seen["whole"], true);
+    assert!(
+        all.contains("you said one") && !all.contains("two"),
+        "{all}"
+    );
+    let now = c.talk();
+    assert!(now.retell && now.head.session.is_none());
+    assert_eq!(c.view(now.rev)["whole"], false);
+    let first = now
+        .entries
+        .iter()
+        .find(|e| matches!(e.entry, Entry::User { .. }));
+    c.back_to(first.expect("one").n)
+        .await
+        .expect("to the start");
+    assert!(!c.talk().retell, "there is nothing to tell");
+    c.close().await;
+}
+
 async fn until_said(c: &Chat, w: &str) -> Talk {
     until(c, w, |t| t.head.status == Status::Idle && says(t, w)).await
 }

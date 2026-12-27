@@ -320,6 +320,9 @@ pub struct Talk {
     pub entries: Vec<Kept>,
     #[serde(skip)]
     pub rev: u64,
+    /// The revision the user last went back to an earlier message at.
+    #[serde(skip)]
+    cut: u64,
     next: u64,
     /// The entry that the next piece of a text belongs to.
     #[serde(skip)]
@@ -358,6 +361,7 @@ impl Talk {
             retell: false,
             entries: Vec::new(),
             rev: 1,
+            cut: 0,
             next: 1,
             open: None,
         }
@@ -429,6 +433,7 @@ impl Talk {
         h.used = None;
         h.plan.clear();
         self.settle();
+        self.cut = self.rev;
         self.notice(
             "You went back to here. Files stay as they are; what was said after this is among what was closed.",
             false,
@@ -527,8 +532,10 @@ impl Talk {
         let mut v = json!(self.head);
         v["rev"] = json!(self.rev);
         v["first"] = json!(self.entries.first().map_or(self.next, |e| e.n));
-        // What came after a message the user went back to is gone.
-        v["last"] = json!(self.entries.last().map_or(0, |e| e.n));
+        // Whoever saw what is gone since takes all of it anew.
+        let whole = since < self.cut;
+        let since = if whole { 0 } else { since };
+        v["whole"] = json!(whole);
         v["queue"] = self
             .queue
             .iter()

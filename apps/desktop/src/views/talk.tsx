@@ -231,20 +231,20 @@ export default function Talk({
         setFind(find ?? { words: "", back: 0 });
       }}
     >
+      {find && (
+        <FindIn
+          found={found.length}
+          at={found.length - 1 - foundAt}
+          words={find.words}
+          onWords={(words) => setFind({ words, back: 0 })}
+          onStep={(by) => found.length && setFind({ ...find, back: (foundAt - by + found.length) % found.length })}
+          onClose={() => {
+            setFind(null);
+            write.current("", "add");
+          }}
+        />
+      )}
       <div className="relative min-h-0 flex-1">
-        {find && (
-          <FindIn
-            found={found.length}
-            at={found.length - 1 - foundAt}
-            words={find.words}
-            onWords={(words) => setFind({ words, back: 0 })}
-            onStep={(by) => found.length && setFind({ ...find, back: (foundAt - by + found.length) % found.length })}
-            onClose={() => {
-              setFind(null);
-              write.current("", "add");
-            }}
-          />
-        )}
         <QuoteMarked within={list} onQuote={(t) => write.current(quoted(t), "add")} />
         <div
           ref={list}

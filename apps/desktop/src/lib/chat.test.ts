@@ -62,7 +62,6 @@ const now = (rev: number, entries: Entry[], more: Partial<ChatNow> = {}): ChatNo
   ...head(),
   rev,
   first: 1,
-  last: 99,
   queue: [],
   entries,
   ...more,
@@ -90,7 +89,7 @@ describe("what comes of a chat", () => {
     // The oldest go once there are too many.
     expect(merged(b, now(5, [], { first: 3 })).entries.map((e) => e.n)).toEqual([3]);
     // Went back to an earlier message: what came after it is gone.
-    expect(merged(b, now(6, [], { last: 2 })).entries.map((e) => e.n)).toEqual([1, 2]);
+    expect(merged(b, now(6, [said(1, "one"), said(9, "back")], { whole: true })).entries.map((e) => e.n)).toEqual([1, 9]);
     // The server was started again and tells all of it.
     expect(merged(b, now(1, [said(1, "one")])).entries).toHaveLength(1);
     expect(merged(b, now(9, [said(1, "x")], { id: "other" })).entries).toHaveLength(1);

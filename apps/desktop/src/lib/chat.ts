@@ -87,7 +87,7 @@ export type ChatHead = {
   /** The plan of its account has nothing left. */
   limited: { at: number; until: number | null; goes_on: boolean } | null;
 };
-export type ChatNow = ChatHead & { rev: number; first: number; last: number; queue: Waiting[]; entries: Entry[] };
+export type ChatNow = ChatHead & { rev: number; first: number; whole?: boolean; queue: Waiting[]; entries: Entry[] };
 
 export type Picture = { mime: string; data: string };
 export type ChatAct =
@@ -146,11 +146,12 @@ export function chatLook(h: ChatHead): { tone: Tone; verb: string } {
 
 /** What there is with what is new: `now` holds only the changed entries. */
 export function merged(old: ChatNow | null, now: ChatNow): ChatNow {
-  // Numbers that go back are those of a chat that was read again.
-  if (!old || old.id !== now.id || now.rev < old.rev) return now;
+  // Numbers that go back are those of a chat that was read again; it comes
+  // whole after the user went back in it.
+  if (!old || old.id !== now.id || now.rev < old.rev || now.whole) return now;
   const all = new Map(old.entries.map((e) => [e.n, e]));
   for (const e of now.entries) all.set(e.n, e);
-  const entries = [...all.values()].filter((e) => e.n >= now.first && e.n <= now.last).sort((a, b) => a.n - b.n);
+  const entries = [...all.values()].filter((e) => e.n >= now.first).sort((a, b) => a.n - b.n);
   return { ...now, entries };
 }
 

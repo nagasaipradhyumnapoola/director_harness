@@ -72,7 +72,7 @@ export function FindIn({
   const box = useRef<HTMLInputElement>(null);
   useEffect(() => box.current?.select(), []);
   return (
-    <search className="absolute right-3 top-2 z-10 flex items-center gap-0.5 rounded-[12px] border border-line-strong bg-surface-2 py-1 pl-3 pr-1 shadow-[var(--shadow-float)]">
+    <search className="mr-2 mt-2 flex shrink-0 items-center self-end gap-0.5 rounded-[12px] border border-line-strong bg-surface-2 py-1 pl-3 pr-1">
       <input
         ref={box}
         autoFocus
