@@ -93,6 +93,9 @@ pub async fn run_acp(
             .ok_or(AgentError::NoModelFlag(spec.id))?;
         args.extend(flag.iter().map(|a| a.replace("{model}", model)));
     }
+    if inv.effort.is_some() {
+        return Err(AgentError::NoEffort(spec.id));
+    }
 
     // npm installs agents on Windows as .cmd wrappers; start what they wrap.
     let mut cmd = crate::shim::command(exe, &args);

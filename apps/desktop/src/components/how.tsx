@@ -22,7 +22,46 @@ export function rememberModel(id: string, model: string | undefined, listed: str
   localStorage.setItem(typedKey(id), JSON.stringify([...new Set([model, ...typed(id)])].slice(0, 12)));
 }
 
-/** Which model an agent uses, what it may do without asking and as whom it
+/** How long an agent thinks; nothing for one that cannot be told. */
+export function EffortSelect({
+  name,
+  efforts,
+  value,
+  onChange,
+  className,
+}: {
+  name: string;
+  efforts: string[];
+  value?: string;
+  onChange: (effort: string | undefined) => void;
+  className?: string;
+}) {
+  if (!efforts.length) return null;
+  return (
+    <select
+      aria-label={`How long ${name} thinks`}
+      value={value ?? ""}
+      onChange={(e) => onChange(e.target.value || undefined)}
+      className={className ?? selectLook}
+    >
+      <option value="">Usual effort</option>
+      {efforts.map((e) => (
+        <option key={e} value={e}>
+          {EFFORTS[e] ?? e}
+        </option>
+      ))}
+    </select>
+  );
+}
+const EFFORTS: Record<string, string> = {
+  low: "Low effort",
+  medium: "Medium effort",
+  high: "High effort",
+  xhigh: "Very high effort",
+  max: "Highest effort",
+};
+
+/** Which model an agent uses, how long it thinks, what it may do without asking and as whom it
  *  runs: only what this agent can be told. */
 export function HowFields({
   client,
@@ -57,7 +96,7 @@ export function HowFields({
   const offered = modes(can, watched);
   const shown = how.model && !models.includes(how.model) ? [how.model, ...models] : models;
   const look = cn(selectLook, "text-[12px]");
-  if (!can.model && offered.length < 2 && !can.accounts.length) return null;
+  if (!can.model && !can.efforts.length && offered.length < 2 && !can.accounts.length) return null;
   return (
     <div className="grid grid-flow-col auto-cols-fr gap-1">
       {can.model &&
@@ -98,6 +137,13 @@ export function HowFields({
             <option value={OTHER}>Another model…</option>
           </select>
         ))}
+      <EffortSelect
+        name={name}
+        efforts={can.efforts}
+        value={how.effort}
+        onChange={(effort) => onChange({ ...how, effort })}
+        className={look}
+      />
       {offered.length > 1 && (
         <select
           aria-label={`What ${name} may do without asking`}

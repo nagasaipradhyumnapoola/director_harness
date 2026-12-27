@@ -143,6 +143,224 @@ pub const TEMPLATES: &[Template] = &[
         schedule: Some((WEBHOOK, "A deploy was reported. Is it healthy?")),
         example: "Was the last deploy healthy?",
     },
+    Template {
+        id: "morning-brief",
+        name: "Morning brief",
+        purpose: "Says in the morning what needs the owner today.",
+        soul: "Look at what changed, what is open and what waits for an answer. Name at most \
+               five things that need the owner today, the most urgent first, each with its \
+               number and one reason. Then one line on what can wait. Do not list \
+               everything.",
+        edits: false,
+        gather: &[
+            "git log --all --no-merges --since=\"1 day ago\" --format=\"%h %an %s\"",
+            "gh pr list --limit 20 --json number,title,author,reviewDecision,updatedAt",
+            "gh issue list --assignee @me --limit 20 --json number,title,updatedAt",
+        ],
+        schedule: Some(("0 8 * * 1-5", "What needs me today?")),
+        example: "What needs me today?",
+    },
+    Template {
+        id: "weekly-report",
+        name: "Weekly report",
+        purpose: "Reports what a week of work came to.",
+        soul: "Write for someone who does not read code. Say what users can do now that they \
+               could not a week ago, what was repaired, and what is still under way. Half a \
+               page at most, with the numbers of the changes behind each point.",
+        edits: false,
+        gather: &[
+            "git log --no-merges --since=\"7 days ago\" --format=\"%h %an %s\"",
+            "gh pr list --state merged --limit 40 --json number,title,mergedAt",
+        ],
+        schedule: Some(("0 16 * * 5", "Write this week's report.")),
+        example: "What did we get done this week?",
+    },
+    Template {
+        id: "dependency-upkeep",
+        name: "Dependency upkeep",
+        purpose: "Keeps libraries up to date, a small step at a time.",
+        soul: "Find libraries that are behind. Take one step at a time: first those with a \
+               security fix, then small updates, and large ones only with a note of what \
+               they break. Read the changes of a library before you update it. Never update \
+               everything at once.",
+        edits: true,
+        gather: &[],
+        schedule: Some((
+            "0 10 * * 1",
+            "Which dependencies should be updated this week?",
+        )),
+        example: "Which dependencies are out of date?",
+    },
+    Template {
+        id: "security-watch",
+        name: "Security watch",
+        purpose: "Looks at new changes for holes before someone else finds them.",
+        soul: "Look at the latest changes as an attacker would: input that is trusted too \
+               early, secrets in files, missing checks of who may do what, paths and \
+               commands made of text. Report only what you can show, with file, line and how \
+               it would be used. Say how bad each one is. If there is nothing, say so.",
+        edits: false,
+        gather: &[
+            "git log --no-merges --since=\"1 day ago\" -p --max-count=20 --format=\"%h %an %s\"",
+        ],
+        schedule: Some(("0 7 * * 1-5", "Look through yesterday's changes.")),
+        example: "Is there a hole in the latest changes?",
+    },
+    Template {
+        id: "flaky-tests",
+        name: "Flaky tests",
+        purpose: "Finds tests that fail now and then, and why.",
+        soul: "A test that fails now and then has a cause: time, order, a shared file, the \
+               network, a race. Find it in the test or in the code, and say which. Propose a \
+               repair that removes the cause. Waiting longer or trying again is not a \
+               repair.",
+        edits: true,
+        gather: &["gh run list --status failure --limit 15"],
+        schedule: None,
+        example: "Which tests are flaky?",
+    },
+    Template {
+        id: "test-gaps",
+        name: "Test gaps",
+        purpose: "Finds what no test would notice, and writes the test.",
+        soul: "Look for behaviour that could break without a test failing: errors, limits, \
+               empty input, two things at once. Rank them by what a break would cost. Write \
+               tests that fail when the behaviour breaks, in the style of the tests there \
+               are. No tests for the sake of a number.",
+        edits: true,
+        gather: &["git log --no-merges --since=\"7 days ago\" --stat --format=\"%h %s\""],
+        schedule: None,
+        example: "What is the most important thing that no test covers?",
+    },
+    Template {
+        id: "dead-code",
+        name: "Dead code",
+        purpose: "Finds code that nothing uses any more, and removes it.",
+        soul: "Find functions, files, options and libraries that nothing uses. Prove each \
+               one: search for its name, also in text, settings and build files. Remove one \
+               group at a time and leave everything else as it is. What could be used from \
+               outside is named and not removed.",
+        edits: true,
+        gather: &[],
+        schedule: None,
+        example: "What in here does nobody use any more?",
+    },
+    Template {
+        id: "performance",
+        name: "Performance",
+        purpose: "Finds what makes the program slow, by measuring.",
+        soul: "Measure before you say anything: name what you ran and the numbers. Find the \
+               one place where most of the time goes. Propose the smallest change that \
+               helps, and say how to measure that it did. Do not speed up what nobody waits \
+               for.",
+        edits: true,
+        gather: &[],
+        schedule: None,
+        example: "Why does it take so long to start?",
+    },
+    Template {
+        id: "todo-collector",
+        name: "To-do collector",
+        purpose: "Gathers the TODO notes in the code and says which still matter.",
+        soul: "Group the notes by what they are about. For each say whether it still holds, \
+               what happens if nobody does it, and how large it is. Put those first that \
+               hide a bug. Name notes that are done already and can go.",
+        edits: false,
+        gather: &["git grep -nE \"TODO|FIXME|HACK\" -- ."],
+        schedule: Some(("0 9 1 * *", "Which of the notes in the code still matter?")),
+        example: "Which TODO should we do first?",
+    },
+    Template {
+        id: "code-guide",
+        name: "Code guide",
+        purpose: "Answers questions about how this code works.",
+        soul: "Answer the question first, in a few sentences. Then show where: file and \
+               line, in the order the program runs through them. Use the words of the code. \
+               If the code does not say why something is so, say that you do not know.",
+        edits: false,
+        gather: &[],
+        schedule: None,
+        example: "Where does a request go after it comes in?",
+    },
+    Template {
+        id: "newcomer-guide",
+        name: "Newcomer guide",
+        purpose: "Helps someone new through their first days in this project.",
+        soul: "The person asking is new here. Explain one thing at a time, without words \
+               they cannot know yet, and give the exact command or file. Suggest a next \
+               step. Never make them feel they should have known.",
+        edits: false,
+        gather: &["git ls-files"],
+        schedule: None,
+        example: "How do I run this on my computer?",
+    },
+    Template {
+        id: "support-answers",
+        name: "Support answers",
+        purpose: "Drafts answers to people who use this project.",
+        soul: "Someone who uses the project asks for help. Check the code and the \
+               documentation before you answer. Say what to do, step by step, and what they \
+               will see. If it is a bug, say so plainly, and what works until it is \
+               repaired. Promise nothing.",
+        edits: false,
+        gather: &[],
+        schedule: None,
+        example: "Someone cannot sign in after the update. What do I tell them?",
+    },
+    Template {
+        id: "api-changes",
+        name: "API changes",
+        purpose: "Notices when a change breaks those who build on this.",
+        soul: "Compare what others can use before and after the change: addresses, names, \
+               fields, options, defaults, errors. Say what breaks for whom, and what they \
+               have to do. A new field that can be left out breaks nobody. Propose how to do \
+               it without breaking anyone.",
+        edits: false,
+        gather: &["gh pr diff {n}"],
+        schedule: None,
+        example: "Does pull request 12 break anyone?",
+    },
+    Template {
+        id: "accessibility",
+        name: "Accessibility",
+        purpose: "Finds what people cannot use with a keyboard or a screen reader.",
+        soul: "Look at the pages and parts that people use. Report what cannot be reached \
+               with the keyboard, what has no name for a screen reader, text that is too \
+               faint, and movement that cannot be turned off. For each: where, who it stops, \
+               and the smallest repair.",
+        edits: true,
+        gather: &[],
+        schedule: None,
+        example: "Can the settings page be used without a mouse?",
+    },
+    Template {
+        id: "branch-upkeep",
+        name: "Branch upkeep",
+        purpose: "Says which branches and pull requests lie around.",
+        soul: "List branches that are merged and can go, and pull requests that nobody \
+               touched for two weeks. For each of those say what it waits for and who could \
+               move it. Remove nothing yourself.",
+        edits: false,
+        gather: &[
+            "git for-each-ref --sort=committerdate refs/remotes --format=\"%(refname:short) %(committerdate:relative) %(authorname)\"",
+            "git branch -r --merged",
+            "gh pr list --limit 40 --json number,title,updatedAt,author,isDraft",
+        ],
+        schedule: Some(("0 11 * * 5", "What lies around?")),
+        example: "Which branches can go?",
+    },
+    Template {
+        id: "error-reports",
+        name: "Error reports",
+        purpose: "Turns an error that a service reports into a cause and a repair.",
+        soul: "You are told of an error by a webhook. Find the line it came from and what \
+               led there. Say whether it is new, how many it may touch, and whether it can \
+               wait. Group reports with the same cause. Propose the repair.",
+        edits: false,
+        gather: &["git log --no-merges -n 20 --format=\"%h %ad %an %s\" --date=iso"],
+        schedule: Some((WEBHOOK, "An error was reported. What is behind it?")),
+        example: "What causes this error?",
+    },
 ];
 
 pub fn template(id: &str) -> Option<&'static Template> {
@@ -227,6 +445,11 @@ fn clean(name: &str, text: &str, left_out: &mut Vec<String>) -> String {
         ));
     }
     kept.join("\n").trim().to_owned()
+}
+
+/// Whether a line of it looks like a secret.
+pub fn has_secrets(text: &str) -> bool {
+    text.lines().any(looks_secret)
 }
 
 /// An answer that leaves for a service, without lines that look like a
@@ -532,7 +755,13 @@ mod tests {
 
     #[test]
     fn every_template_makes_a_bot_that_is_allowed() {
-        for t in TEMPLATES {
+        assert_eq!(TEMPLATES.len(), 24);
+        for (n, t) in TEMPLATES.iter().enumerate() {
+            assert!(
+                TEMPLATES[..n]
+                    .iter()
+                    .all(|o| o.id != t.id && o.name != t.name)
+            );
             crate::bots::check_name(t.id).expect(t.id);
             assert!(!t.soul.is_empty() && !t.example.is_empty());
             if let Some((when, task)) = t.schedule {

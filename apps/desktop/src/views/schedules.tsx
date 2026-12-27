@@ -155,6 +155,16 @@ export function SchedulePane({
               <span className="block text-text-1">{o.what.charAt(0).toUpperCase() + o.what.slice(1)}</span>
               {o.detail && <span className="line-clamp-3 whitespace-pre-wrap text-[12px] text-text-3">{o.detail}</span>}
             </span>
+            {o.due && (
+              <Button
+                size="sm"
+                disabled={act.busy}
+                title="It is told when it was due, so that yesterday is the day before then."
+                onClick={() => void does(() => client.rerunAutomation(project.id, a.name, o.at))}
+              >
+                Rerun
+              </Button>
+            )}
             <span className="shrink-0 text-[11px] text-text-3">{ago(o.at)}</span>
           </div>
         ))}

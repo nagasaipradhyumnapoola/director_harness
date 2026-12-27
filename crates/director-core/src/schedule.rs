@@ -516,6 +516,14 @@ fn to_jiff(t: DateTime<Utc>) -> Timestamp {
     Timestamp::from_second(t.timestamp()).unwrap_or(Timestamp::UNIX_EPOCH)
 }
 
+/// `t` as a clock in `tz` shows it, with the zone's name.
+pub fn local(t: DateTime<Utc>, tz: Option<&str>) -> String {
+    let zone = timezone(tz).unwrap_or(TimeZone::UTC);
+    let there = to_jiff(t).to_zoned_datetime(zone.clone());
+    let name = zone.iana_name().unwrap_or("this computer's time");
+    format!("{} ({name})", there.strftime("%Y-%m-%d %H:%M"))
+}
+
 /// `tz` is an IANA name such as `Europe/Paris`; the computer's own zone
 /// without one.
 pub fn timezone(tz: Option<&str>) -> Result<TimeZone, String> {

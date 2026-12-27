@@ -1050,3 +1050,16 @@ Format: context → decision → consequences. Status `accepted` unless noted. D
   - **Newer versions are said, installed or ignored,** as the user chooses; the usual is to say so. One that wants to do more than the installed one always waits for the user, and one the user went back from is not offered again.
   - **One bad entry hides only itself,** and is named. A catalog out of reach keeps the list it had.
 - **Consequences:** Whoever keeps a catalog is trusted with what it lists. Looking for news asks the hosts of the catalogs once a day.
+
+## ADR-098 A conversation with a bot is where it is held
+
+- **Date:** 2026-12-27. **Context:** a bot knew one row of requests from its owner, and of others the last few from the same person in the same place. Orca's bots have several chats, topics, replies that go on from an answer, files, Lark and iMessage.
+- **Decision:**
+  - **The owner's chats are kept apart by an id,** and a request recalls only its own chat. Memory, which the owner decides on, is shared by all.
+  - **For others the place is the conversation.** A reply goes on from the message it answers, a thread from its last request, and a topic is a place of its own. Nothing is recalled that was not said where the asker reads it.
+  - **A file is copied when the answer is written.** What the owner looked at is what is sent, whatever happens to the file later. It must be in the folder the bot worked in after links are followed, must not look like a secret by name or content, and always waits for the owner before it goes to somebody else.
+  - **A role lets in, and is recorded.** Taking the role off the list stops what was asked through it. Roles are asked for only when the list has one and the person is not on it.
+  - **Lark is asked for new messages, like every other service.** Its own way, a connection kept open or an address it calls, would need either its library or an open port.
+  - **iMessage is read from the database of Messages, without the right to write,** with the `sqlite3` of the Mac. Words and addresses are given to `osascript` beside the script, never in it. It listens only to those who are named, since it would otherwise hear everybody who writes to the user.
+  - **A schedule that did not run is made up for once,** with the time it was due and what came with it.
+- **Consequences:** Tested with stand-ins for every service, and iMessage with stand-ins for the two programs of the Mac; no message was sent through a real one. A message that arrives within the same second on Lark is told apart by its milliseconds.

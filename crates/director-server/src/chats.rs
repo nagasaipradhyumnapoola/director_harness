@@ -1004,6 +1004,7 @@ async fn to_terminal(
         inside: None,
         agent: a.agent,
         model: None,
+        effort: None,
         permissions: Some(a.permissions),
         team: false,
         memory_mb: None,

@@ -150,6 +150,7 @@ pub enum Backend<'a> {
         spec: &'static AgentSpec,
         exe: PathBuf,
         model: Option<String>,
+        effort: Option<String>,
         permissions: AgentPermissions,
         transport: AgentTransport,
         /// The account's folder, in the agent's own variable (ADR-044).
@@ -356,6 +357,7 @@ pub async fn run_task_with(
                 spec,
                 exe,
                 model,
+                effort,
                 permissions,
                 transport,
                 env,
@@ -375,6 +377,7 @@ pub async fn run_task_with(
                 let inv = AgentInvocation {
                     prompt: &inv_prompt,
                     model: model.as_deref(),
+                    effort: effort.as_deref(),
                     permissions: *permissions,
                     timeout,
                     env,

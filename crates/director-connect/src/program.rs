@@ -28,6 +28,9 @@ const GLAB_NEEDS: &[&str] = &["GITLAB_TOKEN", "GITLAB_ACCESS_TOKEN", "OAUTH_TOKE
 #[derive(Debug, Clone, Default)]
 pub struct Programs {
     pub git: Option<PathBuf>,
+    /// Both come with a Mac: Messages is read and told through them.
+    pub sqlite3: Option<PathBuf>,
+    pub osascript: Option<PathBuf>,
     pub gh: Option<PathBuf>,
     pub glab: Option<PathBuf>,
 }
@@ -36,6 +39,8 @@ impl Programs {
     pub fn on_path() -> Self {
         Self {
             git: director_agents::which("git"),
+            sqlite3: director_agents::which("sqlite3"),
+            osascript: director_agents::which("osascript"),
             gh: director_agents::which("gh"),
             glab: director_agents::which("glab"),
         }
@@ -59,6 +64,8 @@ pub(crate) enum Which {
     Git,
     Gh,
     Glab,
+    Sqlite3,
+    Osascript,
 }
 
 impl Which {
@@ -67,6 +74,8 @@ impl Which {
             Self::Git => "git",
             Self::Gh => "gh",
             Self::Glab => "glab",
+            Self::Sqlite3 => "sqlite3",
+            Self::Osascript => "osascript",
         }
     }
     fn needs(self) -> &'static [&'static str] {
@@ -74,6 +83,7 @@ impl Which {
             Self::Git => GIT_NEEDS,
             Self::Gh => GH_NEEDS,
             Self::Glab => GLAB_NEEDS,
+            Self::Sqlite3 | Self::Osascript => &[],
         }
     }
 }
@@ -105,6 +115,8 @@ pub(crate) async fn run_with(
         Which::Git => &programs.git,
         Which::Gh => &programs.gh,
         Which::Glab => &programs.glab,
+        Which::Sqlite3 => &programs.sqlite3,
+        Which::Osascript => &programs.osascript,
     };
     let exe = exe
         .as_ref()

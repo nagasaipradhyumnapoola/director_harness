@@ -39,6 +39,8 @@ pub enum AgentError {
     NoHeadless(&'static str),
     #[error("{0} has no model flag in the registry; omit --agent-model")]
     NoModelFlag(&'static str),
+    #[error("{0} cannot be told how long to think; omit --agent-effort")]
+    NoEffort(&'static str),
     #[error("could not run {0}: {1}")]
     Spawn(&'static str, String),
     #[error("{0}")]

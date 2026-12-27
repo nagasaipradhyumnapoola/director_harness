@@ -84,7 +84,7 @@ const fn yes() -> bool {
     true
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Outcome {
     pub at: DateTime<Utc>,
     /// `started`, `asked`, `nothing to do`, `still running`, `missed` or
@@ -94,6 +94,23 @@ pub struct Outcome {
     pub run_id: Option<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub detail: String,
+    /// When it was to be. Only there while it can be made up for: it was
+    /// missed, or failed before anything ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due: Option<DateTime<Utc>>,
+    /// What came with it then: words of others.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<String>,
+}
+
+/// The task of a run that comes later than it was due, which says so:
+/// "yesterday" in a daily report is the day before the one it is for.
+pub fn late(task: &str, tz: Option<&str>, due: DateTime<Utc>) -> String {
+    let there = crate::schedule::local(due, tz);
+    format!(
+        "{task}\n\nThis was due at {there} and is made up for now. Words such as today and \
+         yesterday count from then."
+    )
 }
 
 /// How the run of an automation ended.
@@ -248,6 +265,29 @@ pub fn record(
     save(state, &all)
 }
 
+/// Takes the outcome of `at` that can be made up for, so that it is once.
+pub fn make_up(state: &Path, name: &str, at: DateTime<Utc>) -> Result<Outcome, String> {
+    let _held = hold(state)?;
+    let mut all = load(state)?;
+    let a = all
+        .iter_mut()
+        .find(|a| a.name == name)
+        .ok_or_else(|| format!("there is no automation called {name}"))?;
+    let was = a
+        .history
+        .iter()
+        .find(|o| o.at == at && o.due.is_some())
+        .cloned()
+        .ok_or("that run cannot be made up for")?;
+    for o in a.last.iter_mut().chain(a.history.iter_mut()) {
+        if o.at == at {
+            (o.due, o.data) = (None, None);
+        }
+    }
+    save(state, &all)?;
+    Ok(was)
+}
+
 /// Remembers the mails and events an automation runs for now, so that it does
 /// so once.
 pub fn notice(state: &Path, name: &str, ids: Vec<String>) -> Result<(), String> {
@@ -285,6 +325,31 @@ pub fn finish(state: &Path, name: &str, run_id: &str, end: RunEnd) -> Result<(),
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_did_not_run_is_made_up_for_once_and_knows_its_day() {
+        let t = tempfile::tempdir().expect("tmp");
+        let a: Automation = serde_json::from_value(serde_json::json!({
+            "name": "n", "schedule": "0 9 * * *", "tz": "Asia/Tokyo", "task": "Report on yesterday.",
+            "agent": "codex", "created_at": "2026-12-01T00:00:00Z",
+        }))
+        .expect("an automation");
+        save(t.path(), &[a]).expect("save");
+        let due: DateTime<Utc> = "2026-12-02T00:00:00Z".parse().expect("time");
+        let o = Outcome {
+            at: due,
+            what: "failed".into(),
+            due: Some(due),
+            data: Some("event".into()),
+            ..Outcome::default()
+        };
+        record(t.path(), "n", due, o).expect("record");
+        let was = make_up(t.path(), "n", due).expect("once");
+        assert_eq!((was.due, was.data.as_deref()), (Some(due), Some("event")));
+        make_up(t.path(), "n", due).expect_err("not twice");
+        let task = late("Report.", Some("Asia/Tokyo"), due);
+        assert!(task.contains("2026-12-02 09:00 (Asia/Tokyo)"), "{task}");
+    }
 
     #[test]
     fn those_who_change_it_at_once_all_count() {
@@ -380,7 +445,7 @@ mod tests {
             at: now,
             what: "started".into(),
             run_id: Some(id.into()),
-            detail: String::new(),
+            ..Outcome::default()
         };
         let end = |ok| RunEnd {
             ok,

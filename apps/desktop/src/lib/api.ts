@@ -839,6 +839,8 @@ export type Load = {
 export type AgentHow = {
   /** Its usual one, without it. */
   model?: string;
+  /** How long it thinks; its usual effort, without it. */
+  effort?: string;
   permissions?: "ask" | "edits" | "full";
   account?: string;
   /** Its terminals use one background server together. */
@@ -869,7 +871,15 @@ export type Launcher = {
   name: string;
   installed: boolean;
   /** What it can be told, the accounts there are, and what is chosen now. */
-  can: { model: boolean; edits: boolean; full: boolean; shared: boolean; accounts: string[]; now: AgentHow };
+  can: {
+    model: boolean;
+    efforts: string[];
+    edits: boolean;
+    full: boolean;
+    shared: boolean;
+    accounts: string[];
+    now: AgentHow;
+  };
   /** It can be talked to in the app; `install` is what that takes first. */
   chat: { ready: boolean; install: string | null } | null;
 };
@@ -896,6 +906,7 @@ export type NewTerminal = {
   prompt?: string;
   /** The agent's; an empty one is its usual one. */
   model?: string;
+  effort?: string;
   permissions?: AgentHow["permissions"];
   /** It may start others, each with a terminal of its own. */
   team?: boolean;
@@ -1080,7 +1091,7 @@ export type BlameLine = {
 export type Who = { model: string } | { agent: string };
 
 /** A service people can ask a bot on. */
-export type Service = "telegram" | "slack" | "discord" | "github" | "linear";
+export type Service = "telegram" | "slack" | "discord" | "lark" | "imessage" | "github" | "linear";
 
 export type BotTemplate = {
   id: string;
@@ -1116,6 +1127,11 @@ export type BotFields = {
   purpose: string;
   model?: string | null;
   agent?: string | null;
+  /** What its agent is told; the agent's usual ones, without them. */
+  agent_model?: string | null;
+  effort?: string | null;
+  /** Where it is listed. */
+  folder?: string | null;
   edits: boolean;
   checks?: string[];
   /** Commands whose output it is shown. */
@@ -1137,6 +1153,12 @@ export type BotItem = {
   state: "pending" | "active" | "needs_you" | "completed" | "failed" | "cancelled";
   created_at: string;
   updated_at: string;
+  /** The chat with its owner it is in, when not the first. */
+  chat?: string;
+  /** The request it goes on from. */
+  after?: string;
+  /** They go with its answer. */
+  files?: { name: string; bytes: number }[];
   /** Someone else's words are in it. */
   outside: boolean;
   approved: boolean;
@@ -1175,8 +1197,12 @@ export type BotLine = {
 export type RoomMember = { project: string; bot: string };
 export type Room = { name: string; members: RoomMember[] };
 
+/** A chat of the owner's with a bot, besides the first. */
+export type BotChat = { id: string; title: string; created_at: string; closed: boolean };
+
 export type BotDetail = Bot & {
   items: BotItem[];
+  chats: BotChat[];
   lines: BotLine[];
   soul: string;
   memory: string;
@@ -1190,7 +1216,8 @@ export type BroughtBot = {
   left_out: string[];
 };
 
-export type Outcome = { at: string; what: string; run_id?: string; detail?: string };
+/** `due` is there while it can be made up for. */
+export type Outcome = { at: string; what: string; run_id?: string; detail?: string; due?: string };
 
 export type AutomationFields = {
   name: string;
@@ -1365,6 +1392,13 @@ export class Client {
     return json as T;
   }
 
+  private async bytes(path: string): Promise<Blob> {
+    const r = await fetch(this.conn.base + path, { headers: { Authorization: `Bearer ${this.conn.token}` } });
+    if (r.ok) return r.blob();
+    const json = (await r.json().catch(() => ({}))) as { error?: string };
+    throw new ApiError(r.status, json.error ?? r.statusText);
+  }
+
   private at = (q: Record<string, string | undefined>) => {
     const set = Object.entries(q).filter((e): e is [string, string] => !!e[1]);
     return set.length ? `?${new URLSearchParams(set)}` : "";
@@ -1507,6 +1541,7 @@ export class Client {
       model?: string;
       agent?: string;
       agent_model?: string;
+      effort?: string;
       permissions?: AgentHow["permissions"];
       checks?: string[];
       workspace?: string;
@@ -1553,8 +1588,13 @@ export class Client {
     this.call<BotDetail>("POST", `/projects/${project}/bots/${name}/papers`, p);
   botPeople = (project: string, name: string, p: { allow: string } | { deny: string }) =>
     this.call<BotDetail>("POST", `/projects/${project}/bots/${name}/people`, p);
-  askBot = (project: string, name: string, text: string) =>
-    this.call<BotItem>("POST", `/projects/${project}/bots/${name}/ask`, { text });
+  askBot = (project: string, name: string, text: string, chat?: string) =>
+    this.call<BotItem>("POST", `/projects/${project}/bots/${name}/ask`, { text, chat });
+  /** Makes a chat, or changes the one of that id. */
+  botChat = (project: string, name: string, b: { id?: string; title?: string; closed?: boolean }) =>
+    this.call<BotChat>("POST", `/projects/${project}/bots/${name}/chats`, b);
+  botFile = (project: string, name: string, item: string, n: number) =>
+    this.bytes(`/projects/${project}/bots/${name}/items/${item}/files/${n}`);
   botItem = (
     project: string,
     name: string,
@@ -1582,6 +1622,8 @@ export class Client {
     this.call<unknown>("POST", `/projects/${project}/automations/${encodeURIComponent(name)}/remove`, {});
   runAutomation = (project: string, name: string) =>
     this.call<Outcome>("POST", `/projects/${project}/automations/${encodeURIComponent(name)}/run`, {});
+  rerunAutomation = (project: string, name: string, at: string) =>
+    this.call<Outcome>("POST", `/projects/${project}/automations/${encodeURIComponent(name)}/rerun`, { at });
   makeHook = (project: string, name: string) =>
     this.call<NewHook>("POST", `/projects/${project}/automations/${encodeURIComponent(name)}/hook`, {});
   removeHook = (project: string, name: string) =>
@@ -1977,14 +2019,7 @@ export class Client {
   hidePhone = (project: string, phone: string) => this.call<unknown>("POST", `/projects/${project}/phones/hide`, { phone });
   phoneAct = (phone: string, b: "stop" | { do: PhoneDo } | { start: { window: boolean } }) =>
     this.call<unknown>("POST", `/phones/${encodeURIComponent(phone)}/act`, b);
-  phonePicture = async (phone: string): Promise<Blob> => {
-    const r = await fetch(`${this.conn.base}/phones/${encodeURIComponent(phone)}/picture`, {
-      headers: { Authorization: `Bearer ${this.conn.token}` },
-    });
-    if (r.ok) return r.blob();
-    const json = (await r.json().catch(() => ({}))) as { error?: string };
-    throw new ApiError(r.status, json.error ?? r.statusText);
-  };
+  phonePicture = (phone: string) => this.bytes(`/phones/${encodeURIComponent(phone)}/picture`);
   /** The live picture of a page, which takes what is done to it. */
   webSocket(project: string, tab: string): WebSocket {
     const url = `${this.conn.base.replace(/^http/, "ws")}/projects/${project}/browser/tabs/${tab}/watch`;

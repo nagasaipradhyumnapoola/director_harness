@@ -96,6 +96,7 @@ async fn write(
                     env: &[],
                     mcp: None,
                     resume: None,
+                    effort: None,
                     prompt: &prompt,
                     model: *model,
                     permissions: AgentPermissions::ReadOnly,

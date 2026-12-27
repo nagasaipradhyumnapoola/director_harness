@@ -49,6 +49,8 @@ pub struct Given {
     pub servers: Registry,
     /// The model the user chose for this agent everywhere.
     pub model: Option<String>,
+    /// And the effort.
+    pub effort: Option<String>,
 }
 
 struct Model {
@@ -288,7 +290,10 @@ impl Bridge {
                 Some(m) if !m.efforts.is_empty() => m.efforts.iter().map(String::as_str).collect(),
                 _ => EFFORTS.to_vec(),
             };
-            let mut all = vec![usual("Usual effort")];
+            let mut all = vec![match &self.given.effort {
+                Some(e) => usual(&format!("Usual effort ({e})")),
+                None => usual("Usual effort"),
+            }];
             // Another model may not have the one that is chosen.
             if let Some(e) = s.effort.as_deref().filter(|e| !its.contains(e)) {
                 all.push(json!({"value": e, "name": e}));
@@ -508,9 +513,6 @@ impl Bridge {
                     .extend(rules.map(|r| format!("--allowedTools={r}")));
             }
         }
-        if let Some(e) = &s.effort {
-            extra.args.extend(["--effort".to_owned(), e.clone()]);
-        }
         pictures.give(text, &mut extra);
         let resume = s
             .session
@@ -519,6 +521,7 @@ impl Bridge {
         let inv = AgentInvocation {
             prompt: text,
             model: s.model.as_deref().or(self.given.model.as_deref()),
+            effort: s.effort.as_deref().or(self.given.effort.as_deref()),
             permissions: may.permissions,
             timeout: LONGEST,
             env: &[],

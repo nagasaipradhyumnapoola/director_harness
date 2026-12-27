@@ -1,5 +1,6 @@
-//! Where bots listen and answer (parity row O-H02, ADR-052): Telegram,
-//! Slack, Discord, comments on GitHub, and comments in Linear.
+//! Where bots listen and answer (parity row O-H02, ADR-052, ADR-098):
+//! Telegram, Slack, Discord, Lark, Messages on a Mac, comments on GitHub,
+//! and comments in Linear.
 //!
 //! Everything is asked for from here: no address of the user's computer is
 //! open to a service. A bot has its own key for each chat service. On
@@ -12,7 +13,7 @@
 
 use director_contracts::managed::{self, Ability};
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use director_core::bots::{Channel, ReplyTo, Service};
@@ -23,7 +24,7 @@ use serde_json::{Value, json};
 use crate::accounts::{Linear, Trackers, answer, check_url, client};
 use crate::forge::{Forge, Host};
 use crate::trouble::{Kind, Trouble};
-use crate::{Programs, cut, linear};
+use crate::{Programs, cut, imessage, lark, linear};
 
 /// Longest answer sent. Discord takes the least, 2000.
 const MAX_ANSWER: usize = 1_800;
@@ -52,6 +53,20 @@ pub struct Message {
     pub name: String,
     pub text: String,
     pub reply_to: ReplyTo,
+    /// The message it is a reply to.
+    pub answers: Option<String>,
+    /// What they are there, as `discord:role/123`. Only looked up where a
+    /// role is on the bot's list.
+    pub roles: Vec<String>,
+}
+
+/// What became of an answer.
+#[derive(Debug, Default)]
+pub struct Sent {
+    /// What its messages are called there.
+    pub ids: Vec<String>,
+    /// Why a file of it did not arrive, though the words did.
+    pub missing: Option<Trouble>,
 }
 
 /// The keychain entry of a bot's key for a service.
@@ -105,6 +120,11 @@ fn check_key(service: Service, key: &str) -> Result<(), Trouble> {
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
         }),
+        // The id of the app and its secret.
+        Service::Lark => key.split_once(':').is_some_and(|(id, secret)| {
+            let word = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_graphic());
+            word(id) && word(secret)
+        }),
         _ => !key.is_empty() && key.bytes().all(|b| b.is_ascii_graphic()),
     };
     if ok {
@@ -124,6 +144,8 @@ pub struct Line<'a> {
     pub channel: &'a Channel,
     pub programs: &'a Programs,
     pub repo: &'a Path,
+    /// The bot's list, for the roles in it.
+    pub people: &'a [String],
     at: At,
 }
 
@@ -134,7 +156,9 @@ enum At {
         client: reqwest::Client,
     },
     Linear(Linear),
+    Lark(lark::App),
     Github,
+    Messages,
 }
 
 impl<'a> Line<'a> {
@@ -151,7 +175,7 @@ impl<'a> Line<'a> {
         new_key: Option<&str>,
     ) -> Result<Self, Trouble> {
         let service = channel.service;
-        let own = |default: &str| -> Result<At, Trouble> {
+        let own = |default: &str| -> Result<(String, String, reqwest::Client), Trouble> {
             managed::check(Ability::ChatServices)
                 .map_err(|e| Trouble::other(service.as_str(), e))?;
             let url = channel.url.as_deref().unwrap_or(default);
@@ -160,16 +184,25 @@ impl<'a> Line<'a> {
                 None => key(keys, project, bot, service)?,
             };
             check_key(service, &key)?;
-            Ok(At::Chat {
-                url: check_url(url).map_err(|e| Trouble::other(service.as_str(), e))?,
-                key,
-                client: client(service.as_str())?,
-            })
+            let url = check_url(url).map_err(|e| Trouble::other(service.as_str(), e))?;
+            Ok((url, key, client(service.as_str())?))
         };
+        let chat =
+            |default: &str| own(default).map(|(url, key, client)| At::Chat { url, key, client });
         let at = match service {
-            Service::Telegram => own("https://api.telegram.org")?,
-            Service::Slack => own("https://slack.com/api")?,
-            Service::Discord => own("https://discord.com/api/v10")?,
+            Service::Telegram => chat("https://api.telegram.org")?,
+            Service::Slack => chat("https://slack.com/api")?,
+            Service::Discord => chat("https://discord.com/api/v10")?,
+            Service::Lark => {
+                let (url, key, client) = own("https://open.larksuite.com")?;
+                At::Lark(lark::App::new(url, &key, client))
+            }
+            Service::Imessage => {
+                managed::check(Ability::ChatServices)
+                    .map_err(|e| Trouble::other(service.as_str(), e))?;
+                imessage::there(programs)?;
+                At::Messages
+            }
             Service::Github => At::Github,
             Service::Linear => At::Linear(Trackers::load(home, keys)?.linear()?),
         };
@@ -178,6 +211,7 @@ impl<'a> Line<'a> {
             channel,
             programs,
             repo,
+            people: &[],
             at,
         })
     }
@@ -194,14 +228,20 @@ impl<'a> Line<'a> {
     }
 
     async fn telegram(&self, method: &str, body: &Value) -> Result<Value, Trouble> {
+        self.telegram_with(method, |r| r.json(body)).await
+    }
+
+    async fn telegram_with(
+        &self,
+        method: &str,
+        body: impl FnOnce(reqwest::RequestBuilder) -> reqwest::RequestBuilder,
+    ) -> Result<Value, Trouble> {
         let At::Chat { url, key, client } = &self.at else {
             return Err(self.odd());
         };
         // The key is part of the address here; `answer` leaves the address
         // out of what it says.
-        let r = client
-            .post(format!("{url}/bot{key}/{method}"))
-            .json(body)
+        let r = body(client.post(format!("{url}/bot{key}/{method}")))
             .send()
             .await;
         let v = answer("telegram", r).await.map_err(|t| self.key_help(t))?;
@@ -233,8 +273,8 @@ impl<'a> Line<'a> {
             }
             "missing_scope" => (
                 Kind::MissingScope,
-                "Give the Slack app the scopes channels:history, groups:history, im:history and \
-                 chat:write, and install it again.",
+                "Give the Slack app the scopes channels:history, groups:history, im:history, \
+                 chat:write and, for files, files:write, and install it again.",
             ),
             "not_in_channel" | "channel_not_found" => (
                 Kind::NotFound,
@@ -247,13 +287,27 @@ impl<'a> Line<'a> {
     }
 
     async fn discord(&self, path: &str, body: Option<&Value>) -> Result<Value, Trouble> {
+        self.discord_with(path, body.is_some(), |r| match body {
+            Some(b) => r.json(b),
+            None => r,
+        })
+        .await
+    }
+
+    async fn discord_with(
+        &self,
+        path: &str,
+        post: bool,
+        body: impl FnOnce(reqwest::RequestBuilder) -> reqwest::RequestBuilder,
+    ) -> Result<Value, Trouble> {
         let At::Chat { url, key, client } = &self.at else {
             return Err(self.odd());
         };
-        let r = match body {
-            Some(b) => client.post(format!("{url}{path}")).json(b),
-            None => client.get(format!("{url}{path}")),
-        };
+        let r = body(if post {
+            client.post(format!("{url}{path}"))
+        } else {
+            client.get(format!("{url}{path}"))
+        });
         let r = r
             .header("Authorization", format!("Bot {key}"))
             // Discord blocks programs that do not name themselves like this.
@@ -321,6 +375,16 @@ impl<'a> Line<'a> {
                 Ok((String::new(), format!("/{}", self.bot)))
             }
             Service::Linear => Ok((String::new(), format!("/{}", self.bot))),
+            Service::Lark => {
+                let At::Lark(app) = &self.at else {
+                    return Err(self.odd());
+                };
+                app.hello().await.map_err(|t| self.key_help(t))
+            }
+            Service::Imessage => {
+                imessage::last(self.programs, self.repo).await?;
+                Ok((String::new(), "Messages".into()))
+            }
         }
     }
 
@@ -334,6 +398,8 @@ impl<'a> Line<'a> {
             Service::Discord => self.read_discord(at).await,
             Service::Github => self.read_github(at).await,
             Service::Linear => self.read_linear(at).await,
+            Service::Lark => self.read_lark(at).await,
+            Service::Imessage => self.read_messages(at).await,
         }
     }
 
@@ -355,8 +421,100 @@ impl<'a> Line<'a> {
                 service: self.service(),
                 chat: chat.to_owned(),
                 thread: Some(thread.to_owned()).filter(|t| !t.is_empty()),
+                topic: None,
             },
+            answers: None,
+            roles: Vec::new(),
         }
+    }
+
+    async fn read_lark(&self, at: &mut Cursor) -> Result<Vec<Message>, Trouble> {
+        let At::Lark(app) = &self.at else {
+            return Err(self.odd());
+        };
+        let me = self.me(at).await?;
+        let mut out = Vec::new();
+        for chat in &self.channel.chats {
+            let Some(from) = at.read.get(chat).and_then(|n| n.parse::<i64>().ok()) else {
+                let now = Utc::now().timestamp_millis();
+                at.read.insert(chat.clone(), now.to_string());
+                continue;
+            };
+            let direct = format!("{chat}/direct");
+            for m in app.since(chat, from).await.map_err(|t| self.key_help(t))? {
+                at.read.insert(chat.clone(), m.at.to_string());
+                let mut called = m.calls(&me);
+                if !called {
+                    // In a chat of two nobody has to be called.
+                    if !at.read.contains_key(&direct) {
+                        let two = app.is_direct(chat).await.unwrap_or(false);
+                        at.read.insert(direct.clone(), two.to_string());
+                    }
+                    called = at.read.get(&direct).is_some_and(|d| d == "true");
+                }
+                if !called || m.who == me {
+                    continue;
+                }
+                let root = m.root.as_deref().unwrap_or(&m.id);
+                let mut said = self.message(&m.who, &m.who, m.words(&me), chat, root);
+                said.answers.clone_from(&m.parent);
+                out.push(said);
+            }
+        }
+        Ok(out)
+    }
+
+    async fn read_messages(&self, at: &mut Cursor) -> Result<Vec<Message>, Trouble> {
+        let Some(from) = at.read.get("").and_then(|n| n.parse::<i64>().ok()) else {
+            let last = imessage::last(self.programs, self.repo).await?;
+            at.read.insert(String::new(), last.to_string());
+            return Ok(Vec::new());
+        };
+        let mine = format!("{}, a Director bot:", self.bot);
+        let mut out = Vec::new();
+        for m in imessage::since(self.programs, self.repo, from).await? {
+            at.read.insert(String::new(), m.row.to_string());
+            let chats = &self.channel.chats;
+            // To oneself its answers come back as well.
+            if chats.iter().any(|c| *c == m.chat || *c == m.with) && !m.text.starts_with(&mine) {
+                let mut said = self.message(&m.who, &m.who, m.text, &m.chat, &m.id);
+                said.answers = m.answers;
+                out.push(said);
+            }
+        }
+        Ok(out)
+    }
+
+    /// The roles of `who` on the server of the channel `chat`, when the
+    /// list names roles and not them.
+    async fn roles(&self, at: &mut Cursor, chat: &str, who: &str) -> Vec<String> {
+        const ROLE: &str = "discord:role/";
+        let listed = self.people.iter().any(|p| p == &format!("discord:{who}"));
+        let wanted = self.people.iter().any(|p| p.starts_with(ROLE));
+        if listed || !wanted || snowflake(who).is_none() {
+            return Vec::new();
+        }
+        let place = format!("{chat}/server");
+        if !at.read.contains_key(&place) {
+            let v = self.discord(&format!("/channels/{chat}"), None).await;
+            let id = v
+                .ok()
+                .and_then(|v| Some(v["guild_id"].as_str()?.to_owned()));
+            if let Some(id) = id.filter(|i| snowflake(i).is_some()) {
+                at.read.insert(place.clone(), id);
+            }
+        }
+        let Some(server) = at.read.get(&place) else {
+            return Vec::new();
+        };
+        // One whose roles cannot be seen has none.
+        let v = self
+            .discord(&format!("/guilds/{server}/members/{who}"), None)
+            .await
+            .unwrap_or_default();
+        let all = v["roles"].as_array().into_iter().flatten();
+        all.filter_map(|r| Some(format!("{ROLE}{}", r.as_str()?)))
+            .collect()
     }
 
     async fn read_telegram(&self, at: &mut Cursor) -> Result<Vec<Message>, Trouble> {
@@ -375,7 +533,8 @@ impl<'a> Line<'a> {
             let m = &u["message"];
             let chat = m["chat"]["id"].as_i64().unwrap_or(0).to_string();
             let listed = self.channel.chats.is_empty() || self.channel.chats.contains(&chat);
-            let (Some(who), Some(text)) = (m["from"]["id"].as_i64(), m["text"].as_str()) else {
+            let text = m["text"].as_str().or(m["caption"].as_str());
+            let (Some(who), Some(text)) = (m["from"]["id"].as_i64(), text) else {
                 continue;
             };
             if first || !listed || m["from"]["is_bot"] == true || text.trim() == "/start" {
@@ -386,7 +545,16 @@ impl<'a> Line<'a> {
                 .or_else(|| m["from"]["first_name"].as_str())
                 .unwrap_or_default();
             let id = m["message_id"].as_i64().unwrap_or(0).to_string();
-            out.push(self.message(&who.to_string(), name, text.to_owned(), &chat, &id));
+            let mut said = self.message(&who.to_string(), name, text.to_owned(), &chat, &id);
+            if m["is_topic_message"] == true {
+                said.reply_to.topic = m["message_thread_id"].as_i64().map(|t| t.to_string());
+            }
+            // In a topic every message is a reply to the one that made it.
+            let to = m["reply_to_message"]["message_id"].as_i64();
+            said.answers = to
+                .map(|t| t.to_string())
+                .filter(|t| said.reply_to.topic.as_ref() != Some(t));
+            out.push(said);
         }
         at.read.insert(String::new(), next.to_string());
         Ok(out)
@@ -538,7 +706,12 @@ impl<'a> Line<'a> {
                     .replace(&format!("<@{me}>"), "")
                     .replace(&format!("<@!{me}>"), "");
                 let name = m["author"]["username"].as_str().unwrap_or_default();
-                out.push(self.message(who, name, text.trim().to_owned(), chat, &id.to_string()));
+                let mut said =
+                    self.message(who, name, text.trim().to_owned(), chat, &id.to_string());
+                let to = m["message_reference"]["message_id"].as_str();
+                said.answers = to.map(str::to_owned);
+                said.roles = self.roles(at, chat, who).await;
+                out.push(said);
             }
         }
         Ok(out)
@@ -599,10 +772,37 @@ impl<'a> Line<'a> {
         (rest.is_empty() || rest.starts_with(char::is_whitespace)).then(|| rest.trim().to_owned())
     }
 
-    /// Answers where the request was made. Nobody is notified by what the
-    /// text says, only by the answer itself.
-    pub async fn send(&self, to: &ReplyTo, text: &str) -> Result<(), Trouble> {
-        let thread = to.thread.as_deref();
+    /// Answers where the request was made, with the files after the words.
+    /// Nobody is notified by what the text says, only by the answer itself.
+    pub async fn send(&self, to: &ReplyTo, text: &str, files: &[PathBuf]) -> Result<Sent, Trouble> {
+        let mut to = to.clone();
+        let service = self.service().as_str();
+        let first = self.words(&mut to, text).await?;
+        let mut out = Sent {
+            ids: first.into_iter().collect(),
+            missing: None,
+        };
+        for f in files {
+            let sent = async {
+                let bytes = tokio::fs::read(f)
+                    .await
+                    .map_err(|e| Trouble::other(service, e.to_string()))?;
+                let name = f.file_name().unwrap_or_default().to_string_lossy();
+                self.file(&to, f, &name, bytes).await
+            };
+            match sent.await {
+                Ok(id) => out.ids.extend(id),
+                Err(t) => out.missing = Some(t),
+            }
+        }
+        Ok(out)
+    }
+
+    /// The words of an answer; what its message is called, where that is
+    /// known.
+    async fn words(&self, to: &mut ReplyTo, text: &str) -> Result<Option<String>, Trouble> {
+        let thread = to.thread.clone();
+        let thread = thread.as_deref();
         match self.service() {
             Service::Telegram => {
                 let mut b = json!({ "chat_id": to.chat, "text": shorten(text, MAX_ANSWER),
@@ -611,7 +811,22 @@ impl<'a> Line<'a> {
                     b["reply_parameters"] =
                         json!({ "message_id": id, "allow_sending_without_reply": true });
                 }
-                self.telegram("sendMessage", &b).await.map(drop)
+                let topic = to.topic.as_deref().and_then(|t| t.parse::<i64>().ok());
+                if let Some(t) = topic {
+                    b["message_thread_id"] = json!(t);
+                }
+                let v = match self.telegram("sendMessage", &b).await {
+                    // The topic was closed, or is one of a private chat that
+                    // Telegram does not take here: the answer is a reply, so
+                    // it is still found.
+                    Err(t) if topic.is_some() && t.message.contains("thread not found") => {
+                        to.topic = None;
+                        b["message_thread_id"] = Value::Null;
+                        self.telegram("sendMessage", &b).await?
+                    }
+                    v => v?,
+                };
+                Ok(v["message_id"].as_i64().map(|n| n.to_string()))
             }
             Service::Slack => {
                 // `<!channel>` and `<@U1>` would call people.
@@ -626,7 +841,8 @@ impl<'a> Line<'a> {
                     ("unfurl_media", "false"),
                 ];
                 b.extend(thread.map(|t| ("thread_ts", t)));
-                self.slack("chat.postMessage", &b).await.map(drop)
+                let v = self.slack("chat.postMessage", &b).await?;
+                Ok(v["ts"].as_str().map(str::to_owned))
             }
             Service::Discord => {
                 snowflake(&to.chat).ok_or_else(|| self.odd())?;
@@ -636,23 +852,147 @@ impl<'a> Line<'a> {
                     b["message_reference"] =
                         json!({ "message_id": id, "fail_if_not_exists": false });
                 }
-                self.discord(&format!("/channels/{}/messages", to.chat), Some(&b))
+                let v = self
+                    .discord(&format!("/channels/{}/messages", to.chat), Some(&b))
+                    .await?;
+                Ok(v["id"].as_str().map(str::to_owned))
+            }
+            Service::Lark => {
+                let At::Lark(app) = &self.at else {
+                    return Err(self.odd());
+                };
+                // `<at user_id="all">` would call everybody.
+                let text = shorten(text, MAX_ANSWER).replace("<at", "<\u{200b}at");
+                app.reply(&to.chat, thread, "text", &json!({ "text": text }))
                     .await
-                    .map(drop)
+                    .map_err(|t| self.key_help(t))
+            }
+            // It is written as the user, so it says who wrote it.
+            Service::Imessage => {
+                let text = format!(
+                    "{}, a Director bot:\n\n{}",
+                    self.bot,
+                    shorten(text, MAX_ANSWER)
+                );
+                imessage::say(self.programs, self.repo, &to.chat, &text).await?;
+                Ok(None)
             }
             Service::Github => {
                 Forge::of(self.programs, self.repo, Some(Host::GitHub))
                     .await?
                     .comment(&to.chat, &self.signed(text))
-                    .await
+                    .await?;
+                Ok(None)
             }
             Service::Linear => {
                 let At::Linear(l) = &self.at else {
                     return Err(self.odd());
                 };
-                linear::comment(l, &to.chat, &self.signed(text)).await
+                linear::comment(l, &to.chat, &self.signed(text)).await?;
+                Ok(None)
             }
         }
+    }
+
+    /// One file of an answer.
+    async fn file(
+        &self,
+        to: &ReplyTo,
+        path: &Path,
+        name: &str,
+        bytes: Vec<u8>,
+    ) -> Result<Option<String>, Trouble> {
+        let thread = to.thread.as_deref().unwrap_or_default();
+        match self.service() {
+            Service::Telegram => {
+                let mut b = vec![("chat_id", to.chat.as_str())];
+                b.extend(to.topic.as_deref().map(|t| ("message_thread_id", t)));
+                let (kind, form) = form(&b, "document", name, &bytes)?;
+                let v = self
+                    .telegram_with("sendDocument", |r| {
+                        r.header("Content-Type", kind).body(form)
+                    })
+                    .await?;
+                Ok(v["message_id"].as_i64().map(|n| n.to_string()))
+            }
+            Service::Discord => {
+                snowflake(&to.chat).ok_or_else(|| self.odd())?;
+                let mut b = json!({ "allowed_mentions": { "parse": [] } });
+                if !thread.is_empty() {
+                    b["message_reference"] =
+                        json!({ "message_id": thread, "fail_if_not_exists": false });
+                }
+                let b = b.to_string();
+                let (kind, form) = form(&[("payload_json", &b)], "files[0]", name, &bytes)?;
+                let v = self
+                    .discord_with(&format!("/channels/{}/messages", to.chat), true, |r| {
+                        r.header("Content-Type", kind).body(form)
+                    })
+                    .await?;
+                Ok(v["id"].as_str().map(str::to_owned))
+            }
+            Service::Slack => {
+                let size = bytes.len().to_string();
+                let ask = [("filename", name), ("length", size.as_str())];
+                let v = self.slack("files.getUploadURLExternal", &ask).await?;
+                let (Some(url), Some(id)) = (v["upload_url"].as_str(), v["file_id"].as_str())
+                else {
+                    return Err(self.odd());
+                };
+                self.put_on_slack(url, bytes).await?;
+                let files = json!([{ "id": id, "title": name }]).to_string();
+                let mut done = vec![("files", files.as_str()), ("channel_id", &to.chat)];
+                if !thread.is_empty() {
+                    done.push(("thread_ts", thread));
+                }
+                self.slack("files.completeUploadExternal", &done).await?;
+                Ok(None)
+            }
+            Service::Lark => {
+                let At::Lark(app) = &self.at else {
+                    return Err(self.odd());
+                };
+                let (kind, form) = form(
+                    &[("file_type", "stream"), ("file_name", name)],
+                    "file",
+                    name,
+                    &bytes,
+                )?;
+                let key = app.upload(kind, form).await?;
+                let root = to.thread.as_deref();
+                app.reply(&to.chat, root, "file", &json!({ "file_key": key }))
+                    .await
+            }
+            Service::Imessage => {
+                imessage::hand(self.programs, self.repo, &to.chat, path).await?;
+                Ok(None)
+            }
+            Service::Github | Service::Linear => Err(Trouble::other(
+                self.service().as_str(),
+                format!("No file can be sent there; {name} is in Director."),
+            )),
+        }
+    }
+
+    /// Slack names another address for the file itself. The key does not go
+    /// there, and the file goes nowhere but to Slack.
+    async fn put_on_slack(&self, url: &str, bytes: Vec<u8>) -> Result<(), Trouble> {
+        let At::Chat {
+            url: api, client, ..
+        } = &self.at
+        else {
+            return Err(self.odd());
+        };
+        let host = |u: &str| url::Url::parse(u).ok().map(|u| u.origin());
+        let slacks = url::Url::parse(url).is_ok_and(|u| {
+            let there = u.host_str().unwrap_or_default();
+            u.scheme() == "https" && (there == "slack.com" || there.ends_with(".slack.com"))
+        });
+        if !slacks && host(url) != host(api) {
+            return Err(self.odd());
+        }
+        let r = client.post(url).body(bytes).send().await;
+        answer("slack", r).await.map(drop)
     }
 
     /// Posted with the user's login, so it says who wrote it. That it
@@ -691,12 +1031,42 @@ fn shorten(s: &str, max: usize) -> String {
     format!("{}\n\n(cut; the whole answer is in Director)", cut(s, max))
 }
 
+/// A form with a file in it, and the header that goes with it.
+fn form(
+    fields: &[(&str, &str)],
+    field: &str,
+    name: &str,
+    bytes: &[u8],
+) -> Result<(String, Vec<u8>), Trouble> {
+    let mut mark = [0u8; 16];
+    getrandom::fill(&mut mark).map_err(|e| Trouble::other("director", e.to_string()))?;
+    let mark: String = mark.iter().map(|b| format!("{b:02x}")).collect();
+    let mut out = Vec::with_capacity(bytes.len() + 1024);
+    for (k, v) in fields {
+        out.extend(
+            format!("--{mark}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n")
+                .as_bytes(),
+        );
+    }
+    let name = name.replace(['\r', '\n'], "").replace('"', "%22");
+    out.extend(
+        format!(
+            "--{mark}\r\nContent-Disposition: form-data; name=\"{field}\"; filename=\"{name}\"\r\n\
+             Content-Type: application/octet-stream\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    out.extend(bytes);
+    out.extend(format!("\r\n--{mark}--\r\n").as_bytes());
+    Ok((format!("multipart/form-data; boundary={mark}"), out))
+}
+
 /// How long to wait between two looks. GitHub and Linear count every
 /// request against the user's own allowance.
 pub const fn pause(service: Service) -> std::time::Duration {
     std::time::Duration::from_secs(match service {
-        Service::Telegram => 3,
-        Service::Discord => 5,
+        Service::Telegram | Service::Imessage => 3,
+        Service::Discord | Service::Lark => 5,
         Service::Slack => 10,
         Service::Github | Service::Linear => 60,
     })

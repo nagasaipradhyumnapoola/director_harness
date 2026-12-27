@@ -54,6 +54,41 @@ enum BotsCommand {
     Ask {
         name: String,
         text: String,
+        /// In one of your other chats with it, by id; see `chats`.
+        #[arg(long)]
+        chat: Option<String>,
+    },
+    /// Your chats with a bot besides the first, or makes one, renames it,
+    /// closes it or opens it again.
+    Chats {
+        name: String,
+        #[command(subcommand)]
+        what: Option<ChatsCommand>,
+    },
+    /// Changes who a bot works with: its model, or its agent and what that
+    /// is told.
+    Set {
+        name: String,
+        #[command(flatten)]
+        who: Who,
+        /// Passed to the agent's own model flag; `default` for its usual one.
+        #[arg(long)]
+        agent_model: Option<String>,
+        /// How long the agent thinks, e.g. `low` or `high`; `default` for
+        /// its usual effort.
+        #[arg(long)]
+        effort: Option<String>,
+    },
+    /// Puts a bot in a folder of the list, or takes it out of its own.
+    Folder {
+        name: String,
+        folder: Option<String>,
+    },
+    /// Copies the files that go with an answer to a folder, to look at them.
+    Files {
+        name: String,
+        item: String,
+        to: PathBuf,
     },
     /// Answers a bot's question, without letting it change files.
     Reply {
@@ -86,7 +121,8 @@ enum BotsCommand {
         #[arg(long)]
         no: bool,
     },
-    /// Lets someone on a connected service ask it, as `telegram:123456`.
+    /// Lets someone on a connected service ask it, as `telegram:123456`, or
+    /// all with a role on Discord, as `discord:role/123456`.
     Allow {
         name: String,
         who: String,
@@ -96,13 +132,15 @@ enum BotsCommand {
         name: String,
         who: String,
     },
-    /// Lets a bot be asked from telegram, slack, discord, github or linear.
-    /// On GitHub and Linear a comment that starts with /its-name asks it.
+    /// Lets a bot be asked from telegram, slack, discord, lark, imessage,
+    /// github or linear. On GitHub and Linear a comment that starts with
+    /// /its-name asks it. Messages needs a Mac.
     Connect {
         name: String,
         service: String,
         /// The channels to listen in, by id (repeatable). For Linear a
-        /// team's key, for Telegram a chat's id; both may be left out.
+        /// team's key, for Telegram a chat's id; both may be left out. For
+        /// Messages the number or address of who writes.
         #[arg(long = "chat")]
         chats: Vec<String>,
         /// Another address than the service's own.
@@ -210,6 +248,24 @@ struct AddArgs {
     max_cost_usd: Option<f64>,
 }
 
+#[derive(Debug, Subcommand)]
+enum ChatsCommand {
+    New {
+        /// Without one it is called after the first thing asked in it.
+        title: Option<String>,
+    },
+    Rename {
+        id: String,
+        title: String,
+    },
+    Close {
+        id: String,
+    },
+    Open {
+        id: String,
+    },
+}
+
 const fn word(s: State) -> &'static str {
     match s {
         State::Pending => "waiting",
@@ -219,6 +275,19 @@ const fn word(s: State) -> &'static str {
         State::Failed => "failed",
         State::Cancelled => "stopped",
     }
+}
+
+fn works_with(b: &Bot) -> String {
+    let who = b.model.as_ref().or(b.agent.as_ref());
+    let told = [
+        b.agent_model.clone(),
+        b.effort.as_ref().map(|e| format!("effort {e}")),
+    ];
+    let mut out = who.cloned().unwrap_or_default();
+    for t in told.into_iter().flatten() {
+        out.push_str(&format!(", {t}"));
+    }
+    out
 }
 
 fn line(i: &Item) {
@@ -325,11 +394,7 @@ pub async fn run(args: BotsArgs) -> Result<()> {
             say!("@{}: {}", b.name, b.purpose);
             println!(
                 "works with {}, {}",
-                b.model
-                    .as_ref()
-                    .or(b.agent.as_ref())
-                    .cloned()
-                    .unwrap_or_default(),
+                works_with(&b),
                 if b.edits {
                     "may change files in its workspace"
                 } else {
@@ -354,6 +419,9 @@ pub async fn run(args: BotsArgs) -> Result<()> {
                     && let Some(q) = i.notes.iter().rev().find(|n| !n.owner)
                 {
                     say!("It asks: {}", q.text);
+                }
+                for f in &i.files {
+                    say!("With it goes {} ({} bytes)", f.name, f.bytes);
                 }
                 for d in &i.drafts {
                     match &d.why {
@@ -382,10 +450,102 @@ pub async fn run(args: BotsArgs) -> Result<()> {
             bot_kit::retire(&home, &state, &project, &name).map_err(e)?;
             println!("@{name} was removed.");
         }
-        BotsCommand::Ask { name, text } => {
+        BotsCommand::Chats { name, what } => {
+            bots::load(&state, &name).map_err(e)?;
+            let title = |c: &bots::Chat| match c.title.as_str() {
+                "" => "(nothing asked yet)".to_owned(),
+                t => t.to_owned(),
+            };
+            let c = match what {
+                None => {
+                    let all = bots::chats(&state, &name).map_err(e)?;
+                    if args.json {
+                        return print(&json!(all));
+                    }
+                    if all.is_empty() {
+                        println!("(only the first; `director bots chats {name} new` makes one)");
+                    }
+                    for c in all {
+                        let shut = if c.closed { "  (closed)" } else { "" };
+                        say!("{}  {}{shut}", c.id, title(&c));
+                    }
+                    return Ok(());
+                }
+                Some(ChatsCommand::New { title }) => {
+                    bots::new_chat(&state, &name, &title.unwrap_or_default())
+                }
+                Some(ChatsCommand::Rename { id, title }) => {
+                    bots::change_chat(&state, &name, &id, Some(&title), None)
+                }
+                Some(ChatsCommand::Close { id }) => {
+                    bots::change_chat(&state, &name, &id, None, Some(true))
+                }
+                Some(ChatsCommand::Open { id }) => {
+                    bots::change_chat(&state, &name, &id, None, Some(false))
+                }
+            }
+            .map_err(e)?;
+            if args.json {
+                return print(&json!(c));
+            }
+            let now = if c.closed { "closed" } else { "open" };
+            say!("{}  {}  ({now})", c.id, title(&c));
+        }
+        BotsCommand::Set {
+            name,
+            who,
+            agent_model,
+            effort,
+        } => {
+            bots::load(&state, &name).map_err(e)?;
+            let mut v = json!({ "name": name });
+            if who.model.is_some() || who.agent.is_some() {
+                // What the one before was told means nothing to another.
+                v["model"] = json!(who.model);
+                v["agent"] = json!(who.agent);
+                v["agent_model"] = Value::Null;
+                v["effort"] = Value::Null;
+            }
+            for (k, x) in [("agent_model", agent_model), ("effort", effort)] {
+                if let Some(x) = x {
+                    v[k] = json!(Some(x).filter(|x| x != "default"));
+                }
+            }
+            let b = bot_kit::save(&state, &v, None, false, false).map_err(e)?;
+            if args.json {
+                return print(&json!(b));
+            }
+            println!("@{} works with {}.", b.name, works_with(&b));
+        }
+        BotsCommand::Folder { name, folder } => {
+            bots::load(&state, &name).map_err(e)?;
+            let v = json!({ "name": name, "folder": folder });
+            let b = bot_kit::save(&state, &v, None, false, false).map_err(e)?;
+            match &b.folder {
+                Some(f) => say!("@{} is in {f}.", b.name),
+                None => println!("@{} is in no folder.", b.name),
+            }
+        }
+        BotsCommand::Files { name, item, to } => {
+            let i = bots::item(&state, &name, &item).map_err(e)?;
+            if i.files.is_empty() {
+                bail!("no file goes with that answer");
+            }
+            std::fs::create_dir_all(&to)?;
+            for (n, f) in i.files.iter().enumerate() {
+                let out = to.join(&f.name);
+                if out.exists() {
+                    bail!("{} is there already", out.display());
+                }
+                std::fs::copy(bots::attached(&state, &i, n).map_err(e)?, &out)?;
+                say!("{}", out.display());
+            }
+        }
+        BotsCommand::Ask { name, text, chat } => {
             let b = bots::load(&state, &name).map_err(e)?;
-            let i = bots::ask(&state, &b, Request::new(Asker::Owner, text))
-                .map_err(|x| anyhow!("{x}"))?;
+            let mut r = Request::new(Asker::Owner, text);
+            r.chat = chat;
+            let i = bots::ask(&state, &b, r).map_err(|x| anyhow!("{x}"))?;
             if args.json {
                 return print(&json!(i));
             }

@@ -38,6 +38,8 @@ pub(super) fn routes() -> Router<AppState> {
 pub(super) struct How {
     pub(super) agent: String,
     pub(super) model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) effort: Option<String>,
     pub(super) permissions: Option<Mode>,
     pub(super) team: bool,
     pub(super) memory_mb: Option<u64>,
@@ -58,7 +60,10 @@ impl How {
     /// start would follow. Not its account: the conversation is in the one
     /// it has.
     fn has_news(&self, now: &AgentSettings) -> bool {
-        let of = |s: &AgentSettings| (s.model.clone(), s.permissions, s.shared_server);
+        let of = |s: &AgentSettings| {
+            let (model, effort) = (s.model.clone(), s.effort.clone());
+            (model, effort, s.permissions, s.shared_server)
+        };
         of(&self.usual) != of(now)
     }
 
@@ -66,6 +71,9 @@ impl How {
     fn renew(&mut self, now: &AgentSettings) {
         if self.usual.model != now.model {
             self.model.clone_from(&now.model);
+        }
+        if self.usual.effort != now.effort {
+            self.effort.clone_from(&now.effort);
         }
         if self.usual.permissions != now.permissions {
             self.permissions = now.permissions;
@@ -414,10 +422,12 @@ mod tests {
         now.account = Some("work".into());
         assert!(!h.has_news(&now), "its conversation is in the other one");
         now.permissions = Some(Mode::Full);
+        now.effort = Some("high".into());
         assert!(h.has_news(&now));
         h.renew(&now);
         assert_eq!(h.model.as_deref(), Some("haiku"));
         assert_eq!(h.permissions, Some(Mode::Full));
+        assert_eq!(h.effort.as_deref(), Some("high"));
         assert!(!h.has_news(&now));
     }
 

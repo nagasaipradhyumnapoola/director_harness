@@ -1,5 +1,5 @@
-//! Bots on Telegram, Slack, Discord, GitHub and Linear, and webhooks that
-//! start automations (ADR-052).
+//! Bots on Telegram, Slack, Discord, Lark, Messages, GitHub and Linear, and
+//! webhooks that start automations (ADR-052, ADR-098).
 //!
 //! Director asks the services; none of them can reach this computer. A
 //! webhook comes in through this server's own address, or through the
@@ -11,7 +11,7 @@ use std::time::Duration;
 use axum::body::Bytes;
 use axum::http::HeaderMap;
 use chrono::{DateTime, Utc};
-use director_connect::channels::{self, Cursor, Line, Message};
+use director_connect::channels::{self, Cursor, Line, Message, Sent};
 use director_connect::{Programs, Trouble};
 use director_core::automations::{self, Outcome};
 use director_core::bots::{self, Asker, Bot, Channel, Item, Request, Service, State as Stage};
@@ -266,7 +266,7 @@ async fn look(s: AppState, p: Project, b: Bot, c: Channel, at: Place) {
 async fn heard(s: &AppState, p: &Project, b: &Bot, c: &Channel) -> Result<(), Trouble> {
     let programs = Programs::on_path();
     let keys = s.0.keys.as_ref();
-    let line = Line::open(
+    let mut line = Line::open(
         &s.0.home,
         keys,
         &programs,
@@ -276,6 +276,7 @@ async fn heard(s: &AppState, p: &Project, b: &Bot, c: &Channel) -> Result<(), Tr
         c,
         None,
     )?;
+    line.people = &b.who_can_ask;
     let mut k = kept(p, &b.name)
         .remove(c.service.as_str())
         .unwrap_or_default();
@@ -293,9 +294,13 @@ async fn heard(s: &AppState, p: &Project, b: &Bot, c: &Channel) -> Result<(), Tr
             name,
             text,
             reply_to,
+            answers,
+            roles,
         } = m;
         let mut r = Request::new(Asker::Person(who.clone()), text);
         r.reply_to = Some(reply_to);
+        r.answers = answers;
+        r.roles = roles;
         // The list may have changed since this look began.
         let Ok(now) = bots::load(&p.state_dir, &b.name) else {
             return Ok(());
@@ -338,7 +343,16 @@ pub(super) async fn answer(s: &AppState, p: &Project, b: &Bot, i: &Item) {
     if let Some(c) = b.channels.iter().find(|c| c.service == to.service) {
         for pause in [2, 10, 60] {
             match say(s, p, b, c, i, &text).await {
-                Ok(()) => return,
+                Ok(sent) => {
+                    let _ = bots::change(&p.state_dir, &b.name, &i.id, |i| {
+                        i.sent.extend(sent.ids);
+                        i.undelivered = sent
+                            .missing
+                            .map(|t| prompt::first_line(&format!("a file of it: {t}"), 300));
+                        Ok(())
+                    });
+                    return;
+                }
                 Err(t) => why = t.to_string(),
             }
             tokio::time::sleep(Duration::from_secs(pause)).await;
@@ -357,10 +371,14 @@ async fn say(
     c: &Channel,
     i: &Item,
     text: &str,
-) -> Result<(), Trouble> {
+) -> Result<Sent, Trouble> {
     let Some(to) = &i.reply_to else {
-        return Ok(());
+        return Ok(Sent::default());
     };
+    let files: Vec<PathBuf> = (0..i.files.len())
+        .filter(|_| i.state == Stage::Completed)
+        .filter_map(|n| bots::attached(&p.state_dir, i, n).ok())
+        .collect();
     let programs = Programs::on_path();
     let keys = s.0.keys.as_ref();
     Line::open(
@@ -373,7 +391,7 @@ async fn say(
         c,
         None,
     )?
-    .send(to, text)
+    .send(to, text, &files)
     .await
 }
 
@@ -545,7 +563,7 @@ async fn take(
     let (s, p) = (s.clone(), p.clone());
     // The caller does not wait for a precheck.
     tokio::spawn(async move {
-        let o = super::automations::fire(&s, &p, &a, Some(data)).await;
+        let o = super::automations::fire_for(&s, &p, &a, Some(data), now).await;
         let _ = automations::record(&p.state_dir, &a.name, now, o.clone());
         super::automations::watch(&s, &p, &a, &o);
     });
@@ -614,8 +632,8 @@ fn refused_call(p: &Project, hook: &str, why: &str) {
         let o = Outcome {
             at: Utc::now(),
             what: "refused".into(),
-            run_id: None,
             detail: format!("a call was refused: {why}"),
+            ..Outcome::default()
         };
         let _ = automations::record(&p.state_dir, &a.name, Utc::now(), o);
     }

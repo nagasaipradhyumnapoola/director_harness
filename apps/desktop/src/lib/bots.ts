@@ -1,4 +1,4 @@
-import type { BotItem, Outcome } from "./api";
+import type { Bot, BotItem, Outcome } from "./api";
 import type { Tone } from "./format";
 
 /** How the app offers a schedule. Whatever else one says is `other`. */
@@ -97,6 +97,23 @@ export function outcomeTone(o: Outcome): Tone {
   if (o.what === "done") return "success";
   if (o.what === "started" || o.what === "asked") return "creating";
   return "idle";
+}
+
+/** The bots as they are listed: those in no folder, then each folder. */
+export function byFolder<B extends Pick<Bot, "folder">>(bots: B[]): { folder: string | null; bots: B[] }[] {
+  const names = [...new Set(bots.flatMap((b) => (b.folder ? [b.folder] : [])))].sort((a, b) => a.localeCompare(b));
+  return [null, ...names].map((folder) => ({ folder, bots: bots.filter((b) => (b.folder ?? null) === folder) }));
+}
+
+/** Requests of others, among the chats of a bot. */
+export const OTHERS = "others";
+/** The chat a request is shown in: the owner's first is "". */
+export const chatOf = (i: Pick<BotItem, "from" | "chat">) => (i.from.by === "owner" ? (i.chat ?? "") : OTHERS);
+
+export function fileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
 /** Who asked, as the page names them. */

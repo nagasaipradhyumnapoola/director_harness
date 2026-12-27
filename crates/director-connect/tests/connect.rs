@@ -1053,7 +1053,7 @@ async fn a_bot_is_called_in_a_comment_and_answers_there() {
         ("github:ann", "look at this\nplease")
     );
     assert!(line.read(&mut seen_to).await.expect("again").is_empty());
-    line.send(&said[0].reply_to, "Fine, @ann")
+    line.send(&said[0].reply_to, "Fine, @ann", &[])
         .await
         .expect("send");
     assert!(calls(&bin).contains("issue comment 7 --body-file -"));
@@ -1070,7 +1070,7 @@ async fn a_bot_is_called_in_a_comment_and_answers_there() {
     assert_eq!(said.len(), 1, "{said:?}");
     assert_eq!(said[0].who, "linear:u1");
     assert_eq!(seen_to.read["since"], "2026-01-02T00:00:02.000Z");
-    line.send(&said[0].reply_to, "Fine, @ann")
+    line.send(&said[0].reply_to, "Fine, @ann", &[])
         .await
         .expect("send");
     let sent = seen.lock().expect("seen");

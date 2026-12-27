@@ -31,6 +31,10 @@ pub enum AgentsAction {
         /// Passed to the agent's own model flag; `default` for its usual one.
         #[arg(long)]
         model: Option<String>,
+        /// How long it thinks, e.g. `low` or `high`; `default` for its
+        /// usual effort. Only for claude and codex.
+        #[arg(long)]
+        effort: Option<String>,
         /// Whether its terminals share the agent's one background server, or
         /// each has its own. Only for agents that have such a server.
         #[arg(long)]
@@ -66,6 +70,7 @@ pub async fn run(action: AgentsAction, json: bool) -> Result<()> {
             permissions,
             account,
             model,
+            effort,
             shared_server,
             switch_at_limit,
         } => {
@@ -105,6 +110,14 @@ pub async fn run(action: AgentsAction, json: bool) -> Result<()> {
                     entry.model = Some(m);
                 }
             }
+            if let Some(e) = effort {
+                if e == "default" {
+                    entry.effort = None;
+                } else {
+                    choices::effort_args(a, &e).map_err(|e| anyhow!(e))?;
+                    entry.effort = Some(e);
+                }
+            }
             if let Some(yes) = shared_server {
                 if choices::choices(a.id).alone.is_none() {
                     bail!("{} has no background server to share", a.name);
@@ -126,7 +139,7 @@ pub async fn run(action: AgentsAction, json: bool) -> Result<()> {
                 println!("{}", serde_json::to_string_pretty(&now)?);
             } else {
                 println!(
-                    "{}: {} permissions, {} account, {} model, from its next launch.",
+                    "{}: {} permissions, {} account, {} model, {} effort, from its next launch.",
                     a.name,
                     match now.permissions {
                         Some(Mode::Full) => "full",
@@ -135,7 +148,8 @@ pub async fn run(action: AgentsAction, json: bool) -> Result<()> {
                         None => "its default",
                     },
                     now.account.as_deref().unwrap_or("its default"),
-                    now.model.as_deref().unwrap_or("its default")
+                    now.model.as_deref().unwrap_or("its default"),
+                    now.effort.as_deref().unwrap_or("its default")
                 );
             }
         }

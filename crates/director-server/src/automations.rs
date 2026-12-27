@@ -23,6 +23,7 @@ pub(super) fn routes() -> Router<AppState> {
         )
         .route("/projects/{id}/automations/{name}/remove", post(remove))
         .route("/projects/{id}/automations/{name}/run", post(run_now))
+        .route("/projects/{id}/automations/{name}/rerun", post(rerun))
 }
 
 fn listed(a: &Automation) -> Value {
@@ -179,6 +180,53 @@ async fn run_now(
     Ok(Json(json!(o)))
 }
 
+#[derive(Deserialize)]
+struct Rerun {
+    /// When the one that did not run was noted.
+    at: chrono::DateTime<Utc>,
+}
+
+/// Makes up for one that was missed or could not start, as if it were then.
+async fn rerun(
+    State(s): State<AppState>,
+    UrlPath((id, name)): UrlPath<(String, String)>,
+    Json(b): Json<Rerun>,
+) -> ApiResult {
+    let p = project(&s, &id)?;
+    let a = automations::load(&p.state_dir)
+        .map_err(ApiError::internal)?
+        .into_iter()
+        .find(|a| a.name == name)
+        .ok_or_else(|| ApiError::missing(format!("no automation `{name}`")))?;
+    let was = automations::make_up(&p.state_dir, &name, b.at).map_err(ApiError::bad)?;
+    let o = fire_for(&s, &p, &a, was.data, was.due.unwrap_or(b.at)).await;
+    let handled = a.handled.unwrap_or(a.created_at);
+    let _ = automations::record(&p.state_dir, &name, handled, o.clone());
+    watch(&s, &p, &a, &o);
+    Ok(Json(json!(o)))
+}
+
+/// Runs what was due then, which its task says when that is a while ago. One
+/// that could not start can be made up for.
+pub(super) async fn fire_for(
+    s: &AppState,
+    p: &Project,
+    a: &Automation,
+    data: Option<String>,
+    due: chrono::DateTime<Utc>,
+) -> Outcome {
+    let mut now = a.clone();
+    if !a.rsi && Utc::now() - due > chrono::Duration::minutes(10) {
+        now.task = automations::late(&a.task, a.tz.as_deref(), due);
+    }
+    let mut o = fire(s, p, &now, data.clone()).await;
+    if o.what == "failed" && o.run_id.is_none() {
+        o.due = Some(due);
+        o.data = data.map(|d| director_core::prompt::clip(&d, 20_000));
+    }
+    o
+}
+
 /// Records how the run of an automation ends, when it does. A bot's item
 /// is recorded by the bot.
 pub(super) fn watch(s: &AppState, p: &Project, a: &Automation, o: &Outcome) {
@@ -214,6 +262,7 @@ pub(super) async fn fire(
         what: what.into(),
         run_id,
         detail: detail.chars().take(2000).collect(),
+        ..Outcome::default()
     };
     // One at a time: a run that takes longer than its schedule is not
     // joined by another in the same files.
@@ -334,6 +383,8 @@ pub(super) async fn run_due(s: AppState) {
                                 w.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M"),
                                 a.grace_minutes
                             ),
+                            due: Some(w),
+                            ..Outcome::default()
                         };
                         let _ = automations::record(&p.state_dir, &a.name, w, o);
                     }
@@ -341,13 +392,12 @@ pub(super) async fn run_due(s: AppState) {
                         let starting = Outcome {
                             at: now,
                             what: "starting".into(),
-                            run_id: None,
-                            detail: String::new(),
+                            ..Outcome::default()
                         };
                         if automations::record(&p.state_dir, &a.name, w, starting).is_err() {
                             continue;
                         }
-                        let o = fire(&s, &p, &a, None).await;
+                        let o = fire_for(&s, &p, &a, None, w).await;
                         let _ = automations::record(&p.state_dir, &a.name, w, o.clone());
                         watch(&s, &p, &a, &o);
                     }

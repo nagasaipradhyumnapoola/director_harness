@@ -4,6 +4,10 @@ import {
   Check,
   ChevronRight,
   CornerDownLeft,
+  Ellipsis,
+  FileDown,
+  FolderInput,
+  MessageSquarePlus,
   Plus,
   Power,
   Settings2,
@@ -14,7 +18,7 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Lines, Shell, useRequest } from "@/components/form";
+import { Field, Lines, Shell, useRequest } from "@/components/form";
 import { LiveDot, PixelGlyph } from "@/components/glyph";
 import { Button } from "@/components/ui/button";
 import { ManagedNote } from "@/components/managed";
@@ -28,11 +32,12 @@ import {
 } from "@/components/ui/menu";
 import { IconButton } from "@/components/ui/tip";
 import type { Automation, Bot, BotDetail, BotItem, BotLine, Client, Project } from "@/lib/api";
-import { askedBy, itemLook, outcomeTone, until, whenText } from "@/lib/bots";
+import { OTHERS, askedBy, byFolder, chatOf, fileSize, itemLook, outcomeTone, until, whenText } from "@/lib/bots";
 import { type Tone, ago } from "@/lib/format";
 import { same, usePoll } from "@/lib/hooks";
+import { saveAs } from "@/lib/save";
 import { cn } from "@/lib/utils";
-import { BotDialog, ConnectDialog, RoomsDialog, SERVICES } from "@/views/bot-dialogs";
+import { BotDialog, ConnectDialog, FolderDialog, PeopleDialog, RoomsDialog, SERVICES } from "@/views/bot-dialogs";
 import { ScheduleDialog, SchedulePane } from "@/views/schedules";
 
 export type Picked = { kind: "bot"; name: string; item?: string } | { kind: "schedule"; name: string };
@@ -63,6 +68,8 @@ export function BotsView({
   const [picked, setPicked] = useState<Picked | null>(start);
   const [making, setMaking] = useState<Making>(null);
   const [lost, setLost] = useState<string | null>(null);
+  const [folded, setFolded] = useState(() => foldedOf(project.id));
+  const [naming, setNaming] = useState<string | null>(null);
   const load = useCallback(async () => {
     try {
       const [b, a] = await Promise.all([client.bots(project.id), client.automations(project.id)]);
@@ -85,6 +92,19 @@ export function BotsView({
       : null;
   const now = picked && has(picked) ? picked : first;
   const plan = now?.kind === "schedule" ? plans.find((a) => a.name === now.name) : undefined;
+  const folders = byFolder(bots ?? []);
+  const names = folders.flatMap((f) => f.folder ?? []);
+  const fold = (name: string) => {
+    const next = folded.includes(name) ? folded.filter((f) => f !== name) : [...folded, name];
+    setFolded(next);
+    localStorage.setItem(FOLDED + project.id, JSON.stringify(next));
+  };
+  /** The bots of a folder go to another together. */
+  const refolder = async (from: string, to: string | null) => {
+    for (const b of (bots ?? []).filter((b) => b.folder === from))
+      await client.saveBot(project.id, { name: b.name, folder: to });
+    await load();
+  };
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -92,18 +112,63 @@ export function BotsView({
       <div className="flex min-h-0 flex-1">
         <div className="flex w-60 shrink-0 flex-col overflow-y-auto border-r border-line p-2">
           <ListHead label="Bots" action="New bot" onAction={() => setMaking({ what: "bot" })} />
-          {bots?.map((b) => {
-            const look = botLook(b);
+          {folders.map(({ folder, bots: its }) => {
+            const shut = folder !== null && folded.includes(folder);
+            const calls = its.filter((b) => b.needs_you).length;
             return (
-              <Row
-                key={b.name}
-                tone={look.tone}
-                name={b.name}
-                note={look.verb}
-                loud={look.tone === "warning"}
-                on={now?.kind === "bot" && now.name === b.name}
-                onClick={() => setPicked({ kind: "bot", name: b.name })}
-              />
+              <div key={folder ?? ""}>
+                {folder !== null && (
+                  <div className="group flex h-8 items-center">
+                    <button
+                      type="button"
+                      aria-expanded={!shut}
+                      onClick={() => fold(folder)}
+                      className="flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-[8px] px-1.5 text-left text-[12px] text-text-2 outline-none hover:text-text-1 focus-visible:ring-2 focus-visible:ring-info/60"
+                    >
+                      <ChevronRight className={cn("size-3.5 shrink-0 text-text-3", !shut && "rotate-90")} />
+                      <span className="min-w-0 flex-1 truncate">{folder}</span>
+                      {shut && calls > 0 && (
+                        <span className="shrink-0 text-[11px] text-warning">
+                          {calls === 1 ? "1 needs you" : `${calls} need you`}
+                        </span>
+                      )}
+                    </button>
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
+                        <IconButton label={`Folder ${folder}`}>
+                          <Ellipsis />
+                        </IconButton>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end">
+                        <DropdownMenuItem onSelect={() => setNaming(folder)}>
+                          <FolderInput /> Rename the folder
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                          onSelect={() => void refolder(folder, null).catch((e: Error) => setLost(e.message))}
+                        >
+                          <X /> Take the folder away, keep its bots
+                        </DropdownMenuItem>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  </div>
+                )}
+                {!shut &&
+                  its.map((b) => {
+                    const look = botLook(b);
+                    return (
+                      <Row
+                        key={b.name}
+                        tone={look.tone}
+                        name={b.name}
+                        note={look.verb}
+                        loud={look.tone === "warning"}
+                        inside={folder !== null}
+                        on={now?.kind === "bot" && now.name === b.name}
+                        onClick={() => setPicked({ kind: "bot", name: b.name })}
+                      />
+                    );
+                  })}
+              </div>
             );
           })}
           {bots?.length === 0 && <Hint>None yet.</Hint>}
@@ -138,6 +203,7 @@ export function BotsView({
               project={project}
               name={now.name}
               item={now.item}
+              folders={names}
               plans={plans.filter((a) => a.bot === now.name)}
               onPlan={(name) => setPicked({ kind: "schedule", name })}
               onEdit={(bot) => setMaking({ what: "bot", bot })}
@@ -161,13 +227,22 @@ export function BotsView({
                 <BotIcon className="mx-auto size-5 text-text-3" />
                 <div className="mt-3 text-[15px] font-semibold text-text-1">Work that starts by itself</div>
                 <p className="mt-1 leading-relaxed text-text-2">
-                  A bot answers when it is asked, here or on Slack, Telegram, Discord, GitHub and Linear. A schedule
-                  starts a bot, an agent or RSI at a time, or when a webhook is called.
+                  A bot answers when it is asked, here or on Slack, Telegram, Discord, Lark, iMessage, GitHub and
+                  Linear. A schedule starts a bot, an agent or RSI at a time, or when a webhook is called.
                 </p>
               </div>
             </div>
           )}
         </div>
+        {naming !== null && (
+          <FolderDialog
+            title={`Rename ${naming}`}
+            value={naming}
+            folders={names}
+            onClose={() => setNaming(null)}
+            onSave={(to) => refolder(naming, to)}
+          />
+        )}
         {making?.what === "bot" && (
           <BotDialog
             client={client}
@@ -199,6 +274,17 @@ export function BotsView({
   );
 }
 
+const FOLDED = "director.bots.folded.";
+/** The folders the user closed in a project. */
+function foldedOf(project: string): string[] {
+  try {
+    const v = JSON.parse(localStorage.getItem(FOLDED + project) ?? "[]") as unknown;
+    return Array.isArray(v) ? v.filter((f): f is string => typeof f === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
 function ListHead({ label, action, onAction }: { label: string; action: string; onAction: () => void }) {
   return (
     <div className="flex h-8 shrink-0 items-center justify-between pl-2">
@@ -219,6 +305,7 @@ function Row({
   name,
   note,
   loud,
+  inside,
   on,
   onClick,
 }: {
@@ -226,6 +313,8 @@ function Row({
   name: string;
   note: string;
   loud?: boolean;
+  /** It is in a folder. */
+  inside?: boolean;
   on: boolean;
   onClick: () => void;
 }) {
@@ -236,6 +325,7 @@ function Row({
       onClick={onClick}
       className={cn(
         "flex h-8 w-full shrink-0 items-center gap-2 rounded-[8px] px-2 text-left text-text-2 outline-none hover:bg-surface-3 hover:text-text-1 focus-visible:ring-2 focus-visible:ring-info/60",
+        inside && "pl-6",
         on && "bg-surface-3 text-text-1",
       )}
     >
@@ -246,13 +336,14 @@ function Row({
   );
 }
 
-type Open = "connect" | "rooms" | "papers" | "remove" | null;
+type Open = "connect" | "people" | "rooms" | "papers" | "folder" | "rename" | "remove" | null;
 
 function BotPane({
   client,
   project,
   name,
   item,
+  folders,
   plans,
   onPlan,
   onEdit,
@@ -263,6 +354,8 @@ function BotPane({
   name: string;
   /** The request to show first. */
   item?: string;
+  /** The folders there are. */
+  folders: string[];
   plans: Automation[];
   onPlan: (name: string) => void;
   onEdit: (b: BotDetail) => void;
@@ -272,6 +365,8 @@ function BotPane({
   const [lost, setLost] = useState<string | null>(null);
   const [text, setText] = useState("");
   const [open, setOpen] = useState<Open>(null);
+  /** The chat on show; until one is chosen, that of the request to show. */
+  const [chosen, setChosen] = useState<string | null>(null);
   const act = useRequest();
   const load = useCallback(async () => {
     try {
@@ -292,15 +387,29 @@ function BotPane({
     const t = text.trim();
     if (!t || act.busy) return;
     void does(async () => {
-      await client.askBot(project.id, name, t);
+      await client.askBot(project.id, name, t, chat || undefined);
       setText("");
     });
   };
+  const chats = b?.chats ?? [];
+  const asked = b?.items.find((i) => i.id === item);
+  const wanted = chosen ?? (asked ? chatOf(asked) : "");
+  // One that was closed meanwhile is not on show any more.
+  const chat = wanted === OTHERS || chats.some((c) => c.id === wanted && !c.closed) ? wanted : "";
   if (!b) {
     return <div className="p-6 text-text-3">{lost ?? "Looking…"}</div>;
   }
   const look = botLook(b);
   const wants = b.lines.flatMap((l) => l.wants);
+  const shown = b.items.filter((i) => chatOf(i) === chat);
+  const titled = (c: { title: string }) => c.title || "New chat";
+  const closed = chats.filter((c) => c.closed);
+  const tabs = [
+    { id: "", title: "First chat" },
+    ...chats.filter((c) => !c.closed).map((c) => ({ id: c.id, title: titled(c) })),
+    ...(b.lines.length || b.items.some((i) => chatOf(i) === OTHERS) ? [{ id: OTHERS, title: "From others" }] : []),
+  ];
+  const here = chats.find((c) => c.id === chat);
   return (
     <div className="flex h-full min-h-0 flex-col">
       <header className="flex shrink-0 items-start gap-3 border-b border-line px-5 py-3">
@@ -314,7 +423,7 @@ function BotPane({
           </div>
           {b.purpose && <p className="mt-0.5 text-text-2">{b.purpose}</p>}
           <p className="mt-1 text-[12px] text-text-3">
-            <span className="font-mono">{b.agent ?? b.model}</span>
+            <span className="font-mono">{[b.agent ?? b.model, b.agent_model, b.effort].filter(Boolean).join(" ")}</span>
             {b.edits ? ", may change files in its own workspace" : ", only looks"}
           </p>
         </div>
@@ -331,8 +440,14 @@ function BotPane({
             <DropdownMenuItem onSelect={() => setOpen("papers")}>
               <BotIcon /> What it remembers
             </DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => setOpen("people")}>
+              <UserPlus /> Who may ask it
+            </DropdownMenuItem>
             <DropdownMenuItem onSelect={() => setOpen("rooms")}>
               <Users /> Who it works with
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => setOpen("folder")}>
+              <FolderInput /> Move to a folder
             </DropdownMenuItem>
             <DropdownMenuItem
               onSelect={() => void does(() => client.saveBot(project.id, { name, enabled: !b.enabled }))}
@@ -397,11 +512,80 @@ function BotPane({
         </div>
       )}
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-3 py-2">
-        {b.items.length === 0 && (
-          <div className="grid h-full place-items-center text-text-3">Nothing asked yet. Try it below.</div>
+      <div className="flex h-10 shrink-0 items-center gap-1 border-b border-line px-3">
+        <div role="tablist" aria-label={`Chats with ${name}`} className="flex min-w-0 items-center gap-1 overflow-x-auto">
+          {tabs.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              role="tab"
+              aria-selected={t.id === chat}
+              onClick={() => setChosen(t.id)}
+              className={cn(
+                "flex h-7 max-w-48 shrink-0 items-center gap-1.5 rounded-full px-3 text-[12px] text-text-2 outline-none hover:text-text-1 focus-visible:ring-2 focus-visible:ring-info/60",
+                t.id === chat && "bg-surface-3 text-text-1",
+              )}
+            >
+              <span className="truncate">{t.title}</span>
+              {b.items.some((i) => i.state === "needs_you" && chatOf(i) === t.id) && (
+                <span className="text-[11px] text-warning">Needs you</span>
+              )}
+            </button>
+          ))}
+        </div>
+        <IconButton
+          label="New chat"
+          disabled={act.busy}
+          onClick={() => void does(async () => setChosen((await client.botChat(project.id, name, {})).id))}
+        >
+          <MessageSquarePlus />
+        </IconButton>
+        {(here || closed.length > 0) && (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <IconButton label="More about these chats">
+                <Ellipsis />
+              </IconButton>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="max-h-80 w-64 overflow-y-auto">
+              {here && (
+                <>
+                  <DropdownMenuItem onSelect={() => setOpen("rename")}>
+                    <Settings2 /> Rename this chat
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onSelect={() => void does(() => client.botChat(project.id, name, { id: here.id, closed: true }))}
+                  >
+                    <X /> Close this chat
+                  </DropdownMenuItem>
+                </>
+              )}
+              {here && closed.length > 0 && <DropdownMenuSeparator />}
+              {closed.map((c) => (
+                <DropdownMenuItem
+                  key={c.id}
+                  onSelect={() =>
+                    void does(async () => {
+                      await client.botChat(project.id, name, { id: c.id, closed: false });
+                      setChosen(c.id);
+                    })
+                  }
+                >
+                  <Plus /> <span className="truncate">Open again: {titled(c)}</span>
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
         )}
-        {b.items.map((i, n) => (
+      </div>
+
+      <div className="min-h-0 flex-1 overflow-y-auto px-3 py-2">
+        {shown.length === 0 && (
+          <div className="grid h-full place-items-center text-text-3">
+            {chat === OTHERS ? "Nobody else asked anything yet." : "Nothing asked yet. Try it below."}
+          </div>
+        )}
+        {shown.map((i, n) => (
           <ItemCard
             key={i.id}
             item={i}
@@ -409,22 +593,27 @@ function BotPane({
             scroll={i.id === item}
             busy={act.busy}
             onDo={(action, t) => does(() => client.botItem(project.id, name, i.id, action, t))}
+            onFile={(k, file) =>
+              void act.run(async () => saveAs(await client.botFile(project.id, name, i.id, k), file))
+            }
           />
         ))}
       </div>
-      <div className="flex shrink-0 items-center gap-2 border-t border-line p-3">
-        <Input
-          value={text}
-          disabled={!b.enabled}
-          onChange={(e) => setText(e.target.value)}
-          onKeyDown={(e) => e.key === "Enter" && !e.nativeEvent.isComposing && send()}
-          placeholder={b.enabled ? `Ask ${b.name}` : `${b.name} is off`}
-          aria-label={`Ask ${b.name}`}
-        />
-        <IconButton label="Send" disabled={!text.trim() || act.busy} onClick={send}>
-          <CornerDownLeft />
-        </IconButton>
-      </div>
+      {chat !== OTHERS && (
+        <div className="flex shrink-0 items-center gap-2 border-t border-line p-3">
+          <Input
+            value={text}
+            disabled={!b.enabled}
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && !e.nativeEvent.isComposing && send()}
+            placeholder={b.enabled ? `Ask ${b.name}` : `${b.name} is off`}
+            aria-label={`Ask ${b.name}`}
+          />
+          <IconButton label="Send" disabled={!text.trim() || act.busy} onClick={send}>
+            <CornerDownLeft />
+          </IconButton>
+        </div>
+      )}
 
       {open === "connect" && (
         <ConnectDialog
@@ -435,6 +624,32 @@ function BotPane({
           onDone={() => {
             setOpen(null);
             void load();
+          }}
+        />
+      )}
+      {open === "people" && (
+        <PeopleDialog client={client} project={project} bot={b} onClose={() => setOpen(null)} onDone={load} />
+      )}
+      {open === "folder" && (
+        <FolderDialog
+          title={`Where ${name} is listed`}
+          value={b.folder ?? ""}
+          folders={folders}
+          onClose={() => setOpen(null)}
+          onSave={async (folder) => {
+            await client.saveBot(project.id, { name, folder });
+            await Promise.all([load(), onChanged()]);
+          }}
+        />
+      )}
+      {open === "rename" && here && (
+        <RenameChat
+          title={here.title}
+          onClose={() => setOpen(null)}
+          onSave={async (title) => {
+            await client.botChat(project.id, name, { id: here.id, title });
+            await load();
+            setOpen(null);
           }}
         />
       )}
@@ -489,12 +704,15 @@ function ItemCard({
   scroll,
   busy,
   onDo,
+  onFile,
 }: {
   item: BotItem;
   first: boolean;
   scroll: boolean;
   busy: boolean;
   onDo: (action: "reply" | "approve" | "send" | "cancel" | "remember" | "forget", text?: string) => Promise<void>;
+  /** Saves the file `n` of its answer. */
+  onFile: (n: number, name: string) => void;
 }) {
   const needs = i.state === "needs_you";
   const [opened, setOpened] = useState<boolean | null>(null);
@@ -544,6 +762,16 @@ function ItemCard({
             </p>
           ))}
           {i.answer && <p className="whitespace-pre-wrap leading-relaxed text-text-1">{i.answer}</p>}
+          {!!i.files?.length && (
+            <div className="flex flex-wrap gap-1.5">
+              {i.files.map((f, n) => (
+                <Button key={n} size="sm" disabled={busy} title={`Save ${f.name}`} onClick={() => onFile(n, f.name)}>
+                  <FileDown /> <span className="max-w-64 truncate">{f.name}</span>
+                  <span className="text-text-3">{fileSize(f.bytes)}</span>
+                </Button>
+              ))}
+            </div>
+          )}
           {i.verified && (
             <p className="flex items-center gap-1.5 text-[12px] text-success">
               <Check className="size-3.5" /> The checks prove it
@@ -606,6 +834,33 @@ function ItemCard({
         </div>
       )}
     </div>
+  );
+}
+
+function RenameChat({
+  title,
+  onClose,
+  onSave,
+}: {
+  title: string;
+  onClose: () => void;
+  onSave: (title: string) => Promise<void>;
+}) {
+  const [text, setText] = useState(title);
+  const { busy, error, run } = useRequest();
+  return (
+    <Shell
+      title="Rename this chat"
+      text="Without one, a chat is called after the first thing asked in it."
+      error={error}
+      busy={busy}
+      disabled={!text.trim() || text.trim() === title}
+      action="Save"
+      onClose={onClose}
+      onAction={() => void run(() => onSave(text.trim()))}
+    >
+      <Field label="Name" autoFocus value={text} maxLength={60} onChange={(e) => setText(e.target.value)} />
+    </Shell>
   );
 }
 

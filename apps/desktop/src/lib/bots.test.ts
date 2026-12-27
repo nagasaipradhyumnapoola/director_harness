@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { type When, askedBy, scheduleOf, until, whenOf, whenText } from "./bots";
+import { OTHERS, type When, askedBy, byFolder, chatOf, fileSize, scheduleOf, until, whenOf, whenText } from "./bots";
 
 it("writes a schedule and reads the same one back", () => {
   const all: When[] = [
@@ -33,6 +33,31 @@ it("counts down to the next time", () => {
   expect(until("2026-01-01T00:40:00Z", now)).toBe("in 40 min");
   expect(until("2026-01-03T00:00:00Z", now)).toBe("in 2 d");
   expect(until(null, now)).toBe("");
+});
+
+it("lists bots by their folders, those in none first", () => {
+  const bots = [
+    { name: "a", folder: "Upkeep" },
+    { name: "b" },
+    { name: "c", folder: "Issues" },
+    { name: "d", folder: "Upkeep" },
+  ];
+  expect(byFolder(bots).map((f) => [f.folder, f.bots.map((b) => b.name).join("")])).toEqual([
+    [null, "b"],
+    ["Issues", "c"],
+    ["Upkeep", "ad"],
+  ]);
+});
+
+it("keeps what others ask apart from the owner's chats", () => {
+  expect(chatOf({ from: { by: "owner" } })).toBe("");
+  expect(chatOf({ from: { by: "owner" }, chat: "c1" })).toBe("c1");
+  expect(chatOf({ from: { by: "person", who: "slack:U1" } })).toBe(OTHERS);
+  expect(chatOf({ from: { by: "schedule", who: "daily" } })).toBe(OTHERS);
+});
+
+it("says how large a file is", () => {
+  expect([fileSize(12), fileSize(2048), fileSize(1_572_864)]).toEqual(["12 B", "2 KB", "1.5 MB"]);
 });
 
 it("names who asked", () => {

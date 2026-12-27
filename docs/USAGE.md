@@ -345,7 +345,7 @@ On a company's computer, an administrator can limit providers, agents, the cloud
 
 ### Bots, schedules and webhooks
 
-A bot waits for work: from you, on a schedule, from another program, or from people you name on Telegram, Slack, Discord, GitHub or Linear (ADR-052).
+A bot waits for work: from you, on a schedule, from another program, or from people you name on Telegram, Slack, Discord, Lark, iMessage, GitHub or Linear (ADR-052, ADR-098).
 
 ```powershell
 director bots templates
@@ -357,7 +357,26 @@ director automations add standup --schedule "RRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH
 director inbox
 ```
 
-What other people write is only looked at: a bot changes nothing on their word until you have read what it would do and said yes. A schedule `webhook` gets an address and a secret with `director automations hook NAME`; calls must be signed with it. Through your own relay the address works from outside, and the relay can read what a call says.
+There are 24 templates to start from. A bot works on one request at a time; what is asked meanwhile waits in a row.
+
+**Chats.** You can have several chats with a bot side by side: "New chat" on its page, or `director bots chats triage new` and `director bots ask triage --chat ID "..."`. Each knows what was said in it and not in the others; what the bot remembers is known in all. A closed chat can be opened again. With other people a conversation is where they write: a thread on Slack or Lark, a topic on Telegram, or a row of replies anywhere.
+
+**Who does the work.** `director bots set triage --agent codex --agent-model gpt-5 --effort high`, or "Settings" on its page. `director bots folder triage Upkeep` sorts it into a folder of the list; `director bots folder triage` takes it out.
+
+**Files.** When a bot hands over a file of the folder it works in, it goes with the answer: up to 5, each up to 8 MB. Files that may hold secrets are never sent, and before a file goes to somebody else you are shown it and asked. `director bots files triage ITEM FOLDER` copies them to look at. GitHub and Linear take no files.
+
+**Services.** Each needs an app or a bot of your own there; its key stays in this computer's keychain.
+
+| Service | Key | Where it listens |
+|---|---|---|
+| Telegram | the token from @BotFather | every chat it is in, or those you name; topics are kept apart |
+| Slack | a bot token with `channels:history`, `groups:history`, `im:history`, `chat:write`, and `files:write` for files | the channels you name |
+| Discord | a bot token, with the Message Content intent | the channels you name. `discord:role/ID` in the list of who may ask lets in everybody with that role |
+| Lark, Feishu | `APP_ID:APP_SECRET` of an app with the bot switched on and `im:message`, `im:message.group_msg`, `im:chat:readonly`; for Feishu add `--url https://open.feishu.cn` | the chats you name (`oc_...`); in a group when it is called |
+| iMessage | none; only on a Mac, which asks for Full Disk Access and for the use of Messages | the numbers and addresses you name. It answers as you, and says that a bot wrote it |
+| GitHub, Linear | your own `gh`, or the key of `director connect linear` | comments that start with `/its-name` |
+
+What other people write is only looked at: a bot changes nothing on their word until you have read what it would do and said yes. A schedule `webhook` gets an address and a secret with `director automations hook NAME`; calls must be signed with it. A run that was missed, or failed before it began, has "Rerun" in its schedule's history: it is made up for once, and the bot or agent is told when it was due, so that "yesterday" is the day before then. Through your own relay the address works from outside, and the relay can read what a call says.
 
 A bot can also be shown your newest Gmail and your Google Calendar, and leave its mails as drafts there (ADR-085). You sign in to a Google app of your own, a "Desktop app" client with the Gmail and Calendar APIs switched on; the app's form says how. Director sends no mail. Only what you ask a bot yourself gets any of it, never somebody on a chat.
 
@@ -450,7 +469,7 @@ director secrets allow DATABASE_URL --agents             # agents you start in a
 
 Each call replaces the earlier choice. `--checks` is also for runs nobody watches. The model and its own commands never get the value, and it is hidden in what the checks print. The checks do run code the model wrote, so use a test account. Deploy again after a change: a machine keeps what it was given. Where there is no keychain, set `DIRECTOR_SECRET_DATABASE_URL` instead.
 
-`director relay serve` runs a small relay for devices without shared storage; `director agents login claude --account work` signs in to a second account in its own folder; `director agents set claude --account work --permissions full --model opus` makes it, that mode and that model what the next launch uses.
+`director relay serve` runs a small relay for devices without shared storage; `director agents login claude --account work` signs in to a second account in its own folder; `director agents set claude --account work --permissions full --model opus --effort high` makes it, that mode, that model and that effort what the next launch uses; `default` goes back to the agent's usual one. `director run --agent codex --agent-effort high "..."` says it for one run.
 
 `director commands add test -- cargo test` saves a quick command for the project; the app's New terminal opens it under Saved.
 

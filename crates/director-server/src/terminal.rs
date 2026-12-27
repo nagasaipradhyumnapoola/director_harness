@@ -302,6 +302,8 @@ pub(super) struct Open {
     /// The agent's model and what it may do without asking; what the user
     /// chose for the agent, without them. An empty model is its usual one.
     model: Option<String>,
+    /// How long it thinks; an empty one is its usual effort.
+    effort: Option<String>,
     permissions: Option<settings::Mode>,
     /// The agent may start others, each with a terminal of its own.
     #[serde(default)]
@@ -336,6 +338,14 @@ pub(super) struct Open {
 }
 
 impl Open {
+    fn told(&self) -> director_agents::choices::Told<'_> {
+        director_agents::choices::Told {
+            model: self.model.as_deref(),
+            effort: self.effort.as_deref(),
+            mode: self.permissions,
+        }
+    }
+
     fn memory(&self) -> Result<Option<u64>, ApiError> {
         const MB: u64 = 1024 * 1024;
         match self.memory_mb {
@@ -379,6 +389,7 @@ impl Open {
             shell: how.inside.as_ref().map(|d| format!("{IN_WSL}{d}")),
             // Empty is its usual one, which may be another one by now.
             model: Some(how.model.clone().unwrap_or_default()),
+            effort: Some(how.effort.clone().unwrap_or_default()),
             permissions: how.permissions,
             team: how.team,
             memory_mb: how.memory_mb,
@@ -749,6 +760,7 @@ fn again(s: &AppState, b: &Open, spec: &Spec) -> Result<Option<asleep::How>, Api
     Ok(Some(asleep::How {
         agent: agent.clone(),
         model: b.model.clone().or(now.model),
+        effort: b.effort.clone().or(now.effort),
         permissions: b.permissions.or(now.permissions),
         team: b.team,
         memory_mb: b.memory_mb,
@@ -1043,8 +1055,7 @@ fn here(s: &AppState, p: &Project, b: &Open) -> Result<Spec, ApiError> {
                 "an agent in WSL can neither be limited nor start a team",
             ));
         }
-        let (model, mode) = (b.model.as_deref(), b.permissions);
-        let how = choices::allowed(s, id, model, mode)?;
+        let how = choices::allowed(s, id, b.told())?;
         let given = wsl::Given {
             how: how.args,
             resume: b.resume.as_deref(),
@@ -1060,7 +1071,7 @@ fn here(s: &AppState, p: &Project, b: &Open) -> Result<Spec, ApiError> {
         let exe = interface(a)
             .ok_or_else(|| ApiError::bad(format!("{} is not installed here", a.name)))?;
         let l = shim::launch(&exe);
-        let how = choices::allowed(s, id, b.model.as_deref(), b.permissions)?;
+        let how = choices::allowed(s, id, b.told())?;
         // cmd.exe would read a prompt on its command line as more commands.
         let (args, prefill) = start(a, b.prompt.as_deref(), !l.batch);
         let tells = said::tells(s, p, a.id, l.batch);
@@ -1233,7 +1244,7 @@ fn on_host(s: &AppState, p: &Project, host: &str, b: &Open) -> Result<Spec, ApiE
         let a = agent(id)?;
         let name = a.tui.and_then(|t| t.binary).or(a.binaries.first().copied());
         let name = name.ok_or_else(|| ApiError::bad("that agent has no program"))?;
-        let how = choices::allowed(s, id, b.model.as_deref(), b.permissions)?;
+        let how = choices::allowed(s, id, b.told())?;
         let (rest, text) = start(a, b.prompt.as_deref(), true);
         // A login shell, since that is where most are put on the PATH.
         args.extend(["--", "sh", "-lc", "exec \"$@\"", "sh", name].map(str::to_owned));

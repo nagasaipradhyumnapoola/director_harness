@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { agentsThere, modeNow, modes, toKeep } from "./how";
 
-const can = { model: true, edits: true, full: true, shared: false, accounts: [], now: {} };
+const can = { model: true, edits: true, full: true, shared: false, accounts: [], efforts: [], now: {} };
 
 describe("how an agent starts", () => {
   it("offers only what the agent can be told", () => {
@@ -24,6 +24,9 @@ describe("how an agent starts", () => {
     expect(toKeep(can, { permissions: "full" })).toEqual({ permissions: "full" });
     expect(toKeep(can, { shared_server: true })).toBeNull();
     expect(toKeep({ ...can, shared: true }, { shared_server: true })).toEqual({ shared_server: true });
+    // An effort the agent does not know is not kept.
+    expect(toKeep({ ...can, efforts: ["low"] }, { effort: "low" })).toEqual({ effort: "low" });
+    expect(toKeep(can, { effort: "low" })).toBeNull();
   });
 
   it("offers in a WSL what is installed there, whatever is here", () => {

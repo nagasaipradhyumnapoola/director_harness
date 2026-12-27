@@ -9,6 +9,7 @@ import { badName, crumbs, gitLook, join, size, split } from "@/lib/files";
 import { forget, onUnsaved, unsaved, unsavedAt } from "@/lib/doc";
 import { Trail } from "@/lib/code";
 import { fileLook, most } from "@/lib/looks";
+import { saveAs } from "@/lib/save";
 import { cn } from "@/lib/utils";
 
 // Large, and only here.
@@ -531,13 +532,7 @@ function Opened({ onBeside, ...p }: OpenedProps & { onBeside?: (path: string) =>
     setFetching(true);
     setError(null);
     try {
-      const url = URL.createObjectURL(new Blob([await client.readFile(project, path, host)]));
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = p.name;
-      a.click();
-      // The download reads it after this returns.
-      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      saveAs(new Blob([await client.readFile(project, path, host)]), p.name);
     } catch (e) {
       setError((e as Error).message);
     } finally {

@@ -283,7 +283,7 @@ async fn one(s: &AppState, p: &Project, a: &Automation) {
             if automations::notice(state, &a.name, c.ids).is_err() {
                 return;
             }
-            let o = super::automations::fire(s, p, a, Some(c.text)).await;
+            let o = super::automations::fire_for(s, p, a, Some(c.text), Utc::now()).await;
             let _ = automations::record(state, &a.name, c.until, o.clone());
             super::automations::watch(s, p, a, &o);
         }
@@ -294,8 +294,8 @@ async fn one(s: &AppState, p: &Project, a: &Automation) {
                 let o = Outcome {
                     at: Utc::now(),
                     what: "failed".into(),
-                    run_id: None,
                     detail: e,
+                    ..Outcome::default()
                 };
                 let up_to = a.handled.unwrap_or(a.created_at);
                 let _ = automations::record(state, &a.name, up_to, o);

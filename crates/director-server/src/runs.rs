@@ -111,6 +111,7 @@ struct Start {
     new_workspace: bool,
     /// For an agent; what the user chose for it, without them.
     agent_model: Option<String>,
+    effort: Option<String>,
     permissions: Option<director_agents::settings::Mode>,
 }
 
@@ -128,8 +129,13 @@ async fn start(
         return Err(ApiError::bad("give exactly one of `model` or `agent`"));
     }
     if let Some(a) = &b.agent {
-        choices::allowed(&s, a, b.agent_model.as_deref(), b.permissions)?;
-    } else if b.agent_model.is_some() || b.permissions.is_some() {
+        let told = director_agents::choices::Told {
+            model: b.agent_model.as_deref(),
+            effort: b.effort.as_deref(),
+            mode: b.permissions,
+        };
+        choices::allowed(&s, a, told)?;
+    } else if b.agent_model.is_some() || b.effort.is_some() || b.permissions.is_some() {
         return Err(ApiError::bad("only an agent is told that"));
     }
     for t in [&b.model, &b.agent].into_iter().flatten() {
@@ -175,6 +181,7 @@ async fn start(
     let (model, agent) = (b.model.as_deref(), b.agent.as_deref());
     let opts = RunOpts {
         agent_model: b.agent_model.clone().filter(|m| !m.is_empty()),
+        effort: b.effort.clone().filter(|e| !e.is_empty()),
         mode: b.permissions,
         ..RunOpts::default()
     };

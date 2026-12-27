@@ -218,6 +218,7 @@ async fn ask_agent(
         env: &[],
         mcp: None,
         resume: None,
+        effort: None,
         prompt: &prompt,
         model: a.model.as_deref(),
         permissions: AgentPermissions::ReadOnly,

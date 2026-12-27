@@ -242,6 +242,7 @@ export function NewAgent({
         const a = kind === "agent" ? launcherOf(who) : undefined;
         const told = a && {
           model: a.can.model ? (howOf(m).model ?? "") : undefined,
+          effort: a.can.efforts.length ? (howOf(m).effort ?? "") : undefined,
           permissions: a.can.edits || a.can.full ? modeNow(a.can, howOf(m), isWatched(who)) : undefined,
         };
         if (kind === "agent" && isWatched(who)) {
@@ -249,7 +250,7 @@ export function NewAgent({
             task: said,
             ...(isModel(who)
               ? { model: who }
-              : { agent: who, agent_model: told?.model, permissions: told?.permissions }),
+              : { agent: who, agent_model: told?.model, effort: told?.effort, permissions: told?.permissions }),
             checks: linesOf(checks),
             ...where,
           });

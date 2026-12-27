@@ -49,6 +49,8 @@ async fn scripted(State(seen): State<Seen>, Json(req): Json<Value>) -> Json<Valu
         say("late")
     } else if all.contains("please fix") {
         say("It lacks a file.\nASK: May I write fixed.txt?")
+    } else if all.contains("hand me the readme") {
+        say("Here it is.\nFILE: README.md")
     } else if all.contains("pass it on") {
         say("Not mine.\nHANDOFF @fixer: look at the parser")
     } else {
@@ -221,6 +223,83 @@ async fn a_bot_that_only_looks_has_nothing_reviewed() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_bot_has_several_chats_a_folder_and_files_to_hand_over() {
+    let w = World::new().await;
+    let b = w
+        .bot(json!({ "name": "scout", "folder": "Upkeep", "who_can_ask": ["discord:role/5"] }))
+        .await;
+    assert_eq!(b["folder"], "Upkeep", "{b}");
+    let at = format!("{}/bots/scout", w.at);
+    let c = w.post(&format!("{at}/chats"), json!({})).await;
+    let id = c["id"].as_str().expect("id").to_owned();
+    let ask = json!({ "text": "hand me the readme", "chat": id });
+    w.post(&format!("{at}/ask"), ask).await;
+    let i = w.settled("scout", BUSY).await;
+    assert_eq!(i["state"], "completed", "{i}");
+    assert_eq!(i["chat"], json!(id));
+    assert_eq!(i["files"][0]["name"], "README.md", "{i}");
+    let file = |n: usize| {
+        let url = format!(
+            "{}{at}/items/{}/files/{n}",
+            w.api,
+            i["id"].as_str().expect("item")
+        );
+        w.http.get(url).bearer_auth(&w.token).send()
+    };
+    let r = file(0).await.expect("file");
+    assert_eq!(r.headers()["content-disposition"], "attachment");
+    assert_eq!(
+        r.text().await.expect("text").replace('\r', ""),
+        "# App\n",
+        "as it was"
+    );
+    assert_eq!(file(1).await.expect("none").status().as_u16(), 404);
+
+    let v = w.get(&at).await;
+    assert_eq!(v["chats"][0]["title"], "hand me the readme", "{v}");
+    let shut = json!({ "id": id, "closed": true });
+    w.post(&format!("{at}/chats"), shut).await;
+    let ask = json!({ "text": "more", "chat": id });
+    assert_eq!(w.try_post(&format!("{at}/ask"), ask).await.0, 400);
+    // Settings that are not named stay, and `null` takes one away.
+    let b = json!({ "name": "scout", "folder": null });
+    let b = w.post(&format!("{}/bots", w.at), b).await;
+    assert!(b["folder"].is_null() && b["who_can_ask"][0] == "discord:role/5");
+    let told = json!({ "name": "scout", "effort": "high" });
+    let (code, v) = w.try_post(&format!("{}/bots", w.at), told).await;
+    assert_eq!(code, 400, "a model is told no effort: {v}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_that_could_not_start_is_made_up_for_with_its_own_day() {
+    use director_core::automations::{self, Outcome};
+    let w = World::new().await;
+    w.bot(json!({ "name": "scout" })).await;
+    let all = format!("{}/automations", w.at);
+    let daily = json!({ "name": "daily", "schedule": "0 9 * * *", "tz": "Europe/Paris",
+        "task": "Report on yesterday.", "bot": "scout" });
+    w.post(&all, daily).await;
+    let due: chrono::DateTime<chrono::Utc> = "2026-12-01T08:00:00Z".parse().expect("time");
+    let failed = Outcome {
+        at: due,
+        what: "failed".into(),
+        detail: "the bot was away".into(),
+        due: Some(due),
+        ..Outcome::default()
+    };
+    automations::record(&w.state(), "daily", chrono::Utc::now(), failed).expect("record");
+    let at = w.get(&all).await[0]["history"][0]["at"].clone();
+    let again = format!("{all}/daily/rerun");
+    let o = w.post(&again, json!({ "at": at })).await;
+    assert_eq!(o["what"], "asked", "{o}");
+    let i = w.settled("scout", BUSY).await;
+    let text = i["text"].as_str().expect("text");
+    assert!(text.contains("2026-12-01 09:00 (Europe/Paris)"), "{text}");
+    let (code, _) = w.try_post(&again, json!({ "at": at })).await;
+    assert_eq!(code, 400, "once");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_bot_runs_a_scheduled_job_and_hands_work_on() {
     let w = World::new().await;
     w.bot(json!({ "name": "scout", "purpose": "looks around", "soul": "Be brief." }))
@@ -340,7 +419,7 @@ async fn each_template_runs_and_an_import_keeps_its_schedule() {
     let w = World::new().await;
     let kits = w.get("/bots/templates").await;
     let kits = kits.as_array().expect("templates");
-    assert_eq!(kits.len(), 8);
+    assert_eq!(kits.len(), 24);
     for t in kits {
         let id = t["id"].as_str().expect("id");
         w.bot(json!({ "name": id, "template": id, "schedule": true }))
@@ -359,7 +438,7 @@ async fn each_template_runs_and_an_import_keeps_its_schedule() {
     let asked = format!("{:?}", w.seen.lock().expect("seen"));
     assert!(asked.contains("What `git log"), "it saw the log");
     let autos = w.get(&format!("{}/automations", w.at)).await;
-    assert_eq!(autos.as_array().map(Vec::len), Some(4), "{autos}");
+    assert_eq!(autos.as_array().map(Vec::len), Some(11), "{autos}");
 
     let from = w.home.join("hermes");
     std::fs::create_dir_all(from.join("cron")).expect("mkdir");

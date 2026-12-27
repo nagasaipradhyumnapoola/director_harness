@@ -235,6 +235,9 @@ pub(crate) async fn answer(
             let said = v["errorMessages"][0]
                 .as_str()
                 .or_else(|| v["errors"][0]["message"].as_str())
+                // Telegram, and Discord.
+                .or_else(|| v["description"].as_str())
+                .or_else(|| v["message"].as_str())
                 .unwrap_or("no reason given");
             Trouble::other(
                 program,

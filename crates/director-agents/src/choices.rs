@@ -22,6 +22,10 @@ use crate::shim;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Choices {
     pub model: &'static [&'static str],
+    /// `{effort}` is a placeholder: how long it thinks.
+    pub effort: &'static [&'static str],
+    /// The efforts the vendor names, from little to much.
+    pub efforts: &'static [&'static str],
     /// Changes files without asking; asks for the rest.
     pub edits: &'static [&'static str],
     /// Asks for nothing.
@@ -36,6 +40,8 @@ pub struct Choices {
 
 const NONE: Choices = Choices {
     model: &[],
+    effort: &[],
+    efforts: &[],
     edits: &[],
     full: &[],
     list: &[],
@@ -47,6 +53,8 @@ pub fn choices(agent: &str) -> Choices {
     match agent {
         "claude" => Choices {
             model: &["--model", "{model}"],
+            effort: &["--effort", "{effort}"],
+            efforts: &["low", "medium", "high", "xhigh", "max"],
             edits: &["--permission-mode", "acceptEdits"],
             full: &["--dangerously-skip-permissions"],
             usual: &["fable", "opus", "sonnet", "haiku"],
@@ -54,6 +62,8 @@ pub fn choices(agent: &str) -> Choices {
         },
         "codex" => Choices {
             model: &["-m", "{model}"],
+            effort: &["-c", "model_reasoning_effort={effort}"],
+            efforts: &["low", "medium", "high", "xhigh"],
             edits: &["--sandbox", "workspace-write"],
             full: &["--dangerously-bypass-approvals-and-sandbox"],
             alone: Some("--no-daemon"),
@@ -107,6 +117,36 @@ pub fn check_model(m: &str) -> Result<(), String> {
     }
 }
 
+/// An effort's name goes there as well. Which ones there are depends on the
+/// model, so one that is not listed is the agent's to refuse.
+pub fn check_effort(e: &str) -> Result<(), String> {
+    let ok = !e.is_empty() && e.len() <= 20 && e.bytes().all(|c| c.is_ascii_lowercase());
+    if ok {
+        Ok(())
+    } else {
+        Err(format!("{e:?} is not an effort"))
+    }
+}
+
+/// What tells `a` how long to think.
+pub fn effort_args(a: &AgentSpec, effort: &str) -> Result<Vec<String>, String> {
+    check_effort(effort)?;
+    let how = choices(a.id).effort;
+    if how.is_empty() {
+        return Err(format!("{} cannot be told how long to think", a.name));
+    }
+    Ok(how.iter().map(|x| x.replace("{effort}", effort)).collect())
+}
+
+/// What is said for one start alone. An empty model or effort is the
+/// agent's usual one.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Told<'a> {
+    pub model: Option<&'a str>,
+    pub effort: Option<&'a str>,
+    pub mode: Option<Mode>,
+}
+
 /// How an agent starts this time.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Start {
@@ -115,15 +155,15 @@ pub struct Start {
     pub full: bool,
 }
 
-/// What this start says goes before what the user chose for the agent. An
-/// empty `model` is the agent's usual one. A choice the agent cannot be
-/// told is refused when asked for now, and left out when it was saved.
-pub fn start(
-    home: &Path,
-    a: &AgentSpec,
-    model: Option<&str>,
-    mode: Option<Mode>,
-) -> Result<Start, String> {
+/// What this start says goes before what the user chose for the agent. A
+/// choice the agent cannot be told is refused when asked for now, and left
+/// out when it was saved.
+pub fn start(home: &Path, a: &AgentSpec, told: Told<'_>) -> Result<Start, String> {
+    let Told {
+        model,
+        effort,
+        mode,
+    } = told;
     let can = choices(a.id);
     let saved = settings::load(home)?.remove(a.id).unwrap_or_default();
     let mut out = Start::default();
@@ -135,6 +175,10 @@ pub fn start(
         }
         out.args
             .extend(can.model.iter().map(|x| x.replace("{model}", &m)));
+    }
+    let effort = effort.map(str::to_owned).or(saved.effort);
+    if let Some(e) = effort.filter(|e| !e.is_empty()) {
+        out.args.extend(effort_args(a, &e)?);
     }
     let flags = match mode.or(saved.permissions) {
         None | Some(Mode::Ask) => return Ok(out),
@@ -209,6 +253,8 @@ fn help(exe: &Path) -> Option<String> {
 #[derive(Debug, Serialize)]
 pub struct Offer {
     pub model: bool,
+    /// How long it can be told to think.
+    pub efforts: &'static [&'static str],
     pub edits: bool,
     pub full: bool,
     /// Whether it can share one background server with others of it.
@@ -222,6 +268,7 @@ pub fn offer(home: &Path, all: &settings::Settings, a: &AgentSpec) -> Offer {
     let can = choices(a.id);
     Offer {
         model: !can.model.is_empty(),
+        efforts: can.efforts,
         edits: !can.edits.is_empty(),
         full: !can.full.is_empty(),
         shared: can.alone.is_some(),
@@ -280,7 +327,12 @@ mod tests {
     fn this_start_goes_before_what_was_saved() {
         let t = tempfile::tempdir().expect("tmp");
         let home = t.path();
-        let args = |id: &str, model, mode| start(home, of(id), model, mode).map(|s| s.args);
+        let told = |model, mode| Told {
+            model,
+            mode,
+            ..Told::default()
+        };
+        let args = |id: &str, model, mode| start(home, of(id), told(model, mode)).map(|s| s.args);
         assert_eq!(args("claude", None, None), Ok(vec![]));
         let mut s = settings::Settings::new();
         s.insert(
@@ -288,16 +340,40 @@ mod tests {
             settings::AgentSettings {
                 permissions: Some(Mode::Full),
                 model: Some("opus".into()),
+                effort: Some("high".into()),
                 ..Default::default()
             },
         );
         settings::save(home, &s).expect("save");
-        let all = start(home, of("claude"), None, None).expect("saved");
+        let all = start(home, of("claude"), Told::default()).expect("saved");
         assert!(all.full);
         assert_eq!(
             all.args,
-            ["--model", "opus", "--dangerously-skip-permissions"]
+            [
+                "--model",
+                "opus",
+                "--effort",
+                "high",
+                "--dangerously-skip-permissions"
+            ]
         );
+        let effort = |id: &str, e| {
+            let told = Told {
+                model: Some(""),
+                effort: Some(e),
+                mode: Some(Mode::Ask),
+            };
+            start(home, of(id), told).map(|s| s.args)
+        };
+        assert_eq!(effort("claude", ""), Ok(vec![]));
+        assert_eq!(
+            effort("codex", "low").expect("given"),
+            ["-c", "model_reasoning_effort=low"]
+        );
+        assert!(effort("goose", "low").is_err());
+        assert!(effort("claude", "high & more").is_err());
+        s.get_mut("claude").expect("there").effort = None;
+        settings::save(home, &s).expect("save");
         assert_eq!(args("claude", Some(""), Some(Mode::Ask)), Ok(vec![]));
         assert_eq!(
             args("claude", Some("sonnet"), Some(Mode::Edits)).expect("given"),
@@ -309,13 +385,18 @@ mod tests {
     fn what_an_agent_cannot_be_told_is_refused_not_dropped() {
         let t = tempfile::tempdir().expect("tmp");
         let home = t.path();
-        assert!(start(home, of("goose"), Some("x"), None).is_err());
-        assert!(start(home, of("cursor"), None, Some(Mode::Edits)).is_err());
+        let model = |m| Told {
+            model: Some(m),
+            ..Told::default()
+        };
+        assert!(start(home, of("goose"), model("x")).is_err());
+        let edits = Told {
+            mode: Some(Mode::Edits),
+            ..Told::default()
+        };
+        assert!(start(home, of("cursor"), edits).is_err());
         for bad in ["-x", "a b", "a&b", "a%b", "a\"b", "a\nb"] {
-            assert!(
-                start(home, of("claude"), Some(bad), None).is_err(),
-                "{bad:?}"
-            );
+            assert!(start(home, of("claude"), model(bad)).is_err(), "{bad:?}");
         }
         assert!(check_model("opus[1m]").is_ok());
         assert!(check_model("openai/gpt-5:high").is_ok());
@@ -341,6 +422,7 @@ mod tests {
             if c != NONE {
                 assert!(a.tui.is_some(), "{}", a.id);
                 assert!(c.model.contains(&"{model}"), "{}", a.id);
+                assert_eq!(c.effort.is_empty(), c.efforts.is_empty(), "{}", a.id);
             }
         }
     }

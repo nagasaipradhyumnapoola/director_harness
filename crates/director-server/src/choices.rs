@@ -25,10 +25,9 @@ fn agent(id: &str) -> Result<&'static director_agents::AgentSpec, ApiError> {
 pub(super) fn allowed(
     s: &AppState,
     id: &str,
-    model: Option<&str>,
-    mode: Option<settings::Mode>,
+    told: choices::Told<'_>,
 ) -> Result<choices::Start, ApiError> {
-    let how = choices::start(&s.0.home, agent(id)?, model, mode).map_err(ApiError::bad)?;
+    let how = choices::start(&s.0.home, agent(id)?, told).map_err(ApiError::bad)?;
     managed::check_agent(id, how.full).map_err(ApiError::refused)?;
     Ok(how)
 }
@@ -60,6 +59,9 @@ async fn set(
     }
     if let Some(m) = &b.model {
         choices::check_model(m).map_err(ApiError::bad)?;
+    }
+    if let Some(e) = &b.effort {
+        choices::effort_args(a, e).map_err(ApiError::bad)?;
     }
     there(&s, a, b.account.as_deref())?;
     let mut all = settings::load(&s.0.home).map_err(ApiError::bad)?;

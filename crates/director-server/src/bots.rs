@@ -30,6 +30,11 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/projects/{id}/bots/{name}/papers", post(papers))
         .route("/projects/{id}/bots/{name}/people", post(people))
         .route("/projects/{id}/bots/{name}/ask", post(ask))
+        .route("/projects/{id}/bots/{name}/chats", post(chat))
+        .route(
+            "/projects/{id}/bots/{name}/items/{item}/files/{n}",
+            get(file),
+        )
         .route(
             "/projects/{id}/bots/{name}/items/{item}/{action}",
             post(item_do),
@@ -76,6 +81,7 @@ async fn show(
     let mut v = summary(&p, &b);
     v["items"] = json!(items);
     v["lines"] = channels::lines(&s, &p, &b);
+    v["chats"] = json!(bots::chats(&p.state_dir, &name).map_err(ApiError::internal)?);
     v["soul"] = json!(bots::read(&p.state_dir, &name, Paper::Soul).map_err(ApiError::internal)?);
     v["memory"] =
         json!(bots::read(&p.state_dir, &name, Paper::Memory).map_err(ApiError::internal)?);
@@ -185,6 +191,8 @@ async fn people(
 #[derive(Deserialize)]
 struct Ask {
     text: String,
+    /// The first chat, without one.
+    chat: Option<String>,
 }
 
 async fn ask(
@@ -194,9 +202,53 @@ async fn ask(
 ) -> ApiResult {
     let p = project(&s, &id)?;
     let bot = load(&p, &name)?;
-    let i = bots::ask(&p.state_dir, &bot, Request::new(Asker::Owner, b.text))
-        .map_err(|e| ApiError::bad(e.to_string()))?;
+    let mut r = Request::new(Asker::Owner, b.text);
+    r.chat = b.chat;
+    let i = bots::ask(&p.state_dir, &bot, r).map_err(|e| ApiError::bad(e.to_string()))?;
     Ok(Json(json!(i)))
+}
+
+#[derive(Deserialize)]
+struct ChatDo {
+    /// A new one is made without it.
+    id: Option<String>,
+    title: Option<String>,
+    closed: Option<bool>,
+}
+
+async fn chat(
+    State(s): State<AppState>,
+    UrlPath((id, name)): UrlPath<(String, String)>,
+    Json(b): Json<ChatDo>,
+) -> ApiResult {
+    let p = project(&s, &id)?;
+    load(&p, &name)?;
+    let title = b.title.as_deref();
+    let c = match &b.id {
+        None => bots::new_chat(&p.state_dir, &name, title.unwrap_or_default()),
+        Some(c) => bots::change_chat(&p.state_dir, &name, c, title, b.closed),
+    };
+    Ok(Json(json!(c.map_err(ApiError::bad)?)))
+}
+
+/// A file that goes with an answer, for the owner to look at.
+async fn file(
+    State(s): State<AppState>,
+    UrlPath((id, name, item, n)): UrlPath<(String, String, String, usize)>,
+) -> Result<impl axum::response::IntoResponse, ApiError> {
+    let p = project(&s, &id)?;
+    let i = bots::item(&p.state_dir, &name, &item).map_err(ApiError::missing)?;
+    let path = bots::attached(&p.state_dir, &i, n).map_err(ApiError::missing)?;
+    let bytes = tokio::fs::read(path).await.map_err(ApiError::internal)?;
+    // It is saved, never shown as a page of this server.
+    Ok((
+        [
+            ("content-type", "application/octet-stream"),
+            ("content-disposition", "attachment"),
+            ("x-content-type-options", "nosniff"),
+        ],
+        bytes,
+    ))
 }
 
 #[derive(Deserialize)]
@@ -335,7 +387,7 @@ fn cancelled(p: &Project, i: &Item) -> bool {
 /// Does one item, from what it needs to know to who hears of it.
 async fn one(s: AppState, p: Project, b: Bot, i: Item) {
     let end = match begin(&s, &p, &b, &i).await {
-        Ok(Some(run)) => {
+        Ok(Some((run, folder))) => {
             let mut look = tokio::time::interval(TICK);
             let over = wait_run(&s, &run.id);
             tokio::pin!(over);
@@ -354,6 +406,7 @@ async fn one(s: AppState, p: Project, b: Bot, i: Item) {
                 task_id: e.task_id,
                 text: e.text,
                 drafts: Vec::new(),
+                folder: Some(folder),
             };
             if !cancelled(&p, &i) {
                 end.drafts = google::write(&s, bots::drafts(&b, &i, &end)).await;
@@ -408,9 +461,14 @@ fn hand_on(
         .map_err(|e| e.to_string())
 }
 
-/// Gathers what the bot is shown and starts its run; `None` when it was
-/// cancelled meanwhile.
-async fn begin(s: &AppState, p: &Project, b: &Bot, i: &Item) -> Result<Option<RunInfo>, ApiError> {
+/// Gathers what the bot is shown and starts its run, in the folder it says;
+/// `None` when it was cancelled meanwhile.
+async fn begin(
+    s: &AppState,
+    p: &Project,
+    b: &Bot,
+    i: &Item,
+) -> Result<Option<(RunInfo, PathBuf)>, ApiError> {
     let edits = bots::may_edit(b, i);
     // A yes is to what the bot made of what it saw then. Others may have
     // changed that since.
@@ -459,6 +517,8 @@ async fn begin(s: &AppState, p: &Project, b: &Bot, i: &Item) -> Result<Option<Ru
         bot: true,
         max_minutes: b.max_minutes,
         max_cost_usd: b.max_cost_usd,
+        agent_model: b.agent_model.clone(),
+        effort: b.effort.clone(),
         label: Some(format!(
             "@{}: {}",
             b.name,
@@ -475,7 +535,7 @@ async fn begin(s: &AppState, p: &Project, b: &Bot, i: &Item) -> Result<Option<Ru
         now.gathered = gathered;
         Ok(())
     });
-    Ok(Some(run))
+    Ok(Some((run, repo)))
 }
 
 /// The bot's own copy of the project, made the first time. What it changes

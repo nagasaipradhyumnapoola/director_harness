@@ -1085,6 +1085,7 @@ struct RunOpts {
     /// For an agent: the model it is told to use, and what it may do. What
     /// the user chose for the agent, without them.
     agent_model: Option<String>,
+    effort: Option<String>,
     mode: Option<director_agents::settings::Mode>,
 }
 
@@ -1137,6 +1138,9 @@ async fn spawn_run_with(
     }
     if let Some(id) = &opts.session {
         args.push(format!("--agent-session={id}"));
+    }
+    if let Some(e) = &opts.effort {
+        args.push(format!("--agent-effort={e}"));
     }
     if let Some(m) = &opts.agent_model {
         director_agents::choices::check_model(m).map_err(ApiError::bad)?;

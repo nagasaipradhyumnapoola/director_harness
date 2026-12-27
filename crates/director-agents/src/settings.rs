@@ -58,6 +58,9 @@ pub struct AgentSettings {
     /// Passed to the CLI's own model flag.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// How long it thinks, in the CLI's own words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     /// Those in terminals use one background server together, where the CLI
     /// has such. Without it each has its own.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -197,6 +200,11 @@ pub fn own_folder(home: &Path, agent: &str) -> Option<PathBuf> {
 /// The model the user chose for `agent`, if any.
 pub fn model(home: &Path, agent: &str) -> Result<Option<String>, String> {
     Ok(load(home)?.remove(agent).and_then(|a| a.model))
+}
+
+/// The effort the user chose for `agent`, if any.
+pub fn effort(home: &Path, agent: &str) -> Result<Option<String>, String> {
+    Ok(load(home)?.remove(agent).and_then(|a| a.effort))
 }
 
 /// The permission mode the user chose for `agent`, if any.

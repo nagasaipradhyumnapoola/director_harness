@@ -33,6 +33,8 @@ pub enum AgentPermissions {
 pub struct AgentInvocation<'a> {
     pub prompt: &'a str,
     pub model: Option<&'a str>,
+    /// How long it thinks, in the agent's own words.
+    pub effort: Option<&'a str>,
     pub permissions: AgentPermissions,
     pub timeout: Duration,
     /// Added to the agent's environment: the folder of the account it runs
@@ -129,6 +131,11 @@ pub(crate) fn build_with(
             return Err(AgentError::NoModelFlag(spec.id));
         }
         args.extend(h.model_args.iter().map(fill));
+    }
+    if let Some(e) = inv.effort {
+        args.extend(
+            crate::choices::effort_args(spec, e).map_err(|_| AgentError::NoEffort(spec.id))?,
+        );
     }
     let perm = match inv.permissions {
         AgentPermissions::Edits => h.edit_args,
@@ -421,6 +428,7 @@ mod tests {
             env: &[],
             mcp: None,
             resume: None,
+            effort: None,
             prompt: "fix the bug",
             model: Some("sonnet"),
             permissions: AgentPermissions::Edits,
@@ -444,6 +452,7 @@ mod tests {
             env: &[],
             mcp: None,
             resume: None,
+            effort: None,
             prompt: "review this",
             model: None,
             permissions: AgentPermissions::ReadOnly,
@@ -485,6 +494,7 @@ mod tests {
             env: &[],
             mcp: None,
             resume: Some(id),
+            effort: None,
             prompt: "again",
             model: None,
             permissions: AgentPermissions::ReadOnly,
@@ -563,6 +573,7 @@ mod tests {
             env: &[],
             mcp: None,
             resume: None,
+            effort: None,
             prompt: &prompt,
             model: None,
             permissions: AgentPermissions::Edits,
@@ -587,6 +598,7 @@ mod tests {
             env: &[],
             mcp: None,
             resume: None,
+            effort: None,
             prompt: "x",
             model: None,
             permissions: AgentPermissions::Edits,

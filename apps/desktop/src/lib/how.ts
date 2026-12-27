@@ -32,11 +32,12 @@ export function agentsThere(all: Launcher[], there: string[]): Launcher[] {
 export function toKeep(can: Launcher["can"], how: AgentHow): AgentHow | null {
   const clean = (h: AgentHow): AgentHow => ({
     ...(h.model ? { model: h.model } : {}),
+    ...(h.effort && can.efforts.includes(h.effort) ? { effort: h.effort } : {}),
     ...(h.permissions && h.permissions !== "ask" ? { permissions: h.permissions } : {}),
     ...(h.account ? { account: h.account } : {}),
     ...(h.shared_server && can.shared ? { shared_server: true } : {}),
   });
   const [a, b] = [clean(how), clean(can.now)];
-  const same = (["model", "permissions", "account", "shared_server"] as const).every((k) => a[k] === b[k]);
+  const same = (["model", "effort", "permissions", "account", "shared_server"] as const).every((k) => a[k] === b[k]);
   return same ? null : a;
 }

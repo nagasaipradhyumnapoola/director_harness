@@ -2,8 +2,10 @@ import { X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Field, Lines, Segments, Shell, linesOf, useRequest } from "@/components/form";
 import { IconButton } from "@/components/ui/tip";
+import { HowFields, rememberModel } from "@/components/how";
 import { WhoField, remember, selectLook, useKnown } from "@/components/who";
 import type {
+  AgentHow,
   Bot,
   BotDetail,
   BotTemplate,
@@ -40,7 +42,7 @@ export const SERVICES: {
     name: "Slack",
     key: "Bot token, starting with xoxb-",
     chats: "Channels",
-    hint: "A channel's id a line, such as C0123ABCD. Answers in threads are not heard.",
+    hint: "A channel's id a line, such as C0123ABCD. In a channel it answers when it is called.",
     must: true,
   },
   {
@@ -49,6 +51,21 @@ export const SERVICES: {
     key: "Bot token",
     chats: "Channels",
     hint: "A channel's id a line. It needs the Message Content intent.",
+    must: true,
+  },
+  {
+    id: "lark",
+    name: "Lark",
+    key: "App ID and App Secret, as cli_…:secret",
+    chats: "Chats",
+    hint: "A chat's id a line, starting with oc_. In a group it answers when it is called.",
+    must: true,
+  },
+  {
+    id: "imessage",
+    name: "iMessage",
+    chats: "Numbers and addresses",
+    hint: "One a line, as Messages shows it. Only on a Mac, which asks you to let Director read and use Messages.",
     must: true,
   },
   {
@@ -95,6 +112,10 @@ export function BotDialog({
   const [name, setName] = useState(bot?.name ?? "");
   const [purpose, setPurpose] = useState(bot?.purpose ?? "");
   const [who, setWho] = useState(bot?.agent ?? bot?.model ?? "");
+  const [how, setHow] = useState<AgentHow>({
+    model: bot?.agent_model ?? undefined,
+    effort: bot?.effort ?? undefined,
+  });
   const [soul, setSoul] = useState(bot?.soul ?? "");
   const [edits, setEdits] = useState(bot?.edits ?? false);
   const [checks, setChecks] = useState(bot?.checks?.join("\n") ?? "");
@@ -116,6 +137,7 @@ export function BotDialog({
   const bring = kit === FOLDER;
   // Only what Director can hold to looking may be a bot.
   const agents = known.agents.filter((a) => a.id === "claude" || a.id === "codex");
+  const agent = agents.find((a) => a.id === who);
   const choose = (id: string) => {
     const k = kits.find((x) => x.id === id);
     setKit(id);
@@ -145,6 +167,8 @@ export function BotDialog({
           name: name.trim(),
           purpose: purpose.trim(),
           ...whoOf(who),
+          agent_model: (agent && how.model) || null,
+          effort: (agent && how.effort) || null,
           soul,
           edits,
           checks: edits ? linesOf(checks) : [],
@@ -156,6 +180,7 @@ export function BotDialog({
         });
       }
       remember(who);
+      if (agent) rememberModel(agent.id, how.model);
       onSaved(name.trim());
     });
   const looking = bring && !found;
@@ -217,8 +242,27 @@ export function BotDialog({
               onChange={(e) => setName(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, "-"))}
               placeholder="helper"
             />
-            <WhoField label="Who" known={{ ...known, agents }} value={who} onChange={setWho} />
+            <WhoField
+              label="Who"
+              known={{ ...known, agents }}
+              value={who}
+              onChange={(w) => {
+                setWho(w);
+                // Another agent has other models.
+                setHow({});
+              }}
+            />
           </div>
+        )}
+        {!bring && agent && (
+          <HowFields
+            client={client}
+            // What it may do follows from who asked, and whose words are in it.
+            agent={{ ...agent, can: { ...agent.can, edits: false, full: false, accounts: [] } }}
+            how={how}
+            onChange={setHow}
+            watched={false}
+          />
         )}
         {!bring && (
           <>
@@ -307,6 +351,8 @@ function WhatIsThere({ found: f }: { found: BroughtBot }) {
   );
 }
 
+const FEISHU = "https://open.feishu.cn";
+
 /** Lets a bot be asked from a service. */
 export function ConnectDialog({
   client,
@@ -324,6 +370,7 @@ export function ConnectDialog({
   const [service, setService] = useState<Service>("slack");
   const [key, setKey] = useState("");
   const [chats, setChats] = useState("");
+  const [feishu, setFeishu] = useState(false);
   const { busy, error, run } = useRequest();
   const s = SERVICES.find((x) => x.id === service);
   const had = bot.lines.some((l) => l.service === service);
@@ -340,7 +387,12 @@ export function ConnectDialog({
       onClose={onClose}
       onAction={() =>
         void run(async () => {
-          await client.connectBot(project.id, bot.name, { service, chats: list, key: key.trim() || undefined });
+          await client.connectBot(project.id, bot.name, {
+            service,
+            chats: list,
+            key: key.trim() || undefined,
+            url: service === "lark" && feishu ? FEISHU : undefined,
+          });
           onDone();
         })
       }
@@ -351,10 +403,18 @@ export function ConnectDialog({
         onChange={(v) => {
           setService(v);
           setKey("");
-          setChats(bot.lines.find((l) => l.service === v)?.chats.join("\n") ?? "");
+          const line = bot.lines.find((l) => l.service === v);
+          setChats(line?.chats.join("\n") ?? "");
+          setFeishu(line?.url === FEISHU);
         }}
         options={SERVICES.map((x) => [x.id, x.name])}
       />
+      {service === "lark" && (
+        <label className="flex items-center gap-2 text-text-1">
+          <input type="checkbox" checked={feishu} onChange={(e) => setFeishu(e.target.checked)} />
+          It is on Feishu
+        </label>
+      )}
       {s?.key && (
         <Field
           label={s.key}
@@ -370,6 +430,108 @@ export function ConnectDialog({
       ) : (
         <p className="text-[12px] leading-relaxed text-text-2">{s?.hint}</p>
       )}
+    </Shell>
+  );
+}
+
+/** Who may ask it from elsewhere. */
+export function PeopleDialog({
+  client,
+  project,
+  bot,
+  onClose,
+  onDone,
+}: {
+  client: Client;
+  project: Project;
+  bot: BotDetail;
+  onClose: () => void;
+  onDone: () => Promise<void>;
+}) {
+  const [who, setWho] = useState("");
+  const { busy, error, run } = useRequest();
+  const change = (p: { allow: string } | { deny: string }) =>
+    run(async () => {
+      await client.botPeople(project.id, bot.name, p);
+      await onDone();
+    });
+  return (
+    <Shell
+      title={`Who may ask ${bot.name}`}
+      text="You always may. Whoever is taken off the list is not answered any more, and what they asked for stops."
+      error={error}
+      busy={busy}
+      disabled={!/^[a-z]+:\S+$/.test(who.trim())}
+      action="Let them ask"
+      leave="Done"
+      onClose={onClose}
+      onAction={() => void change({ allow: who.trim() }).then(() => setWho(""))}
+    >
+      {bot.who_can_ask.map((w) => (
+        <div key={w} className="flex h-8 items-center text-text-1">
+          <span className="min-w-0 flex-1 truncate font-mono text-[12px]">{w}</span>
+          <IconButton label={`Take ${w} off the list`} disabled={busy} onClick={() => void change({ deny: w })}>
+            <X />
+          </IconButton>
+        </div>
+      ))}
+      <Field
+        label="Person or role"
+        value={who}
+        onChange={(e) => setWho(e.target.value)}
+        placeholder="slack:U0123ABCD"
+        hint="The service and who it is there. discord:role/123 lets in everybody with that role on Discord."
+      />
+    </Shell>
+  );
+}
+
+/** Puts a bot in a folder of the list, or gives the folder another name. */
+export function FolderDialog({
+  title,
+  value,
+  folders,
+  onClose,
+  onSave,
+}: {
+  title: string;
+  value: string;
+  folders: string[];
+  onClose: () => void;
+  onSave: (folder: string | null) => Promise<void>;
+}) {
+  const [name, setName] = useState(value);
+  const { busy, error, run } = useRequest();
+  return (
+    <Shell
+      title={title}
+      text="Folders only sort the list. A bot works the same in any of them."
+      error={error}
+      busy={busy}
+      disabled={name.trim() === value}
+      action="Save"
+      onClose={onClose}
+      onAction={() =>
+        void run(async () => {
+          await onSave(name.trim() || null);
+          onClose();
+        })
+      }
+    >
+      <Field
+        label="Folder"
+        autoFocus
+        value={name}
+        maxLength={40}
+        list="folders"
+        onChange={(e) => setName(e.target.value)}
+        placeholder="In no folder"
+      />
+      <datalist id="folders">
+        {folders.map((f) => (
+          <option key={f} value={f} />
+        ))}
+      </datalist>
     </Shell>
   );
 }
