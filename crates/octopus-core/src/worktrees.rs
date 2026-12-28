@@ -648,6 +648,16 @@ pub async fn outfit(home: Option<&Path>, repo: &Path, path: &Path) -> Result<Out
     Ok(out)
 }
 
+/// What the branch of a new workspace is.
+#[derive(Debug, Clone, Copy)]
+pub enum Begin<'a> {
+    /// A new one, from this branch, tag or commit (the checkout's current
+    /// commit without one).
+    New(Option<&'a str>),
+    /// One that is there, here or only on a remote: work on it goes on.
+    On(&'a str),
+}
+
 /// A new workspace `name`, on a new branch from `from` (the checkout's
 /// current commit by default).
 pub async fn create(
@@ -656,12 +666,111 @@ pub async fn create(
     name: &str,
     from: Option<&str>,
 ) -> Result<Created, String> {
+    begin(home, repo, name, Begin::New(from)).await
+}
+
+/// A new workspace `name`, on the branch that `how` says.
+pub async fn begin(
+    home: &Path,
+    repo: &Path,
+    name: &str,
+    how: Begin<'_>,
+) -> Result<Created, String> {
     check_name(name)?;
     let path = root(home, repo)?.join(name);
     if path.exists() || crate::together::taken(home, name) {
         return Err(format!("there is already a workspace called {name}"));
     }
-    create_at(home, repo, name, from, &path).await
+    create_at(home, repo, name, how, &path).await
+}
+
+/// Set for a branch that was there before a workspace was on it: it is the
+/// user's, and does not go with the workspace.
+fn theirs(branch: &str) -> String {
+    format!("branch.{branch}.octopus-theirs")
+}
+
+/// The branches a workspace can go on with, those worked on last first: ones
+/// that are checked out nowhere, and ones that only a remote has.
+pub async fn free_branches(repo: &Path) -> Result<Vec<String>, String> {
+    const MOST: usize = 500;
+    let format = "--format=%(refname)%09%(symref)%09%(worktreepath)";
+    let sort = "--sort=-committerdate";
+    let text = git(
+        repo,
+        &["for-each-ref", sort, format, "refs/heads", "refs/remotes"],
+    )
+    .await?;
+    let all: Vec<[&str; 3]> = text
+        .lines()
+        .filter_map(|l| {
+            let mut p = l.splitn(3, '\t');
+            Some([p.next()?, p.next()?, p.next()?])
+        })
+        .collect();
+    let here: Vec<&str> = all
+        .iter()
+        .filter_map(|[name, ..]| name.strip_prefix("refs/heads/"))
+        .collect();
+    let free = all.iter().filter_map(|[name, link, at]| {
+        if let Some(b) = name.strip_prefix("refs/heads/") {
+            return at.is_empty().then_some(b);
+        }
+        let b = name.strip_prefix("refs/remotes/")?;
+        let short = b.split_once('/')?.1;
+        // `origin/HEAD` only points to another.
+        (link.is_empty() && !here.contains(&short)).then_some(b)
+    });
+    Ok(free.take(MOST).map(str::to_owned).collect())
+}
+
+/// Whether git has `name` in full.
+async fn has_ref(repo: &Path, name: &str) -> bool {
+    git(repo, &["show-ref", "--verify", "--quiet", name])
+        .await
+        .is_ok()
+}
+
+/// The arguments that put a worktree at `path` on branch `b`, and the branch
+/// when it was there before.
+async fn on_branch<'a>(
+    repo: &Path,
+    b: &'a str,
+    path: &str,
+) -> Result<(Vec<String>, Option<&'a str>), String> {
+    let add = |more: &[&str]| -> Vec<String> {
+        let all = ["worktree", "add"].iter().chain(more);
+        all.map(|a| (*a).to_owned()).collect()
+    };
+    if has_ref(repo, &format!("refs/heads/{b}")).await {
+        return Ok((add(&["--", path, b]), Some(b)));
+    }
+    // One of a remote gets a branch here that follows it.
+    let remotes = git(repo, &["remote"]).await?;
+    let mut found = Vec::new();
+    for r in remotes.lines().map(str::trim).filter(|r| !r.is_empty()) {
+        let short = b.strip_prefix(&format!("{r}/")).unwrap_or(b);
+        if has_ref(repo, &format!("refs/remotes/{r}/{short}")).await {
+            found.push((short.to_owned(), format!("{r}/{short}")));
+        }
+    }
+    match found.as_slice() {
+        [(short, _)] if has_ref(repo, &format!("refs/heads/{short}")).await => Err(format!(
+            "there is a branch {short} here as well as {b}; name the one you mean"
+        )),
+        [(short, full)] => Ok((add(&["--track", "-b", short, "--", path, full]), None)),
+        [] => Err(format!(
+            "there is no branch {b}. One that is new on a remote is there after `git fetch`"
+        )),
+        _ => Err(format!(
+            "{b} is on several remotes: {}. Name one of these",
+            found
+                .iter()
+                .map(|(_, f)| f.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+    }
 }
 
 /// Makes it in the folder `path`, which is not there yet.
@@ -669,11 +778,15 @@ pub(crate) async fn create_at(
     home: &Path,
     repo: &Path,
     name: &str,
-    from: Option<&str>,
+    how: Begin<'_>,
     path: &Path,
 ) -> Result<Created, String> {
     let (c, text) = load(repo)?;
-    if let Some(f) = from
+    let said = match how {
+        Begin::New(from) => from,
+        Begin::On(branch) => Some(branch),
+    };
+    if let Some(f) = said
         && (f.starts_with('-') || f.chars().any(char::is_control))
     {
         return Err(format!("{f:?} is not something to start from"));
@@ -685,19 +798,19 @@ pub(crate) async fn create_at(
     let branch = format!("{}{name}", c.prefix());
     let p = path.to_string_lossy().into_owned();
     let mine = turn(home, repo).await?;
-    git(
-        repo,
-        &[
-            "worktree",
-            "add",
-            "-b",
-            &branch,
-            "--",
-            &p,
-            from.unwrap_or("HEAD"),
-        ],
-    )
-    .await?;
+    let (args, before) = match how {
+        Begin::New(from) => {
+            let from = from.unwrap_or("HEAD");
+            let all = ["worktree", "add", "-b", &branch, "--", &p, from];
+            (all.map(str::to_owned).to_vec(), None)
+        }
+        Begin::On(b) => on_branch(repo, b, &p).await?,
+    };
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    git(repo, &args).await?;
+    if let Some(b) = before {
+        git(repo, &["config", "--local", &theirs(b), "true"]).await?;
+    }
     drop(mine);
     forget_note(home, repo, name);
     let mut copied = Vec::new();
@@ -822,7 +935,7 @@ fn forget_note(home: &Path, repo: &Path, name: &str) {
 
 /// Whether workspace `name` holds something no commit has, other than what
 /// it was given.
-pub(crate) async fn unsaved(home: &Path, repo: &Path, name: &str) -> Result<bool, String> {
+pub async fn unsaved(home: &Path, repo: &Path, name: &str) -> Result<bool, String> {
     let (c, _) = load(repo)?;
     let Some(w) = list(home, repo).await?.into_iter().find(|w| w.name == name) else {
         return Ok(false);
@@ -908,7 +1021,10 @@ pub(crate) async fn remove_one(
     forget_note(home, repo, name);
     let mut branch_deleted = false;
     if let Some(b) = w.branch.as_deref().filter(|_| !keep_branch) {
-        branch_deleted = git(repo, &["branch", "-d", "--", b]).await.is_ok();
+        let kept = git(repo, &["config", "--local", "--get", &theirs(b)]).await;
+        if kept.is_err() {
+            branch_deleted = git(repo, &["branch", "-d", "--", b]).await.is_ok();
+        }
     }
     Ok(Removed {
         archive,
@@ -974,6 +1090,52 @@ pub(crate) mod tests {
             write(bad);
             assert!(load(&repo).is_err(), "{bad}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_workspace_goes_on_with_a_branch_that_is_there() {
+        let t = tempfile::tempdir().unwrap();
+        let (home, repo, far) = (
+            t.path().join("home"),
+            t.path().join("repo"),
+            t.path().join("far"),
+        );
+        std::fs::create_dir_all(&far).unwrap();
+        sh(&far, &["init", "-q", "-b", "main"]);
+        std::fs::write(far.join("a.txt"), "a\n").unwrap();
+        sh(&far, &["add", "-A"]);
+        sh(&far, &["commit", "-q", "-m", "one"]);
+        sh(&far, &["branch", "theirs"]);
+        let from = far.to_string_lossy().into_owned();
+        let to = repo.to_string_lossy().into_owned();
+        sh(t.path(), &["clone", "-q", &from, &to]);
+        sh(&repo, &["branch", "fix/login"]);
+        let mut free = free_branches(&repo).await.unwrap();
+        free.sort();
+        assert_eq!(free, ["fix/login", "origin/theirs"]);
+
+        let on = |b| Begin::On(b);
+        let a = begin(&home, &repo, "one", on("fix/login")).await.unwrap();
+        assert_eq!(a.workspace.branch.as_deref(), Some("fix/login"));
+        // In one place at a time, and by its name.
+        assert!(begin(&home, &repo, "two", on("fix/login")).await.is_err());
+        let no = begin(&home, &repo, "two", on("nothing")).await.unwrap_err();
+        assert!(no.contains("git fetch"), "{no}");
+        assert!(begin(&home, &repo, "two", on("--force")).await.is_err());
+        assert_eq!(free_branches(&repo).await.unwrap(), ["origin/theirs"]);
+        let b = begin(&home, &repo, "two", on("theirs")).await.unwrap();
+        assert_eq!(b.workspace.branch.as_deref(), Some("theirs"));
+
+        // The user's own stays, though it is merged; Octopus's goes.
+        let r = remove(&home, &repo, "one", false, false).await.unwrap();
+        assert!(!r.branch_deleted);
+        let r = remove(&home, &repo, "two", false, false).await.unwrap();
+        assert!(r.branch_deleted);
+        let mut free = free_branches(&repo).await.unwrap();
+        free.sort();
+        assert_eq!(free, ["fix/login", "origin/theirs"]);
+        let a = begin(&home, &repo, "one", on("origin/theirs")).await;
+        assert_eq!(a.unwrap().workspace.branch.as_deref(), Some("theirs"));
     }
 
     pub(crate) fn sh(dir: &Path, args: &[&str]) {

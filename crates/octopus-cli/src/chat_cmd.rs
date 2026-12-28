@@ -55,6 +55,9 @@ enum ChatCommand {
         /// In a workspace of its own, where it is in nobody's way.
         #[arg(long)]
         new_workspace: bool,
+        /// In a workspace of its own on this branch, which is there already.
+        #[arg(long, conflicts_with = "workspace")]
+        branch: Option<String>,
         /// Until it is done or needs an answer.
         #[arg(long)]
         wait: bool,
@@ -405,9 +408,11 @@ pub async fn run(args: ChatArgs) -> Result<ExitCode> {
             text: said,
             workspace,
             new_workspace,
+            branch,
             wait: waits,
             patience,
         } => {
+            let new_workspace = new_workspace || branch.is_some();
             let here = all["here"]["project"]
                 .as_str()
                 .context("this folder is in no project of Octopus: open it in the app first")?;
@@ -418,7 +423,7 @@ pub async fn run(args: ChatArgs) -> Result<ExitCode> {
                 bail!("there is nothing to wait for: say what it is to do");
             }
             let b = json!({"agent": agent, "workspace": place, "new_workspace": new_workspace,
-                "prompt": (!said.trim().is_empty()).then_some(said)});
+                "branch": branch, "prompt": (!said.trim().is_empty()).then_some(said)});
             let v = tell(&format!("/projects/{here}/chats"), &b).await?;
             let mut v: Value = serde_json::from_str(&v)?;
             v["project"] = json!(here);

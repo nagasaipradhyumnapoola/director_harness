@@ -268,6 +268,41 @@ export function readLayout(text: string | null): Layout {
   }
 }
 
+export const LAYOUTS_KEY = "octopus.layouts";
+/** An arrangement the user gave a name, and the project it was made in. */
+export type NamedLayout = { name: string; project: string; layout: Layout };
+
+export function readLayouts(text: string | null): NamedLayout[] {
+  try {
+    const all: unknown = JSON.parse(text ?? "[]");
+    if (!Array.isArray(all)) return [];
+    return all.flatMap((x: Partial<NamedLayout> | null) =>
+      typeof x?.name === "string" && x.name && typeof x.project === "string"
+        ? [{ name: x.name, project: x.project, layout: readLayout(JSON.stringify(x.layout ?? {})) }]
+        : [],
+    );
+  } catch {
+    return [];
+  }
+}
+
+/** With this one among them; one of the same name gives way. */
+export function withLayout(all: NamedLayout[], one: NamedLayout): NamedLayout[] {
+  // What was put away or floats is of the moment.
+  const layout = { ...one.layout, hidden: [], floating: undefined };
+  return [...all.filter((l) => l.name !== one.name), { ...one, layout }].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** The arrangement as the saved one has it. Who is where holds in its own
+ *  project; elsewhere only how many are side by side, and how wide. No file
+ *  that is open goes. */
+export function arranged(now: Layout, saved: NamedLayout, project: string): Layout {
+  const { columns, widths, heights, order, tabs, front, files } = saved.layout;
+  const shape = { ...now, columns, widths, heights };
+  if (saved.project !== project) return shape;
+  return { ...shape, order, tabs, front, files: [...new Set([...files, ...now.files])].slice(-50) };
+}
+
 /** New pages come as tabs beside those of the same workspace, so ten pages
  *  do not take ten places. Once the user arranged them, they stay so. */
 export function pagesTogether(l: Layout, tiles: Tile[]): Layout {

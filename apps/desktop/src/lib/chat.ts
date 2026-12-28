@@ -291,6 +291,17 @@ export function workMode(settings: Setting[]): { setting: Setting; value: string
   return usual ? { setting: plan.setting, value: usual.value } : null;
 }
 
+/** The models an agent can go on with whose name has `word` in it. */
+export function modelsLike(settings: Setting[], word: string): { setting: string; value: string; name: string }[] {
+  const q = word.toLowerCase();
+  const its = settings.find((s) => s.category === "model");
+  if (!its || !q) return [];
+  return its.values
+    .filter((v) => v.value !== its.now && (v.name.toLowerCase().includes(q) || v.value.toLowerCase().includes(q)))
+    .slice(0, 5)
+    .map((v) => ({ setting: its.id, value: v.value, name: v.name }));
+}
+
 /** The keys that send what is typed; the others begin a new line. */
 export type SendKeys = "enter" | "ctrl" | "shift";
 export const SEND_KEY = "octopus.chat.send";

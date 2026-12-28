@@ -5,6 +5,9 @@ import type { ChatHead } from "./chat";
 import {
   EMPTY,
   type Layout,
+  arranged,
+  readLayouts,
+  withLayout,
   asTab,
   dropped,
   inPlaceOf,
@@ -362,5 +365,26 @@ describe("a machine of its own", () => {
   it("stays in sight when its workspace is gone", () => {
     const all = tilesOf([], [], [lane("a")], [], [], [machine("a", "ready"), machine("b", "failed")]);
     expect(all.slice(2).map((x) => x.key)).toEqual(["work:a", "work:b"]);
+  });
+});
+
+describe("arrangements with a name", () => {
+  const mine: Layout = { ...EMPTY, columns: 2, widths: [[0.7, 0.3]], order: ["b", "a"], hidden: ["c"], floating: "a", files: ["x.ts"] };
+
+  it("are kept by name, without what is of the moment", () => {
+    const one = withLayout([], { name: "Wide", project: "p", layout: mine });
+    expect(one[0]!.layout).toMatchObject({ columns: 2, hidden: [], floating: undefined });
+    const two = withLayout(withLayout(one, { name: "Few", project: "p", layout: EMPTY }), { name: "Wide", project: "q", layout: EMPTY });
+    expect(two.map((l) => [l.name, l.project])).toEqual([["Few", "p"], ["Wide", "q"]]);
+    expect(readLayouts(JSON.stringify(one))).toMatchObject([{ name: "Wide", project: "p", layout: { order: ["b", "a"] } }]);
+    expect(readLayouts("not json")).toEqual([]);
+    expect(readLayouts('[null, {"name": ""}, {"name": "x"}]')).toEqual([]);
+  });
+
+  it("place who is there only in their own project, and close no file", () => {
+    const saved = { name: "Wide", project: "p", layout: mine };
+    const now: Layout = { ...EMPTY, order: ["z"], hidden: ["y"], files: ["y.ts"] };
+    expect(arranged(now, saved, "q")).toEqual({ ...now, columns: 2, widths: [[0.7, 0.3]] });
+    expect(arranged(now, saved, "p")).toMatchObject({ columns: 2, order: ["b", "a"], hidden: ["y"], files: ["x.ts", "y.ts"] });
   });
 });

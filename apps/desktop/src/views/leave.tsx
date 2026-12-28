@@ -6,6 +6,7 @@ import type { Client, CloudView, Project, TerminalInfo } from "@/lib/api";
 import { inApp, tell } from "@/lib/app";
 import { relationLook, unsynced } from "@/lib/cloud";
 import { unsaved } from "@/lib/doc";
+import { afterWork, installUpdate, useUpdate, waitForAgents } from "@/lib/update";
 import { closeHere, unsavedElsewhere } from "@/lib/windows";
 
 type Row = { project: Project; view: Extract<CloudView, { connected: true }> };
@@ -54,6 +55,11 @@ export function CloseReminder() {
   );
 }
 
+/** Whether an agent is there again with its conversation after a restart. */
+const goesOn = (a: TerminalInfo) => a.here && !!a.session && !a.lead;
+/** How often an update that waits looks whether the agents are done. */
+const LOOK_MS = 10_000;
+
 /** How long closing may wait for storage that does not answer. */
 const PATIENCE = 4000;
 
@@ -88,6 +94,9 @@ export function LeaveReminder({ client }: { client: Client }) {
   const [error, setError] = useState<string | null>(null);
   const [updating, setUpdating] = useState(false);
   const then = useRef(quit);
+  const { waits } = useUpdate();
+  /** The agents the user knows an update ends. */
+  const told = useRef<string[]>([]);
 
   useEffect(() => {
     const go = () => {
@@ -136,8 +145,31 @@ export function LeaveReminder({ client }: { client: Client }) {
     };
   }, [client]);
 
+  useEffect(() => {
+    if (!waits) return;
+    let quiet = 0;
+    let gone = false;
+    const look = async () => {
+      const [all, now] = await Promise.all([client.allTerminals(), client.agentsNow()]);
+      if (gone) return;
+      const ends = all.filter((t) => t.running && t.kind === "agent" && !goesOn(t)).map((t) => t.id);
+      const next = afterWork(now, ends, told.current, unsaved().length + unsavedElsewhere().length);
+      // Between two turns an agent is at rest for a moment.
+      quiet = next === "wait" ? 0 : quiet + 1;
+      if (quiet < 2) return;
+      waitForAgents(false);
+      if (next === "ask") askLeave(() => void installUpdate());
+      else void installUpdate();
+    };
+    // One that got no answer is made up for by the next.
+    const timer = setInterval(() => void look().catch(() => (quiet = 0)), LOOK_MS);
+    return () => {
+      gone = true;
+      clearInterval(timer);
+    };
+  }, [client, waits]);
+
   if (!rows) return null;
-  const goesOn = (a: TerminalInfo) => a.here && !!a.session && !a.lead;
   const ends = agents.filter((a) => !goesOn(a)).map((a) => a.title);
   const sleeps = [...agents.filter(goesOn).map((a) => a.title), ...chats];
   const stay = () => {
@@ -147,6 +179,11 @@ export function LeaveReminder({ client }: { client: Client }) {
   const leave = () => {
     setRows(null);
     then.current();
+  };
+  const wait = () => {
+    told.current = agents.filter((a) => !goesOn(a)).map((a) => a.id);
+    setRows(null);
+    waitForAgents(true);
   };
   const push = async () => {
     for (const { project } of rows) {
@@ -204,6 +241,11 @@ export function LeaveReminder({ client }: { client: Client }) {
           <Button variant="ghost" onClick={stay} disabled={!!busy}>
             Cancel
           </Button>
+          {updating && agents.length + chats.length > 0 && (
+            <Button onClick={wait} disabled={!!busy}>
+              Update when they are done
+            </Button>
+          )}
           <Button onClick={leave}>{updating ? (rows.length ? "Update, keep it here" : "Update") : rows.length ? "Quit, keep it here" : "Quit"}</Button>
           {rows.length > 0 && (
             <Button variant="default" onClick={() => void push()} disabled={!!busy}>

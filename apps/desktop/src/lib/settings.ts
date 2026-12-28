@@ -158,6 +158,12 @@ export const SECTIONS: Section[] = [
         words: "enter return ctrl shift newline keyboard composer",
       },
       {
+        id: "settle",
+        name: "Close chats that are over",
+        about: "They stay under what you closed, and their workspaces stay. One you open again is left alone.",
+        words: "settle archive tidy clean up old quiet days merged pull request",
+      },
+      {
         id: "chats",
         name: "How chats look",
         about: "The text of every chat, and how wide its lines are.",

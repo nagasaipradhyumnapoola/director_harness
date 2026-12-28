@@ -17,12 +17,13 @@ import {
   lookForUpdate,
   showUpdate,
   useUpdate,
+  waitForAgents,
 } from "@/lib/update";
 import { askLeave } from "@/views/leave";
 
 /** Above the menu of this computer, only when there is something new. */
 export function UpdateRow() {
-  const { look } = useUpdate();
+  const { look, waits } = useUpdate();
   useEffect(keepLooking, []);
   if (!look?.newer) return null;
   return (
@@ -32,13 +33,15 @@ export function UpdateRow() {
       className="mb-1 flex h-8 w-full items-center gap-2.5 rounded-[8px] px-2 text-text-1 outline-none hover:bg-surface-3 focus-visible:ring-2 focus-visible:ring-info/60"
     >
       <ArrowDownToLine className="size-4 text-info" />
-      <span className="flex-1 text-left">Update to {look.newer.version}</span>
+      <span className="flex-1 truncate text-left">
+        {waits ? "Updates when agents are done" : `Update to ${look.newer.version}`}
+      </span>
     </button>
   );
 }
 
 export function UpdateDialog({ client }: { client: Client }) {
-  const { look, busy, percent, error, open } = useUpdate();
+  const { look, busy, percent, error, open, waits } = useUpdate();
   const newer = look?.newer;
   if (!open || !look || !newer) return null;
   const working = busy === "installing";
@@ -60,6 +63,14 @@ export function UpdateDialog({ client }: { client: Client }) {
         {error && (
           <div role="alert" className="whitespace-pre-wrap break-words text-[12px] text-danger">
             {error}
+          </div>
+        )}
+        {waits && (
+          <div role="status" className="flex items-center gap-3 text-[12px] text-text-1">
+            <span className="min-w-0 flex-1">It begins by itself once the agents on this computer are done.</span>
+            <Button size="sm" onClick={() => waitForAgents(false)}>
+              Do not wait
+            </Button>
           </div>
         )}
         <div className="flex items-center justify-end gap-2">

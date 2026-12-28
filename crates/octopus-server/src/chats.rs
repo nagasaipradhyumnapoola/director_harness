@@ -317,8 +317,34 @@ pub(super) async fn rest(s: &AppState, after: Duration) {
 }
 
 /// Opens one again that was closed.
-pub(super) fn reopen(s: &AppState, talk: Talk) -> Head {
+pub(super) fn reopen(s: &AppState, mut talk: Talk) -> Head {
+    // It is of interest again from now on, however old it is.
+    talk.head.at = seconds();
+    settle::stays(s, &talk.head.about.id);
     begin(s, talk, false).head()
+}
+
+/// How those stand of which `rests` holds, told what waits in them too.
+pub(super) fn resting(s: &AppState, rests: fn(&Head, usize) -> bool) -> Vec<Head> {
+    let its = all(s).into_iter().map(|c| (c.head(), c.waiting()));
+    its.filter(|(h, waiting)| rests(h, *waiting))
+        .map(|(h, _)| h)
+        .collect()
+}
+
+/// Closes a chat as the user would, if nothing happened in it since `was`.
+pub(super) async fn settle(s: &AppState, was: &Head, rests: fn(&Head, usize) -> bool) {
+    let Ok(c) = one(s, &was.about.owner, &was.about.id) else {
+        return;
+    };
+    let h = c.head();
+    if h.at != was.at || !rests(&h, c.waiting()) {
+        return;
+    }
+    // Written down before it goes: nobody is there to say it again.
+    if closed::settled(s, c.talk()) {
+        close(s, &c).await;
+    }
 }
 
 async fn close(s: &AppState, c: &Chat) {
@@ -766,6 +792,8 @@ struct Open {
     workspace: Option<String>,
     #[serde(default)]
     new_workspace: bool,
+    /// On this branch, which is there already, instead of a new one.
+    branch: Option<String>,
     /// Other projects the task is over as well, by id (ADR-059).
     #[serde(default)]
     together: Vec<String>,
@@ -784,6 +812,7 @@ async fn open(
     let w = Where {
         named: b.workspace,
         new: b.new_workspace,
+        branch: b.branch,
         together: b.together,
         like: a.id.to_owned(),
         prompt: b.prompt,

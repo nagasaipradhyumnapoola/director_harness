@@ -9,7 +9,7 @@ What [T3 Code](https://github.com/pingdotgg/t3code) says of its composer and its
 | Files by dropping, pasting or choosing | The same, 50 to a message (ADR-102) |
 | A paste of 32 KB and more becomes a file; Ctrl Shift V keeps it inline | The same |
 | `@` files and threads, `#` pull requests | `@` files and chats, `#` issues and pull requests |
-| `@` projects and models | **Open** |
+| `@` projects and models | A project is named with its folder; a model is what the chat goes on with |
 | Drag a folder onto the message box | **Open.** A page in a browser is not told where a folder is |
 | Markdown styled while it is typed | **Open** |
 | Arrow up recalls what was sent | The same |
@@ -44,7 +44,7 @@ What [T3 Code](https://github.com/pingdotgg/t3code) says of its composer and its
 | A list by who needs the user | Running |
 | Snooze until a time, awake sooner with news | "Put it off" in Running |
 | Settle and archive | Close; Ctrl Shift T and Sessions bring it back |
-| Settle by itself after a week, or when its pull request is merged | **Open.** Agents that wait can be put to sleep after a while |
+| Settle by itself after a week, or when its pull request is merged | Settings, Agents, "Close chats that are over": after a day to 30 days, when merged, or both. Off at first (ADR-106) |
 | Groups of threads | Tabs in a tile; projects in the sidebar |
 | A thread without a project | **Open** |
 | Link a pull request to a thread | By the branch of its workspace |

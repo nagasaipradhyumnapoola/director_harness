@@ -46,6 +46,7 @@ mod review;
 mod rsi;
 mod runs;
 mod said;
+mod settle;
 mod ssh;
 mod terminal;
 pub mod usage;
@@ -151,6 +152,8 @@ struct Inner {
     loads: std::sync::Mutex<load::Loads>,
     /// How its agents were started, to wake them.
     asleep: std::sync::Mutex<asleep::Asleep>,
+    /// Held while the file of [`settle`] is changed.
+    settling: std::sync::Mutex<()>,
     chats: chats::Chats,
     /// Sign-ins to MCP servers that wait for the user, by server.
     signing: std::sync::Mutex<HashMap<String, mcp::Signing>>,
@@ -326,6 +329,7 @@ pub async fn bind(cfg: Config) -> std::io::Result<(TcpListener, AppState)> {
         terminals: octopus_terminal::Terminals::default(),
         loads: std::sync::Mutex::default(),
         asleep: std::sync::Mutex::default(),
+        settling: std::sync::Mutex::default(),
         chats: chats::Chats::default(),
         signing: std::sync::Mutex::default(),
         google: std::sync::Mutex::default(),
@@ -373,6 +377,7 @@ pub async fn serve(
     let calls = tokio::spawn(channels::fetch_calls(state.clone()));
     let news = tokio::spawn(inbox::tell(state.clone()));
     let rest = tokio::spawn(asleep::work(state.clone()));
+    let settles = tokio::spawn(settle::work(state.clone()));
     let pages = tokio::spawn(browser::tell(state.clone()));
     let apps = tokio::spawn(computer::rest(state.clone()));
     let phones = tokio::spawn(live::keep(state.clone()));
@@ -397,6 +402,7 @@ pub async fn serve(
     phones.abort();
     added.abort();
     kept.abort();
+    settles.abort();
     scheduled.abort();
     watched.abort();
     ends.abort();
@@ -544,6 +550,7 @@ pub fn router(state: AppState) -> Router {
         .merge(said::routes())
         .merge(wsl::routes())
         .merge(asleep::routes())
+        .merge(settle::routes())
         .merge(chats::routes())
         .merge(views::routes())
         .merge(closed::routes())

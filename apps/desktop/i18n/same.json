@@ -1,5 +1,6 @@
 [
  "the chat \"{0}\" (octopus chat read {1})",
+ "the project \"{0}\" ({1})",
  "/compact",
  "/mnt/nas/octopus",
  "0 0 0 1px {0}",

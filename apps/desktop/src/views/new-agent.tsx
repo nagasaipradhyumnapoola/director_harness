@@ -96,6 +96,9 @@ export function NewAgent({
   const [name, setName] = useState(asked.command?.name ?? "");
   const [command, setCommand] = useState(asked.command?.line ?? "");
   const [limit, setLimit] = useState("");
+  /** The branch its workspace goes on with, instead of a new one. */
+  const [branch, setBranch] = useState("");
+  const [branches, setBranches] = useState<string[]>([]);
   const [more, setMore] = useState(host !== "");
   const [file, setFile] = useState<WorkspaceFile | null>(null);
   const [limits, setLimits] = useState<AccountLimits[]>([]);
@@ -114,11 +117,12 @@ export function NewAgent({
     void client.groups().then(setGroups, () => {});
     void client.workspaceFile(project.id).then(setFile, () => {});
     void client.quickCommands(project.id).then(setSaved, () => {});
+    if (!noWorkspaces && !asked.workspace && !after) void client.branches(project.id).then(setBranches, () => {});
     void client.hosts().then(
       (h) => setHosts(h.hosts),
       () => {},
     );
-  }, [client, project.id]);
+  }, [client, project.id, noWorkspaces, asked.workspace, after]);
 
   const isModel = (who: string) => who.includes("/");
   // A Linux of this computer: the same folders, with agents of its own.
@@ -170,6 +174,8 @@ export function NewAgent({
   // One agent that is talked to: only that is started in a folder of several.
   const canSpan = kind === "agent" && makes && many === 1 && !isWatched(chosen) && !rented;
   const spans = canSpan ? also : [];
+  // One branch is in one place, so only one agent goes on with it.
+  const canBranch = makes && many === 1 && !anyWatched && !spans.length && branches.length > 0;
   const free = projects.filter((p) => !also.includes(p.id));
   /** Saved groups this project is in, by the others of each. */
   const saveds = groups.flatMap((g) => {
@@ -222,7 +228,9 @@ export function NewAgent({
         return onStarted([`phone:${p.id}`]);
       }
       const said = after && along ? after.text + (task.trim() || "Go on from there.") : task.trim();
-      const where = asked.workspace ? { workspace: asked.workspace } : makes ? { new_workspace: true } : {};
+      const where = asked.workspace ? { workspace: asked.workspace } : makes
+          ? { new_workspace: true, branch: (canBranch && branch.trim()) || undefined }
+          : {};
       if (adding) await client.saveQuickCommand(project.id, { name: name.trim(), command: command.trim() });
       // What was chosen last is how each starts from now on.
       if (kind === "agent")
@@ -776,7 +784,7 @@ export function NewAgent({
           hint="One command a line."
         />
       )}
-      {anyOpen && (
+      {(anyOpen || canBranch) && (
         <div>
           <button
             type="button"
@@ -820,7 +828,7 @@ export function NewAgent({
                   </span>
                 </label>
               )}
-              {(machines.length > 0 || wsls.length > 0 || recipes.length > 0) && (
+              {anyOpen && (machines.length > 0 || wsls.length > 0 || recipes.length > 0) && (
                 <label className="block text-[12px] text-text-2">
                   Where
                   <select
@@ -848,7 +856,24 @@ export function NewAgent({
                   </select>
                 </label>
               )}
-              {linux === null && (
+              {canBranch && (
+                <>
+                  <Field
+                    label="Branch"
+                    list="branches-there"
+                    placeholder="A new one"
+                    value={branch}
+                    onChange={(e) => setBranch(e.target.value)}
+                    hint="Go on with one that is there. It stays when the workspace goes."
+                  />
+                  <datalist id="branches-there">
+                    {branches.map((b) => (
+                      <option key={b} value={b} />
+                    ))}
+                  </datalist>
+                </>
+              )}
+              {anyOpen && linux === null && (
                 <Field
                   label="Memory limit"
                   placeholder="No limit"

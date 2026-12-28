@@ -15,7 +15,7 @@ use serde_json::json;
 use super::{ApiError, ApiResult, AppState, asleep, chats, project, server_dir, support, terminal};
 
 /// How many of a project are kept.
-const KEPT: usize = 12;
+const KEPT: usize = 100;
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
@@ -96,11 +96,33 @@ fn keep(s: &AppState, c: &Closed) {
 
 /// Keeps a chat the user closes. One in which nothing was said is no loss.
 pub(super) fn chat(s: &AppState, talk: Talk) {
-    if talk.messages() == 0 {
-        return;
+    if talk.messages() > 0 {
+        keep(s, &of_chat(talk));
     }
+}
+
+/// Keeps a chat that closes by itself, and says whether it is safe: it does
+/// not push out what the user closed.
+pub(super) fn settled(s: &AppState, talk: Talk) -> bool {
+    if talk.messages() == 0 {
+        return true;
+    }
+    if all(s, &talk.head.about.owner).len() >= KEPT {
+        return false;
+    }
+    match write(s, &of_chat(talk)) {
+        Ok(()) => true,
+        Err(e) => {
+            let why = format!("a chat was not settled: {}", e.kind());
+            support::log(&s.0.home, &why);
+            false
+        }
+    }
+}
+
+fn of_chat(talk: Talk) -> Closed {
     let a = &talk.head.about;
-    let c = Closed {
+    Closed {
         owner: a.owner.clone(),
         title: talk.head.title.clone().unwrap_or_else(|| a.name.clone()),
         place: a.place.clone().map(|p| (p, a.folder.clone())),
@@ -108,8 +130,7 @@ pub(super) fn chat(s: &AppState, talk: Talk) {
         what: What::Chat {
             talk: Box::new(talk),
         },
-    };
-    keep(s, &c);
+    }
 }
 
 /// Looks at a terminal before it is closed; `None` when there is nothing in
