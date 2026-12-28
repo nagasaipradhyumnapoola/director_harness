@@ -499,16 +499,16 @@ async fn jobs_run_once_and_stale_workers_are_fenced() {
     );
     assert_eq!(phone.cloud.messages(&job.id).await.expect("msgs").len(), 1);
 
-    // Worker one takes a short lease; worker two must wait.
+    // Worker one has the lease; worker two must wait.
     let w1 = device(tmp.path(), "w1", &store, Some((&id, &key)));
     let w2 = device(tmp.path(), "w2", &store, Some((&id, &key)));
-    let l1 = w1
+    let first = w1
         .cloud
-        .acquire_for(&job.id, "w1", Duration::from_millis(300))
+        .acquire(&job.id, "w1")
         .await
         .expect("acquire")
         .expect("lease");
-    assert_eq!(l1.token, 1);
+    assert_eq!(first.token, 1);
     assert!(
         w2.cloud
             .acquire(&job.id, "w2")
@@ -517,15 +517,23 @@ async fn jobs_run_once_and_stale_workers_are_fenced() {
             .is_none()
     );
 
-    // Worker one stalls past its lease; worker two takes over.
-    tokio::time::sleep(Duration::from_millis(400)).await;
+    // Worker one stalls past its lease; worker two takes over. Only this
+    // lease is short: how long the steps before take is the computer's.
+    let l1 = w1
+        .cloud
+        .acquire_for(&job.id, "w1", Duration::from_millis(1))
+        .await
+        .expect("acquire again")
+        .expect("short lease");
+    assert_eq!(l1.token, 2);
+    tokio::time::sleep(Duration::from_millis(50)).await;
     let l2 = w2
         .cloud
         .acquire(&job.id, "w2")
         .await
         .expect("take over")
         .expect("lease");
-    assert_eq!(l2.token, 2);
+    assert_eq!(l2.token, 3);
 
     // Worker one wakes: it can neither renew, publish, nor finish.
     assert!(matches!(

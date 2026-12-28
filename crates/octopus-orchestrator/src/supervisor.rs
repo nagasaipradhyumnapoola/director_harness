@@ -1152,8 +1152,11 @@ impl Supervisor {
             }
             if live.is_empty() && !judging {
                 let waiting_user = items.iter().any(|i| i.status == Status::AwaitingApproval);
+                // Approved since it was last looked for: the next round brings
+                // it in, and nothing has ended before that.
+                let approved = items.iter().any(|i| i.status == Status::Approved);
                 let ready = !self.board.ready().await?.is_empty();
-                if settings.paused || waiting_user {
+                if settings.paused || waiting_user || approved {
                     // The user is next: wait for them.
                 } else if open && !ready {
                     if brainless {

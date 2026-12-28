@@ -87,6 +87,8 @@ impl ModelProvider for Brain {
 #[derive(Default)]
 struct Hands {
     ms: u64,
+    /// One that got no direction works until it is stopped.
+    waits_for_direction: bool,
     started: Mutex<Vec<String>>,
 }
 
@@ -97,7 +99,11 @@ impl Executor for Hands {
             s.push(job.item.guidance.clone().unwrap_or_default());
         }
         tokio::select! {
-            () = tokio::time::sleep(Duration::from_millis(self.ms)) => {}
+            () = tokio::time::sleep(if self.waits_for_direction && job.item.guidance.is_none() {
+                Duration::from_secs(50)
+            } else {
+                Duration::from_millis(self.ms)
+            }) => {}
             () = cancel.cancelled() => {
                 return Outcome { failure: Some("stopped".into()), ..Outcome::default() };
             }
@@ -355,11 +361,18 @@ async fn a_redirect_replaces_one_worker_and_not_its_successor() {
     });
     let hands = Arc::new(Hands {
         ms: 1_200,
+        waits_for_direction: true,
         ..Hands::default()
     });
     let board = p.board.clone();
+    let (thinks, works) = (b.clone(), hands.clone());
     let says = tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        // Once it has said that the work began, and it did.
+        while thinks.asked.load(Ordering::SeqCst) < 2
+            || works.started.lock().expect("lock").is_empty()
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         board
             .send("user", "orchestrator", "direction", "Another font", None)
             .await
