@@ -223,7 +223,18 @@ pub fn load(state: &Path) -> Result<Vec<Rented>, String> {
 pub fn seen(state: &Path) -> Result<Vec<Rented>, String> {
     let mut all = load(state)?;
     for r in &mut all {
-        if r.phase.passing() && hold(state, &r.workspace).is_ok() {
+        if !r.phase.passing() {
+            continue;
+        }
+        let Ok(_held) = hold(state, &r.workspace) else {
+            continue;
+        };
+        // It may have come to its end since the list was read.
+        let now = load(state)?;
+        if let Some(now) = now.into_iter().find(|n| n.workspace == r.workspace) {
+            *r = now;
+        }
+        if r.phase.passing() {
             r.phase = Phase::Failed;
             r.detail = Some("It was interrupted".into());
         }

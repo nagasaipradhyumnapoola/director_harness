@@ -18,8 +18,7 @@ use crate::trouble::{Kind, Trouble};
 const LIMIT: Duration = Duration::from_secs(120);
 const PR_FIELDS: &str = "number,title,body,url,state,isDraft,headRefName,baseRefName,author,reviewDecision,mergeable,autoMergeRequest,statusCheckRollup";
 /// The list leaves out what makes GitHub's answer slow.
-const LIST_FIELDS: &str =
-    "number,title,url,state,isDraft,headRefName,baseRefName,author,reviewDecision,autoMergeRequest";
+const LIST_FIELDS: &str = "number,title,url,state,isDraft,headRefName,baseRefName,author,reviewDecision,autoMergeRequest,mergedAt";
 const ISSUE_FIELDS: &str = "number,title,body,url,state,labels,assignees";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -125,6 +124,9 @@ pub struct Pull {
     pub mergeable: Option<bool>,
     /// It merges by itself once everything required has passed.
     pub auto_merge: bool,
+    /// Only a list says it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub merged_at: Option<DateTime<Utc>>,
     pub checks: Vec<Check>,
 }
 
@@ -211,6 +213,10 @@ fn check_state(status: &str, conclusion: &str) -> CheckState {
     }
 }
 
+fn time(v: &Value) -> Option<DateTime<Utc>> {
+    v.as_str()?.parse().ok()
+}
+
 fn github_pull(v: &Value) -> Pull {
     let checks = v["statusCheckRollup"]
         .as_array()
@@ -254,6 +260,7 @@ fn github_pull(v: &Value) -> Pull {
             _ => None,
         },
         auto_merge: v["autoMergeRequest"].is_object(),
+        merged_at: time(&v["mergedAt"]),
         checks,
     }
 }
@@ -281,6 +288,7 @@ pub(crate) fn gitlab_pull(v: &Value) -> Pull {
             None => None,
         },
         auto_merge: v["merge_when_pipeline_succeeds"].as_bool().unwrap_or(false),
+        merged_at: time(&v["merged_at"]),
         checks: Vec::new(),
     }
 }
@@ -943,6 +951,7 @@ mod tests {
             review: None,
             mergeable: None,
             auto_merge: false,
+            merged_at: None,
             checks: Vec::new(),
         }
     }

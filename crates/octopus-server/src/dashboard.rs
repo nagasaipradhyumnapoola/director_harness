@@ -149,7 +149,7 @@ async fn now(State(s): State<AppState>) -> ApiResult {
             let there = notes::read(&s.0.home, &on);
             let there =
                 there.or_else(|| notes::read(&s.0.home, &notes::On::Terminal(t.id.clone())));
-            there.map(|n| n.text)
+            there.map(|n| n.brief())
         };
         let detail = asks
             .filter(|a| !a.is_empty())

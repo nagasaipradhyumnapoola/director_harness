@@ -25,6 +25,7 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/projects/{id}/workspace-file", get(workspace_file))
         .route("/projects/{id}/workspace-file/trust", post(trust))
         .route("/projects/{id}/lanes", get(show).post(create))
+        .route("/projects/{id}/branches", get(branches))
         .route("/projects/{id}/lanes/{name}/land", post(land))
         .route("/projects/{id}/lanes/{name}/remove", post(remove))
         .route(
@@ -426,6 +427,8 @@ pub(super) async fn free_in(
 struct New {
     name: String,
     from: Option<String>,
+    /// A branch that is there, to go on with instead.
+    branch: Option<String>,
 }
 
 async fn create(
@@ -434,11 +437,27 @@ async fn create(
     Json(b): Json<New>,
 ) -> ApiResult {
     let p = project(&s, &id)?;
-    let c = worktrees::create(&s.0.home, &p.repo, &b.name, b.from.as_deref())
+    if b.from.is_some() && b.branch.is_some() {
+        return Err(ApiError::bad(
+            "a workspace goes on with a branch or starts from one, not both",
+        ));
+    }
+    let how = match b.branch.as_deref() {
+        Some(on) => worktrees::Begin::On(on),
+        None => worktrees::Begin::New(b.from.as_deref()),
+    };
+    let c = worktrees::begin(&s.0.home, &p.repo, &b.name, how)
         .await
         .map_err(ApiError::bad)?;
     terminal::beside(&s, &p, &c);
     Ok(Json(json!(c)))
+}
+
+/// The branches a new workspace can go on with.
+async fn branches(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> ApiResult {
+    let p = project(&s, &id)?;
+    let all = worktrees::free_branches(&p.repo).await;
+    Ok(Json(json!(all.map_err(ApiError::bad)?)))
 }
 
 /// What the project's workspace file would run, and whether it may.

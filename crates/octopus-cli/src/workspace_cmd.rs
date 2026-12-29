@@ -31,6 +31,10 @@ enum WorkspaceCommand {
         /// Branch, tag or commit to start from (default: the current one).
         #[arg(long)]
         from: Option<String>,
+        /// Go on with this branch, which is there already, here or on a
+        /// remote, instead of making one. It stays when the workspace goes.
+        #[arg(long, conflicts_with_all = ["from", "with", "group"])]
+        branch: Option<String>,
         /// Another repository the task is over as well; may be given again.
         /// Their workspaces lie in one folder, and land together or not at
         /// all.
@@ -298,13 +302,18 @@ pub async fn run(args: WorkspaceArgs) -> Result<()> {
         WorkspaceCommand::New {
             name,
             from,
+            branch,
             machine,
             ..
         } => {
             if let Some(m) = &machine {
                 machines::recipe(&home, &repo, m).map_err(e)?;
             }
-            let c = worktrees::create(&home, &repo, &name, from.as_deref())
+            let how = match branch.as_deref() {
+                Some(b) => worktrees::Begin::On(b),
+                None => worktrees::Begin::New(from.as_deref()),
+            };
+            let c = worktrees::begin(&home, &repo, &name, how)
                 .await
                 .map_err(e)?;
             let its = match &machine {

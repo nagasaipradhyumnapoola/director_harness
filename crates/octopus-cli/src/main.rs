@@ -192,8 +192,16 @@ enum Command {
     /// Leave a line on your own tile in the desktop app: agents say with it
     /// where they are. Run it in the workspace or terminal you work in.
     Note {
-        /// The line; without it, the one that is there goes.
+        /// The line; without it, all that is there goes.
         text: Vec<String>,
+        /// A value with a name beside the line, such as tests=12/40; may be
+        /// given again. Without a value, it goes.
+        #[arg(long, value_name = "NAME=VALUE", value_parser = named_value)]
+        set: Vec<(String, String)>,
+        /// How long the values hold unless they are set again, such as 90s,
+        /// 10m or 2h.
+        #[arg(long = "for", value_name = "TIME", requires = "set", value_parser = lasting)]
+        lasts: Option<std::time::Duration>,
     },
     /// The built-in browser, for agents and scripts: the tabs of the folder
     /// this is run in, the same that the app shows.
@@ -646,7 +654,9 @@ async fn run_command() -> ExitCode {
             .await
             .map(|()| ExitCode::SUCCESS),
         Command::Events { json } => chat_cmd::events(json).await.map(|()| ExitCode::SUCCESS),
-        Command::Note { text } => note(&text.join(" ")).map(|()| ExitCode::SUCCESS),
+        Command::Note { text, set, lasts } => {
+            note(&text.join(" "), &set, lasts).map(|()| ExitCode::SUCCESS)
+        }
         Command::Terminal(args) => files_cmd::terminal(args).await.map(|()| ExitCode::SUCCESS),
         Command::Ports(args) => files_cmd::ports(args).await.map(|()| ExitCode::SUCCESS),
         Command::Automations(args) => automations_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
@@ -1936,16 +1946,61 @@ async fn chat_for(
     Ok(())
 }
 
-fn note(text: &str) -> anyhow::Result<()> {
+fn named_value(s: &str) -> Result<(String, String), String> {
+    let (name, value) = s.split_once('=').ok_or("write it as NAME=VALUE")?;
+    Ok((name.to_owned(), value.to_owned()))
+}
+
+/// `90s`, `10m`, `2h` or `1d`.
+fn lasting(s: &str) -> Result<std::time::Duration, String> {
+    let wrong = || format!("{s:?} is no time; write 90s, 10m, 2h or 1d");
+    let (n, unit) = s
+        .char_indices()
+        .last()
+        .map(|(i, c)| (&s[..i], c))
+        .ok_or_else(wrong)?;
+    let each = match unit {
+        's' => 1,
+        'm' => 60,
+        'h' => 3_600,
+        'd' => 86_400,
+        _ => return Err(wrong()),
+    };
+    let n: u64 = n.parse().map_err(|_| wrong())?;
+    match n.checked_mul(each) {
+        Some(all) if (1..=30 * 86_400).contains(&all) => Ok(std::time::Duration::from_secs(all)),
+        _ => Err("a value holds from a second to 30 days".into()),
+    }
+}
+
+fn note(
+    text: &str,
+    set: &[(String, String)],
+    lasts: Option<std::time::Duration>,
+) -> anyhow::Result<()> {
     use octopus_core::notes::{self, On};
     let home = octopus_core::home::octopus_home().context("no home folder")?;
     let var = |k: &str| std::env::var(k).ok();
     let terminal = var(notes::CHAT).or_else(|| var(notes::TERMINAL));
     let on = On::here(&home, &std::env::current_dir()?, terminal.as_deref())
         .context("this is neither a workspace of Octopus's nor one of its terminals")?;
-    match notes::write(&home, &on, text).map_err(anyhow::Error::msg)? {
-        Some(n) => println!("{}", n.text),
-        None => println!("Cleared."),
+    let mut there = None;
+    if !set.is_empty() {
+        there = notes::set(&home, &on, set, lasts).map_err(anyhow::Error::msg)?;
+    }
+    // Values alone leave the line as it is.
+    if set.is_empty() || !text.trim().is_empty() {
+        there = notes::write(&home, &on, text).map_err(anyhow::Error::msg)?;
+    }
+    let Some(n) = there else {
+        println!("Cleared.");
+        return Ok(());
+    };
+    if !n.text.is_empty() {
+        println!("{}", n.text);
+    }
+    for v in &n.values {
+        println!("{}={}", v.name, v.value);
     }
     Ok(())
 }

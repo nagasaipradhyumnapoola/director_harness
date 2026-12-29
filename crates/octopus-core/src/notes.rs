@@ -2,6 +2,10 @@
 //! (row O-B09): `octopus note "tests pass, now the docs"`. One per
 //! workspace, or per terminal for who works in the project itself. A new one
 //! takes the place of the old.
+//!
+//! Beside the line there are values with a name, `octopus note --set
+//! tests=12/40 --for 10m`. Each is replaced by itself, and one that is not
+//! renewed in its time is no longer shown, since nobody stands behind it.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -20,10 +24,49 @@ const LONGEST: usize = 160;
 /// Of a terminal nobody has any more.
 const FORGOTTEN: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
+/// They stand beside each other in one row.
+const MOST_VALUES: usize = 8;
+const LONGEST_NAME: usize = 24;
+const LONGEST_VALUE: usize = 40;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Note {
+    /// Empty when there are values alone.
     pub text: String,
     pub at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub values: Vec<Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Value {
+    pub name: String,
+    pub value: String,
+    /// Not shown any more from then on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<DateTime<Utc>>,
+}
+
+impl Note {
+    /// What the row of an agent has room for: the line, or else the values.
+    pub fn brief(&self) -> String {
+        if !self.text.is_empty() {
+            return self.text.clone();
+        }
+        let all: Vec<String> = self
+            .values
+            .iter()
+            .map(|v| format!("{} {}", v.name, v.value))
+            .collect();
+        all.join(", ")
+    }
+}
+
+/// `text` as one line that moves nothing on a screen.
+fn line(text: &str) -> String {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let all = words.join(" ");
+    all.chars().filter(|c| !c.is_control()).collect()
 }
 
 /// Whose tile a note is for.
@@ -83,16 +126,12 @@ impl On {
     }
 }
 
-/// Leaves `text`; nothing takes the note away.
+/// Leaves `text` beside the values that are there; nothing takes the whole
+/// note away.
 pub fn write(home: &Path, on: &On, text: &str) -> Result<Option<Note>, String> {
-    let file = on.file(home).ok_or("that is no workspace or terminal")?;
-    let words: Vec<&str> = text.split_whitespace().collect();
-    let line: String = words
-        .join(" ")
-        .chars()
-        .filter(|c| !c.is_control())
-        .collect();
+    let line = line(text);
     if line.is_empty() {
+        on.file(home).ok_or("that is no workspace or terminal")?;
         clear(home, on);
         return Ok(None);
     }
@@ -100,11 +139,82 @@ pub fn write(home: &Path, on: &On, text: &str) -> Result<Option<Note>, String> {
         Some((i, _)) => format!("{}…", line[..i].trim_end()),
         None => line,
     };
-    let note = Note {
-        text,
-        at: Utc::now(),
-    };
+    change(home, on, |n| {
+        n.text = text;
+        Ok(())
+    })
+}
+
+/// Sets values by name, for as long as `lasts`; an empty one goes. The line
+/// that is there stays.
+pub fn set(
+    home: &Path,
+    on: &On,
+    values: &[(String, String)],
+    lasts: Option<Duration>,
+) -> Result<Option<Note>, String> {
+    let until = lasts
+        .map(|d| chrono::TimeDelta::from_std(d).ok())
+        .map(|d| d.and_then(|d| Utc::now().checked_add_signed(d)))
+        .map(|at| at.ok_or("that is too long"))
+        .transpose()?;
+    change(home, on, |n| {
+        for (name, value) in values {
+            let (name, value) = (line(name), line(value));
+            if name.is_empty() || name.chars().count() > LONGEST_NAME {
+                return Err(format!("a name has 1 to {LONGEST_NAME} characters"));
+            }
+            if value.chars().count() > LONGEST_VALUE {
+                return Err(format!(
+                    "{name}: a value has at most {LONGEST_VALUE} characters"
+                ));
+            }
+            let there = n.values.iter().position(|v| v.name == name);
+            match (there, value.is_empty()) {
+                (Some(i), true) => {
+                    n.values.remove(i);
+                }
+                (None, true) => {}
+                // It keeps its place, so that the row does not jump.
+                (Some(i), false) => n.values[i] = Value { name, value, until },
+                (None, false) => n.values.push(Value { name, value, until }),
+            }
+        }
+        if n.values.len() > MOST_VALUES {
+            return Err(format!("there is room for {MOST_VALUES} values"));
+        }
+        Ok(())
+    })
+}
+
+/// Changes the note as it is now, while nobody else does.
+fn change(
+    home: &Path,
+    on: &On,
+    f: impl FnOnce(&mut Note) -> Result<(), String>,
+) -> Result<Option<Note>, String> {
+    let file = on.file(home).ok_or("that is no workspace or terminal")?;
     let dir = file.parent().ok_or("no folder")?;
+    let locks = home.join("notes");
+    std::fs::create_dir_all(&locks).map_err(|e| format!("{}: {e}", locks.display()))?;
+    let turn = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(locks.join(".lock"))
+        .map_err(|e| e.to_string())?;
+    turn.lock().map_err(|e| e.to_string())?;
+    let mut note = read(home, on).unwrap_or_else(|| Note {
+        text: String::new(),
+        at: Utc::now(),
+        values: Vec::new(),
+    });
+    f(&mut note)?;
+    note.at = Utc::now();
+    if note.text.is_empty() && note.values.is_empty() {
+        clear(home, on);
+        return Ok(None);
+    }
     let err = |e: std::io::Error| format!("{}: {e}", file.display());
     std::fs::create_dir_all(dir).map_err(err)?;
     if matches!(on, On::Terminal(_)) {
@@ -127,9 +237,13 @@ fn sweep(dir: &Path) {
     }
 }
 
+/// The note as it holds now, without values whose time is over.
 pub fn read(home: &Path, on: &On) -> Option<Note> {
     let b = std::fs::read(on.file(home)?).ok()?;
-    serde_json::from_slice(&b).ok()
+    let mut n: Note = serde_json::from_slice(&b).ok()?;
+    let now = Utc::now();
+    n.values.retain(|v| v.until.is_none_or(|t| t > now));
+    (!n.text.is_empty() || !n.values.is_empty()).then_some(n)
 }
 
 pub fn clear(home: &Path, on: &On) {
@@ -164,6 +278,33 @@ mod tests {
 
         let t = On::here(home, tmp.path(), Some("t1")).unwrap();
         assert_eq!(t, On::Terminal("t1".into()));
+        let one = |k: &str, v: &str| [(k.to_owned(), v.to_owned())];
+        write(home, &t, "testing").unwrap();
+        set(home, &t, &one("tests", "1/9"), None).unwrap();
+        set(home, &t, &one("cost", "$2"), Some(Duration::ZERO)).unwrap();
+        let n = set(home, &t, &one("tests", "2/9"), None).unwrap().unwrap();
+        assert_eq!(
+            (n.text.as_str(), n.brief().as_str()),
+            ("testing", "testing")
+        );
+        let n = read(home, &t).unwrap();
+        assert_eq!(n.values.len(), 1, "the time of the other is over");
+        assert_eq!((&*n.values[0].name, &*n.values[0].value), ("tests", "2/9"));
+        // A new line leaves the values, and an empty value goes.
+        let n = write(home, &t, "still testing").unwrap().unwrap();
+        assert_eq!(n.values.len(), 1);
+        assert!(set(home, &t, &one("", "x"), None).is_err());
+        assert!(set(home, &t, &one("x", &"y".repeat(41)), None).is_err());
+        let many: Vec<_> = (0..9).map(|i| (format!("v{i}"), "1".to_owned())).collect();
+        assert!(set(home, &t, &many, None).is_err());
+        assert_eq!(read(home, &t).unwrap().values.len(), 1, "nothing half done");
+        let n = set(home, &t, &one("tests", ""), None).unwrap().unwrap();
+        assert!(n.values.is_empty());
+        write(home, &t, "").unwrap();
+        let n = set(home, &t, &one("tests", "3/9"), None).unwrap().unwrap();
+        assert_eq!(n.brief(), "tests 3/9");
+        set(home, &t, &one("tests", ""), None).unwrap();
+        assert_eq!(read(home, &t), None);
         assert_eq!(On::here(home, tmp.path(), None), None);
         for bad in ["../x", "", ".hidden", "a/b"] {
             assert!(

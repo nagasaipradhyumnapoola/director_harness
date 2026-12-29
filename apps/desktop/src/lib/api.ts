@@ -95,6 +95,8 @@ export interface AgentNow {
   place?: string;
   at: string;
 }
+/** What an agent says of where it is: a line, and values by name. */
+export type AgentNote = { text: string; at: string; values?: { name: string; value: string }[] };
 /** Several workspaces with the same task, of which one is to land. */
 export interface Race {
   id: string;
@@ -113,7 +115,7 @@ export interface Lanes {
   landings: Record<string, LandingStep>;
   races?: Race[];
   /** What agents said of where they are, by workspace or terminal. */
-  notes?: Record<string, { text: string; at: string }>;
+  notes?: Record<string, AgentNote>;
   /** Machines workspaces have for themselves; also of ones that are gone. */
   machines?: WorkMachine[];
   /** Why there are none, as in a folder without git. */
@@ -129,6 +131,10 @@ export interface WorkMachine {
   /** The project's folder there, once the work is in it. */
   folder?: string;
 }
+
+/** After how many quiet days a chat is closed, and whether a merge of its
+ *  work does it too. */
+export type Settles = { after_days: number | null; merged: boolean };
 
 /** The inbox: what needs the user, went wrong or is done. */
 export interface InboxEntry {
@@ -960,6 +966,8 @@ export type NewTerminal = {
   workspace?: string;
   /** Make it first; without a name, it gets one. */
   new_workspace?: boolean;
+  /** On this branch, which is there already. */
+  branch?: string;
   /** And a machine for it, by its name in the workspace file. */
   machine?: string;
   /** Other projects the task is over as well, by id. */
@@ -1609,6 +1617,8 @@ export class Client {
   endRace = (project: string, race: string) =>
     this.call<unknown>("POST", `/projects/${project}/races/${race}/remove`, {});
   /** With `force`, work that never landed goes too. */
+  /** The branches a new workspace can go on with, the newest first. */
+  branches = (project: string) => this.call<string[]>("GET", `/projects/${project}/branches`);
   workspaceFile = (project: string) => this.call<WorkspaceFile>("GET", `/projects/${project}/workspace-file`);
   trustWorkspaceFile = (project: string, digest: string) =>
     this.call<{ trusted: boolean }>("POST", `/projects/${project}/workspace-file/trust`, { digest });
@@ -1956,6 +1966,7 @@ export class Client {
       permissions?: AgentHow["permissions"];
       workspace?: string;
       new_workspace?: boolean;
+      branch?: string;
       together?: string[];
     },
   ) => this.call<ChatHead>("POST", `/projects/${project}/chats`, b);
@@ -2032,6 +2043,9 @@ export class Client {
   agentsInside = (name: string) => this.call<string[]>("GET", `/wsl/${encodeURIComponent(name)}/agents`);
   /** After how many minutes of waiting agents sleep; null is never. */
   sleepAfter = () => this.call<{ after_minutes: number | null }>("GET", "/agents/sleep");
+  /** When chats that are over are closed. */
+  settles = () => this.call<Settles>("GET", "/agents/settle");
+  setSettles = (s: Settles) => this.call<Settles>("POST", "/agents/settle", s);
   setSleepAfter = (after_minutes: number | null) =>
     this.call<{ after_minutes: number | null }>("POST", "/agents/sleep", { after_minutes });
   closeTerminal = (project: string, id: string) =>

@@ -50,6 +50,7 @@ import {
   planMode,
   readingLook,
   onSendKeys,
+  modelsLike,
   sendKeys,
   rowsOf,
   sends,
@@ -715,7 +716,7 @@ function QueueCard({
   );
 }
 
-type Idea = { key: string; name: string; about?: string; put: string; file?: boolean };
+type Idea = { key: string; name: string; about?: string; put: string; file?: boolean; run?: () => void };
 
 function Composer({
   client,
@@ -782,7 +783,9 @@ function Composer({
   }, [text]);
   useEffect(() => {
     const el = box.current;
-    if (active && el && !el.closest("section")?.contains(document.activeElement)) el.focus({ preventScroll: true });
+    // What is typed into a dialog over it stays there.
+    const at = document.activeElement;
+    if (active && el && !el.closest("section")?.contains(at) && !at?.closest("[role=dialog]")) el.focus({ preventScroll: true });
   }, [active]);
 
   const at = typing(text, caret);
@@ -793,8 +796,14 @@ function Composer({
     let gone = false;
     const look = async (): Promise<Idea[]> => {
       if (what === "file") {
-        const [files, chats] = await Promise.all([client.chatFiles(project, now.id, word), client.chats(project).catch(() => [])]);
-        const like = chats.filter((c) => c.id !== now.id && c.title?.toLowerCase().includes(word.toLowerCase()));
+        const [files, chats, projects] = await Promise.all([
+          client.chatFiles(project, now.id, word),
+          client.chats(project).catch(() => []),
+          client.projects().catch(() => []),
+        ]);
+        const has = (s?: string | null) => !!s?.toLowerCase().includes(word.toLowerCase());
+        const like = chats.filter((c) => c.id !== now.id && has(c.title));
+        const others = projects.filter((p) => p.id !== project && has(p.name));
         return [
           ...files.map((f) => ({ key: f, name: f, put: `@${f} `, file: true })),
           ...like.slice(0, 5).map((c) => ({
@@ -802,6 +811,12 @@ function Composer({
             name: c.title!,
             about: `Chat with ${c.name}`,
             put: `the chat "${c.title}" (octopus chat read ${c.id}) `,
+          })),
+          ...others.slice(0, 5).map((p) => ({
+            key: `project:${p.id}`,
+            name: p.name,
+            about: `Project in ${p.repo}`,
+            put: `the project "${p.name}" (${p.repo}) `,
           })),
         ];
       }
@@ -860,7 +875,17 @@ function Composer({
   const ideas: Idea[] = !at
     ? []
     : at.what !== "command"
-      ? found
+      ? [
+          ...found,
+          // One of its models is not named to it: it goes on with that one.
+          ...(what === "file" ? modelsLike(now.settings, word) : []).map(({ setting, value, name }) => ({
+            key: `model:${value}`,
+            name,
+            about: "Go on with this model",
+            put: "",
+            run: () => void act({ act: "set", setting, value }),
+          })),
+        ]
       : [...own, ...now.commands]
           .filter((c) => c.name.toLowerCase().includes(at.word.toLowerCase()))
           .sort((a, b) => Number(b.name.startsWith(at.word)) - Number(a.name.startsWith(at.word)))
@@ -887,6 +912,7 @@ function Composer({
     if (!at) return;
     const next = text.slice(0, at.from) + i.put + text.slice(caret);
     if (i.file) setPicked([...picked, i.key]);
+    i.run?.();
     setText(next);
     const end = at.from + i.put.length;
     setCaret(end);

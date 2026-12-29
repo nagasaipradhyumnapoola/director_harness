@@ -557,3 +557,69 @@ async fn what_was_closed_is_opened_again_with_its_conversation() {
     assert_eq!(again["terminal"]["session"], t["session"]);
     assert_eq!(again["terminal"]["place"], json!(place));
 }
+
+/// One nobody touched for days is put away by itself, where the user finds
+/// it, and one that is asked something is not.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_nobody_touches_settles_and_comes_back() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let api = Api::start(tmp.path(), &["opencode"]).await;
+    let mut chats = Vec::new();
+    for said in ["old", "new"] {
+        let c = api.open(json!({"agent": "opencode", "prompt": said})).await;
+        api.says(&c, &format!("you said {said}")).await;
+        api.until(&c, "idle", |v| v["status"] == "idle").await;
+        chats.push(c);
+    }
+    let id = |c: &Value| c["id"].as_str().expect("id").to_owned();
+    let file = |c| {
+        let name = format!("home/server/chats/{}.json", id(c));
+        tmp.path().join(name)
+    };
+    // Both are written down before the server goes.
+    let mut v = Value::Null;
+    for (c, said) in chats.iter().zip(["old", "new"]).rev() {
+        for _ in 0..100 {
+            let b = std::fs::read(file(c)).unwrap_or_default();
+            v = serde_json::from_slice(&b).unwrap_or_default();
+            let all = v["entries"].to_string();
+            if v["status"] == "idle" && all.contains(&format!("you said {said}")) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+    drop(api);
+    // It was eight days ago.
+    v["at"] = json!(v["at"].as_u64().expect("at") - 8 * 24 * 60 * 60);
+    std::fs::write(file(&chats[0]), v.to_string()).expect("write");
+
+    let api = Api::start(tmp.path(), &["opencode"]).await;
+    let open = || async {
+        let all = api.get(&api.at("/chats")).await;
+        let all = all.as_array().expect("chats").clone();
+        all.iter().map(id).collect::<Vec<_>>()
+    };
+    assert_eq!(open().await.len(), 2, "off until the user wants it");
+    let (code, _) = api
+        .send("/agents/settle", Some(json!({"after_days": 0})))
+        .await;
+    assert_eq!(code, 400);
+    api.post("/agents/settle", json!({"after_days": 7})).await;
+    for _ in 0..100 {
+        if open().await.len() == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(open().await, [id(&chats[1])]);
+    let l = api.get(&api.at("/closed")).await;
+    let key = l[0]["key"].as_str().expect("key");
+    let size = json!({"cols": 80, "rows": 24});
+    api.post(&api.at(&format!("/closed/{key}")), size).await;
+    // Looked at once more: it is wanted again, however old it is.
+    let v = api.post("/agents/settle", json!({"after_days": 7})).await;
+    assert_eq!(v, json!({"after_days": 7, "merged": false}));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(open().await.len(), 2);
+}

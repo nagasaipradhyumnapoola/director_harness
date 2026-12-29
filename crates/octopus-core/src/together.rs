@@ -202,7 +202,15 @@ pub async fn create(
     let mut went = task.save(home);
     if went.is_ok() {
         for m in &task.members {
-            match worktrees::create_at(home, &m.repo, name, None, &task.path(home, m)).await {
+            match worktrees::create_at(
+                home,
+                &m.repo,
+                name,
+                worktrees::Begin::New(None),
+                &task.path(home, m),
+            )
+            .await
+            {
                 Ok(c) => made.push(c),
                 Err(e) => {
                     went = Err(format!("{}: {e}", m.folder));

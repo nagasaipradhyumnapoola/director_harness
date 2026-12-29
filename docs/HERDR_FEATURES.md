@@ -34,16 +34,16 @@ What [Herdr](https://herdr.dev) has, from its documentation and source of Decemb
 | A line of its own on the agent's row | `octopus note` |
 | A skill that teaches agents all this | `octopus skills guide`, [`skills/octopus`](../skills/octopus/SKILL.md) |
 | Teams of an agent's own (tmux) | A stand-in for tmux: each member gets a tile (ADR-067) |
-| Named values with a time to live on a row | **Open.** One line says it |
+| Named values with a time to live on a row | `octopus note --set tests=12/40 --for 10m` |
 
 ## Work side by side
 
 | Herdr | Octopus |
 | --- | --- |
 | Git worktrees for agents | Workspaces, with setup, copied files and landing |
-| A workspace from a branch that is there | **Open** |
+| A workspace from a branch that is there | "Branch" under More options in New agent, `octopus workspace new NAME --branch B`, `octopus chat new --branch B` |
 | Split, move, enlarge, several windows | The grid, tabs in a tile, windows |
-| Layouts by name | **Open.** Each project keeps its own |
+| Layouts by name | "Named arrangements" in the menu of the grid. Columns and widths fit any project, who is where only its own |
 | Work goes on when the window is closed; everything is back after a restart | The background server, sleep and wake |
 | Search, links and dropped files in a terminal | The same |
 | Saved commands | Quick Commands |
@@ -57,7 +57,7 @@ What [Herdr](https://herdr.dev) has, from its documentation and source of Decemb
 | Settings in a file, own shortcuts, a palette | `settings.json`, Settings, Ctrl K |
 | Plugins | The same, with rights the user grants |
 | Plugins hear of events | **Open.** Which events a plugin may hear needs a decision of its own |
-| Updates that wait for agents | **Open.** An update is started by the user |
+| Updates that wait for agents | "Update when they are done", asked when an update would end agents at work |
 | Completion for shells | `octopus completions bash`, and zsh, fish, PowerShell, elvish |
 | A light theme | **Open**, with the new design |
 | Modes, prefix keys and exact pane sizes as in tmux; attach and detach; named sessions | Not planned: they are for work inside one terminal |

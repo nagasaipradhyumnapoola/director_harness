@@ -1150,3 +1150,15 @@ Format: context → decision → consequences. Status `accepted` unless noted. D
   - **An agent does not allow what another agent asks.** `reply` refuses that where `OCTOPUS_CHAT` or `OCTOPUS_AGENT` says that an agent calls it, and `new` has no option for more rights than the user gave the agent. This keeps honest agents to it. It is no wall: a program of the same user can read the token and call the API.
   - **`octopus notify` is held to ten a minute,** and goes away as "needs you" once it is read, as nothing else would settle it.
 - **Consequences:** Without a running Octopus the commands say so and do nothing. Chats on another machine are not reached with them.
+
+## ADR-106 Chats that are over settle by themselves
+
+- **Date:** 2026-12-28. **Context:** T3 Code puts a thread away after a week, or when its pull request is merged. In Octopus every chat stayed open until the user closed it.
+- **Decision:**
+  - **Off until the user wants it,** after a number of days, on a merge, or both. A chat that disappears without having been asked to looks like lost work.
+  - **It is closed as the user would close it,** and is opened again from the same list, which now holds 100 instead of 12 for each project.
+  - **Only the conversation is put away.** Its workspace stays, with whatever is in it.
+  - **A chat with something open stays:** one that works, asks, is paused, is at a limit or has a message waiting.
+  - **A merge counts** if it is of the newest pull request of the branch, came after the chat's last turn, and nothing in the workspace is unsaved. Without a forge, or offline, only the days count.
+  - **One that is opened again is wanted.** Its days begin anew, and a merge no longer closes it.
+- **Consequences:** The server looks every five minutes, so nothing settles while Octopus is closed. Looking for merges asks the forge for its latest pull requests, for each project with a chat at rest in a workspace.

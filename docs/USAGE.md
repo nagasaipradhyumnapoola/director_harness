@@ -149,6 +149,7 @@ How much of Octopus's scaffolding a run uses is a versioned profile, not a fixed
 - **Boards.** Review, Issues, Board shows GitHub Projects, or your Linear and Jira issues by state. Drag a card, or press Alt and an arrow key. `octopus pr board <number> --move <card> --to <column>` does it in a terminal.
 - **Agents inside WSL.** In New agent, choose a Linux of WSL under Where. The agent works in the same workspace as one of Windows would, commits as you, says when its turn ends, and can sleep and be started again.
 - **Agents that wait can sleep.** Under Resources, choose after how long. Their programs end, their tiles stay, and a key wakes one in the same conversation, also after Octopus was closed.
+- **Chats that are over can close by themselves.** Under Settings, Agents, choose after how many quiet days, or when the pull request of their branch is merged. They are under what you closed, their workspaces stay, and one you open again is left alone (ADR-106).
 
 ### Sessions from other harnesses
 
@@ -357,7 +358,7 @@ Six or seven agents can work on one project at once, and you never get a merge c
 - **Hand over** lets another agent go on where one stopped, with what was said so far.
 - **Running** lists the agents of all projects, here and on your other machines: who needs you, who works, who is done. The clock on a card puts an agent off for an hour, until tomorrow or for a week; it comes back sooner when something is new.
 - **Windows**: put one agent, or the whole project, in a window of its own, for a second screen. An agent is in one window at a time, closing the window brings it back, and the windows open again where they were.
-- An agent can say where it is with `octopus note "tests pass, now the docs"`.
+- An agent can say where it is with `octopus note "tests pass, now the docs"`, and give values by name that go away by themselves: `octopus note --set tests=12/40 --for 10m`.
 - **What is new elsewhere** shows for a moment in the corner while you look at another agent, and as a notification while you are in another program. Ctrl Shift E goes to the agent that has waited longest for you, and pressed again to the next. An answer you saw in its chat is not news in the inbox.
 
 **Chats from a script or another agent.** Everything a chat does in the app, `octopus chat` does on the command line, with the Octopus that runs on this computer (ADR-105):
@@ -365,6 +366,7 @@ Six or seven agents can work on one project at once, and you never get a merge c
 ```sh
 octopus chat new claude "Fix the failing test" --wait       # prints what it answered
 octopus chat new codex "Write the docs" --new-workspace     # prints the chat's id
+octopus chat new codex "Go on" --branch fix-login           # in a workspace on a branch that is there
 octopus chat say 3fa9 "Also the changelog"                  # by the start of its id, or its title
 octopus chat wait 3fa9 81bc --timeout 1200
 octopus chat read 3fa9 --last 5
@@ -523,7 +525,7 @@ Each call replaces the earlier choice. `--checks` is also for runs nobody watche
 
 Some servers have pages of their own for what a tool gives back, such as a chart or a form (MCP Apps). In a chat such a page is shown in the conversation, and can be made larger. It uses the server the agent uses. Before it sends a message, opens a link, or uses a tool that does not say it only reads, it asks you; a tool you allowed is not asked about again until the app is closed, and a chat that may do everything is not asked about tools.
 
-`octopus workspace new NAME` makes a git worktree on its own branch for a parallel task, with the ignored files and shared folders `.octopus/workspace.toml` names; its setup commands run once you have trusted that file (`octopus workspace trust --yes`).
+`octopus workspace new NAME` makes a git worktree on its own branch for a parallel task, with the ignored files and shared folders `.octopus/workspace.toml` names; its setup commands run once you have trusted that file (`octopus workspace trust --yes`). With `--branch B` it goes on with a branch that is there; that branch stays when the workspace is removed.
 
 A workspace can have a machine of its own. The project says in `.octopus/workspace.toml` how one is made and ended, with the command line of whichever provider you have:
 

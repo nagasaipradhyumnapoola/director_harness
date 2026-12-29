@@ -5,7 +5,7 @@ import { useSettingsFile } from "@/lib/portable";
 import { Segments } from "@/components/form";
 import { Button } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/tip";
-import type { Client } from "@/lib/api";
+import type { Client, Settles } from "@/lib/api";
 import { AWAKE, CHAT_CONTRAST, CHAT_LETTERS, CHAT_SIZE, CHAT_STEPS, CHAT_WIDTH, CLOSING, type Choice, FIRST, GUESS, LINKS_AS } from "@/lib/choice";
 import { SENDS, type SendKeys, chooseSendKeys, onSendKeys, sendKeys } from "@/lib/chat";
 import { ISLAND_MODE_KEY, type IslandMode, readIslandMode } from "@/lib/format";
@@ -38,6 +38,7 @@ const CONTROLS: Record<string, { control: React.ComponentType<{ client: Client }
   links: { control: LinksSetting },
   send: { control: SendSetting },
   chats: { control: ChatsSetting },
+  settle: { control: SettleSetting },
   pages: { control: PagesSetting },
   profiles: { control: ProfileFields, below: true },
   apps: { control: AppsSetting, below: true },
@@ -326,6 +327,62 @@ function PagesSetting({ client }: { client: Client }) {
         </option>
       ))}
     </select>
+  );
+}
+
+const DAYS: (readonly [number, string])[] = [
+  [1, "After a day"],
+  [3, "After 3 days"],
+  [7, "After a week"],
+  [30, "After 30 days"],
+];
+
+function SettleSetting({ client }: { client: Client }) {
+  const [now, setNow] = useState<Settles | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    void client.settles().then(setNow, (e: Error) => setError(e.message));
+  }, [client]);
+  const change = (next: Settles) => {
+    setNow(next);
+    setError(null);
+    void client.setSettles(next).then(setNow, (e: Error) => {
+      setNow(now);
+      setError(e.message);
+    });
+  };
+  return (
+    <div className="flex flex-col items-end gap-1.5 text-[12px]">
+      {now && (
+        <>
+          <select
+            aria-label="When quiet chats are closed"
+            className={selectLook}
+            value={now.after_days ?? ""}
+            onChange={(e) => change({ ...now, after_days: e.target.value ? Number(e.target.value) : null })}
+          >
+            <option value="">Never</option>
+            {DAYS.map(([n, name]) => (
+              <option key={n} value={n}>
+                {name}
+              </option>
+            ))}
+            {now.after_days !== null && !DAYS.some(([n]) => n === now.after_days) && (
+              <option value={now.after_days}>{`After ${now.after_days} days`}</option>
+            )}
+          </select>
+          <label className="flex items-center gap-2 text-text-2">
+            <input type="checkbox" checked={now.merged} onChange={(e) => change({ ...now, merged: e.target.checked })} />
+            When its pull request is merged
+          </label>
+        </>
+      )}
+      {error && (
+        <p role="alert" className="text-danger">
+          {error}
+        </p>
+      )}
+    </div>
   );
 }
 

@@ -235,8 +235,17 @@ export function TileFrame({
         )}
       </header>
       {note && (
-        <div className="flex shrink-0 items-baseline gap-2 border-b border-line px-3 py-1 text-[12px]" title={note.text}>
-          <span className="min-w-0 flex-1 truncate text-text-2">{note.text}</span>
+        <div className="flex shrink-0 items-baseline gap-2 border-b border-line px-3 py-1 text-[12px]" title={note.text || undefined}>
+          <span className={cn("min-w-0 truncate text-text-2", note.text && "flex-1")}>{note.text}</span>
+          {!!note.values?.length && (
+            <span className={cn("flex min-w-0 items-baseline gap-3 overflow-hidden", note.text ? "max-w-[60%]" : "flex-1")}>
+              {note.values.map((v) => (
+                <span key={v.name} title={`${v.name}: ${v.value}`} className="shrink-0 whitespace-nowrap text-text-3">
+                  {v.name} <span className="font-mono text-[11px] text-text-1">{v.value}</span>
+                </span>
+              ))}
+            </span>
+          )}
           <span className="shrink-0 text-[11px] text-text-3">{ago(note.at)}</span>
         </div>
       )}

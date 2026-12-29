@@ -133,6 +133,7 @@ import { EnvironmentView } from "@/views/environment";
 import { FilesView } from "@/views/files";
 import { InboxView, chime } from "@/views/inbox";
 import { Background } from "@/views/background";
+import { LayoutItems, LayoutsDialog } from "@/views/layouts";
 import { CloseReminder, LeaveReminder } from "@/views/leave";
 import { UpdateDialog, UpdateRow } from "@/views/update";
 import { SHELL_KEY } from "@/lib/floating";
@@ -309,7 +310,7 @@ function Workbench({ conn }: { conn: Connection }) {
   const [started, setStarted] = useState<string[]>([]);
   const [again, setAgain] = useState(0);
   const [finding, setFinding] = useState<"all" | "files" | null>(null);
-  const [dialog, setDialog] = useState<"report" | "resources" | "secrets" | null>(null);
+  const [dialog, setDialog] = useState<"report" | "resources" | "secrets" | "layouts" | null>(null);
   const [setting, setSetting] = useState<{ id?: string; n: number }>({ n: 0 });
   useKeys();
   const [active, setActive] = useState<string | null>(was.active);
@@ -1128,6 +1129,12 @@ function Workbench({ conn }: { conn: Connection }) {
                           {n === 0 ? "As the window allows" : n === 1 ? "One" : `Up to ${n}`}
                         </DropdownMenuChoice>
                       ))}
+                      <LayoutItems
+                        project={project.id}
+                        layout={layout}
+                        onLayout={setLayout}
+                        onName={() => setDialog("layouts")}
+                      />
                       {here === MAIN && !elsewhere && (
                         <>
                           <DropdownMenuSeparator />
@@ -1362,6 +1369,9 @@ function Workbench({ conn }: { conn: Connection }) {
         />
       )}
       {dialog === "report" && <ReportDialog client={client} onClose={() => setDialog(null)} />}
+      {dialog === "layouts" && project && (
+        <LayoutsDialog project={project.id} layout={layout} onClose={() => setDialog(null)} />
+      )}
       {dialog === "secrets" && project && (
         <SecretsDialog client={client} project={project} onClose={() => setDialog(null)} />
       )}

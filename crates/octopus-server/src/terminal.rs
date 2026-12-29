@@ -321,6 +321,8 @@ pub(super) struct Open {
     /// Make that workspace first; without a name, it gets one.
     #[serde(default)]
     new_workspace: bool,
+    /// On this branch, which is there already, instead of a new one.
+    branch: Option<String>,
     /// And a machine for it, one of those the workspace file describes.
     machine: Option<String>,
     /// Other projects the task is over as well, by id (ADR-059).
@@ -436,6 +438,8 @@ pub(super) struct Where {
     pub named: Option<String>,
     /// Make that workspace first; without a name, it gets one like `like`.
     pub new: bool,
+    /// On this branch, which is there already, instead of a new one.
+    pub branch: Option<String>,
     /// Other projects the task is over as well, by id.
     pub together: Vec<String>,
     pub like: String,
@@ -471,6 +475,12 @@ pub(super) async fn place(
             "a task over several projects is in a new workspace",
         ));
     }
+    let branch = w.branch.filter(|b| !b.is_empty());
+    if branch.is_some() && (!w.new || all.len() > 1) {
+        return Err(ApiError::bad(
+            "a branch is gone on with in a new workspace of one project",
+        ));
+    }
     let named = w.named.filter(|n| !n.is_empty());
     let mut placed = Placed {
         all,
@@ -496,9 +506,16 @@ pub(super) async fn place(
                 .1
         } else {
             vec![
-                worktrees::create(&s.0.home, &p.repo, &name, None)
-                    .await
-                    .map_err(ApiError::bad)?,
+                worktrees::begin(
+                    &s.0.home,
+                    &p.repo,
+                    &name,
+                    branch
+                        .as_deref()
+                        .map_or(worktrees::Begin::New(None), worktrees::Begin::On),
+                )
+                .await
+                .map_err(ApiError::bad)?,
             ]
         };
     }
@@ -572,6 +589,7 @@ async fn open(
     let w = Where {
         named: b.workspace.take(),
         new: b.new_workspace,
+        branch: b.branch.take(),
         together: std::mem::take(&mut b.together),
         like: b.agent.clone().unwrap_or_else(|| "work".into()),
         prompt: b.prompt.take(),

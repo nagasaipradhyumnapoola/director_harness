@@ -10,6 +10,7 @@ import {
   chatters,
   filled,
   followChat,
+  modelsLike,
   fullness,
   merged,
   ownCommands,
@@ -305,4 +306,15 @@ it("gives the stylesheet what the user chose for chats", () => {
   expect(own["--chat-width"]).toBe("100%");
   expect(own["--chat-letters"]).toBe("var(--font-mono)");
   expect(Object.keys(own)).toHaveLength(5);
+});
+
+it("finds the other models of an agent by a part of their name", () => {
+  const value = (value: string, name: string) => ({ value, name, about: null, group: null });
+  const settings: Setting[] = [
+    { id: "m", name: "Model", about: null, category: "model", now: "big", values: [value("big", "Big one"), value("small-1", "Small one")] },
+    { id: "e", name: "Effort", about: null, category: "effort", now: "low", values: [value("one", "One")] },
+  ];
+  expect(modelsLike(settings, "ONE")).toEqual([{ setting: "m", value: "small-1", name: "Small one" }]);
+  expect(modelsLike(settings, "")).toEqual([]);
+  expect(modelsLike([], "one")).toEqual([]);
 });
