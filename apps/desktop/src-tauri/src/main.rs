@@ -249,10 +249,15 @@ fn move_pages() {
 fn main() {
     octopus_core::home::move_home();
     move_pages();
-    let app = tauri::Builder::default()
+    let context = tauri::generate_context!();
+    let mut app = tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
-        .plugin(windows::places())
-        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(windows::places());
+    // Without a key there is nothing it could install, and it does not start.
+    if update::signed_build(context.config()) {
+        app = app.plugin(tauri_plugin_updater::Builder::new().build());
+    }
+    let app = app
         .invoke_handler(tauri::generate_handler![
             connection,
             island_fit,
@@ -294,7 +299,7 @@ fn main() {
                 .build()?;
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("starting Octopus");
     app.run(|handle, event| {
         if let RunEvent::Exit = event {

@@ -167,6 +167,21 @@ jobs:
             Linux) with="--bundles deb,appimage" ;;
           esac
           npm run tauri -- build --config src-tauri/release.conf.json $with
+      # It once stopped at once in every build without an update key, and
+      # nothing noticed before users did.
+      - name: The app starts
+        shell: bash
+        run: |
+          app=$(find apps/desktop/src-tauri/target -type f \( -path '*/release/octopus-desktop' -o -path '*/release/octopus-desktop.exe' \) | grep -m1 -E "$([ "$RUNNER_OS" = macOS ] && echo universal || echo .)")
+          if [ "$RUNNER_OS" = Linux ]; then sudo apt-get install -y xvfb; with="xvfb-run -a"; fi
+          export OCTOPUS_HOME="$RUNNER_TEMP/trial"
+          ${with:-} "$app" > start.log 2>&1 &
+          sleep 20
+          if ! kill -0 $!; then cat start.log; echo "it ended by itself"; exit 1; fi
+          kill $! || true
+          cat start.log
+          # Its server was up: it made its token.
+          [ -n "$(ls -A "$OCTOPUS_HOME")" ]
       - name: Gather them
         shell: bash
         run: |

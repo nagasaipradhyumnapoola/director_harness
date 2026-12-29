@@ -4,8 +4,11 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError, mpsc};
 
-use tauri::{AppHandle, Emitter, Manager, State};
+#[cfg(windows)]
+use tauri::Emitter;
+use tauri::{AppHandle, Manager, State};
 
+#[cfg(windows)]
 use crate::windows::Closing;
 
 /// What keeps the computer awake now. Dropping the sender lets it sleep.

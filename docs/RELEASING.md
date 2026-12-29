@@ -12,6 +12,8 @@ git commit -am "chore: 1.2.0" && git tag v1.2.0 && git push --follow-tags
 
 To see that everything builds without publishing it, run the workflow by hand (`workflow_dispatch`) and look at its artifacts.
 
+On every system the workflow starts the app it built, and publishes nothing when one does not stay open. The desktop app of 0.2.0 did not start, because it had no update key.
+
 ## What a release has
 
 | File | For |

@@ -75,8 +75,9 @@ fn ask(rc: bool, releases: &str) -> Result<Said, String> {
     said(c.output())
 }
 
-fn signed_build(app: &AppHandle) -> bool {
-    let updater = app.config().plugins.0.get("updater");
+/// Whether this build has the key that its updates are signed with.
+pub fn signed_build(config: &tauri::Config) -> bool {
+    let updater = config.plugins.0.get("updater");
     updater
         .and_then(|u| u.get("pubkey")?.as_str())
         .is_some_and(|k| !k.is_empty())
@@ -107,7 +108,7 @@ pub async fn update_check(
         return Ok(look);
     };
     let mut update = None;
-    if let Some(manifest) = said.manifest.filter(|_| signed_build(&app)) {
+    if let Some(manifest) = said.manifest.filter(|_| signed_build(app.config())) {
         let at = manifest
             .parse()
             .map_err(|_| "the release has a wrong address")?;
@@ -180,5 +181,28 @@ mod tests {
         let why = said(run(&["echo Error: no network 1>&2 && exit 3"])).err();
         assert_eq!(why.as_deref(), Some("cannot look for updates: no network"));
         assert!(said(run(&["echo what"])).is_err());
+    }
+
+    /// A release without a key has no settings for the updater, which then
+    /// refuses to start, and the app with it.
+    #[test]
+    fn the_updater_is_only_there_in_a_build_with_a_key() {
+        let config = |plugins: serde_json::Value| -> tauri::Config {
+            serde_json::from_value(serde_json::json!({
+                "identifier": "dev.octopus.test",
+                "plugins": plugins,
+            }))
+            .expect("a configuration")
+        };
+        assert!(!signed_build(&config(serde_json::json!({}))));
+        assert!(!signed_build(&config(
+            serde_json::json!({"updater": {"pubkey": "", "endpoints": []}})
+        )));
+        let with = serde_json::json!({"updater": {"pubkey": "key", "endpoints": []}});
+        assert!(signed_build(&config(with.clone())));
+        // What the updater reads, with and without.
+        let reads = |v| serde_json::from_value::<tauri_plugin_updater::Config>(v).is_ok();
+        assert!(reads(with["updater"].clone()));
+        assert!(!reads(serde_json::Value::Null));
     }
 }
