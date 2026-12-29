@@ -62,7 +62,8 @@ def memory(pid: int) -> Memory | None:
         return Memory(usage.phys_footprint, usage.resident_size, usage.lifetime_max_phys_footprint)
     try:
         with open(f"/proc/{pid}/smaps_rollup", encoding="ascii") as f:
-            found = {line.split()[0]: int(line.split()[1]) * 1024 for line in f if line.count(":") == 1}
+            next(f, None)  # The range of addresses; the amounts follow.
+            found = {line.split()[0]: int(line.split()[1]) * 1024 for line in f}
         return Memory(found["Pss:"], found["Rss:"])
     except (OSError, KeyError):
         return None
