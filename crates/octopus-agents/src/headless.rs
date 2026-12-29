@@ -333,6 +333,7 @@ impl Accumulator {
                 tokens_in: 0,
                 tokens_out: 0,
                 tokens_cached: 0,
+                tokens_written: 0,
                 cost_usd_estimate: 0.0,
                 wall_ms: 0,
             },
@@ -367,6 +368,7 @@ impl Accumulator {
                     + n(u, "cache_creation_input_tokens");
                 self.usage.tokens_out = n(u, "output_tokens");
                 self.usage.tokens_cached = n(u, "cache_read_input_tokens");
+                self.usage.tokens_written = n(u, "cache_creation_input_tokens");
                 self.usage.model_calls = u32::try_from(n(v, "num_turns")).unwrap_or(0);
                 self.usage.cost_usd_estimate = v["total_cost_usd"].as_f64().unwrap_or(0.0);
             }

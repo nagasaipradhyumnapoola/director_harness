@@ -150,7 +150,7 @@ async fn keeper(s: std::sync::Weak<Inner>, c: std::sync::Weak<Chat>) {
     let Some(mut seen) = c.upgrade().map(|c| c.watch()) else {
         return;
     };
-    let limit_of = |c: &Chat| c.head().limited.map(|l| l.at);
+    let limit_of = |c: &Chat| c.head().limited.map(|l| l.n);
     let mut limit = c.upgrade().and_then(|c| limit_of(&c));
     loop {
         // What a server shows is written down by its bridge, which tells

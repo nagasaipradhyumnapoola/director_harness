@@ -28,7 +28,7 @@ Format: context → decision → consequences. Status `accepted` unless noted. D
 
 ## ADR-006 Context default = observation masking
 - **Context:** The Complexity Trap (arXiv 2508.21433): masking old observations matches LLM summarization at about half the cost.
-- **Decision:** Context Compiler masks stale tool outputs (keeps handles to full logs); LLM summarization only behind measured need.
+- **Decision:** Context Compiler masks stale tool outputs (keeps handles to full logs); LLM summarization only behind measured need. For models whose thinking goes back to them, see ADR-108.
 
 ## ADR-007 Completion Gate never sees hidden tests
 - **Decision:** in benchmark mode the gate uses only repository tests, agent-written reproductions and deterministic checks available to a real developer.
@@ -1162,3 +1162,30 @@ Format: context → decision → consequences. Status `accepted` unless noted. D
   - **A merge counts** if it is of the newest pull request of the branch, came after the chat's last turn, and nothing in the workspace is unsaved. Without a forge, or offline, only the days count.
   - **One that is opened again is wanted.** Its days begin anew, and a merge no longer closes it.
 - **Consequences:** The server looks every five minutes, so nothing settles while Octopus is closed. Looking for merges asks the forge for its latest pull requests, for each project with a chat at rest in a workspace.
+
+## ADR-107 Runs share a process, and memory is given back
+
+- **Date:** 2026-12-28. **Context:** Twenty agents of Octopus held 190 MB, and [jcode](https://github.com/1jehuang/jcode) does the same work in a third of that. Its sessions are tasks of one daemon; ours had a process each, with a runtime, connections and a heap of its own. How both were measured is in [MEMORY_USE.md](MEMORY_USE.md).
+- **Decision:**
+  - **The runs a server starts share one process** (`octopus runs`, not shown in the help). It is started for the first run, told of the others on stdin, and ends after the last. It is not the server: runs go on when the server ends, as before.
+  - **Each run is on its own in it.** It has its log, its arguments, its exit code and its cancellation. One that breaks ends with code 101 and takes no other along.
+  - **What leads others keeps a process of its own:** the Orchestrator, whose workers shared one already, and RSI. So does `octopus run` on the command line.
+  - **What a run says goes to where it belongs,** through `octopus_core::say`: on the command line to the terminal, in the shared process to the log of the run. A `println!` on the way of a run would be lost there.
+  - **A database connection that rests for three seconds is closed.** Each took 0.4 MB and a thread while its agent waited for a model. The next use opens one in about a millisecond.
+  - **On a Mac, Octopus asks for the sparing mode of the system's allocator** (`MallocSpaceEfficient`). It gives back what was let go; otherwise 25 of 33 MB of the shared process were such leftovers. It can only be chosen at the start of a program, so `serve`, `run`, `orchestrate` and `rsi` start themselves anew with it, in the same process. What Octopus starts for the user, such as shells, agents and browsers, does not get the variable.
+- **Not chosen:** mimalloc, which held 83 MB where the system's allocator held 57. A cap on the runs of a process: it would bring back the cost, and a run that breaks does not end it.
+- **Consequences:** If the shared process itself is killed, for example by the system for want of memory, all its runs end; each says so in its log, and the server's log says how it ended. `pid` of a run in the API is that of the shared process, so it must not be used to stop one run; the API to cancel is. The variable is not documented by Apple; a system without it ignores it, and `limits.json` would show it.
+
+## ADR-108 Claude gets its thinking back, and its conversation is cached
+
+- **Date:** 2026-12-28. **Context:** Claude's newer models think before they answer, whether asked to or not, and the thinking comes back in sealed blocks. Octopus threw those away, so in the middle of a task the model no longer knew why it had made its last call. It also cached only the system prompt, so each call paid in full for the whole conversation. Keeping the blocks is not enough: Claude Sonnet 5.6 and its siblings [refuse a request](https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks) in which anything before a block has changed, and Octopus does change things. It hides old tool output, shortens long orchestrations, changes tools when a run escalates, and lets the user change the model of a chat.
+- **Decision:**
+  - **A block is kept as it came,** in its place among text and calls, also in saved conversations and on the way to workers on other machines. It is not part of the answer, is never shown and is in no journal.
+  - **Octopus seals each block too:** with a hash of the endpoint and of all that was sent before it. When a request is built, a block goes along only where its seal still fits. So no caller has to know the rule, and a block never reaches another provider. What no longer fits is left out, which the API allows.
+  - **Old tool output is hidden seldom once there is thinking:** when the conversation passes 300,000 characters (about 120,000 tokens), instead of after every eighth result. Each time costs the thinking that came after and most of the cache. Reading old output from the cache costs a twentieth of the input price.
+  - **If the API refuses thinking all the same,** the call is made again without it, the run goes on without, and says so. A refused request costs nothing.
+  - **The end of the conversation is marked for the cache** at each call, so that the next one reads all of it. A single question without tools is not marked: nothing would read it, and writing costs extra.
+  - **What is written to the cache is counted apart,** at 1.25 times the input price. Only Anthropic charges for that, and only its adapter reports it, so there is no new price to give.
+  - **A call that was cut off is not carried out.** The most an answer may have, 8192 tokens, now covers the thinking too. Where an answer ends there in the middle of a call, the model is told so and makes the call again in smaller steps. Calls before it in the same answer are whole, and count. This holds for every provider.
+- **Not chosen:** Anthropic's own clearing of old tool results, which would keep the thinking valid. It is a beta, and could not be tried without the real API. The cache for an hour: writing to it costs twice the input price.
+- **Consequences:** An agent holds its thinking in memory as well. A conversation with such blocks cannot be opened by an earlier version of Octopus. A pause of more than five minutes between two calls, such as for a long test, has the whole conversation written to the cache anew. All this was tested against a stand-in that refuses what the documentation says the API refuses, not against the API.

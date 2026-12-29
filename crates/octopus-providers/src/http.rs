@@ -2,7 +2,11 @@
 
 use std::time::Duration;
 
-use reqwest::{Client, StatusCode, header::HeaderMap};
+use bytes::Bytes;
+use reqwest::{
+    Client, StatusCode,
+    header::{CONTENT_TYPE, HeaderMap},
+};
 use serde_json::Value;
 
 use crate::ProviderError;
@@ -30,17 +34,23 @@ pub(crate) async fn post_json(
     client: &Client,
     url: &str,
     headers: HeaderMap,
-    body: &Value,
+    body: Value,
 ) -> Result<Value, ProviderError> {
+    // An answer can take minutes, and many agents wait at once. What is sent
+    // is written once, and what it was written from is let go before.
+    let sent = serde_json::to_vec(&body).map_err(|e| ProviderError::Http(e.to_string()))?;
+    drop(body);
+    let sent = Bytes::from(sent);
     let mut attempt = 0;
     loop {
-        let sent = client
+        let answer = client
             .post(url)
+            .header(CONTENT_TYPE, "application/json")
             .headers(headers.clone())
-            .json(body)
+            .body(sent.clone())
             .send()
             .await;
-        match sent {
+        match answer {
             Ok(resp) if resp.status().is_success() => {
                 return resp
                     .json::<Value>()

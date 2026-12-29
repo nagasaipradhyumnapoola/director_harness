@@ -9,6 +9,7 @@
 use std::{
     future::Future,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU32, Ordering},
 };
 
 use anyhow::{Context, Result, bail};
@@ -70,7 +71,10 @@ fn load(state: &Path) -> Option<Verified> {
 /// Written beside and moved into place: the server reads it meanwhile.
 fn save(state: &Path, v: &Verified) -> Result<()> {
     let to = file(state);
-    let tmp = to.with_extension(format!("{}.tmp", std::process::id()));
+    // Two runs of a project may share a process.
+    static N: AtomicU32 = AtomicU32::new(0);
+    let n = N.fetch_add(1, Ordering::Relaxed);
+    let tmp = to.with_extension(format!("{}-{n}.tmp", std::process::id()));
     std::fs::write(&tmp, serde_json::to_vec_pretty(v)?)?;
     std::fs::rename(&tmp, &to)?;
     Ok(())
@@ -110,7 +114,7 @@ pub async fn after(
         tried: None,
     };
     if let Err(e) = save(state, &record) {
-        eprintln!("warning: the verified version was not noted for syncing: {e:#}");
+        tell!("warning: the verified version was not noted for syncing: {e:#}");
     }
     if !automatic {
         return;
@@ -133,16 +137,16 @@ pub async fn after(
     tokio::select! {
         r = push => match r {
             Ok(r) if r.up_to_date => {}
-            Ok(r) => eprintln!("pushed the {what} {short} (cloud #{})", r.head_seq),
+            Ok(r) => tell!("pushed the {what} {short} (cloud #{})", r.head_seq),
             Err(e) => {
                 note(state, Some(&version), false, format!("{e:#}"));
-                eprintln!(
+                tell!(
                     "warning: the {what} {short} was not pushed: {}",
                     octopus_core::skill_assist::printable(&format!("{e:#}"), true)
                 );
             }
         },
-        () = stop => eprintln!(
+        () = stop => tell!(
             "the push of the {what} {short} was stopped; it is sent again while the desktop app \
              or `octopus serve` runs"
         ),
@@ -239,7 +243,7 @@ fn note(state: &Path, version: Option<&ObjectId>, ok: bool, message: String) {
         message,
     });
     if let Err(e) = save(state, &v) {
-        eprintln!("warning: the push was not noted: {e:#}");
+        tell!("warning: the push was not noted: {e:#}");
     }
 }
 

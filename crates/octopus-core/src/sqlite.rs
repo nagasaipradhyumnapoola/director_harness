@@ -20,6 +20,12 @@ use sqlx::{
 /// while others take turns.
 pub const BUSY: Duration = Duration::from_secs(30);
 
+/// How long a connection may do nothing before it is closed. Each has a
+/// thread, a cache and its own reading of the schema, 0.4 MB in all, and an
+/// agent that waits for its model needs none. The next use opens one again,
+/// in about a millisecond.
+const IDLE: Duration = Duration::from_secs(3);
+
 /// A pool of `connections` on the file `opts` names, in WAL mode. `opts`
 /// sets no journal mode; a busy timeout is added, and commits wait for the
 /// disk only at checkpoints (`synchronous = NORMAL`): with WAL that cannot
@@ -45,6 +51,7 @@ pub async fn wal_pool(
     }
     SqlitePoolOptions::new()
         .max_connections(connections)
+        .idle_timeout(IDLE)
         .connect_with(opts)
         .await
 }
@@ -90,6 +97,30 @@ fn busy(e: &sqlx::Error) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A pool that rests has no connection, and works again when used.
+    #[tokio::test]
+    async fn connections_nobody_uses_are_closed() {
+        let d = tempfile::tempdir().expect("tmp");
+        let opts = SqliteConnectOptions::new()
+            .filename(d.path().join("rests.db"))
+            .create_if_missing(true);
+        let pool = wal_pool(opts, 4).await.expect("open");
+        sqlx::query("CREATE TABLE t (n INTEGER)")
+            .execute(&pool)
+            .await
+            .expect("write");
+        let until = std::time::Instant::now() + 6 * IDLE;
+        while pool.size() > 0 {
+            assert!(std::time::Instant::now() < until, "{} left", pool.size());
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let n: i64 = sqlx::query_scalar("SELECT count(*) FROM t")
+            .fetch_one(&pool)
+            .await
+            .expect("read");
+        assert_eq!(n, 0);
+    }
 
     /// Many pools open one file and write to it at once; none fails for
     /// the lock.

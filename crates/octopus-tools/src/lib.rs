@@ -13,6 +13,7 @@ pub mod project_files;
 mod search;
 mod secret;
 mod shell;
+mod sparing;
 mod workspace;
 
 use octopus_contracts::{ToolCall, ToolObservation, ToolSpec, ToolStatus};
@@ -35,6 +36,7 @@ pub use secret::{GIVEN, SecretEnv, given_names};
 pub use shell::{
     CommandOutput, denied_by, is_secret_env, kill_tree, run_check, run_script, run_shell,
 };
+pub use sparing::{SPARING, go_sparing};
 pub use workspace::{Workspace, WorkspaceError};
 
 /// Errors a tool reports back to the model (not fatal to the run).

@@ -727,7 +727,7 @@ pub async fn before_run(repo: &Path, state: &Path, objective: &str) {
     );
     o.created_by = "octopus".into();
     if let Err(e) = versions::checkpoint(&vcs, repo, state, o).await {
-        eprintln!("warning: no checkpoint before the run: {e}");
+        tell!("warning: no checkpoint before the run: {e}");
     }
 }
 
@@ -752,7 +752,7 @@ pub async fn after_run(
     match versions::checkpoint(&vcs, repo, state, o).await {
         Ok(r) => Some(r.id),
         Err(e) => {
-            eprintln!("warning: no checkpoint after the run: {e}");
+            tell!("warning: no checkpoint after the run: {e}");
             None
         }
     }

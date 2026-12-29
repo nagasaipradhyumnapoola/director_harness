@@ -80,6 +80,8 @@ fn prompt(req: &ModelRequest) -> String {
         for b in &m.content {
             match b {
                 Block::Text { text: t } => text.push_str(t),
+                // Sealed, and another model's.
+                Block::Thinking { .. } => {}
                 Block::ToolUse { name, input, .. } => {
                     calls.push(json!({"name": name, "args": input}));
                 }
@@ -204,6 +206,8 @@ impl ModelProvider for AgentModel {
                         tool_calls,
                         stop,
                         usage,
+                        content: Vec::new(),
+                        note: None,
                     });
                 }
                 Err(why) if again => {

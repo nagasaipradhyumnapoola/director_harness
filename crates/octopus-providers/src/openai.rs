@@ -25,7 +25,7 @@ pub(crate) fn build_body(model: &str, req: &ModelRequest, max_tokens_field: &str
                             );
                         }
                         Block::Text { text: t } => text.push_str(t),
-                        Block::ToolUse { .. } => {}
+                        Block::ToolUse { .. } | Block::Thinking { .. } => {}
                     }
                 }
                 if !text.is_empty() {
@@ -44,8 +44,12 @@ pub(crate) fn build_body(model: &str, req: &ModelRequest, max_tokens_field: &str
                             "id": id, "type": "function",
                             "function": {"name": name, "arguments": input.to_string()}
                         })),
-                        Block::ToolResult { .. } => {}
+                        Block::ToolResult { .. } | Block::Thinking { .. } => {}
                     }
+                }
+                // Another model's thinking alone says nothing to this one.
+                if text.is_empty() && calls.is_empty() {
+                    continue;
                 }
                 let mut msg = json!({"role": "assistant", "content": if text.is_empty() { Value::Null } else { Value::String(text) }});
                 if !calls.is_empty() {
@@ -119,6 +123,8 @@ pub(crate) fn parse_response(v: &Value) -> Result<ModelResponse, ProviderError> 
         tool_calls,
         stop,
         usage,
+        content: Vec::new(),
+        note: None,
     })
 }
 

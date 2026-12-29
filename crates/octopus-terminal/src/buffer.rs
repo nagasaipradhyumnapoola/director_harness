@@ -19,9 +19,18 @@ impl Buffer {
     }
 
     pub fn push(&mut self, b: &[u8]) {
+        // Room is made before it is used. A buffer that grows by doubling
+        // would otherwise end up with twice what it is to keep.
+        let over = (self.bytes.len() + b.len()).saturating_sub(self.keep);
+        let old = over.min(self.bytes.len());
+        self.bytes.drain(..old);
+        let b = &b[over - old..];
+        let needs = self.bytes.len() + b.len();
+        if needs > self.bytes.capacity() {
+            let room = needs.max(2 * self.bytes.capacity()).min(self.keep);
+            self.bytes.reserve_exact(room - self.bytes.len());
+        }
         self.bytes.extend(b);
-        let over = self.bytes.len().saturating_sub(self.keep);
-        self.bytes.drain(..over);
         self.start += over as u64;
     }
 
@@ -52,6 +61,19 @@ impl Buffer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn it_takes_no_more_room_than_it_is_to_keep() {
+        let mut b = Buffer::new(1000);
+        for n in 0..100_u8 {
+            b.push(&[n; 77]);
+        }
+        assert!(b.bytes.capacity() <= 1000, "{}", b.bytes.capacity());
+        assert_eq!((b.end(), b.bytes.len()), (7700, 1000));
+        // More at once than it keeps: the end of it.
+        b.push(&[7; 3000]);
+        assert_eq!(b.after(0, 5000), (9700, vec![7; 1000]));
+    }
 
     #[test]
     fn positions_survive_dropping_old_output() {

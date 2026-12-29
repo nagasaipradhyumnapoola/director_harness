@@ -477,7 +477,7 @@ octopus machine schedule box --in 8h               # delete it later; kept while
 octopus costs                                      # this month so far, and where it is heading
 ```
 
-Octopus knows no model prices itself. Give each model's once with `octopus providers price`, or in the Cloud view. `octopus costs` then counts runs, the Advisor, the Orchestrator, its workers and the skill assistant, including the recorded calls from before you set the price.
+Octopus knows no model prices itself. Give each model's once with `octopus providers price`, or in the Cloud view. What Anthropic charges for writing to its cache is counted at 1.25 times the input price. `octopus costs` then counts runs, the Advisor, the Orchestrator, its workers and the skill assistant, including the recorded calls from before you set the price.
 
 Provider support is tested against stand-in APIs, not yet against a real account.
 

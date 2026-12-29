@@ -12,13 +12,13 @@ pub(crate) fn build_body(req: &ModelRequest) -> Value {
     let contents: Vec<Value> = req
         .messages
         .iter()
-        .map(|m| {
+        .filter_map(|m| {
             let role = match m.role {
                 Role::User => "user",
                 Role::Assistant => "model",
             };
-            let parts: Vec<Value> = m.content.iter().map(part).collect();
-            json!({"role": role, "parts": parts})
+            let parts: Vec<Value> = m.content.iter().filter_map(part).collect();
+            (!parts.is_empty()).then(|| json!({"role": role, "parts": parts}))
         })
         .collect();
     let mut body = json!({
@@ -37,8 +37,10 @@ pub(crate) fn build_body(req: &ModelRequest) -> Value {
     body
 }
 
-fn part(b: &Block) -> Value {
-    match b {
+fn part(b: &Block) -> Option<Value> {
+    Some(match b {
+        // Another provider's, and sealed.
+        Block::Thinking { .. } => return None,
         Block::Text { text } => json!({"text": text}),
         Block::ToolUse {
             id,
@@ -61,7 +63,7 @@ fn part(b: &Block) -> Value {
         } => json!({
             "functionResponse": {"id": id, "name": name, "response": {"content": content, "is_error": is_error}}
         }),
-    }
+    })
 }
 
 pub(crate) fn parse_response(v: &Value) -> Result<ModelResponse, ProviderError> {
@@ -126,6 +128,8 @@ pub(crate) fn parse_response(v: &Value) -> Result<ModelResponse, ProviderError> 
         tool_calls,
         stop,
         usage,
+        content: Vec::new(),
+        note: None,
     })
 }
 

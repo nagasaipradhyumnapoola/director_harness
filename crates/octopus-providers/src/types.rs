@@ -34,6 +34,33 @@ pub enum Block {
         content: String,
         is_error: bool,
     },
+    /// What the model thought, sealed by its provider. It goes back to that
+    /// provider unchanged or not at all, and is never shown: it is not part
+    /// of the answer.
+    Thinking {
+        data: Value,
+        /// Of everything that was sent before it, and of the message it is
+        /// in. It is refused behind anything else.
+        seal: String,
+    },
+}
+
+impl Block {
+    /// About how many characters it adds to a request.
+    pub fn size(&self) -> usize {
+        match self {
+            Self::Text { text } => text.len(),
+            Self::ToolUse { input, .. } => input.to_string().len(),
+            Self::ToolResult { content, .. } => content.len(),
+            Self::Thinking { data, .. } => data
+                .as_object()
+                .into_iter()
+                .flat_map(|o| o.values())
+                .filter_map(Value::as_str)
+                .map(str::len)
+                .sum(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -81,11 +108,38 @@ pub struct ModelResponse {
     pub tool_calls: Vec<ProviderToolCall>,
     pub stop: StopReason,
     pub usage: Usage,
+    /// The answer as the provider wrote it, block by block, where it has to
+    /// go back like that. Empty where `text` and `tool_calls` are all of it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub content: Vec<Block>,
+    /// Something the user should be told about this call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
+/// What the model is told of a call that was `cut`.
+pub const CUT: &str = "Not carried out: your reply reached the most you can say at once, so \
+    this call may be incomplete. Make it again in smaller steps, such as a long file in parts.";
+
 impl ModelResponse {
+    /// Whether the reply ended at its limit in the middle of this call. What
+    /// came before the last one is whole.
+    pub fn cut(&self, call: &ProviderToolCall) -> bool {
+        self.stop == StopReason::MaxTokens
+            && self
+                .tool_calls
+                .last()
+                .is_some_and(|l| std::ptr::eq(l, call))
+    }
+
     /// The assistant message to append to the conversation.
     pub fn to_message(&self) -> Message {
+        if !self.content.is_empty() {
+            return Message {
+                role: Role::Assistant,
+                content: self.content.clone(),
+            };
+        }
         let mut content = Vec::new();
         if !self.text.is_empty() {
             content.push(Block::Text {

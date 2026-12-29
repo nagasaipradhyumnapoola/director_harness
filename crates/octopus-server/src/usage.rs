@@ -57,6 +57,7 @@ pub fn report(home: &Path, days: u64) -> Result<Value, String> {
                 tokens_in: t.input + t.kept + t.cached,
                 tokens_out: t.output,
                 tokens_cached: t.cached,
+                tokens_written: t.kept,
                 ..Usage::default()
             };
             let cost = model

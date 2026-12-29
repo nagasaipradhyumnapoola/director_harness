@@ -902,6 +902,9 @@ async fn native_attempt(
             Ok(r) => r,
             Err(e) => return Ok(AttemptEnd::Error(format!("model call failed: {e}"))),
         };
+        if let Some(n) = &resp.note {
+            crate::say::err(format_args!("warning: {n}"));
+        }
         let mut usage = resp.usage;
         if let Some(p) = cfg.pricing {
             usage.cost_usd_estimate = p.cost(&usage);
@@ -923,6 +926,15 @@ async fn native_attempt(
         let mut results = Vec::with_capacity(resp.tool_calls.len());
         let mut finished = None;
         for tc in &resp.tool_calls {
+            if resp.cut(tc) {
+                results.push(Block::ToolResult {
+                    id: tc.id.clone(),
+                    name: tc.name.clone(),
+                    content: octopus_providers::CUT.into(),
+                    is_error: true,
+                });
+                continue;
+            }
             if tc.name == "finish" {
                 let s = tc.args["summary"].as_str().unwrap_or_default().to_owned();
                 results.push(Block::ToolResult {

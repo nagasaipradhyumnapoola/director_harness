@@ -37,6 +37,8 @@ fn answer(text: &str, calls: &[(&str, Value)]) -> ModelResponse {
             .collect(),
         stop: StopReason::EndTurn,
         usage: Usage::default(),
+        content: Vec::new(),
+        note: None,
     }
 }
 
@@ -76,7 +78,7 @@ impl ModelProvider for Brain {
             .map(|b| match b {
                 Block::Text { text } => format!("{text}\n"),
                 Block::ToolResult { content, .. } => format!("{content}\n"),
-                Block::ToolUse { .. } => String::new(),
+                Block::ToolUse { .. } | Block::Thinking { .. } => String::new(),
             })
             .collect();
         (self.think)(n, &told)

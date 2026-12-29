@@ -3,7 +3,10 @@
 use std::{path::Path, process::Stdio, time::Duration};
 
 use serde_json::Value;
-use tokio::{io::AsyncReadExt, process::Command};
+use tokio::{
+    io::{AsyncRead, AsyncReadExt},
+    process::Command,
+};
 
 use crate::{Output, SecretEnv, ToolError, ToolLimits, Workspace, arg_opt_u64, arg_str};
 use octopus_contracts::ToolStatus;
@@ -246,12 +249,12 @@ async fn run_with(
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let read_out = async {
             if let Some(s) = stdout.as_mut() {
-                let _ = s.read_to_end(&mut out).await;
+                out = both_ends(s, KEPT_OF_EACH_END).await;
             }
         };
         let read_err = async {
             if let Some(s) = stderr.as_mut() {
-                let _ = s.read_to_end(&mut err).await;
+                err = both_ends(s, KEPT_OF_EACH_END).await;
             }
         };
         tokio::join!(read_out, read_err);
@@ -279,6 +282,44 @@ async fn run_with(
             })
         }
     }
+}
+
+/// What is kept of the start and of the end of what a command prints. It is
+/// far more than anybody is shown, and keeps a command that never stops
+/// printing from filling the memory.
+const KEPT_OF_EACH_END: usize = 4 * 1024 * 1024;
+
+/// Reads to the end, and keeps `each` bytes of the start and of the end, cut
+/// where a line ends: half a line can be half a secret, which nothing would
+/// recognise and take out.
+async fn both_ends(from: &mut (impl AsyncRead + Unpin), each: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    let _ = from.take(each as u64).read_to_end(&mut out).await;
+    let mut end = Vec::new();
+    let mut piece = vec![0; 64 * 1024];
+    let mut left_out = 0;
+    while let Ok(n @ 1..) = from.read(&mut piece).await {
+        // Dropped a whole `each` at a time, so little is moved.
+        if end.len() + n > 2 * each {
+            let over = end.len().saturating_sub(each);
+            end.drain(..over);
+            left_out += over;
+        }
+        end.extend_from_slice(&piece[..n]);
+    }
+    let over = end.len().saturating_sub(each);
+    if left_out + over > 0 {
+        let line = |b: &u8| *b == b'\n';
+        let start = out.iter().rposition(line).map_or(0, |i| i + 1);
+        let rest = end[over..].iter().position(line);
+        let rest = rest.map_or(end.len(), |i| over + i + 1);
+        left_out += rest + out.len() - start;
+        out.truncate(start);
+        end.drain(..rest);
+        out.extend_from_slice(format!("[... {left_out} bytes left out ...]\n").as_bytes());
+    }
+    out.append(&mut end);
+    out
 }
 
 fn join_output(out: &[u8], err: &[u8]) -> String {
@@ -751,6 +792,38 @@ mod tests {
             .expect("run");
         assert_eq!(r.exit_code, Some(3));
         assert!(r.output.contains("hello"));
+    }
+
+    #[tokio::test]
+    async fn of_endless_output_the_start_and_the_end_are_kept() {
+        let text: String = (0..1000).map(|n| format!("line {n}\n")).collect();
+        let of = |each| {
+            let text = &text;
+            async move {
+                let kept = both_ends(&mut text.as_bytes(), each).await;
+                String::from_utf8(kept).expect("text")
+            }
+        };
+        // What fits is as it was, also where the two ends just meet.
+        assert_eq!(of(text.len()).await, text);
+        assert_eq!(of(text.len().div_ceil(2)).await, text);
+        let short = of(100).await;
+        assert!(short.starts_with("line 0\nline 1\n"), "{short}");
+        assert!(short.ends_with("line 998\nline 999\n"), "{short}");
+        // Whole lines only, and what is missing is said to the byte.
+        let gap = short.lines().find(|l| !l.starts_with("line")).expect("gap");
+        let left: usize = gap
+            .split(' ')
+            .nth(1)
+            .and_then(|n| n.parse().ok())
+            .expect("n");
+        assert_eq!(short.len() - gap.len() - 1 + left, text.len(), "{short}");
+        assert!(
+            short.len() < 300
+                && short
+                    .lines()
+                    .all(|l| l == gap || text.contains(&format!("{l}\n")))
+        );
     }
 
     #[tokio::test]

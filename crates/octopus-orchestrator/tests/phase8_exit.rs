@@ -42,6 +42,8 @@ fn call(name: &str, args: Value, n: usize) -> ModelResponse {
             tokens_out: 20,
             ..Usage::default()
         },
+        content: Vec::new(),
+        note: None,
     }
 }
 
@@ -55,6 +57,8 @@ fn say(text: &str) -> ModelResponse {
             tokens_out: 20,
             ..Usage::default()
         },
+        content: Vec::new(),
+        note: None,
     }
 }
 

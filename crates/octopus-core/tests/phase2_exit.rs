@@ -161,6 +161,8 @@ fn call(id: &str, name: &str, args: serde_json::Value) -> ModelResponse {
             tokens_out: 10,
             ..Usage::default()
         },
+        content: Vec::new(),
+        note: None,
     }
 }
 

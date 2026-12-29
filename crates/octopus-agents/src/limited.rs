@@ -18,6 +18,9 @@ const NEWS: usize = 400;
 /// A chat that stopped at the limit of its account.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Limited {
+    /// Tells it from the others of this chat: two can come in one second.
+    #[serde(default)]
+    pub n: u64,
     /// Seconds since 1970, as `until`.
     pub at: u64,
     /// When the account begins anew, if somebody said so.

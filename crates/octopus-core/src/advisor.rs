@@ -474,7 +474,9 @@ pub async fn converse(
         }
         let mut results = Vec::new();
         for tc in &resp.tool_calls {
-            let (content, is_error) = if tc.name == "propose_handoff" {
+            let (content, is_error) = if resp.cut(tc) {
+                (octopus_providers::CUT.into(), true)
+            } else if tc.name == "propose_handoff" {
                 match handoff_from(&tc.args) {
                     Ok(h) => {
                         let what = format!("proposed ({}): {}", h.kind.label(), h.title);

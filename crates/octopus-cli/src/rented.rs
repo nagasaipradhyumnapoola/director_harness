@@ -626,7 +626,7 @@ impl Place {
 
     /// Its turn with the machine. The app fetches the work every now and
     /// then, and nobody should be refused because of that.
-    async fn turn(&self, workspace: &str) -> Result<std::fs::File> {
+    async fn turn(&self, workspace: &str) -> Result<octopus_core::turn::Held> {
         worktrees::check_name(workspace).map_err(e)?;
         let end = std::time::Instant::now() + Duration::from_secs(60);
         loop {

@@ -118,17 +118,19 @@ impl SecretEnv {
     }
 }
 
-/// The variables of this process that hold secrets for checks. A program
-/// that is not a check is started without them.
+/// The variables of this process that are for Octopus alone: secrets for
+/// checks, and how it uses memory. Another program is started without them.
 pub fn given_names() -> Vec<std::ffi::OsString> {
     std::env::vars_os()
         .map(|(k, _)| k)
-        .filter(|k| {
-            let k = k.to_string_lossy();
-            k.get(..GIVEN.len())
-                .is_some_and(|p| p.eq_ignore_ascii_case(GIVEN))
-        })
+        .filter(|k| for_octopus(&k.to_string_lossy()))
         .collect()
+}
+
+fn for_octopus(name: &str) -> bool {
+    name.get(..GIVEN.len())
+        .is_some_and(|p| p.eq_ignore_ascii_case(GIVEN))
+        || crate::SPARING.is_some_and(|(n, _)| n == name)
 }
 
 #[cfg(test)]
@@ -137,6 +139,19 @@ mod tests {
 
     fn one(name: &str, value: &str) -> SecretEnv {
         SecretEnv::new(vec![(name.into(), value.into())]).expect("secret")
+    }
+
+    #[test]
+    fn other_programs_do_not_get_what_is_for_octopus() {
+        for (name, ours) in [
+            ("OCTOPUS_SECRET_DB", true),
+            ("octopus_secret_db", true),
+            ("MallocSpaceEfficient", cfg!(target_os = "macos")),
+            ("MallocStackLogging", false),
+            ("PATH", false),
+        ] {
+            assert_eq!(for_octopus(name), ours, "{name}");
+        }
     }
 
     #[test]

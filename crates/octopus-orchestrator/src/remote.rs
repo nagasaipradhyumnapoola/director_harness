@@ -409,7 +409,9 @@ pub async fn serve(
                     }
                     Ok(Frame::Message(ToWorker::Model { id, answer })) => {
                         let w = line.models.lock().ok().and_then(|mut w| w.remove(&id));
-                        w.map(|w| w.send(answer));
+                        if let Some(w) = w {
+                            let _ = w.send(answer);
+                        }
                     }
                     Ok(Frame::Message(ToWorker::Tool { id, text, error })) => {
                         let w = line.tools.lock().ok().and_then(|mut w| w.remove(&id));
@@ -663,6 +665,7 @@ pub async fn drive(
                     usage.tokens_in += a.usage.tokens_in;
                     usage.tokens_out += a.usage.tokens_out;
                     usage.tokens_cached += a.usage.tokens_cached;
+                    usage.tokens_written += a.usage.tokens_written;
                     usage.cost_usd_estimate += a.usage.cost_usd_estimate;
                 }
                 say(&out, &ToWorker::Model { id, answer })
@@ -936,6 +939,8 @@ mod tests {
                     tokens_in: 10,
                     ..Usage::default()
                 },
+                content: Vec::new(),
+                note: None,
             }
         }))
     }

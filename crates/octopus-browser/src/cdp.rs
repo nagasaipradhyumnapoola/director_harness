@@ -260,6 +260,9 @@ impl Window {
     pub fn open(program: &Path, data: &Path, more: &[String], url: &str) -> Result<Self, String> {
         std::fs::create_dir_all(data).map_err(|e| format!("{}: {e}", data.display()))?;
         let mut cmd = tokio::process::Command::new(program);
+        for name in octopus_tools::given_names() {
+            cmd.env_remove(name);
+        }
         cmd.args(window_arguments(data, more, url))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -314,6 +317,9 @@ pub async fn start(program: &Path, data: &Path, more: &[String]) -> Result<(Proc
     let port_file = data.join("DevToolsActivePort");
     end_left(data).await;
     let mut cmd = tokio::process::Command::new(program);
+    for name in octopus_tools::given_names() {
+        cmd.env_remove(name);
+    }
     cmd.args(arguments(data, more))
         .stdin(Stdio::null())
         .stdout(Stdio::null())

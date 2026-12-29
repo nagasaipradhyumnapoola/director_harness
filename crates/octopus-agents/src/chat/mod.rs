@@ -1107,9 +1107,11 @@ impl Chat {
                 } else {
                     Message { again: true, ..m }
                 };
-                again.id = t.id();
+                let n = t.id();
+                again.id = n;
                 t.queue.insert(0, again);
                 t.head.limited = Some(Limited {
+                    n,
                     at: seconds(),
                     until,
                     goes_on: false,
