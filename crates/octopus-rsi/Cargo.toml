@@ -9,12 +9,12 @@ repository.workspace = true
 
 [dependencies]
 chrono = { version = "0.4.45", features = ["serde"] }
-octopus-contracts = { version = "0.2.0", path = "../octopus-contracts" }
-octopus-core = { version = "0.2.0", path = "../octopus-core" }
-octopus-orchestrator = { version = "0.2.0", path = "../octopus-orchestrator" }
-octopus-providers = { version = "0.2.0", path = "../octopus-providers", default-features = false }
-octopus-tools = { version = "0.2.0", path = "../octopus-tools" }
-octopus-vcs = { version = "0.2.0", path = "../octopus-vcs" }
+octopus-contracts = { version = "0.3.0", path = "../octopus-contracts" }
+octopus-core = { version = "0.3.0", path = "../octopus-core" }
+octopus-orchestrator = { version = "0.3.0", path = "../octopus-orchestrator" }
+octopus-providers = { version = "0.3.0", path = "../octopus-providers", default-features = false }
+octopus-tools = { version = "0.3.0", path = "../octopus-tools" }
+octopus-vcs = { version = "0.3.0", path = "../octopus-vcs" }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 getrandom = "0.4"
 regex = "1.13.2"

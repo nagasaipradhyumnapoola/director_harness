@@ -8,7 +8,7 @@ repository.workspace = true
 
 [dependencies]
 tempfile = "3.27.0"
-octopus-contracts = { version = "0.2.0", path = "../octopus-contracts" }
+octopus-contracts = { version = "0.3.0", path = "../octopus-contracts" }
 ignore = "0.4.30"
 regex = "1.13.2"
 sha2 = "0.10.9"

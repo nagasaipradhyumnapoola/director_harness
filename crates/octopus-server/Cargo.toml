@@ -11,18 +11,18 @@ repository.workspace = true
 base64 = "0.22"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "matched-path", "query", "tokio", "ws"] }
 chrono = { version = "0.4.45", features = ["serde"] }
-octopus-browser = { version = "0.2.0", path = "../octopus-browser" }
-octopus-computer = { version = "0.2.0", path = "../octopus-computer" }
-octopus-agents = { version = "0.2.0", path = "../octopus-agents" }
-octopus-connect = { version = "0.2.0", path = "../octopus-connect" }
-octopus-contracts = { version = "0.2.0", path = "../octopus-contracts" }
-octopus-core = { version = "0.2.0", path = "../octopus-core" }
-octopus-orchestrator = { version = "0.2.0", path = "../octopus-orchestrator" }
-octopus-rsi = { version = "0.2.0", path = "../octopus-rsi" }
-octopus-providers = { version = "0.2.0", path = "../octopus-providers", default-features = false }
-octopus-terminal = { version = "0.2.0", path = "../octopus-terminal" }
-octopus-tools = { version = "0.2.0", path = "../octopus-tools" }
-octopus-vcs = { version = "0.2.0", path = "../octopus-vcs" }
+octopus-browser = { version = "0.3.0", path = "../octopus-browser" }
+octopus-computer = { version = "0.3.0", path = "../octopus-computer" }
+octopus-agents = { version = "0.3.0", path = "../octopus-agents" }
+octopus-connect = { version = "0.3.0", path = "../octopus-connect" }
+octopus-contracts = { version = "0.3.0", path = "../octopus-contracts" }
+octopus-core = { version = "0.3.0", path = "../octopus-core" }
+octopus-orchestrator = { version = "0.3.0", path = "../octopus-orchestrator" }
+octopus-rsi = { version = "0.3.0", path = "../octopus-rsi" }
+octopus-providers = { version = "0.3.0", path = "../octopus-providers", default-features = false }
+octopus-terminal = { version = "0.3.0", path = "../octopus-terminal" }
+octopus-tools = { version = "0.3.0", path = "../octopus-tools" }
+octopus-vcs = { version = "0.3.0", path = "../octopus-vcs" }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 getrandom = "0.4"
 serde = { version = "1.0.230", features = ["derive"] }

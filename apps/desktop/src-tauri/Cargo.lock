@@ -3174,7 +3174,7 @@ dependencies = [
 
 [[package]]
 name = "octopus-agents"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "octopus-contracts",
  "octopus-tools",
@@ -3187,7 +3187,7 @@ dependencies = [
 
 [[package]]
 name = "octopus-browser"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
@@ -3200,7 +3200,7 @@ dependencies = [
 
 [[package]]
 name = "octopus-computer"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3210,7 +3210,7 @@ dependencies = [
 
 [[package]]
 name = "octopus-connect"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -3232,7 +3232,7 @@ dependencies = [
 
 [[package]]
 name = "octopus-contracts"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "serde",
@@ -3244,7 +3244,7 @@ dependencies = [
 
 [[package]]
 name = "octopus-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "getrandom 0.4.4",
@@ -3269,7 +3269,7 @@ dependencies = [
 
 [[package]]
 name = "octopus-desktop"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "keepawake",
  "octopus-core",
@@ -3286,7 +3286,7 @@ dependencies = [
 
 [[package]]
 name = "octopus-orchestrator"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "getrandom 0.4.4",
@@ -3306,7 +3306,7 @@ dependencies = [
 
 [[package]]
 name = "octopus-providers"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "async-trait",
  "bytes",
@@ -3325,7 +3325,7 @@ dependencies = [
 
 [[package]]
 name = "octopus-rsi"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "futures-util",
@@ -3348,7 +3348,7 @@ dependencies = [
 
 [[package]]
 name = "octopus-server"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -3379,7 +3379,7 @@ dependencies = [
 
 [[package]]
 name = "octopus-terminal"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "getrandom 0.4.4",
@@ -3392,7 +3392,7 @@ dependencies = [
 
 [[package]]
 name = "octopus-tools"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "fancy-regex",
  "ignore",
@@ -3408,7 +3408,7 @@ dependencies = [
 
 [[package]]
 name = "octopus-vcs"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "blake3",
  "chrono",

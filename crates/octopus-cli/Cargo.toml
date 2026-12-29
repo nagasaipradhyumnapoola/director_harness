@@ -19,17 +19,17 @@ keychain = ["octopus-providers/keychain", "octopus-server/keychain"]
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive", "env"] }
 clap_complete = "4.6"
-octopus-agents = { version = "0.2.0", path = "../octopus-agents" }
-octopus-cloud = { version = "0.2.0", path = "../octopus-cloud" }
-octopus-connect = { version = "0.2.0", path = "../octopus-connect" }
-octopus-contracts = { version = "0.2.0", path = "../octopus-contracts" }
-octopus-core = { version = "0.2.0", path = "../octopus-core" }
-octopus-orchestrator = { version = "0.2.0", path = "../octopus-orchestrator" }
-octopus-rsi = { version = "0.2.0", path = "../octopus-rsi" }
-octopus-providers = { version = "0.2.0", path = "../octopus-providers", default-features = false }
-octopus-server = { version = "0.2.0", path = "../octopus-server", default-features = false }
-octopus-tools = { version = "0.2.0", path = "../octopus-tools" }
-octopus-vcs = { version = "0.2.0", path = "../octopus-vcs" }
+octopus-agents = { version = "0.3.0", path = "../octopus-agents" }
+octopus-cloud = { version = "0.3.0", path = "../octopus-cloud" }
+octopus-connect = { version = "0.3.0", path = "../octopus-connect" }
+octopus-contracts = { version = "0.3.0", path = "../octopus-contracts" }
+octopus-core = { version = "0.3.0", path = "../octopus-core" }
+octopus-orchestrator = { version = "0.3.0", path = "../octopus-orchestrator" }
+octopus-rsi = { version = "0.3.0", path = "../octopus-rsi" }
+octopus-providers = { version = "0.3.0", path = "../octopus-providers", default-features = false }
+octopus-server = { version = "0.3.0", path = "../octopus-server", default-features = false }
+octopus-tools = { version = "0.3.0", path = "../octopus-tools" }
+octopus-vcs = { version = "0.3.0", path = "../octopus-vcs" }
 base64 = "0.22"
 chrono = "0.4.45"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
@@ -83,7 +83,7 @@ name = "windows_host"
 harness = false
 
 [dev-dependencies]
-octopus-browser = { version = "0.2.0", path = "../octopus-browser" }
+octopus-browser = { version = "0.3.0", path = "../octopus-browser" }
 axum = { version = "0.8", default-features = false, features = ["form", "http1", "json", "query", "tokio"] }
 reqwest = { version = "0.13.5", features = ["json"] }
 tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "handshake"] }

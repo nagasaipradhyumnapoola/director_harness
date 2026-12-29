@@ -7,8 +7,8 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-octopus-contracts = { version = "0.2.0", path = "../octopus-contracts" }
-octopus-tools = { version = "0.2.0", path = "../octopus-tools" }
+octopus-contracts = { version = "0.3.0", path = "../octopus-contracts" }
+octopus-tools = { version = "0.3.0", path = "../octopus-tools" }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 thiserror = "2.0.21"

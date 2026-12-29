@@ -13,10 +13,10 @@ axum = { version = "0.8", default-features = false, features = ["http1", "json",
 base64 = "0.22"
 blake3 = "1.8"
 chrono = { version = "0.4.45", features = ["serde"] }
-octopus-contracts = { version = "0.2.0", path = "../octopus-contracts" }
-octopus-core = { version = "0.2.0", path = "../octopus-core" }
-octopus-tools = { version = "0.2.0", path = "../octopus-tools" }
-octopus-vcs = { version = "0.2.0", path = "../octopus-vcs" }
+octopus-contracts = { version = "0.3.0", path = "../octopus-contracts" }
+octopus-core = { version = "0.3.0", path = "../octopus-core" }
+octopus-tools = { version = "0.3.0", path = "../octopus-tools" }
+octopus-vcs = { version = "0.3.0", path = "../octopus-vcs" }
 getrandom = "0.4"
 hmac = "0.12.1"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }
