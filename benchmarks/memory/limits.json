@@ -1,0 +1,17 @@
+{
+  "darwin": {
+    "idle": 7,
+    "agents-1": 13,
+    "agents-10": 21,
+    "orchestrator-1": 13,
+    "orchestrator-10": 17,
+    "terminals-1": 10,
+    "terminals-10": 35,
+    "chats-1": 8,
+    "chats-10": 14,
+    "long-10": 7,
+    "long-40": 8,
+    "long-400": 20,
+    "chats-10.asleep": 15
+  }
+}

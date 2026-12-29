@@ -17,13 +17,18 @@ mod openai;
 pub mod presets;
 pub mod types;
 
-use std::time::Duration;
+use std::{
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
 
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 
 pub use async_trait::async_trait;
 pub use presets::{PRESETS, Preset, Protocol};
-pub use types::{Block, Message, ModelRequest, ModelResponse, ProviderToolCall, Role, StopReason};
+pub use types::{
+    Block, CUT, Message, ModelRequest, ModelResponse, ProviderToolCall, Role, StopReason,
+};
 
 #[derive(Debug, thiserror::Error, serde::Serialize, serde::Deserialize)]
 pub enum ProviderError {
@@ -68,6 +73,8 @@ pub struct HttpProvider {
     base_url: String,
     api_key: Option<String>,
     client: reqwest::Client,
+    /// The API refused thinking that was sent back: none is sent any more.
+    unthinking: AtomicBool,
 }
 
 impl std::fmt::Debug for HttpProvider {
@@ -113,6 +120,7 @@ impl HttpProvider {
             base_url: r.base_url,
             api_key: r.key.map(|(k, _)| k),
             client,
+            unthinking: AtomicBool::new(false),
         })
     }
 
@@ -138,19 +146,35 @@ impl ModelProvider for HttpProvider {
         let key = self.api_key.as_deref().unwrap_or_default();
         match self.preset.protocol {
             Protocol::Anthropic => {
-                let body = anthropic::build_body(&self.model, req);
+                let build =
+                    |thinking| anthropic::build_body(&self.base_url, &self.model, req, thinking);
+                let mut sent = build(!self.unthinking.load(Ordering::Relaxed));
                 let h = self.headers(&[
                     ("x-api-key", key),
                     ("anthropic-version", anthropic::API_VERSION),
                 ])?;
-                let v = http::post_json(
-                    &self.client,
-                    &format!("{}/v1/messages", self.base_url),
-                    h,
-                    &body,
-                )
-                .await?;
-                anthropic::parse_response(&v)
+                let url = format!("{}/v1/messages", self.base_url);
+                let body = std::mem::take(&mut sent.body);
+                let mut v = http::post_json(&self.client, &url, h.clone(), body).await;
+                let mut note = None;
+                // Better to go on without the thinking than not at all. A
+                // refused request costs nothing.
+                if let Err(e) = &v
+                    && sent.thinking
+                    && anthropic::thinking_refused(e)
+                {
+                    note = Some(format!(
+                        "{} refused its own earlier thinking, so it goes on without it: {e}",
+                        self.model_ref
+                    ));
+                    self.unthinking.store(true, Ordering::Relaxed);
+                    sent = build(false);
+                    let body = std::mem::take(&mut sent.body);
+                    v = http::post_json(&self.client, &url, h, body).await;
+                }
+                let mut r = anthropic::parse_response(&v?, &sent.seal)?;
+                r.note = note;
+                Ok(r)
             }
             Protocol::OpenAiChat => {
                 let body = openai::build_body(&self.model, req, self.preset.max_tokens_field);
@@ -164,7 +188,7 @@ impl ModelProvider for HttpProvider {
                     &self.client,
                     &format!("{}/chat/completions", self.base_url),
                     h,
-                    &body,
+                    body,
                 )
                 .await?;
                 openai::parse_response(&v)
@@ -177,7 +201,7 @@ impl ModelProvider for HttpProvider {
                     "{}/v1beta/models/{}:generateContent",
                     self.base_url, self.model
                 );
-                let v = http::post_json(&self.client, &url, h, &body).await?;
+                let v = http::post_json(&self.client, &url, h, body).await?;
                 gemini::parse_response(&v)
             }
         }

@@ -1,5 +1,14 @@
 //! `octopus` command-line client.
 
+/// A line of a run's result: on stdout, or in the run's log.
+macro_rules! say {
+    ($($t:tt)*) => { octopus_core::say::out(format_args!($($t)*)) };
+}
+/// A line about how a run goes: on stderr, or in the run's log.
+macro_rules! tell {
+    ($($t:tt)*) => { octopus_core::say::err(format_args!($($t)*)) };
+}
+
 mod advisor_cmd;
 mod agents_cmd;
 mod askpass;
@@ -31,6 +40,7 @@ mod providers_cmd;
 mod rented;
 mod review_cmd;
 mod rsi_cmd;
+mod runs_cmd;
 mod said_cmd;
 mod secrets_cmd;
 mod service_cmd;
@@ -64,7 +74,7 @@ use octopus_providers::{HttpProvider, PRESETS};
 use octopus_tools::{SecretEnv, ToolLimits, Toolbox, Workspace};
 use serde_json::json;
 use tokio::sync::mpsc;
-use tokio_util::sync::CancellationToken;
+use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
 
 #[derive(Parser)]
 #[command(name = "octopus", version, about = "Octopus: verified AI coding runs")]
@@ -146,6 +156,10 @@ enum Command {
     /// starts this and talks to it.
     #[command(hide = true)]
     Worker,
+    /// Does the runs of the Octopus server that starts this, side by side
+    /// in one process, and is told of them on stdin.
+    #[command(hide = true)]
+    Runs,
     /// Storage you own: connect it, Push to Cloud and Catch Up by hand,
     /// invite and pair devices, and queue work for remote compute.
     Cloud(cloud_cmd::CloudArgs),
@@ -527,18 +541,31 @@ struct RunArgs {
     json: bool,
 }
 
+const STACK: usize = 16 * 1024 * 1024;
+
 /// The work of every command is one future, and its size grows with each
 /// command. Windows gives the main thread 1 MB of stack, which a debug build
 /// outgrew: it is kept on the heap, on a thread with room to spare.
 fn main() -> ExitCode {
+    // Those that stay. What only answers is over before it matters.
+    if std::env::args_os().nth(1).is_some_and(|a| {
+        ["serve", "run", "orchestrate", "rsi"]
+            .iter()
+            .any(|c| a == *c)
+    }) {
+        octopus_tools::go_sparing();
+    }
     octopus_contracts::before::move_home();
     old_settings();
     let work = std::thread::Builder::new()
         .name("octopus".to_owned())
-        .stack_size(16 * 1024 * 1024)
+        .stack_size(STACK)
         .spawn(|| {
             match tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
+                // Runs that share a process work on these threads, and need
+                // the room of the one above. Only what is used takes memory.
+                .thread_stack_size(STACK)
                 .build()
             {
                 Ok(rt) => rt.block_on(Box::pin(run_command())),
@@ -589,7 +616,7 @@ async fn run_command() -> ExitCode {
     }
     let result = match cli.command {
         Command::Report { out } => report(out.as_deref()).map(|()| ExitCode::SUCCESS),
-        Command::Run(args) => run(*args).await,
+        Command::Run(args) => run(*args).await.map(ExitCode::from),
         Command::Agents { json, action: None } => agents(json).map(|()| ExitCode::SUCCESS),
         Command::Agents {
             json,
@@ -621,6 +648,7 @@ async fn run_command() -> ExitCode {
         Command::Profiles(args) => profiles_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
         Command::Eval(args) => eval_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
         Command::Versions(args) => versions_cmd::run(args).await,
+        Command::Runs => runs_cmd::serve().await.map(|()| ExitCode::SUCCESS),
         Command::Worker => worker_cmd::run().await.map(|()| ExitCode::SUCCESS),
         Command::Orchestrate(args) => orchestrate_cmd::run(args).await,
         Command::Cloud(args) => cloud_cmd::run(args).await.map(|()| ExitCode::SUCCESS),
@@ -693,14 +721,18 @@ async fn run_command() -> ExitCode {
         Command::Doctor { json } => doctor(json).await.map(|()| ExitCode::SUCCESS),
     };
     result.unwrap_or_else(|e| {
-        // Errors quote what other machines, agents and files said; none of
-        // it may steer the terminal.
-        eprintln!(
-            "error: {}",
-            octopus_core::skill_assist::printable(&format!("{e:#}"), true)
-        );
+        eprintln!("{}", why(&e));
         ExitCode::from(2)
     })
+}
+
+/// Errors quote what other machines, agents and files said; none of it may
+/// steer the terminal.
+fn why(e: &anyhow::Error) -> String {
+    format!(
+        "error: {}",
+        octopus_core::skill_assist::printable(&format!("{e:#}"), true)
+    )
 }
 
 /// Where a repository's private state lives: `--state-dir` if given, else
@@ -987,7 +1019,8 @@ fn resolve_review_agent(
     })
 }
 
-async fn run(mut args: RunArgs) -> Result<ExitCode> {
+/// Does one task. What comes back is the exit code.
+async fn run(mut args: RunArgs) -> Result<u8> {
     // A run that only looks changes nothing. What a reviewer would read is
     // what somebody else had not committed.
     if args.read_only && args.review.is_none() {
@@ -1055,15 +1088,15 @@ async fn run(mut args: RunArgs) -> Result<ExitCode> {
         }
     }
     if !policies.is_empty() {
-        eprintln!("policies: {}", policies.files.join(", "));
+        tell!("policies: {}", policies.files.join(", "));
     }
     let home = octopus_core::home::octopus_home();
     let trusted = policies.is_trusted(home.as_deref());
     for w in policies.apply(&mut goal, toolbox.workspace(), trusted) {
-        eprintln!("warning: {w}");
+        tell!("warning: {w}");
     }
     if !policies.deny_commands.is_empty() && args.agent.is_some() {
-        eprintln!(
+        tell!(
             "warning: deny_commands is enforced only for Octopus's own tools; an external agent runs commands itself, so configure the same rule in that agent's permissions"
         );
     }
@@ -1189,21 +1222,22 @@ async fn run(mut args: RunArgs) -> Result<ExitCode> {
     };
     if !secrets.is_empty() {
         let names: Vec<&str> = secrets.names().collect();
-        eprintln!("secrets for the checks: {}", names.join(", "));
+        tell!("secrets for the checks: {}", names.join(", "));
     }
 
     let (tx, rx) = mpsc::unbounded_channel();
-    let printer = tokio::spawn(print_events(rx, args.json));
+    let printer = tokio::spawn(octopus_core::say::along(print_events(rx, args.json)));
     let mut kernel = Kernel::start(journal, goal, &backend_ref, limits, Some(tx)).await?;
 
     let cancel = CancellationToken::new();
     let on_signal = cancel.clone();
-    tokio::spawn(async move {
+    // It listens as long as the run goes: the program may go on after it.
+    let _listening = AbortOnDropHandle::new(tokio::spawn(octopus_core::say::along(async move {
         if tokio::signal::ctrl_c().await.is_ok() {
-            eprintln!("\ncancelling...");
+            tell!("\ncancelling...");
             on_signal.cancel();
         }
-    });
+    })));
 
     let backend = match (&provider, agent) {
         (Some(p), _) => Backend::Native(p),
@@ -1282,7 +1316,7 @@ async fn run(mut args: RunArgs) -> Result<ExitCode> {
             c.kind == octopus_contracts::CriterionKind::Regression && c.check_command.is_some()
         })
     {
-        eprintln!(
+        tell!(
             "warning: high-assurance run with no regression check; pass --regression <command>              for what must keep working (for example the existing test suite)"
         );
     }
@@ -1331,7 +1365,7 @@ async fn run(mut args: RunArgs) -> Result<ExitCode> {
             .map(|p| Reviewer::Model(p as &dyn octopus_providers::ModelProvider))
     };
     if reviewer.is_none() && judging && !args.json {
-        eprintln!(
+        tell!(
             "note: no reviewer or evaluator; pass --review-agent codex (or claude) or \
              --review-model{}",
             if args.requirements.is_empty() {
@@ -1357,7 +1391,7 @@ async fn run(mut args: RunArgs) -> Result<ExitCode> {
             {
                 Ok(t) => Some(t),
                 Err(e) => {
-                    eprintln!("warning: could not describe the project: {e}");
+                    tell!("warning: could not describe the project: {e}");
                     None
                 }
             };
@@ -1378,14 +1412,14 @@ async fn run(mut args: RunArgs) -> Result<ExitCode> {
             &paths,
         );
         for p in &library.problems {
-            eprintln!("warning: skill not loaded: {p}");
+            tell!("warning: skill not loaded: {p}");
         }
         let routed = library.route(&kernel.goal().user_objective, twin.as_ref(), &names, 3);
         for k in &routed.selected {
-            println!("skill: {} ({})", k.name, k.reason);
+            say!("skill: {} ({})", k.name, k.reason);
         }
         for n in &routed.notes {
-            println!("note: {n}");
+            say!("note: {n}");
         }
         TaskContext {
             memory: Some(memory.clone()),
@@ -1409,7 +1443,7 @@ async fn run(mut args: RunArgs) -> Result<ExitCode> {
     if let Err(e) =
         octopus_core::twin::refresh(toolbox.workspace(), &state, Some(kernel.journal())).await
     {
-        eprintln!("warning: could not update the project description: {e}");
+        tell!("warning: could not update the project description: {e}");
     }
     let version = kernel.snapshot().digest.map(str::to_owned);
     memory
@@ -1429,7 +1463,7 @@ async fn run(mut args: RunArgs) -> Result<ExitCode> {
     )
     .await;
     if let Some(v) = &left {
-        eprintln!("version {}", v.short());
+        tell!("version {}", v.short());
     }
     drop(kernel); // closes the event channel
     let _ = printer.await;
@@ -1442,14 +1476,14 @@ async fn run(mut args: RunArgs) -> Result<ExitCode> {
         } else if done {
             verified_sync::after(&repo, &state, v, false, cancel.cancelled()).await;
         } else if verified {
-            eprintln!("note: files changed after they verified, so this version is not synced");
+            tell!("note: files changed after they verified, so this version is not synced");
         }
     }
 
     Ok(match result.state {
-        TaskState::Verified => ExitCode::SUCCESS,
-        TaskState::Cancelled => ExitCode::from(130),
-        _ => ExitCode::from(1),
+        TaskState::Verified => 0,
+        TaskState::Cancelled => 130,
+        _ => 1,
     })
 }
 
@@ -1457,12 +1491,12 @@ async fn print_events(mut rx: mpsc::UnboundedReceiver<Event>, json: bool) {
     while let Some(e) = rx.recv().await {
         if json {
             if let Ok(line) = serde_json::to_string(&json!({"type": "event", "event": e})) {
-                println!("{line}");
+                say!("{line}");
             }
             continue;
         }
         match &e.kind {
-            EventKind::StateChanged { to, reason, .. } => eprintln!("[{to}] {reason}"),
+            EventKind::StateChanged { to, reason, .. } => tell!("[{to}] {reason}"),
             EventKind::ProfileSelected {
                 profile,
                 version,
@@ -1476,22 +1510,22 @@ async fn print_events(mut rx: mpsc::UnboundedReceiver<Event>, json: bool) {
                 } else {
                     format!(" ({model_tier} model)")
                 };
-                eprintln!(
+                tell!(
                     "profile {profile} v{version}{tier}: {}",
                     elements.join(", ")
                 );
                 for r in reasons {
-                    eprintln!("  because {r}");
+                    tell!("  because {r}");
                 }
             }
             EventKind::ProfileEscalated {
                 from, to, evidence, ..
-            } => eprintln!("profile {from} -> {to}: {evidence}"),
+            } => tell!("profile {from} -> {to}: {evidence}"),
             EventKind::ToolRequested { call } => {
-                eprintln!("  > {} {}", call.name, short(&call.args.to_string(), 120))
+                tell!("  > {} {}", call.name, short(&call.args.to_string(), 120))
             }
             EventKind::ToolCompleted { observation, .. } => {
-                eprintln!(
+                tell!(
                     "    {:?} ({} bytes{})",
                     observation.status,
                     observation.bytes_total,
@@ -1503,24 +1537,24 @@ async fn print_events(mut rx: mpsc::UnboundedReceiver<Event>, json: bool) {
                 );
             }
             EventKind::ModelResponse { text, .. } if !text.trim().is_empty() => {
-                eprintln!("  model: {}", short(text.trim(), 200))
+                tell!("  model: {}", short(text.trim(), 200))
             }
-            EventKind::AgentOutput { agent, line } => eprintln!("  {agent}: {}", short(line, 160)),
+            EventKind::AgentOutput { agent, line } => tell!("  {agent}: {}", short(line, 160)),
             EventKind::EvidenceRecorded { evidence } => {
-                eprintln!("  check `{}`: {:?}", evidence.procedure, evidence.status);
+                tell!("  check `{}`: {:?}", evidence.procedure, evidence.status);
             }
             EventKind::ProtectedChanged { paths } if paths.is_empty() => {
-                eprintln!("  protected files restored");
+                tell!("  protected files restored");
             }
             EventKind::ProtectedChanged { paths } => {
-                eprintln!(
+                tell!(
                     "  protected files changed: {}",
                     short(&paths.join(", "), 200)
                 );
             }
             EventKind::ReviewCompleted { report } => match &report.error {
-                Some(err) => eprintln!("  review ({}): could not finish: {err}", report.reviewer),
-                None => eprintln!(
+                Some(err) => tell!("  review ({}): could not finish: {err}", report.reviewer),
+                None => tell!(
                     "  review ({}): {} finding(s), {} blocking",
                     report.reviewer,
                     report.findings.len(),
@@ -1543,52 +1577,56 @@ fn short(s: &str, max: usize) -> String {
 
 fn print_result(r: &RunResult, json: bool) -> Result<()> {
     if json {
-        println!(
+        say!(
             "{}",
             serde_json::to_string(&json!({"type": "result", "result": r}))?
         );
         return Ok(());
     }
-    eprintln!();
-    eprintln!("state:    {}", r.state);
-    eprintln!(
+    tell!("");
+    tell!("state:    {}", r.state);
+    tell!(
         "checks:   {} of {} mandatory passed ({} stale, {} failed, {} unproven)",
-        r.gate.passed, r.gate.mandatory, r.gate.stale, r.gate.failed, r.gate.unproven
+        r.gate.passed,
+        r.gate.mandatory,
+        r.gate.stale,
+        r.gate.failed,
+        r.gate.unproven
     );
     let g = &r.gate;
     if g.proving > 0 {
-        eprintln!(
+        tell!(
             "proof:    {} passing check(s) failed before the change",
             g.proving
         );
     }
     if g.regressions > 0 {
-        eprintln!(
+        tell!(
             "regressed: {} check(s) passed before the change and fail now",
             g.regressions
         );
     }
     if g.tampered > 0 {
-        eprintln!(
+        tell!(
             "protected: {} protected file(s) changed; the checks cannot be trusted until they are restored",
             g.tampered
         );
     }
     if g.non_discriminating > 0 {
-        eprintln!(
+        tell!(
             "note:     {} check(s) already passed before any change: they guard against \
              breakage but cannot prove the task",
             g.non_discriminating
         );
     }
     if g.passed > 0 && g.proving == 0 && g.passed + g.waived == g.mandatory {
-        eprintln!(
+        tell!(
             "note:     nothing executed proves the change; add a --check that fails \
              without it (an evaluator's verdict alone never verifies)"
         );
     }
-    eprintln!("attempts: {}", r.attempts);
-    eprintln!(
+    tell!("attempts: {}", r.attempts);
+    tell!(
         "usage:    {} calls, {} in / {} out tokens ({} cached), {:.1}s",
         r.usage.model_calls,
         r.usage.tokens_in,
@@ -1596,15 +1634,15 @@ fn print_result(r: &RunResult, json: bool) -> Result<()> {
         r.usage.tokens_cached,
         r.usage.wall_ms as f64 / 1000.0
     );
-    eprintln!("task:     {}", r.task_id);
+    tell!("task:     {}", r.task_id);
     if !r.summary.is_empty() {
-        eprintln!("summary:  {}", r.summary.trim());
+        tell!("summary:  {}", r.summary.trim());
     }
     if r.gate.mandatory == 0 {
-        eprintln!("note:     no --check or --require was given, so nothing was verified");
+        tell!("note:     no --check or --require was given, so nothing was verified");
     }
     if let Some(b) = &r.blocker {
-        eprintln!("stopped:  {b}");
+        tell!("stopped:  {b}");
     }
     if let Some(review) = &r.review {
         print_review(review);

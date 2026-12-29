@@ -44,10 +44,13 @@ sha2 = "0.10.9"
 tempfile = "3.27.0"
 tokio = { version = "1.54.1", features = ["io-std", "rt-multi-thread", "macros", "net", "signal", "process", "sync", "time"] }
 tokio-tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
-tokio-util = "0.7.20"
+tokio-util = { version = "0.7.20", features = ["rt"] }
 toml = "1.2.3"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1", default-features = false, features = ["process", "std"] }
 
 [lints]
 workspace = true

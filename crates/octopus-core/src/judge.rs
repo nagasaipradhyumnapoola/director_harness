@@ -151,7 +151,11 @@ async fn ask_model(
         usage.add(&u);
         conversation.push(resp.to_message());
 
-        if let Some(tc) = resp.tool_calls.iter().find(|t| t.name == submit) {
+        if let Some(tc) = resp
+            .tool_calls
+            .iter()
+            .find(|t| t.name == submit && !resp.cut(t))
+        {
             return Ok(tc.args.clone());
         }
         if resp.tool_calls.is_empty() {
@@ -167,7 +171,9 @@ async fn ask_model(
 
         let mut results = Vec::with_capacity(resp.tool_calls.len());
         for tc in &resp.tool_calls {
-            let (content, is_error) = if READ_ONLY_TOOLS.contains(&tc.name.as_str()) {
+            let (content, is_error) = if resp.cut(tc) {
+                (octopus_providers::CUT.into(), true)
+            } else if READ_ONLY_TOOLS.contains(&tc.name.as_str()) {
                 let call = ToolCall {
                     id: InvocationId::new(),
                     provider_call_id: tc.id.clone(),

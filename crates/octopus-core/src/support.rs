@@ -51,13 +51,15 @@ pub fn log_panics(home: &Path) {
     }));
 }
 
+/// Keys are ASCII, and `(?-u)` says so: with the letters of every language
+/// in each `\w`, repeated as often as here, this one pattern took 14 MB.
 static KEYS: LazyLock<Option<Regex>> = LazyLock::new(|| {
     Regex::new(
-        r"(?ix)
+        r"(?ix-u)
         \b(sk|pk|rk)[-_][a-z0-9_-]{12,} | \bgh[a-z]_[a-z0-9]{20,} | \bgithub_pat_\w{20,}
         | \bglpat-[\w-]{16,} | \bxox[a-z]-[\w-]{10,} | \bxapp-[\w-]{10,} | \bAKIA[0-9A-Z]{12,}
         | \bAIza[\w-]{20,} | \blin_api_\w{16,} | \beyJ[\w-]{16,}(\.[\w-]+)* | \b\d{8,10}:[\w-]{30,}
-        | \b[a-f0-9]{40,}\b | \b(bearer|basic)\s+[\w.~+/=-]{8,}",
+        | \b[a-f0-9]{40,}\b | \b(bearer|basic)(?u:\s)+[\w.~+/=-]{8,}",
     )
     .ok()
 });
@@ -141,6 +143,10 @@ pub fn scrub(home: &Path, text: &str) -> String {
         (&KEYS, "[hidden]"),
         (&MAIL, "[email]"),
     ] {
+        // An address may be in any language, which takes 1 MB to know.
+        if std::ptr::eq(r, &MAIL) && !out.contains('@') {
+            continue;
+        }
         match r.as_ref() {
             Some(r) => out = r.replace_all(&out, with).into_owned(),
             // Without the pattern nothing can be called safe.
@@ -252,6 +258,13 @@ mod tests {
                 "Authorization: Bearer abc.def.ghi",
                 "Authorization: [hidden]",
             ),
+            // Any space a page may have put there, and any case.
+            ("sent BEARER\u{a0}abcdefgh12 on", "sent [hidden] on"),
+            (
+                "schlüssel sk-abcdefghijklmn für é",
+                "schlüssel [hidden] für é",
+            ),
+            ("asked zoë@müller.example twice", "asked [email] twice"),
         ] {
             assert_eq!(s(text), want);
         }

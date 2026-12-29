@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::worktrees;
+use crate::{turn::Held, worktrees};
 
 /// Holds the machines of a project's workspaces, in the project's state.
 pub const FILE: &str = "workspace-machines.json";
@@ -265,12 +265,12 @@ fn lock(path: &Path) -> Result<std::fs::File, String> {
 
 /// The right to do something with a workspace's machine, until it is
 /// dropped. Fails while somebody else does.
-pub fn hold(state: &Path, workspace: &str) -> Result<std::fs::File, String> {
+pub fn hold(state: &Path, workspace: &str) -> Result<Held, String> {
     worktrees::check_name(workspace)?;
     let f = lock(&locks(state)?.join(format!("{workspace}.lock")))?;
     f.try_lock()
         .map_err(|_| format!("something is being done with the machine of {workspace}"))?;
-    Ok(f)
+    Ok(Held::of(f))
 }
 
 /// The file with the one host key that is accepted from a workspace's

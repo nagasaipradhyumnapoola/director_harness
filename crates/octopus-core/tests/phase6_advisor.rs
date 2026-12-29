@@ -26,6 +26,8 @@ fn calls(list: &[(&str, serde_json::Value)]) -> ModelResponse {
             .collect(),
         stop: StopReason::ToolUse,
         usage: Usage::default(),
+        content: Vec::new(),
+        note: None,
     }
 }
 
@@ -35,6 +37,8 @@ fn text(t: &str) -> ModelResponse {
         tool_calls: Vec::new(),
         stop: StopReason::EndTurn,
         usage: Usage::default(),
+        content: Vec::new(),
+        note: None,
     }
 }
 

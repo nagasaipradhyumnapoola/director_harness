@@ -859,7 +859,9 @@ pub async fn assist(
         }
         let mut results = Vec::new();
         for tc in &resp.tool_calls {
-            let (content, is_error) = if tc.name.starts_with("propose_") {
+            let (content, is_error) = if resp.cut(tc) {
+                (octopus_providers::CUT.into(), true)
+            } else if tc.name.starts_with("propose_") {
                 match change_from(&tc.name, &tc.args) {
                     Err(e) => (e, true),
                     Ok(change) => {
@@ -918,6 +920,8 @@ mod tests {
             }],
             stop: StopReason::ToolUse,
             usage: Usage::default(),
+            content: Vec::new(),
+            note: None,
         }
     }
 
@@ -927,6 +931,8 @@ mod tests {
             tool_calls: vec![],
             stop: StopReason::EndTurn,
             usage: Usage::default(),
+            content: Vec::new(),
+            note: None,
         }
     }
 

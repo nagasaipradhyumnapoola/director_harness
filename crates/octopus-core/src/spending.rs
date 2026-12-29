@@ -131,6 +131,8 @@ pub struct Call {
     pub tokens_in: u64,
     pub tokens_out: u64,
     pub tokens_cached: u64,
+    #[serde(default)]
+    pub tokens_written: u64,
     /// In USD at the price of that moment; `None` when there was none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost_usd: Option<f64>,
@@ -147,6 +149,7 @@ impl Call {
                     tokens_in: self.tokens_in,
                     tokens_out: self.tokens_out,
                     tokens_cached: self.tokens_cached,
+                    tokens_written: self.tokens_written,
                     ..Usage::default()
                 };
                 cost(prices.get(&self.model), &usage)
@@ -227,6 +230,9 @@ impl<P: ModelProvider> ModelProvider for Metered<P> {
 
     async fn complete(&self, req: &ModelRequest) -> Result<ModelResponse, ProviderError> {
         let mut r = self.inner.complete(req).await?;
+        if let Some(n) = r.note.take() {
+            crate::say::err(format_args!("warning: {n}"));
+        }
         let used = Usage {
             model_calls: 1,
             ..r.usage
@@ -244,12 +250,15 @@ impl<P: ModelProvider> ModelProvider for Metered<P> {
             tokens_in: used.tokens_in,
             tokens_out: used.tokens_out,
             tokens_cached: used.tokens_cached,
+            tokens_written: used.tokens_written,
             cost_usd,
         };
         if let Err(e) = record(&self.state, &call)
             && !self.warned.swap(true, Ordering::Relaxed)
         {
-            eprintln!("warning: model calls are missing from `octopus costs`: {e}");
+            crate::say::err(format_args!(
+                "warning: model calls are missing from `octopus costs`: {e}"
+            ));
         }
         Ok(r)
     }
@@ -285,6 +294,8 @@ mod tests {
                 tool_calls: vec![],
                 stop: octopus_providers::StopReason::EndTurn,
                 usage: self.0,
+                content: Vec::new(),
+                note: None,
             })
         }
     }

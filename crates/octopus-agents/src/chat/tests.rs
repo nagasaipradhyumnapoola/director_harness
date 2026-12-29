@@ -396,6 +396,29 @@ async fn it_goes_on_as_another_account_at_a_limit() {
     }
 }
 
+/// Whoever watches a chat has to see that it is at a limit again, also when
+/// the next account ends within the same second.
+#[tokio::test]
+async fn one_limit_right_after_another_is_a_new_one() {
+    let d = tempfile::tempdir().expect("dir");
+    let c = Chat::open(
+        Talk::new(about(d.path(), Mode::Ask)),
+        Box::new(|a| launcher("spent")(a)),
+        turns(),
+        false,
+    );
+    c.say(msg("fix it"), false).expect("say");
+    let first = idle(&c).await.head.limited.expect("limited");
+    let other = ("CODEX_HOME".to_owned(), d.path().join("other"));
+    c.go_as(Some(other), "work").await.expect("go on");
+    let t = until(&c, "a limit again", |t| {
+        t.head.status == Status::Idle && t.head.limited.is_some()
+    })
+    .await;
+    assert_ne!(t.head.limited.expect("limited").n, first.n);
+    c.close().await;
+}
+
 /// Whoever follows a chat forgets what the user went back over, although
 /// what is said next has higher numbers.
 #[tokio::test]

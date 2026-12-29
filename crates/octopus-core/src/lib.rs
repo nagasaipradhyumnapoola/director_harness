@@ -34,6 +34,7 @@ pub mod recipe;
 pub mod requirements;
 pub mod review;
 pub mod runner;
+pub mod say;
 pub mod schedule;
 pub mod secrets;
 pub mod skill_assist;

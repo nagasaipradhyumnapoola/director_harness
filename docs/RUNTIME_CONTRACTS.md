@@ -36,7 +36,7 @@ Status: `not_evaluated · passed · failed · inconclusive · blocked · needs_h
 
 **Event** — `id, run_id, seq (monotonic per run), kind, payload, idempotency_key, at`
 
-**Budget** — `tokens_in, tokens_out, tokens_cached, model_calls, cost_estimate_usd (labelled exact|estimate), wall_time_ms` with `limit` and `reserved_for_verification`.
+**Budget** — `tokens_in, tokens_out, tokens_cached, tokens_written` (read from and written to the provider's cache; both are part of `tokens_in`)`, model_calls, cost_estimate_usd (labelled exact|estimate), wall_time_ms` with `limit` and `reserved_for_verification`.
 
 ## Task state machine (spec §15)
 

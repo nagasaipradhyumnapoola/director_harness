@@ -115,6 +115,11 @@ fn claude(args: &[String]) {
     says(r#"{"say": "", "calls": []}"#);
 }
 
+/// Beside the stand-ins: the test saw them at work, and they may end.
+fn seen_at_work(bin: Option<&Path>) -> std::path::PathBuf {
+    bin.expect("folder").join("seen-at-work")
+}
+
 fn works(told: &str) {
     let line = json!({"type": "assistant", "message": {"content": [
         {"type": "text", "text": "I look at the project first."}]}});
@@ -125,6 +130,15 @@ fn works(told: &str) {
         .ok()
         .and_then(|m| m.parse().ok());
     std::thread::sleep(Duration::from_millis(ms.unwrap_or(1_500)));
+    if !told.contains("RAISE the number") {
+        // However slow the computer is, both are at work until that is seen.
+        for _ in 0..600 {
+            if seen_at_work(std::env::current_exe().expect("exe").parent()).exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
     if told.contains("RAISE the number") {
         let was = std::fs::read_to_string("score.txt").expect("score");
         let was: u32 = was
@@ -224,6 +238,7 @@ async fn a_goal_from_its_first_word_to_the_project() {
             })
     })
     .await;
+    std::fs::write(seen_at_work(Some(&tmp.path().join("bin"))), "").expect("write");
     assert_eq!(b["goal"], "Give the shop prices");
     assert!(said(&b, "Two of us are at it"));
 

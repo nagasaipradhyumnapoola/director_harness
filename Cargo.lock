@@ -1931,6 +1931,7 @@ dependencies = [
  "octopus-vcs",
  "reqwest",
  "rpassword",
+ "rustix",
  "semver",
  "serde",
  "serde_json",
@@ -2068,12 +2069,14 @@ name = "octopus-providers"
 version = "0.2.0"
 dependencies = [
  "async-trait",
+ "bytes",
  "futures-util",
  "keyring",
  "octopus-contracts",
  "reqwest",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "sysinfo",
  "thiserror 2.0.21",
  "tokio",

@@ -59,6 +59,8 @@ fn call(id: &str, name: &str, args: serde_json::Value) -> ModelResponse {
             tokens_out: 10,
             ..Usage::default()
         },
+        content: Vec::new(),
+        note: None,
     }
 }
 
@@ -75,7 +77,7 @@ fn shown(req: &ModelRequest) -> Vec<String> {
         .filter_map(|b| match b {
             Block::Text { text } => Some(text.clone()),
             Block::ToolResult { content, .. } => Some(content.clone()),
-            Block::ToolUse { .. } => None,
+            Block::ToolUse { .. } | Block::Thinking { .. } => None,
         })
         .collect()
 }

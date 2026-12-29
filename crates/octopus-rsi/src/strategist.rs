@@ -251,10 +251,11 @@ impl ModelStrategist {
             }
             let mut results = Vec::new();
             for tc in &resp.tool_calls {
-                if tc.name == finish.name {
+                if tc.name == finish.name && !resp.cut(tc) {
                     return Ok((tc.args.clone(), usage));
                 }
                 let (content, is_error) = match tc.name.as_str() {
+                    _ if resp.cut(tc) => (octopus_providers::CUT.into(), true),
                     "read_file" | "list_dir" | "search" => {
                         let call = ToolCall {
                             id: InvocationId::new(),

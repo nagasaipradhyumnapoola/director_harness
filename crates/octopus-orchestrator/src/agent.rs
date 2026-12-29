@@ -96,14 +96,7 @@ pub struct Turn {
 const ROOM: usize = 320_000;
 
 fn size(m: &Message) -> usize {
-    m.content
-        .iter()
-        .map(|b| match b {
-            Block::Text { text } => text.len(),
-            Block::ToolUse { input, .. } => input.to_string().len(),
-            Block::ToolResult { content, .. } => content.len(),
-        })
-        .sum()
+    m.content.iter().map(Block::size).sum()
 }
 
 /// Cuts the conversation when it is larger than `room`: first what tools
@@ -116,6 +109,17 @@ fn fit(conversation: &mut Vec<Message>, room: usize) {
     }
     let aim = room / 2;
     let old = conversation.len().saturating_sub(8);
+    // Thinking is good only behind what it followed, and nearly all of it is
+    // behind what is changed here.
+    for m in conversation.iter_mut() {
+        m.content.retain(|b| {
+            let thinking = matches!(b, Block::Thinking { .. });
+            if thinking {
+                total -= b.size();
+            }
+            !thinking
+        });
+    }
     for m in &mut conversation[..old] {
         for b in &mut m.content {
             if let Block::ToolResult { content, .. } = b
@@ -780,7 +784,10 @@ pub async fn invoke(
         };
         let text = resp.text.trim();
         if !text.is_empty()
-            && resp.tool_calls.iter().any(|c| does(&c.name))
+            && resp
+                .tool_calls
+                .iter()
+                .any(|c| does(&c.name) && !resp.cut(c))
             && !resp.tool_calls.iter().any(|c| c.name == "finish")
         {
             // The work itself matters more than the word about it.
@@ -791,11 +798,14 @@ pub async fn invoke(
         }
         let mut results = Vec::new();
         for tc in &resp.tool_calls {
-            let (content, is_error) =
+            let (content, is_error) = if resp.cut(tc) {
+                (octopus_providers::CUT.into(), true)
+            } else {
                 match run_tool(env, project.as_ref(), &tc.name, &tc.args, &mut turn).await {
                     Ok(s) => (clip(&s, 24_000), false),
                     Err(e) => (clip(&e, 8_000), true),
-                };
+                }
+            };
             results.push(Block::ToolResult {
                 id: tc.id.clone(),
                 name: tc.name.clone(),

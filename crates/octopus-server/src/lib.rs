@@ -49,6 +49,7 @@ mod said;
 mod settle;
 mod ssh;
 mod terminal;
+mod together;
 pub mod usage;
 mod views;
 mod wsl;
@@ -122,6 +123,7 @@ struct Inner {
     runs: std::sync::Mutex<HashMap<String, RunEntry>>,
     /// The id of each run as it ends.
     ended: tokio::sync::broadcast::Sender<String>,
+    together: together::Together,
     /// What the app is to tell the user, as messages of its stream.
     notices: tokio::sync::broadcast::Sender<Value>,
     /// What `octopus notify` said, the newest last.
@@ -314,6 +316,7 @@ pub async fn bind(cfg: Config) -> std::io::Result<(TcpListener, AppState)> {
         accounts: tokio::sync::Mutex::default(),
         runs: std::sync::Mutex::default(),
         ended: tokio::sync::broadcast::channel(64).0,
+        together: together::Together::default(),
         notices: tokio::sync::broadcast::channel(64).0,
         said: std::sync::Mutex::default(),
         goals: std::sync::Mutex::default(),
@@ -1225,18 +1228,15 @@ async fn spawn_octopus(
     let id = format!("{}-{}", started_at.format("%Y%m%d-%H%M%S-%3f"), hex(&nonce));
     let log = logs.join(format!("{id}.log"));
     let out = std::fs::File::create(&log).map_err(ApiError::internal)?;
-    let err = out.try_clone().map_err(ApiError::internal)?;
-    let mut cmd = tokio::process::Command::new(&s.0.exe);
-    hide_window(&mut cmd);
-    let mut child = cmd
-        .args(&args)
-        .env("OCTOPUS_HOME", &s.0.home)
-        .current_dir(repo)
-        .stdin(std::process::Stdio::null())
-        .stdout(out)
-        .stderr(err)
-        .spawn()
-        .map_err(|e| ApiError::internal(format!("starting {}: {e}", s.0.exe.display())))?;
+    let is_task = matches!(by.what, runs::What::Task | runs::What::Bot);
+    let (cancel, cancelled) = tokio::sync::oneshot::channel::<()>();
+    // Tasks share a process. What leads others has one of its own.
+    let (pid, over) = if is_task {
+        together(s, &id, &args, &log, cancelled)
+    } else {
+        apart(s, repo, &args, out, cancelled)
+    }
+    .map_err(|e| ApiError::internal(format!("starting {}: {e}", s.0.exe.display())))?;
     let (project, place) = match runs::owner(&s.0.home, repo) {
         Some((p, name)) => (p.id(), Some(name)),
         None => {
@@ -1253,7 +1253,7 @@ async fn spawn_octopus(
         model: by.model,
         agent: by.agent,
         task: label.to_owned(),
-        pid: child.id().unwrap_or(0),
+        pid,
         log,
         started_at,
         status: "running",
@@ -1261,7 +1261,6 @@ async fn spawn_octopus(
         end: None,
         ended_at: None,
     };
-    let (cancel, cancelled) = tokio::sync::oneshot::channel::<()>();
     if let Ok(mut runs) = s.0.runs.lock() {
         runs.insert(
             id.clone(),
@@ -1271,18 +1270,10 @@ async fn spawn_octopus(
             },
         );
     }
-    // Reap it when it exits, or kill it when cancelled.
     let state = s.clone();
     let log = info.log.clone();
-    let is_task = matches!(by.what, runs::What::Task | runs::What::Bot);
     tokio::spawn(async move {
-        let (status, code) = tokio::select! {
-            r = child.wait() => ("exited", r.ok().and_then(|e| e.code())),
-            Ok(()) = cancelled => {
-                let _ = child.kill().await;
-                ("cancelled", None)
-            }
-        };
+        let (status, code) = over.await;
         let end = (is_task && status == "exited")
             .then(|| run_end(&log, None).state)
             .filter(|s| !s.is_empty());
@@ -1300,6 +1291,74 @@ async fn spawn_octopus(
         let _ = state.0.ended.send(id);
     });
     Ok(info)
+}
+
+/// How a run ended: its status, and its exit code if it has one.
+type Over = std::pin::Pin<Box<dyn Future<Output = (&'static str, Option<i32>)> + Send>>;
+type Cancelled = tokio::sync::oneshot::Receiver<()>;
+
+/// A run in a process of its own, which is killed when it is cancelled.
+fn apart(
+    s: &AppState,
+    repo: &Path,
+    args: &[String],
+    log: std::fs::File,
+    cancelled: Cancelled,
+) -> std::io::Result<(u32, Over)> {
+    let mut cmd = tokio::process::Command::new(&s.0.exe);
+    hide_window(&mut cmd);
+    let mut child = cmd
+        .args(args)
+        .envs(octopus_tools::SPARING)
+        .env("OCTOPUS_HOME", &s.0.home)
+        .current_dir(repo)
+        .stdin(std::process::Stdio::null())
+        .stdout(log.try_clone()?)
+        .stderr(log)
+        .spawn()?;
+    let pid = child.id().unwrap_or(0);
+    let over = async move {
+        tokio::select! {
+            r = child.wait() => ("exited", r.ok().and_then(|e| e.code())),
+            Ok(()) = cancelled => {
+                let _ = child.kill().await;
+                ("cancelled", None)
+            }
+        }
+    };
+    Ok((pid, Box::pin(over)))
+}
+
+/// A run beside the others.
+fn together(
+    s: &AppState,
+    id: &str,
+    args: &[String],
+    log: &Path,
+    cancelled: Cancelled,
+) -> std::io::Result<(u32, Over)> {
+    let together::Started { pid, mut ended } = together::start(s, id, args, log)?;
+    let (s, id, log) = (s.clone(), id.to_owned(), log.to_owned());
+    let over = async move {
+        tokio::select! {
+            r = &mut ended => {
+                if r.is_err() {
+                    // Its process is gone, and took it along.
+                    octopus_core::say::Log::to(&log).line(format_args!(
+                        "error: the program that did this run ended before it was done"
+                    ));
+                }
+                ("exited", r.ok().flatten())
+            }
+            Ok(()) = cancelled => {
+                s.0.together.stop(&id);
+                // It stops where it waits next, which is soon.
+                let _ = tokio::time::timeout(Duration::from_secs(10), ended).await;
+                ("cancelled", None)
+            }
+        }
+    };
+    Ok((pid, Box::pin(over)))
 }
 
 /// Stops a run this server started, if it still runs.
@@ -1398,8 +1457,6 @@ async fn list_runs(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> A
     ))
 }
 
-/// Stops a run this server started. The process is killed: the task's
-/// record stays at the state it had reached.
 /// The project's orchestration board, if it has one; opening creates it,
 /// so reads of a project that never used the Orchestrator create nothing.
 async fn board_of(
@@ -1611,6 +1668,8 @@ async fn orchestrator_item(
     Ok(Json(json!({"item": item, "status": to})))
 }
 
+/// Stops a run this server started, wherever it is: the task's record stays
+/// at the state it had reached.
 async fn cancel_run(
     State(s): State<AppState>,
     UrlPath((id, run)): UrlPath<(String, String)>,

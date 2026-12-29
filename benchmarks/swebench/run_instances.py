@@ -21,7 +21,8 @@ Outputs, under ``<out>/<run-id>/``:
 * ``logs/<instance_id>.log``: Octopus's JSON event stream and stderr.
 * ``config.json``: the exact settings, for the results table.
 
-Runs are resumable: instances already in ``results.jsonl`` are skipped.
+Runs are resumable: instances that came to an end are skipped. One that broke
+off, because of a refused key, used-up credit or the network, is run again.
 """
 
 from __future__ import annotations
@@ -42,9 +43,9 @@ from pathlib import Path
 from typing import Any, Iterable
 
 DATASETS = {
-    "verified": "princeton-nlp/SWE-bench_Verified",
-    "lite": "princeton-nlp/SWE-bench_Lite",
-    "full": "princeton-nlp/SWE-bench",
+    "verified": "SWE-bench/SWE-bench_Verified",
+    "lite": "SWE-bench/SWE-bench_Lite",
+    "full": "SWE-bench/SWE-bench",
 }
 
 # Ablation configurations (docs/IMPLEMENTATION_PLAN.md). A and C use the same
@@ -110,6 +111,13 @@ class InstanceResult:
     gate: dict[str, Any] | None = None
     exit_code: int | None = None
     error: str | None = None
+    # How the work ended, in Octopus's words: "error" when a model call failed.
+    ended: str | None = None
+
+
+def finished(row: dict[str, Any]) -> bool:
+    """Whether a row of ``results.jsonl`` stands. What broke off does not."""
+    return row["state"] != "ERROR" and row.get("ended") not in ("error", "cancelled")
 
 
 # ---------------------------------------------------------------- instances
@@ -120,7 +128,9 @@ def visible(instance: dict[str, Any]) -> dict[str, Any]:
     return {k: instance[k] for k in VISIBLE_FIELDS if k in instance}
 
 
-def load_instances(dataset: str, split: str, instances_file: Path | None) -> list[dict[str, Any]]:
+def load_instances(
+    dataset: str, split: str, instances_file: Path | None, revision: str | None = None
+) -> list[dict[str, Any]]:
     if instances_file is not None:
         rows: Iterable[dict[str, Any]]
         text = instances_file.read_text(encoding="utf-8")
@@ -134,7 +144,7 @@ def load_instances(dataset: str, split: str, instances_file: Path | None) -> lis
     except ImportError as e:  # pragma: no cover - depends on the environment
         raise SystemExit("install `datasets` or pass --instances-file") from e
     name = DATASETS.get(dataset, dataset)
-    return [visible(dict(r)) for r in load_dataset(name, split=split)]
+    return [visible(dict(r)) for r in load_dataset(name, split=split, revision=revision)]
 
 
 def select(
@@ -284,14 +294,26 @@ def env_names(explicit: list[str], model: str | None) -> list[str]:
     return sorted(names)
 
 
+def scrub(text: str, names: Iterable[str]) -> str:
+    """`text` without the values of these variables. The model's commands run
+    beside Octopus and could print its key; it must not get into a file."""
+    for name in names:
+        value = os.environ.get(name, "")
+        if len(value) >= 8:
+            text = text.replace(value, f"[{name}]")
+    return text
+
+
 def run_docker(inst: dict[str, Any], cfg: RunConfig, run_id: str, log: Path) -> Outcome:
     iid = inst["instance_id"]
     name = re.sub(r"[^a-zA-Z0-9_.-]", "-", f"octopus-{run_id}-{iid}")[:120]
     started = time.monotonic()
     image = image_name(iid, cfg.image_namespace)
     envs = [x for n in cfg.pass_env for x in ("-e", n)]
+    # One that an interrupted run left behind would still be at work, and paid for.
+    run_cmd(["docker", "rm", "-f", name], timeout=300)
     up = run_cmd(
-        ["docker", "run", "-d", "--name", name, *envs,
+        ["docker", "run", "-d", "--platform", "linux/amd64", "--name", name,
          "-v", f"{Path(cfg.octopus_bin).resolve()}:{CONTAINER_BIN}:ro",
          "-w", CONTAINER_REPO, image, "sleep", "infinity"],
         timeout=1800,
@@ -312,14 +334,16 @@ def run_docker(inst: dict[str, Any], cfg: RunConfig, run_id: str, log: Path) -> 
             raise RuntimeError(f"task file: {cp.stderr.strip()[-500:]}")
 
         args = octopus_args(cfg, CONTAINER_TASK, CONTAINER_REPO)
-        run = run_cmd(["docker", "exec", name, CONTAINER_BIN, *args], timeout=cfg.max_minutes * 60 + 900)
+        # Given to this one program, not to the container, whose settings Docker keeps.
+        run = run_cmd(["docker", "exec", *envs, name, CONTAINER_BIN, *args], timeout=cfg.max_minutes * 60 + 900)
+        run.stdout, run.stderr = scrub(run.stdout, cfg.pass_env), scrub(run.stderr, cfg.pass_env)
         log.write_text(run.stdout + "\n--- stderr ---\n" + run.stderr, encoding="utf-8")
 
         diff = run_cmd(["docker", "exec", name, "sh", "-c", COLLECT], timeout=300)
-        patch = diff.stdout if diff.returncode == 0 else ""
+        patch = scrub(diff.stdout, cfg.pass_env) if diff.returncode == 0 else ""
         return finish(iid, run, patch, started)
     except (RuntimeError, subprocess.TimeoutExpired) as e:
-        return failed(iid, started, str(e))
+        return failed(iid, started, scrub(str(e), cfg.pass_env))
     finally:
         run_cmd(["docker", "rm", "-f", name], timeout=300)
 
@@ -381,6 +405,8 @@ def finish(iid: str, run: subprocess.CompletedProcess[str], patch: str, started:
         usage=result.get("usage"),
         gate=result.get("gate"),
         exit_code=run.returncode,
+        error=str(result.get("summary"))[-500:] if result.get("ended") == "error" else None,
+        ended=result.get("ended"),
     ), patch
 
 
@@ -402,8 +428,8 @@ class Output:
     def done(self) -> set[str]:
         if not self.results.exists():
             return set()
-        lines = self.results.read_text(encoding="utf-8").splitlines()
-        return {json.loads(line)["instance_id"] for line in lines if line.strip()}
+        rows = [json.loads(line) for line in self.results.read_text(encoding="utf-8").splitlines() if line.strip()]
+        return {row["instance_id"] for row in rows if finished(row)}
 
     def record(self, result: InstanceResult, patch: str) -> None:
         pred = {"instance_id": result.instance_id, "model_name_or_path": self.cfg.model_name, "model_patch": patch}
@@ -419,6 +445,7 @@ def build_parser() -> argparse.ArgumentParser:
     src = p.add_argument_group("instances")
     src.add_argument("--dataset", default="verified", help="verified, lite, full, or a Hugging Face name")
     src.add_argument("--split", default="test")
+    src.add_argument("--revision", help="commit of the dataset on Hugging Face; the newest when left out")
     src.add_argument("--instances-file", type=Path, help="local .json or .jsonl instead of Hugging Face")
     src.add_argument("--instance-ids", nargs="+")
     src.add_argument("--shard", type=parse_shard, help="index/count, e.g. 0/4")
@@ -474,7 +501,7 @@ def main(argv: list[str] | None = None) -> int:
         image_namespace=a.image_namespace,
         pass_env=env_names(a.pass_env, a.model) if a.runtime == "docker" else [],
     )
-    instances = select(load_instances(a.dataset, a.split, a.instances_file), a.instance_ids, a.shard, a.limit)
+    instances = select(load_instances(a.dataset, a.split, a.instances_file, a.revision), a.instance_ids, a.shard, a.limit)
     run_id = a.run_id or f"{cfg.model_name}-{time.strftime('%Y%m%d-%H%M%S')}"
     out = Output(a.out / run_id, cfg)
     todo = [i for i in instances if i["instance_id"] not in out.done()]
@@ -490,7 +517,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"octopus binary not found: {cfg.octopus_bin} (see benchmarks/README.md)", file=sys.stderr)
         return 2
     (out.root / "config.json").write_text(
-        json.dumps({**asdict(cfg), "dataset": a.dataset, "split": a.split, "run_id": run_id}, indent=2),
+        json.dumps({**asdict(cfg), "dataset": a.dataset, "split": a.split, "revision": a.revision, "run_id": run_id}, indent=2),
         encoding="utf-8",
     )
 

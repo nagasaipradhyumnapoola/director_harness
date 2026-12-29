@@ -28,6 +28,8 @@ fn call(id: &str, name: &str, args: serde_json::Value) -> ModelResponse {
             tokens_out: 10,
             ..Usage::default()
         },
+        content: Vec::new(),
+        note: None,
     }
 }
 
@@ -86,6 +88,72 @@ async fn edit_then_finish_is_verified_by_the_gate() {
     .expect("run");
     assert_eq!(r.state, TaskState::Verified);
     assert_eq!((r.gate.passed, r.attempts), (1, 1));
+}
+
+/// What a reply that was cut off still says is not what the model meant.
+fn cut_off(r: ModelResponse) -> ModelResponse {
+    ModelResponse {
+        stop: StopReason::MaxTokens,
+        ..r
+    }
+}
+
+#[tokio::test]
+async fn a_call_that_was_cut_off_is_not_carried_out_and_the_model_is_told() {
+    let (dir, mut kernel, toolbox) = setup(&check_contains("fixed", "out.txt")).await;
+    let write = |id: &str, path: &str, content: &str| {
+        call(id, "write_file", json!({"path": path, "content": content}))
+    };
+    // The first of the two calls is whole, so it counts.
+    let mut two = write("c1", "whole.txt", "all of it\n");
+    two.tool_calls
+        .extend(write("c2", "half.txt", "half of").tool_calls);
+    let model = ScriptedProvider::new([
+        cut_off(two),
+        write("c3", "out.txt", "fixed\n"),
+        cut_off(call("c4", "finish", json!({}))),
+        call("c5", "finish", json!({"summary": "wrote out.txt"})),
+    ]);
+    let r = run_task(
+        &mut kernel,
+        &toolbox,
+        Backend::Native(&model),
+        None,
+        &RunConfig::default(),
+        &CancellationToken::new(),
+    )
+    .await
+    .expect("run");
+    assert_eq!((r.state, r.attempts), (TaskState::Verified, 1));
+    assert!(dir.path().join("whole.txt").exists());
+    assert!(!dir.path().join("half.txt").exists());
+    let seen = model.requests();
+    assert_eq!(seen.len(), 4, "a finish that was cut off does not end it");
+    let told = serde_json::to_string(&seen[1].messages).expect("json");
+    assert_eq!(told.matches("Not carried out").count(), 1, "{told}");
+}
+
+#[tokio::test]
+async fn a_review_that_was_cut_off_is_asked_for_again() {
+    let (dir, mut kernel, toolbox) = setup(&check_contains("fixed", "out.txt")).await;
+    git_init(dir.path());
+    let reviewer = ScriptedProvider::new([
+        cut_off(review(json!([]))),
+        review(major("Off by one in parser")),
+        review(json!([])),
+    ]);
+    let r = run_task(
+        &mut kernel,
+        &toolbox,
+        Backend::Native(&agent_rounds(2)),
+        Some(Reviewer::Model(&reviewer)),
+        &RunConfig::default(),
+        &CancellationToken::new(),
+    )
+    .await
+    .expect("run");
+    assert_eq!(r.attempts, 2, "what it found counts, not the half answer");
+    assert_eq!(reviewer.requests().len(), 3);
 }
 
 #[tokio::test]
