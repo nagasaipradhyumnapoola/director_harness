@@ -135,4 +135,17 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install pytest
-      - run: python -m pytest -q benchmarks/swebench
+      - run: python -m pytest -q benchmarks/swebench benchmarks/memory
+
+  # What Octopus holds in memory, against benchmarks/memory/limits.json. On a
+  # Mac, where the limits were measured (docs/MEMORY_USE.md).
+  memory:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.97.0"
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked -p octopus-cli
+      - run: python3 benchmarks/memory/measure.py --check --repeats 3 --jobs 3
